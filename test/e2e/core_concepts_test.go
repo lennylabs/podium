@@ -1008,3 +1008,47 @@ func TestCoreConcept_PerCallHarnessOverride(t *testing.T) {
 	}
 	mustExist(t, filepath.Join(mat, ".cursor/rules/ts-style.mdc"))
 }
+
+// Spec: §6.4, §7.5, §7.5.5 — a watch cycle replays a toggles.add entry that
+// records a layer, and with a workspace overlay that holds the same ID the
+// toggle keeps the named layer's copy: the overlay applies to other IDs, and
+// the toggled artifact stays written rather than being removed.
+func TestCoreConcept_WatchKeepsAQualifiedToggleOverTheOverlay(t *testing.T) {
+	t.Parallel()
+	reg := writeRegistry(t, map[string]string{
+		".registry-config":                 "multi_layer: true\nlayer_order: [layer-a, layer-b]\n",
+		"layer-a/shared/thing/ARTIFACT.md": agentArtifact("from-layer-a"),
+		"layer-a/a/only/ARTIFACT.md":       agentArtifact("only-in-a"),
+		"layer-b/shared/thing/ARTIFACT.md": agentArtifact("from-layer-b"),
+	})
+	overlay := writeRegistry(t, map[string]string{
+		"shared/thing/ARTIFACT.md": agentArtifact("from-overlay"),
+		"ov/new/ARTIFACT.md":       agentArtifact("overlay-only"),
+	})
+	tgt := t.TempDir()
+	env := []string{"HOME=" + t.TempDir()}
+	if res := runPodium(t, "", env, "sync", "--registry", reg, "--target", tgt, "--harness", "none", "--include", "a/*"); res.Exit != 0 {
+		t.Fatalf("sync exit=%d stderr=%s", res.Exit, res.Stderr)
+	}
+	if res := runPodium(t, tgt, env, "sync", "override", "--registry", reg, "--target", tgt, "--harness", "none",
+		"--add", "shared/thing@layer:layer-a"); res.Exit != 0 {
+		t.Fatalf("override exit=%d stderr=%s", res.Exit, res.Stderr)
+	}
+	thing := filepath.Join(tgt, "shared/thing/ARTIFACT.md")
+	if got := readFile(t, thing); !strings.Contains(got, "description: from-layer-a") {
+		t.Fatalf("override wrote %q, want the layer-a copy", got)
+	}
+	w := startWatchIn(t, "", env, "--registry", reg, "--target", tgt, "--harness", "none", "--include", "a/*", "--include", "ov/*", "--overlay", overlay)
+	// The overlay-only artifact marks the end of the first cycle.
+	if !pollFile(filepath.Join(tgt, "ov/new/ARTIFACT.md"), 10*time.Second) {
+		t.Fatalf("the watch cycle did not apply the overlay\nlog:\n%s", w.log())
+	}
+	got, err := os.ReadFile(thing)
+	code := w.stop(t)
+	if err != nil || !strings.Contains(string(got), "description: from-layer-a") {
+		t.Errorf("after the watch cycle shared/thing = %q (%v), want the layer-a copy\nlog:\n%s", got, err, w.log())
+	}
+	if code != 0 {
+		t.Errorf("watch exit=%d, want 0\nlog:\n%s", code, w.log())
+	}
+}

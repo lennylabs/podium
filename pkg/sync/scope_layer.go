@@ -170,13 +170,16 @@ func (p layerPlan) chooseCopy(id string, layers []string) (string, error) {
 		id, selected[0], selected[1])}
 }
 
-// selectsQualified reports whether a qualified include of the plan selects
-// the copy of id in layerID: its glob matches id and its qualifier names
-// layerID.
+// selectsNamedLayer reports whether the plan names layerID for id
+// explicitly: a qualified include whose glob matches id and whose qualifier
+// names layerID, or the toggles.add entry of id that records layerID.
 //
-// Spec: §7.5.1 (Layer-qualified includes), §6.4
-func (p layerPlan) selectsQualified(id, layerID string) bool {
-	return layerID != "" && slices.Contains(p.qualifiedLayers(id), layerID)
+// Spec: §7.5.1 (Layer-qualified includes), §7.5.5, §6.4
+func (p layerPlan) selectsNamedLayer(id, layerID string) bool {
+	if layerID == "" {
+		return false
+	}
+	return p.toggleLayer(id) == layerID || slices.Contains(p.qualifiedLayers(id), layerID)
 }
 
 // toggleLayer returns the layer the toggles.add entry of id names, empty

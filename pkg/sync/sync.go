@@ -796,7 +796,7 @@ func resolveRecords(opts Options) (resolvedView, error) {
 	// the overlay client-side because the developer's overlay directory is
 	// local; a server source has no access to it.
 	if opts.OverlayPath != "" {
-		view.records, view.warnings, err = applyOverlay(view.records, opts.OverlayPath, view.att, newLayerPlan(opts.Scope, nil).selectsQualified)
+		view.records, view.warnings, err = applyOverlay(view.records, opts.OverlayPath, view.att, newLayerPlan(opts.Scope, opts.toggleLayers).selectsNamedLayer)
 		if err != nil {
 			return view, err
 		}
@@ -840,8 +840,9 @@ func withoutIDs(records []materialRecord, ids map[string]bool) []materialRecord 
 // artifact applies only to the IDs att admits it for (§7.5 Author
 // attestation). A package that is skipped leaves the base record of its ID
 // in place and is returned as a warning. An ID whose base record a
-// layer-qualified include selected, which qualified reports, keeps the named
-// layer's copy, and the overlay does not apply to it (§6.4).
+// layer-qualified include or a toggles.add entry recording a layer selected,
+// which qualified reports, keeps the named layer's copy, and the overlay does
+// not apply to it (§6.4).
 func applyOverlay(base []materialRecord, overlayPath string, att *Attestation, qualified func(id, layerID string) bool) ([]materialRecord, []string, error) {
 	overlayRecords, oerr := overlay.Filesystem{Path: overlayPath}.Resolve(context.Background())
 	if oerr != nil && !errors.Is(oerr, overlay.ErrNoOverlay) {
@@ -860,8 +861,9 @@ func applyOverlay(base []materialRecord, overlayPath string, att *Attestation, q
 	var applied []materialRecord
 	replaced := map[string]bool{}
 	for _, rec := range overlayRecords {
-		// Spec: §6.4, §7.5 — the entry that a layer-qualified include
-		// selects is answered by that layer's copy.
+		// Spec: §6.4, §7.5 — the entry that a layer-qualified include or a
+		// toggles.add entry recording a layer selects is answered by that
+		// layer's copy.
 		if kept[rec.ID] {
 			continue
 		}

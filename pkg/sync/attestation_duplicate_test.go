@@ -271,7 +271,36 @@ func TestApplyOverlay_KeepsAQualifiedRecord(t *testing.T) {
 	}
 	plan := newLayerPlan(ScopeFilter{Include: []string{"finance/pay@layer:team-finance", "finance/other"}}, nil)
 	out, _, err := applyOverlay([]materialRecord{{ID: "finance/pay", LayerID: "team-finance"}, {ID: "finance/other", LayerID: "team-finance"}},
-		dir, &Attestation{}, plan.selectsQualified)
+		dir, &Attestation{}, plan.selectsNamedLayer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	layers := map[string]string{}
+	for _, r := range out {
+		layers[r.ID] = r.LayerID
+	}
+	if layers["finance/pay"] != "team-finance" || layers["finance/other"] == "team-finance" || len(out) != 2 {
+		t.Fatalf("records = %+v, want finance/pay kept from team-finance and finance/other from the overlay", out)
+	}
+}
+
+// Spec: §6.4, §7.5, §7.5.5 — a record that a toggles.add entry recording a
+// layer selects keeps that layer's copy, and the overlay replaces the record
+// of an ID whose toggle records no layer.
+func TestApplyOverlay_KeepsAQualifiedToggle(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	for _, id := range []string{"finance/pay", "finance/other"} {
+		if err := os.MkdirAll(filepath.Join(dir, filepath.FromSlash(id)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, filepath.FromSlash(id), "ARTIFACT.md"), []byte(agentArtifactSrc), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plan := newLayerPlan(ScopeFilter{}, toggleLayersOf([]LockToggle{{ID: "finance/pay", Layer: "team-finance"}, {ID: "finance/other"}}))
+	out, _, err := applyOverlay([]materialRecord{{ID: "finance/pay", LayerID: "team-finance"}, {ID: "finance/other", LayerID: "team-finance"}},
+		dir, &Attestation{}, plan.selectsNamedLayer)
 	if err != nil {
 		t.Fatal(err)
 	}
