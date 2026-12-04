@@ -3891,6 +3891,7 @@ label:has(> input:disabled) {
   display: flex;
   flex-direction: column;
   gap: 6px;
+  box-sizing: border-box;
   width: 320px;
   max-width: calc(100vw - 32px);
   padding: 10px 0 0;
@@ -8684,6 +8685,26 @@ button.cluster-row-selected:hover {
 
 .domain-table .artifact-rows td.mono > .badge {
   margin-left: 6px;
+}
+
+/* The artifact's name is one unbreakable run, so a name such as
+   close-calendar stays on one line rather than breaking at its hyphen when
+   the Domain column narrows the table; the marks after it, such as `from
+   <layer>`, still wrap below it. The Description column takes the width the
+   other columns leave and no more: a zero maximum keeps its text from asking
+   for width, and the clipped line truncates within what it gets. Below the
+   table's floor the table still scrolls inside its wrapper. */
+.domain-table .artifact-name {
+  white-space: nowrap;
+}
+
+.domain-table .artifact-rows td.description-cell {
+  width: 100%;
+  max-width: 0;
+}
+
+.domain-table .artifact-rows td.description-cell .clipped {
+  max-width: none;
 }
 
 /* What closes the table: how many of the matched artifacts it shows, and the
