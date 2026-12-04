@@ -584,3 +584,28 @@ func TestLoadSignatureProvider_SigstoreVerifyIgnoresRequestTimeout(t *testing.T)
 		t.Errorf("RequestTimeout = %v, want 5s", ks.RequestTimeout)
 	}
 }
+
+// spec: §4.7.9 — with --signature, the delivery signature is checked under the
+// registry-managed verification key set whatever --provider names, so a
+// consumer that resolves no key set fails with
+// config.signature_provider_unavailable before any binding, even when
+// --provider resolves on its own.
+func TestVerifyCmd_ExplicitSignatureNeedsTheRegistryKeySet(t *testing.T) {
+	hermeticNoKeyHome(t)
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, _, _ := sealedArtifactStub(t, "sha256:"+strings.Repeat("a", 64), func(d string) string { return signWith(t, priv, d) })
+	t.Setenv("PODIUM_REGISTRY", srv.URL)
+	var code int
+	var stdout string
+	stderr := captureStderr(t, func() {
+		stdout = captureStdout(t, func() {
+			code = verifyCmd([]string{"finance/pay", "--provider", "noop", "--signature", "noop:sha256:" + strings.Repeat("a", 64)})
+		})
+	})
+	if code != 1 || !strings.Contains(stderr, "config.signature_provider_unavailable") || strings.Contains(stdout, "request binding: ok") {
+		t.Errorf("verifyCmd = %d, stdout %q, stderr %q; want 1 and config.signature_provider_unavailable before any binding", code, stdout, stderr)
+	}
+}
