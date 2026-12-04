@@ -1396,6 +1396,31 @@ describe("layer table columns", () => {
     expect(floor).toBeGreaterThanOrEqual(860);
   });
 
+  // At a 1280px viewport the content column is the viewport less the sidebar
+  // and the content's side padding, 952px, and a 960px floor ran the table
+  // 8px past its container there. The floor fits that column with room for a
+  // classic 17px scrollbar, and the ground the pinned actions column takes
+  // while the table scrolls starts at the same width as the floor.
+  //
+  // Spec: §13.10 (Layer panel)
+  it("fits the table in the content column at a 1280px viewport", () => {
+    const shell = document.createElement("div");
+    shell.className = "app-body";
+    const content = document.createElement("main");
+    content.className = "content";
+    shell.appendChild(content);
+    document.body.appendChild(shell);
+    mounted.push(shell);
+    const sidebar = Number.parseFloat(window.getComputedStyle(shell).gridTemplateColumns);
+    const padding = window.getComputedStyle(content);
+    const column =
+      1280 - sidebar - Number.parseFloat(padding.paddingLeft) - Number.parseFloat(padding.paddingRight);
+    expect(column).toBe(952);
+    const floor = Number.parseFloat(window.getComputedStyle(layerTable().table).minWidth);
+    expect(floor).toBeLessThanOrEqual(column - 17);
+    expect(containerBlock("table-scroll", `(width < ${floor}px)`)).toContain(".layer-table td.row-actions");
+  });
+
   it("scrolls the table sideways inside its own container", () => {
     expect(styled("table-scroll").overflowX).toBe("auto");
   });
@@ -1464,13 +1489,13 @@ describe("layer table columns", () => {
     // The scroll container names itself so the cells inside it can ask how
     // wide it is.
     expect(ruleText(".table-scroll")).toContain("container: table-scroll / inline-size");
-    const block = containerBlock("table-scroll", "960px");
+    const block = containerBlock("table-scroll", "928px");
     expect(block).toContain("border-left: 1px solid var(--b2)");
     expect(block).toContain("background-color: var(--surf)");
     expect(block).toContain("background-color: var(--chip)");
   });
 
-  // The table's floor is 960px, so a container at least that wide holds every
+  // The table's floor is 928px, so a container at least that wide holds every
   // column and the pinned cell covers nothing. Drawn there as well, the rule
   // ran the full height of a table that does not scroll and the actions cells
   // sat on a ground of their own, so the table read as boxed off one column
