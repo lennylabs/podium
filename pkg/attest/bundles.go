@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/lennylabs/podium/pkg/clientfloor"
 	"github.com/lennylabs/podium/pkg/version"
 )
 
@@ -72,7 +73,8 @@ type HTTPBundleSource struct {
 // is a materialize.attestation_invalid Failure with the constraint limits.
 // A body that is not a JSON object whose bundle member is a canonical base64
 // string, and a 4xx answer other than 404, are invalid with the constraint
-// fetch. A 5xx answer is ErrBundleUnavailable, and a request that does not
+// fetch, except a 400 that carries a §7.2.3 client version refusal, which is
+// a *clientfloor.RefusalError. A 5xx answer is ErrBundleUnavailable, and a request that does not
 // reach the registry is a network.registry_unreachable Failure. A nil
 // Client is replaced by one bounded by Timeout.
 //
@@ -104,6 +106,13 @@ func (s HTTPBundleSource) Bundle(ctx context.Context, digest string) ([]byte, er
 		return nil, ErrBundleNotFound
 	case resp.StatusCode >= 500:
 		return nil, fmt.Errorf("%w: status %d", ErrBundleUnavailable, resp.StatusCode)
+	case resp.StatusCode == http.StatusBadRequest:
+		// Spec: §7.2.3 — a refusal of the client version floor is returned
+		// as the refusal, which the check passes on under every mode.
+		if ref := clientfloor.RefusalFromResponse(resp); ref != nil {
+			return nil, ref
+		}
+		return nil, fail(CodeAttestationInvalid, ConstraintFetch, "the registry answered the bundle fetch with 400", nil)
 	case resp.StatusCode != http.StatusOK:
 		return nil, fail(CodeAttestationInvalid, ConstraintFetch, fmt.Sprintf("the registry answered the bundle fetch with %d", resp.StatusCode), nil)
 	}

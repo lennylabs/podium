@@ -366,12 +366,8 @@ receives:
   such as `podium-mcp: finance/ap/pay-invoice: served from layer "team-finance" (was "alice-personal")`
   on standard error.
 
-The read-only resource mirror reads one layer's copy through the URI
-`podium://artifact/<id>@layer:<layer-ref>`, where `<layer-ref>` is the layer ID
-in the canonical encoding that
-[layer-qualified includes](../reference/cli#layer-qualified-includes) describe.
-`podium://artifact/<id>` reads the serving copy, and `resources/list` lists the
-serving copy of each ID.
+The read-only [resource mirror](#resource-mirror) reads one layer's copy
+through a layer-qualified URI.
 
 ### Resource transport
 
@@ -389,6 +385,27 @@ a registration discovered mid-session would only add planning noise.
 `resources/list` mirror leave them out, and `load_artifact` refuses one with
 `registry.not_found`. They reach a harness's own configuration through
 `podium sync`, and the SDKs return them.
+
+### Resource mirror
+
+The MCP server also exposes artifact bodies through the MCP resource methods,
+as a read-only mirror of `load_artifact`. `resources/list` lists
+`podium://artifact/<id>` for the serving copy of each artifact in the caller's
+view and lists no overridden copy. `resources/read` returns the manifest of one
+copy:
+
+- `podium://artifact/<id>` reads the serving copy.
+- `podium://artifact/<id>@layer:<layer-ref>` reads one layer's copy, where
+  `<layer-ref>` is the layer ID in the canonical encoding that
+  [layer-qualified includes](../reference/cli#layer-qualified-includes)
+  describe.
+
+A request that fails is answered with a JSON-RPC error whose `data` is the
+Podium error envelope, as [Error codes](../reference/error-codes#error-envelope)
+describes. A layer-qualified read of a layer that does not exist, that the
+caller cannot see, or that holds no copy of the ID receives the error of a
+missing artifact, code `-32002` with `registry.not_found`. A URI in neither
+form is refused with code `-32602` and `registry.invalid_argument`.
 
 ---
 

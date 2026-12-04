@@ -2,9 +2,11 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 
 	"github.com/lennylabs/podium/pkg/attest"
+	"github.com/lennylabs/podium/pkg/clientfloor"
 	"github.com/lennylabs/podium/pkg/version"
 )
 
@@ -40,7 +42,7 @@ type resourceDescriptor struct {
 func (s *mcpServer) handleResourcesList() any {
 	body, err := s.fetchJSON("/v1/sync/manifest", nil)
 	if err != nil {
-		return errorResultFrom(err)
+		return resourceFetchFailure(err)
 	}
 	var view struct {
 		Artifacts []struct {
@@ -90,11 +92,11 @@ func (s *mcpServer) resourcesRead(raw json.RawMessage) any {
 		URI string `json:"uri"`
 	}
 	if err := json.Unmarshal(raw, &args); err != nil {
-		return errorResult(err.Error())
+		return errorResult("registry.invalid_argument: the resources/read parameters do not decode: " + err.Error())
 	}
 	id, layerID, ok := artifactFromResourceURI(args.URI)
 	if !ok {
-		return errorResult("resources.invalid_argument: uri must be " + resourceURIPrefix + "<id> or " + resourceURIPrefix + "<id>@layer:<layer-ref>")
+		return errorResult("registry.invalid_argument: uri must be " + resourceURIPrefix + "<id> or " + resourceURIPrefix + "<id>@layer:<layer-ref>")
 	}
 	// §4.7.11: the requested ID is the ID in the resource URI, with no pin.
 	// An ID that breaks the well-formed rule is refused before the request.
@@ -109,14 +111,14 @@ func (s *mcpServer) resourcesRead(raw json.RawMessage) any {
 	// comparison below. No validator is sent, so the answer is never a 304.
 	body, _, _, scope, err := s.fetchJSONConditional("/v1/load_artifact", loadArgs, "")
 	if err != nil {
-		return errorResultFrom(err)
+		return resourceFetchFailure(err)
 	}
 	resp, err := parseLoadArtifact(body)
 	if err != nil {
 		return errorResult(err.Error())
 	}
 	if resp.ID == "" {
-		return errorResult("resources.not_found: " + id)
+		return errorResult("registry.not_found: " + id)
 	}
 	// §5.0: the mirror is a read-only mirror of load_artifact, so it returns
 	// no text load_artifact would refuse. The refreshers are the ones the
@@ -180,4 +182,115 @@ func artifactFromResourceURI(uri string) (id, layerID string, ok bool) {
 		return "", "", false
 	}
 	return ref.ID, ref.Layer, true
+}
+
+// resourceFetchFailure is the error result of a registry request a resource
+// method sent: the registry's §6.10 envelope when it answered, and
+// network.registry_unreachable when it could not be reached. The resource
+// mirror keeps no offline fallback, so an unreachable registry is a failure
+// under every cache mode.
+//
+// Spec: §6.1.1 (Resource requests), §6.9
+func resourceFetchFailure(err error) map[string]any {
+	var cred *credentialError
+	switch {
+	case errors.As(err, &cred):
+		return credentialFailure(cred)
+	case isRegistryUnreachable(err):
+		return errorResult("network.registry_unreachable: " + err.Error())
+	}
+	return errorResultFrom(err)
+}
+
+// credentialError is a failure to obtain the caller's credential before a
+// registry request is sent, such as a device-code flow the identity
+// provider refuses. The registry was never contacted, so the failure is no
+// unreachable registry. The meta-tools keep classifying it as before; the
+// resource methods report it through credentialFailure.
+type credentialError struct {
+	err error
+}
+
+func (e *credentialError) Error() string { return e.err.Error() }
+func (e *credentialError) Unwrap() error { return e.err }
+
+// credentialFailure is the error result of a resource request whose
+// credential could not be obtained. It carries auth.token_expired, the code
+// of the §6.9 oauth-device-code row: the cached token could not be used or
+// refreshed and the interactive reauthentication did not complete, so the
+// remedy is a new sign-in, which the hint names.
+//
+// Spec: §6.1.1 (Resource requests), §6.9, §6.10
+func credentialFailure(err *credentialError) map[string]any {
+	return errorEnvelope("auth.token_expired", err.Error(), nil, false,
+		"Complete the device-code sign-in that the MCP server starts on the next request. If the identity provider keeps refusing it, check PODIUM_OAUTH_AUTHORIZATION_ENDPOINT, the OAuth client ID, and the audience.")
+}
+
+// The JSON-RPC error codes of a failed resource request.
+//
+// Spec: §6.1.1 (Resource requests)
+const (
+	// rpcResourceNotFound is the MCP code for a resource that is not found.
+	rpcResourceNotFound = -32002
+	// rpcInvalidParams is the JSON-RPC code for invalid parameters.
+	rpcInvalidParams = -32602
+	// rpcInternalError is the JSON-RPC code for an internal error.
+	rpcInternalError = -32603
+)
+
+// resourceResponse splits the outcome of a resource method into the
+// JSON-RPC result and error. A resource result has no member that marks a
+// failure, so an error result becomes a JSON-RPC error: its code follows the
+// envelope's code, its message is the envelope's message rendered by the
+// §7.2.3 client rules, and its data is the §6.10 envelope, which keeps the
+// attestation_warning member an error result carries. A failure with no
+// §6.10 code is an internal error with its rendered text as the message.
+//
+// Spec: §6.1.1 (Resource requests), §7.2.3
+func resourceResponse(result any) (any, *rpcError) {
+	if !isErrorResult(result) {
+		return result, nil
+	}
+	m := result.(map[string]any)
+	code, _ := m["code"].(string)
+	if code == "" {
+		text, _ := m["error"].(string)
+		message := clientfloor.Render(text)
+		if message == "" {
+			message = "the resource request failed"
+		}
+		e := &rpcError{Code: rpcInternalError, Message: message}
+		if w, ok := m["attestation_warning"]; ok {
+			e.Data = map[string]any{"attestation_warning": w}
+		}
+		return nil, e
+	}
+	data := make(map[string]any, len(m))
+	for k, v := range m {
+		if k != "error" {
+			data[k] = v
+		}
+	}
+	// §6.1.1: the message reaches the host's display, so it is rendered as a
+	// client renders a refusal message whatever the code.
+	raw, _ := m["message"].(string)
+	message := clientfloor.Render(raw)
+	if message == "" {
+		message = code
+	}
+	return nil, &rpcError{Code: resourceErrorCode(code), Message: message, Data: data}
+}
+
+// resourceErrorCode maps a §6.10 code to the JSON-RPC code of a failed
+// resource request.
+//
+// Spec: §6.1.1 (Resource requests)
+func resourceErrorCode(code string) int {
+	switch code {
+	case "registry.not_found":
+		return rpcResourceNotFound
+	case "registry.invalid_argument":
+		return rpcInvalidParams
+	}
+	return rpcInternalError
 }

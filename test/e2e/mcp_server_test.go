@@ -43,17 +43,20 @@ func TestMCPResources_MirrorListAndRead(t *testing.T) {
 	}
 }
 
-// spec: §5.0 — a URI that does not carry the podium artifact scheme is
-// rejected with resources.invalid_argument.
+// spec: §5.0, §6.1.1 — a URI that does not carry the podium artifact scheme
+// is rejected with a JSON-RPC invalid-params error whose data is the
+// registry.invalid_argument envelope.
 func TestMCPResources_ReadRejectsBadURI(t *testing.T) {
 	t.Parallel()
 	srv := startServer(t, writeRegistry(t, map[string]string{
 		"reference/glossary/ARTIFACT.md": agentArtifact("glossary"),
 	}))
 	res := mcpExec(t, mcpServerEnv(t, srv.BaseURL), rpcReq{ID: 1, Method: "resources/read", Params: map[string]any{"uri": "file:///etc/passwd"}})
-	result := rpcResult(t, res.Stdout, 1)
-	if e, _ := result["error"].(string); !strings.Contains(e, "resources.invalid_argument") {
-		t.Errorf("error=%q, want resources.invalid_argument", e)
+	env := rpcEnvelope(t, res.Stdout, 1)
+	e, _ := env["error"].(map[string]any)
+	data, _ := e["data"].(map[string]any)
+	if env["result"] != nil || asInt(e["code"]) != -32602 || data["code"] != "registry.invalid_argument" {
+		t.Errorf("response = %v, want a -32602 error carrying registry.invalid_argument", env)
 	}
 }
 

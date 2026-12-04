@@ -53,11 +53,13 @@ The two SDKs are fully tag-driven; only `buildinfo.go` and `Chart.yaml` require 
 
    The two SDKs need no edit at this step — setuptools-scm and the release workflow's `npm version` step will derive `0.2.0` from the tag.
 
-3. **Update `CHANGELOG.md`.** Summarize the unreleased section into a dated header `## [0.2.0] - YYYY-MM-DD`, and add the compare link at the bottom. The summary keeps everything a user or an operator acts on or observes (breaking changes, removals, configuration and defaults, startup refusals, error codes, security fixes, and upgrade and rollback steps), merges the entries for one feature, folds fixes to unreleased work into the feature they fix, and drops unobservable detail in favor of a link to the documentation. `.claude/rules/release-process.md` states the full rules and the check against the unreleased entries.
+3. **Review the built-in client minimums.** Check `pkg/clientfloor/builtin.go` against the release's breaking changes. A built-in minimum for `cli`, `mcp`, or `sdk` names the oldest client release that works correctly against this registry. Raise it when the merged diff since the previous tag removes or changes an endpoint, a wire member, or the delivery record that an older client uses, and otherwise leave it as it is; an absent minimum admits every release. Record the minimums in the release's upgrade notes. An operator can raise a minimum with `PODIUM_CLIENT_MIN_VERSIONS` and cannot lower it, so a built-in minimum set too high cannot be worked around without a new release. `.claude/rules/release-process.md` states the full step.
 
-4. **Clear the "unreleased" markers for the version.** Retitle `## 0.2.0 (unreleased)` in `docs/deployment/operations/upgrade-notes.md` to `## 0.2.0` and delete the sentence that names the previous release as current, point each `docs/_redirects.yaml` entry that targets `upgrade-notes#020-unreleased` at `upgrade-notes#020`, and rewrite any other note that calls the version's behavior unreleased. `grep -rnIi -e 'unreleased' -e 'current release is' docs README.md spec site/src test` lists them; the matches in `docs/about/changelog.md` stay. `.claude/rules/release-process.md` states the full step.
+4. **Update `CHANGELOG.md`.** Summarize the unreleased section into a dated header `## [0.2.0] - YYYY-MM-DD`, and add the compare link at the bottom. The summary keeps everything a user or an operator acts on or observes (breaking changes, removals, configuration and defaults, startup refusals, error codes, security fixes, and upgrade and rollback steps), merges the entries for one feature, folds fixes to unreleased work into the feature they fix, and drops unobservable detail in favor of a link to the documentation. `.claude/rules/release-process.md` states the full rules and the check against the unreleased entries.
 
-5. **Commit, tag, push.**
+5. **Clear the "unreleased" markers for the version.** Retitle `## 0.2.0 (unreleased)` in `docs/deployment/operations/upgrade-notes.md` to `## 0.2.0` and delete the sentence that names the previous release as current, point each `docs/_redirects.yaml` entry that targets `upgrade-notes#020-unreleased` at `upgrade-notes#020`, and rewrite any other note that calls the version's behavior unreleased. `grep -rnIi -e 'unreleased' -e 'current release is' docs README.md spec site/src test` lists them; the matches in `docs/about/changelog.md` stay. `.claude/rules/release-process.md` states the full step.
+
+6. **Commit, tag, push.**
    ```bash
    git commit -am "Release v0.2.0"
    git tag -a v0.2.0 -m "v0.2.0"
@@ -65,9 +67,9 @@ The two SDKs are fully tag-driven; only `buildinfo.go` and `Chart.yaml` require 
    git push origin v0.2.0
    ```
 
-6. **CI builds and publishes.** The release workflow runs `make build VERSION=v0.2.0` for the Go binaries, `python -m build` (under setuptools-scm) for the Python wheel, and `npm version --no-git-tag-version 0.2.0 && npm publish` for the TS SDK. All three report `0.2.0`. The workflow publishes binaries to GitHub Releases, the wheel + sdist to PyPI, the npm package, and the container image to ghcr.io.
+7. **CI builds and publishes.** The release workflow runs `make build VERSION=v0.2.0` for the Go binaries, `python -m build` (under setuptools-scm) for the Python wheel, and `npm version --no-git-tag-version 0.2.0 && npm publish` for the TS SDK. All three report `0.2.0`. The workflow publishes binaries to GitHub Releases, the wheel + sdist to PyPI, the npm package, and the container image to ghcr.io.
 
-7. **Open the next development cycle.** On `main`, bump the Go default and the chart:
+8. **Open the next development cycle.** On `main`, bump the Go default and the chart:
    - `buildinfo.go`: `Version = "0.3.0-dev"`.
    - `Chart.yaml`: `version: 0.3.0-dev` and `appVersion: 0.3.0-dev`.
 
@@ -80,6 +82,7 @@ A patch release branches from the released tag, not from `main`:
 ```bash
 git checkout -b release/0.2.x v0.2.0
 # cherry-pick or land the fix
+# review the built-in client minimums (step 3)
 # bump to 0.2.1 in the four version files
 git commit -am "Release v0.2.1"
 git tag -a v0.2.1 -m "v0.2.1"
@@ -88,6 +91,8 @@ git push origin v0.2.1
 ```
 
 The `main` line continues toward `0.3.0` independently. Merge the fix back into `main` if it isn't already there.
+
+A patch release reviews the built-in client minimums in `pkg/clientfloor/builtin.go` as step 3 describes. A fix normally leaves them unchanged, and the release's upgrade notes still state them.
 
 The patch branch carries the embedded Sigstore trusted root of the old tag, and the release workflow refuses a tag whose embedded root is not current. Run `go run ./tools/sigstoreroot -check` on `release/0.2.x`, and when it fails, cherry-pick the commit that refreshed `pkg/sign/embedded/public-good.trusted_root.json` on `main` onto `release/0.2.x` before the prep commit, or run `go run ./tools/sigstoreroot` there and commit the result on its own. The `sigstore-root` workflow checks each pull request into a `release/*` branch.
 

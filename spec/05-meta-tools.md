@@ -25,7 +25,7 @@ The registry applies the filter to a request whose §7.2.2 client name is `mcp`,
 
 MCP resources fit static lists and host-driven enumeration. Podium's catalog needs parameterized navigation (`load_domain` takes a path; `search_domains` and `search_artifacts` take queries and filters) and lazy materialization with side effects. Tools fit better.
 
-Artifact bodies are also exposed as MCP resources for hosts that prefer that pattern (read-only mirror of `load_artifact`); the canonical interface remains the meta-tools. A resource URI is `podium://artifact/<id>` for the copy of the caller's serving layer (§4.6). `resources/read` also accepts `podium://artifact/<id>@layer:<layer-ref>`, with the §4.2 layer reference, for the copy of the named layer. `resources/list` lists the serving copy of each ID and no overridden copy.
+Artifact bodies are also exposed as MCP resources for hosts that prefer that pattern (read-only mirror of `load_artifact`); the canonical interface remains the meta-tools. A resource URI is `podium://artifact/<id>` for the copy of the caller's serving layer (§4.6). `resources/read` also accepts `podium://artifact/<id>@layer:<layer-ref>`, with the §4.2 layer reference, for the copy of the named layer. `resources/list` lists the serving copy of each ID and no overridden copy. A resource request that fails is answered with a JSON-RPC error that carries the §6.10 envelope (§6.1.1 *Resource requests*).
 
 ## 5.1 Meta-Tool Descriptions and Prompting Guidance
 

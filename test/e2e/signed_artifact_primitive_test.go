@@ -149,10 +149,13 @@ func TestSignedArtifact_LowSensitivityStillVerifiesAPresentSignature(t *testing.
 func readSignedResource(t *testing.T, env []string, id string) (string, string) {
 	t.Helper()
 	res := mcpExec(t, env, rpcReq{ID: 1, Method: "resources/read", Params: map[string]any{"uri": "podium://artifact/" + id}})
-	result := rpcResult(t, res.Stdout, 1)
-	if e, _ := result["error"].(string); e != "" {
-		return e, ""
+	// §6.1.1: a refused read is a JSON-RPC error whose data is the envelope.
+	if env := rpcEnvelope(t, res.Stdout, 1); env["error"] != nil {
+		_, message, data := rpcResourceError(t, res.Stdout, 1)
+		code, _ := data["code"].(string)
+		return code + ": " + message, ""
 	}
+	result := rpcResult(t, res.Stdout, 1)
 	contents, _ := result["contents"].([]any)
 	if len(contents) == 0 {
 		t.Fatalf("resources/read returned neither an error nor contents: %v", result)

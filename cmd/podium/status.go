@@ -98,9 +98,13 @@ func statusCmd(args []string) int {
 
 		// §3.5: podium status surfaces the same scope-preview aggregate
 		// counts the MCP server, SDK, and podium sync expose, for human
-		// inspection of "what could this identity have loaded?".
+		// inspection of "what could this identity have loaded?". The header
+		// is printed once the request has returned, because a §7.2.3 refusal
+		// ends the command inside the request and must leave the message as
+		// the only output after it.
+		preview, err := fetchScopePreview(registry, cliClientHeader())
 		fmt.Printf("scope preview:\n")
-		switch preview, err := fetchScopePreview(registry, cliClientHeader()); {
+		switch {
 		case err == nil:
 			printScopePreview(os.Stdout, preview)
 		case isScopePreviewDisabled(err):
