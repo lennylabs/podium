@@ -241,10 +241,11 @@ export function DomainTable({
               )}
             </div>
           )}
-          {/* A page that adds rows changes the count in the line above, which
-              a reader who cannot see the table is not told about. The region
-              is mounted with the table and empty until a page adds rows, so
-              the first announcement lands on a region already in the tree. */}
+          {/* A page that adds rows, or a filter that changes the rows, changes
+              the count in the line above, which a reader who cannot see the
+              table is not told about. The region is mounted with the table and
+              empty until then, so the first announcement lands on a region
+              already in the tree. */}
           <p className="assistive-only" role="status" aria-live="polite" data-testid="domain-table-announcement">
             {paged.announcement}
           </p>
@@ -486,16 +487,27 @@ function usePages(key: string, first: DomainListing | null, params: DomainListin
   // inFlight is set from the moment a read starts until it settles or the
   // list starts over, so two observer callbacks in one frame start one read.
   const inFlight = useRef(false);
-  const [listedFor, setListedFor] = useState({ key, first });
+  // listedFor records the list the rows belong to, and `query` the filter of
+  // the last first page that answered, which is null until one has.
+  const query = params.query ?? '';
+  const [listedFor, setListedFor] = useState<{ key: string; first: DomainListing | null; query: string | null }>({
+    key,
+    first,
+    query: first === null ? null : query,
+  });
   if (listedFor.key !== key || listedFor.first !== first) {
-    setListedFor({ key, first });
+    setListedFor({ key, first, query: first === null ? listedFor.query : query });
     setMore([]);
     setNext(first?.next_cursor ?? null);
     setMatched(first?.matched ?? 0);
     setGeneration((g) => g + 1);
     setLoadingMore(false);
     setMoreFailed(false);
-    setAnnouncement('');
+    // A change of the filter changes the count the table states, "Showing 0
+    // of 0" included, so its first page is announced as an added page is. A
+    // change of the order or of the set announces nothing.
+    const refiltered = first !== null && listedFor.query !== null && listedFor.query !== query;
+    setAnnouncement(refiltered ? showingLine(first.artifacts.length, first.matched) : '');
     inFlight.current = false;
   }
   const generationRef = useRef(generation);
@@ -529,8 +541,7 @@ function usePages(key: string, first: DomainListing | null, params: DomainListin
         setMatched(page.matched);
         setLoadingMore(false);
         if (added.length > 0) {
-          const shown = listed.size + added.length;
-          setAnnouncement(`Showing ${formatCount(shown)} of ${formatCount(Math.max(page.matched, shown))} artifacts.`);
+          setAnnouncement(showingLine(listed.size + added.length, page.matched));
         }
         onSettled?.(added);
       },
@@ -546,4 +557,11 @@ function usePages(key: string, first: DomainListing | null, params: DomainListin
     );
   };
   return { rows, matched, next, loadingMore, moreFailed, announcement, showMore };
+}
+
+/** showingLine is what the live region announces: the rows the table shows
+ * and the artifacts the listing matched, the larger of the two where a count
+ * changed between reads. */
+function showingLine(shown: number, matched: number): string {
+  return `Showing ${formatCount(shown)} of ${formatCount(Math.max(matched, shown))} artifacts.`;
 }

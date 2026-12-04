@@ -6,12 +6,14 @@
 // filter narrows the totals, and the table's layer menu must not move the
 // tiles above it (§8.7).
 
+import type { ReactNode, RefObject } from 'react';
 import { useEffect, useRef, useState } from 'react';
 
 import { FilterField } from './DomainAtScale';
 import { firstClassTypes } from './SearchSurface';
 import type { UsageArtifact, UsageQuery, UsageReport } from '../api';
 import { usageReport } from '../api';
+import { LayerLabel } from '../components/ArtifactRow';
 import { BreakdownBar, ShareBar, StatTile } from '../components/Usage';
 import { EmptyState, ErrorState, Loading, TypeBadge } from '../components/primitives';
 import { artifactHref, replaceRoute, usageHref } from '../route';
@@ -44,10 +46,20 @@ function windowParams(w: UsageWindow): Pick<UsageQuery, 'days' | 'from' | 'to'> 
 }
 
 /** UsageSurface is the usage page. `query` is the artifact ID text the list
- * opens filtered by, which the artifact viewer's link sets.
+ * opens filtered by, which the artifact viewer's link sets, and `copy` the
+ * layer whose copy of that artifact the list opens counting, which the link
+ * sets from the copy its rail counts.
  *
  * Spec: §13.10, §8.7 */
-export function UsageSurface({ query, onError }: { query: string; onError: (err: unknown) => void }) {
+export function UsageSurface({
+  query,
+  copy = '',
+  onError,
+}: {
+  query: string;
+  copy?: string;
+  onError: (err: unknown) => void;
+}) {
   const [range, setRange] = useState<UsageWindow>({ days: 30 });
   const summary = useAsync(
     () => usageReport({ ...windowParams(range), granularity: 'day', limit: 1 }),
@@ -83,6 +95,7 @@ export function UsageSurface({ query, onError }: { query: string; onError: (err:
             range={range}
             layers={report.layers.map((l) => l.layer)}
             initialQuery={query}
+            initialCopy={copy}
             today={'days' in range ? report.to : new Date().toISOString().slice(0, 10)}
           />
         </>
@@ -254,64 +267,129 @@ function LayerUsage({ report }: { report: UsageReport }) {
         <span className="usage-disclosure-summary">{summary}</span>
       </button>
       {open && (
-        <div className="usage-table usage-layer-table" role="table" aria-label="Usage by layer">
-          <div className="usage-row usage-row-head" role="row">
-            <span role="columnheader">LAYER</span>
-            <span role="columnheader" title={usageHints.allLoads}>
-              SHARE OF ALL LOADS
-            </span>
-            <span role="columnheader" className="num" title={usageHints.loads}>
-              ON-DEMAND LOADS
-            </span>
-            <span role="columnheader" className="num" title={usageHints.syncs}>
-              PRELOADS
-            </span>
-            <span role="columnheader" className="num" title={usageHints.searchHits}>
-              SEARCH HITS
-            </span>
-          </div>
-          {layers.map((l, i) => (
-            <div key={l.layer} className="usage-row" role="row">
-              <span role="cell" className="mono usage-layer-name">
-                {l.layer}
+        <ScrollRegion className="usage-table-scroll" label="Usage by layer">
+          <div className="usage-table usage-layer-table" role="table" aria-label="Usage by layer">
+            <div className="usage-row usage-row-head" role="row">
+              <span role="columnheader">LAYER</span>
+              <span role="columnheader" title={usageHints.allLoads}>
+                SHARE OF ALL LOADS
               </span>
-              <span role="cell">
-                <ShareBar value={shares[i]} total={total} top={max > 0 && shares[i] === max} />
+              <span role="columnheader" className="num" title={usageHints.loads}>
+                ON-DEMAND LOADS
               </span>
-              <span role="cell" className="num strong">
-                {formatCount(l.loads)}
+              <span role="columnheader" className="num" title={usageHints.syncs}>
+                PRELOADS
               </span>
-              <span role="cell" className="num">
-                {formatCount(l.syncs)}
-              </span>
-              <span role="cell" className="num">
-                {formatCount(l.search_hits)}
+              <span role="columnheader" className="num" title={usageHints.searchHits}>
+                SEARCH HITS
               </span>
             </div>
-          ))}
-        </div>
+            {layers.map((l, i) => (
+              <div key={l.layer} className="usage-row" role="row">
+                <span role="cell" className="mono usage-layer-name">
+                  {l.layer}
+                </span>
+                <span role="cell">
+                  <ShareBar value={shares[i]} total={total} top={max > 0 && shares[i] === max} />
+                </span>
+                <span role="cell" className="num strong">
+                  {formatCount(l.loads)}
+                </span>
+                <span role="cell" className="num">
+                  {formatCount(l.syncs)}
+                </span>
+                <span role="cell" className="num">
+                  {formatCount(l.search_hits)}
+                </span>
+              </div>
+            ))}
+          </div>
+        </ScrollRegion>
       )}
     </div>
   );
+}
+
+/** ScrollRegion is the card a usage table scrolls sideways in. While the
+ * table is wider than the card, the card is a named region in the tab order,
+ * so a keyboard reader can scroll it with the arrow keys. While the table
+ * fits, it is neither, because a tab stop that scrolls nothing, named as
+ * though it scrolled, sends a reader to a control that does nothing.
+ *
+ * Spec: §13.10 (Usage) */
+function ScrollRegion({ className, label, children }: { className: string; label: string; children: ReactNode }) {
+  const ref = useRef<HTMLDivElement | null>(null);
+  const overflows = useOverflows(ref);
+  return (
+    <div
+      ref={ref}
+      className={className}
+      {...(overflows ? { role: 'region', 'aria-label': `${label}, scrolls sideways`, tabIndex: 0 } : {})}
+    >
+      {children}
+    </div>
+  );
+}
+
+/** useOverflows reports whether the element is wider inside than out. It
+ * checks again whenever the element or its first child changes size, so a
+ * window that narrows or widens moves the answer, and where a browser has no
+ * ResizeObserver it checks on each resize of the window. */
+function useOverflows(ref: RefObject<HTMLElement | null>): boolean {
+  const [overflows, setOverflows] = useState(false);
+  useEffect(() => {
+    const element = ref.current;
+    if (element === null) {
+      return undefined;
+    }
+    const check = () => {
+      setOverflows(element.scrollWidth > element.clientWidth);
+    };
+    check();
+    if (typeof ResizeObserver === 'undefined') {
+      window.addEventListener('resize', check);
+      return () => {
+        window.removeEventListener('resize', check);
+      };
+    }
+    const observer = new ResizeObserver(check);
+    observer.observe(element);
+    if (element.firstElementChild !== null) {
+      observer.observe(element.firstElementChild);
+    }
+    return () => {
+      observer.disconnect();
+    };
+    // The ref is stable for the life of the region, so the effect runs once.
+  }, []);
+  return overflows;
 }
 
 /** ArtifactUsage is the By artifact section: the ID filter, the type and
  * layer menus, the count, and the sortable table that pages with the
  * report's cursor. Every change to a filter or the sort reads the list from
  * its first page, because a cursor belongs to the order it was issued in
- * (§8.7). */
+ * (§8.7).
+ *
+ * Opened on a copy, the list counts that layer's copy of the one artifact the
+ * filter names, read with the artifact and `copy_layer`, which is how the
+ * artifact viewer's rail counts the copy on screen. A change of the filter
+ * or of the layer menu leaves the copy and lists by ID text again. */
 function ArtifactUsage({
   range,
   layers,
   initialQuery,
+  initialCopy,
   today,
 }: {
   range: UsageWindow;
   layers: string[];
   initialQuery: string;
+  initialCopy: string;
   today: string;
 }) {
   const [filter, setFilter] = useState(initialQuery);
+  const [copy, setCopy] = useState(initialQuery === '' ? '' : initialCopy);
   const [type, setType] = useState('');
   const [layer, setLayer] = useState('');
   const [sort, setSort] = useState<SortKey>('loads');
@@ -324,19 +402,34 @@ function ArtifactUsage({
   const [moreFailed, setMoreFailed] = useState(false);
   const sentinel = useRef<HTMLDivElement | null>(null);
   const typed = useDebounced(filter.trim());
-  // The address carries the filter text, so a copied link opens the list the
-  // reader filtered.
+  // The address carries the filter text and the copy, so a copied link opens
+  // the list the reader filtered.
   useEffect(() => {
-    replaceRoute(usageHref(typed));
-  }, [typed]);
-  const params: UsageQuery = {
-    ...windowParams(range),
-    query: typed === '' ? undefined : typed,
-    types: type === '' ? undefined : [type],
-    layers: layer === '' ? undefined : [layer],
-    sort,
-    order,
-    limit: listPage,
+    replaceRoute(usageHref(typed, copy));
+  }, [typed, copy]);
+  const params: UsageQuery =
+    copy !== ''
+      ? {
+          ...windowParams(range),
+          artifacts: [initialQuery],
+          copy_layer: copy,
+          types: type === '' ? undefined : [type],
+          sort,
+          order,
+          limit: listPage,
+        }
+      : {
+          ...windowParams(range),
+          query: typed === '' ? undefined : typed,
+          types: type === '' ? undefined : [type],
+          layers: layer === '' ? undefined : [layer],
+          sort,
+          order,
+          limit: listPage,
+        };
+  const typeFilter = (value: string) => {
+    setFilter(value);
+    setCopy('');
   };
   const key = JSON.stringify(params);
   const list = useAsync(() => usageReport(params), [key]);
@@ -448,7 +541,7 @@ function ArtifactUsage({
     <section className="usage-artifacts" aria-label="By artifact">
       <h2 className="usage-section-title">By artifact</h2>
       <div className="usage-filters">
-        <FilterField label="Filter by artifact id" value={filter} onTyped={setFilter} />
+        <FilterField label="Filter by artifact id" value={filter} onTyped={typeFilter} />
         <label className="usage-menu">
           Type:
           <select
@@ -473,6 +566,7 @@ function ArtifactUsage({
             value={layer}
             onChange={(event) => {
               setLayer(event.target.value);
+              setCopy('');
             }}
           >
             <option value="">all</option>
@@ -489,41 +583,64 @@ function ArtifactUsage({
           </span>
         )}
       </div>
+      {copy !== '' && (
+        <p className="usage-copy-note" data-testid="usage-copy">
+          <span>
+            Counting the copy in <LayerLabel layer={copy} />.
+          </span>
+          <button
+            type="button"
+            className="button"
+            onClick={() => {
+              setCopy('');
+            }}
+          >
+            Count every layer
+          </button>
+        </p>
+      )}
       {list.error !== null && (
         <ErrorState error={list.error} title="The artifact list did not load." onRetry={list.reload} />
       )}
       {list.loading && first === null && list.error === null && <Loading label="Loading the artifact list." />}
       {first !== null && (
-        <div className="usage-card usage-table usage-artifact-table" role="table" aria-label="Usage by artifact">
-          <div className="usage-row usage-row-head" role="row">
-            <span role="columnheader">ARTIFACT</span>
-            <span role="columnheader">LAYER</span>
-            {columns.map((column) => (
-              <span
-                key={column.key}
-                role="columnheader"
-                className="num"
-                aria-sort={column.key === sort ? (order === 'desc' ? 'descending' : 'ascending') : 'none'}
-              >
-                <button
-                  type="button"
-                  className={column.key === sort ? 'usage-sort usage-sort-on' : 'usage-sort'}
-                  title={column.hint}
-                  onClick={() => {
-                    sortBy(column.key);
-                  }}
-                >
-                  {column.label}
-                  {column.key === sort ? (order === 'desc' ? ' ↓' : ' ↑') : ''}
-                </button>
-              </span>
-            ))}
-          </div>
-          {rows.length === 0 ? (
-            <EmptyState scope="inline">No artifacts match.</EmptyState>
-          ) : (
-            rows.map((row) => <ArtifactUsageRow key={row.artifact_id} row={row} peak={peak} today={today} />)
-          )}
+        <div className="usage-card usage-table-card">
+          <ScrollRegion className="usage-table-scroll" label="Usage by artifact">
+            <div className="usage-table usage-artifact-table" role="table" aria-label="Usage by artifact">
+              <div className="usage-row usage-row-head" role="row">
+                <span role="columnheader">ARTIFACT</span>
+                <span role="columnheader">LAYER</span>
+                {columns.map((column) => (
+                  <span
+                    key={column.key}
+                    role="columnheader"
+                    className="num"
+                    aria-sort={column.key === sort ? (order === 'desc' ? 'descending' : 'ascending') : 'none'}
+                  >
+                    <button
+                      type="button"
+                      className={column.key === sort ? 'usage-sort usage-sort-on' : 'usage-sort'}
+                      title={column.hint}
+                      onClick={() => {
+                        sortBy(column.key);
+                      }}
+                    >
+                      {column.label}
+                      {column.key === sort ? (order === 'desc' ? ' ↓' : ' ↑') : ''}
+                    </button>
+                  </span>
+                ))}
+              </div>
+              {rows.map((row) => (
+                <ArtifactUsageRow key={row.artifact_id} row={row} peak={peak} today={today} />
+              ))}
+            </div>
+          </ScrollRegion>
+          {/* The empty state stands under the scroll region rather than in
+              the table, so it spans the card the reader sees: inside the
+              table it was centred in the table's minimum width, off screen on
+              a narrow viewport. */}
+          {rows.length === 0 && <EmptyState scope="inline">No artifacts match.</EmptyState>}
         </div>
       )}
       {next !== null && first !== null && (

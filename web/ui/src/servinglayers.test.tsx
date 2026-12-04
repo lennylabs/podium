@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { App } from './App';
 import { invalidateDomainReads } from './api';
-import { artifactHref, domainHref, searchHref } from './route';
+import { artifactHref, domainHref, searchHref, usageHref } from './route';
 import type { SessionPosture } from './session';
 
 import './index.css';
@@ -273,7 +273,7 @@ describe('the copy of a named layer', () => {
     // The qualified response carries no overrides, so no served-from line is
     // drawn on this page, though the bare read carried one.
     expect(within(viewer).queryByTestId('served-from')).toBeNull();
-    expect(document.title).toBe('pay-invoice in ⁨team-finance⁩ · Podium');
+    expect(document.title).toBe('pay-invoice in team-finance · Podium');
   });
 
   it('draws no banner where the serving layer is the layer the address names', async () => {
@@ -571,6 +571,81 @@ describe('the figures of the copy on screen', () => {
     expect(usageBodies()[0]).toMatchObject({ artifacts: [id] });
   });
 
+  // Spec: §13.10 (Usage), §8.7 — the usage page opens on one copy from an
+  // address that names the ID and a layer as <id>@layer:<layer-ref>, reads the
+  // report with artifacts set to the ID and copy_layer set to the layer,
+  // states which copy it counts, and offers a control that counts every layer
+  // again. The viewer's link names the layer whose figures the rail shows.
+  it('links the rail to the Usage page on the copy it counts, and the page reads that copy', async () => {
+    const daily = Array.from({ length: 30 }, (_, i) => ({
+      start: `2026-11-${String(i + 1).padStart(2, '0')}`,
+      end: `2026-11-${String(i + 1).padStart(2, '0')}`,
+      loads: i === 29 ? 13 : 0,
+      syncs: 0,
+      search_hits: 0,
+    }));
+    const copyUsage: Stub = {
+      body: {
+        ...(usageEmpty.body as Record<string, unknown>),
+        artifacts: [
+          {
+            artifact_id: id,
+            type: 'skill',
+            layer: 'org-defaults',
+            loads: 13,
+            syncs: 0,
+            search_hits: 0,
+            by_client: {},
+            by_harness: {},
+            series: daily,
+            last_loaded: '2026-11-30',
+            last_synced: null,
+          },
+        ],
+        artifact_count: 1,
+      },
+    };
+    const viewer = await openViewer(artifactHref(id, { layer: 'org-defaults' }), {
+      [loadURL('', 'org-defaults')]: { body: copyOf('org-defaults', '1.3.0') },
+      [loadURL()]: { body: copyOf('team-finance', '2.2.0') },
+      '/v1/usage': copyUsage,
+    });
+    const section = await within(viewer).findByTestId('rail-usage');
+    await waitFor(() => {
+      expect(section.textContent).toContain('13');
+    });
+    const link = within(section).getByRole('link', { name: 'Open in Usage →' });
+    expect(link.getAttribute('href')).toBe(`#/usage/${encodedID}@layer:org-defaults`);
+
+    requests.length = 0;
+    navigate(link.getAttribute('href') ?? '');
+    const note = await screen.findByTestId('usage-copy');
+    expect(note.textContent).toContain('Counting the copy in org-defaults.');
+    const list = await screen.findByRole('table', { name: 'Usage by artifact' });
+    await within(list).findByText('org-defaults');
+    // The table sits in the card it scrolls sideways in.
+    expect((list.parentElement as HTMLElement).classList.contains('usage-table-scroll')).toBe(true);
+    const listReads = usageBodies().filter((body) => body.granularity === undefined);
+    expect(listReads.length).toBeGreaterThan(0);
+    for (const body of listReads) {
+      expect(body).toMatchObject({ artifacts: [id], copy_layer: 'org-defaults' });
+      expect(body).not.toHaveProperty('layers');
+      expect(body).not.toHaveProperty('query');
+    }
+
+    // Leaving the copy lists the ID across every layer again.
+    requests.length = 0;
+    fireEvent.click(within(note).getByRole('button', { name: 'Count every layer' }));
+    await waitFor(() => {
+      expect(usageBodies().some((body) => body.query === id)).toBe(true);
+    });
+    expect(usageBodies().every((body) => !('copy_layer' in body))).toBe(true);
+    expect(screen.queryByTestId('usage-copy')).toBeNull();
+    await waitFor(() => {
+      expect(window.location.hash).toBe(`#/usage/${encodedID}`);
+    });
+  });
+
   it('reads no usage on a bare address until the page response arrives', async () => {
     stubRegistry({ ...shellStubs(), [loadURL()]: { hangs: true }, '/v1/overlap': overlapEmpty, '/v1/usage': usageEmpty });
     window.location.hash = artifactHref(id);
@@ -585,6 +660,124 @@ describe('the figures of the copy on screen', () => {
     expect(usageBodies()).toHaveLength(0);
   });
 
+});
+
+describe("the usage page's view of one copy", () => {
+  async function openUsage(layer: string): Promise<HTMLElement> {
+    stubRegistry(shellStubs());
+    window.location.hash = usageHref(id, layer);
+    render(<App />);
+    return screen.findByTestId('usage-copy');
+  }
+
+  // Spec: §13.10 (Usage) — the page states which copy it counts. The layer
+  // comes from whoever wrote the link, so the note draws it as its own
+  // escaped, bounded bidirectional run, as the artifact viewer draws the
+  // layer of its address.
+  it('escapes, isolates, and bounds the layer it states', async () => {
+    const hostile = await openUsage('\u202eevil');
+    const run = hostile.querySelector('bdi') as HTMLElement;
+    expect(run.textContent).toBe('\\u202eevil');
+    expect(hostile.textContent).not.toContain('\u202e');
+    expect(hostile.textContent).toContain('Counting the copy in \\u202eevil.');
+
+    cleanup();
+    const long = 'a'.repeat(3000);
+    const note = await openUsage(long);
+    const bounded = note.querySelector('bdi') as HTMLElement;
+    expect(bounded.textContent).toHaveLength(96);
+    expect(bounded.getAttribute('title')).toBe(long);
+  });
+});
+
+describe('the usage tables', () => {
+  let wide = false;
+  const observers: (() => void)[] = [];
+  class FakeResizeObserver {
+    private readonly callback: () => void;
+    constructor(callback: () => void) {
+      this.callback = callback;
+    }
+    observe(): void {
+      observers.push(this.callback);
+    }
+    unobserve(): void {}
+    disconnect(): void {}
+  }
+
+  beforeEach(() => {
+    wide = false;
+    observers.length = 0;
+    vi.stubGlobal('ResizeObserver', FakeResizeObserver);
+    // jsdom performs no layout, so the region's widths come from the case:
+    // a 940px table inside a 313px card while the window is narrow.
+    Object.defineProperty(HTMLElement.prototype, 'scrollWidth', {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.classList.contains('usage-table-scroll') ? (wide ? 940 : 313) : 0;
+      },
+    });
+    Object.defineProperty(HTMLElement.prototype, 'clientWidth', {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.classList.contains('usage-table-scroll') ? 313 : 0;
+      },
+    });
+  });
+
+  afterEach(() => {
+    Reflect.deleteProperty(HTMLElement.prototype, 'scrollWidth');
+    Reflect.deleteProperty(HTMLElement.prototype, 'clientWidth');
+  });
+
+  // Spec: §13.10 (Usage) — a list with no match says so where the reader
+  // looks: the message spans the card under the scroll region rather than
+  // the table's minimum width, which put it off screen at 375px, and the card
+  // clips the scrolled header to its corners.
+  it('states an empty list across the card rather than inside the scrolled table', async () => {
+    stubRegistry(shellStubs());
+    window.location.hash = usageHref('zzz-nothing');
+    render(<App />);
+    const message = await screen.findByText('No artifacts match.');
+    const list = screen.getByRole('table', { name: 'Usage by artifact' });
+    const region = list.closest('.usage-table-scroll') as HTMLElement;
+    const card = region.parentElement as HTMLElement;
+    expect(region.contains(message)).toBe(false);
+    expect(list.contains(message)).toBe(false);
+    expect(card.classList.contains('usage-table-card')).toBe(true);
+    expect(card.contains(message)).toBe(true);
+    expect(window.getComputedStyle(card).overflow).toBe('hidden');
+    const empty = message.closest('.empty') as HTMLElement;
+    expect(empty.parentElement).toBe(card);
+  });
+
+  // Spec: §13.10 (Usage) — a table that scrolls sideways sits in a named
+  // region in the tab order, so a keyboard reader can scroll it, and a table
+  // that fits its card is neither a tab stop nor named as scrolling.
+  it('makes the card a named tab stop only while the table overflows it', async () => {
+    stubRegistry(shellStubs());
+    window.location.hash = usageHref(id);
+    render(<App />);
+    const list = await screen.findByRole('table', { name: 'Usage by artifact' });
+    const card = list.parentElement as HTMLElement;
+    expect(screen.queryByRole('region', { name: 'Usage by artifact, scrolls sideways' })).toBeNull();
+    expect(card.hasAttribute('tabindex')).toBe(false);
+
+    wide = true;
+    act(() => {
+      for (const report of observers) report();
+    });
+    const region = screen.getByRole('region', { name: 'Usage by artifact, scrolls sideways' });
+    expect(region).toBe(card);
+    expect(region.tabIndex).toBe(0);
+
+    wide = false;
+    act(() => {
+      for (const report of observers) report();
+    });
+    expect(screen.queryByRole('region', { name: 'Usage by artifact, scrolls sideways' })).toBeNull();
+    expect(card.hasAttribute('tabindex')).toBe(false);
+  });
 });
 
 describe('the layer mark', () => {

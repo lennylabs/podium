@@ -5421,8 +5421,8 @@ a.info-link:focus-visible {
 
 /* The at-scale section header: the label and the count on the left, the
    controls over the listing pushed to the row's right edge. At this count the
-   listing needs a filter, and a filter under its own label above the grid
-   costs a row the compact treatment exists to save. */
+   listing needs a filter, and a filter under its own label above the table
+   costs a row of the first screen. */
 .section-head {
   display: flex;
   flex-wrap: wrap;
@@ -8030,8 +8030,33 @@ button.cluster-row-selected:hover {
   border-top: 1px solid var(--b2);
 }
 
+/* The usage tables are grids whose numeric columns have fixed widths, so a
+   column narrower than those tracks left the first column no width at all: at
+   375px the identifier ran under the Layer column and the columns past it were
+   clipped. Each table keeps a minimum width that holds its fixed tracks and a
+   readable first column, and scrolls sideways inside its card, a focusable
+   region, as the domain table does. */
+.usage-table-scroll {
+  overflow-x: auto;
+}
+
+/* The global focus ring is a shadow drawn outside the element, which the card
+   around a scroll region clips, so a keyboard reader who tabs into a region
+   that scrolls would see no ring. The region draws its ring as an outline set
+   inside its own edge instead: an outline paints above the table's header and
+   row grounds, which an inset shadow would sit beneath, and the card cannot
+   clip what lies within the region's box. */
+.usage-table-scroll:focus-visible {
+  outline: 2px solid var(--link);
+  outline-offset: -2px;
+}
+
 .usage-artifact-table {
-  overflow: hidden;
+  min-width: 940px;
+}
+
+.usage-layer-table {
+  min-width: 760px;
 }
 
 .usage-artifact-table .usage-row {
@@ -8143,6 +8168,24 @@ button.cluster-row-selected:hover {
   font: inherit;
 }
 
+/* Opened from an artifact page that reads one layer's copy, the list counts
+   that copy alone, and the line under the filters says so beside the way back
+   to the count across every layer. */
+.usage-copy-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 12px;
+  color: var(--meta);
+  font-size: 12.5px;
+}
+
+.usage-copy-note .mono {
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
 .usage-count {
   margin-left: auto;
   color: var(--faint);
@@ -8210,7 +8253,14 @@ button.cluster-row-selected:hover {
   font-size: 11.5px;
 }
 
-.usage-artifact-table .empty {
+/* The card holds the scroll region and, under it, the empty state, so the
+   message spans the card's visible width; the card clips the scrolled header
+   to its rounded corners. */
+.usage-table-card {
+  overflow: hidden;
+}
+
+.usage-table-card > .empty {
   padding: 14px 18px;
   border-top: 1px solid var(--b2);
 }
@@ -8236,8 +8286,8 @@ button.cluster-row-selected:hover {
 
 /* The outcome mark of a row (§13.10): a 16px shield in the ok tone for a
    verified outcome, and a shield and the word "Failed" in the danger tone for
-   a failed one. It sits after the version on a search result and a domain
-   row, and beside the identifier in the compact table. The mark is a
+   a failed one. It sits after the version on a search result, and beside the
+   identifier in the Artifact cell of the domain table. The mark is a
    control, so it carries a focus ring and nothing else of a button. */
 .outcome-mark {
   display: inline-flex;
