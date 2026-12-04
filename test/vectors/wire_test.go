@@ -55,6 +55,9 @@ func keysB64(keys []ed25519.PublicKey) []string {
 // digest is the §4.7.10 resource content hash of body.
 func digest(body string) string { return version.ResourceDigest([]byte(body)) }
 
+// digest384 is the §4.7.10 resource content digest of body.
+func digest384(body string) string { return version.ResourceContentDigest([]byte(body)) }
+
 // signHash signs a delivery hash with the seedA key and returns the envelope.
 func signHash(t testing.TB, hash string) string {
 	t.Helper()

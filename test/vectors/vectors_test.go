@@ -137,6 +137,12 @@ func checkRecord(t testing.TB, where string, got, want version.DeliveryRecord) {
 	if len(want.Resources) == 0 {
 		want.Resources = nil
 	}
+	if len(got.ResourceDigests) == 0 {
+		got.ResourceDigests = nil
+	}
+	if len(want.ResourceDigests) == 0 {
+		want.ResourceDigests = nil
+	}
 	// A declared record that names no version is a version 2 record, which
 	// the decoder reports as 2.
 	if want.RecordVersion == 0 {

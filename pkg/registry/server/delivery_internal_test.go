@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/lennylabs/podium/pkg/registry/core"
+	"github.com/lennylabs/podium/pkg/store"
 	"github.com/lennylabs/podium/pkg/version"
 )
 
@@ -76,6 +77,31 @@ func TestDeliveryRecordOf_Version3FramesTheLayer(t *testing.T) {
 	}
 	if version.DeliveryHash(deliveryRecordOf(a, version.DeliveryRecordV2)) != version.DeliveryHash(deliveryRecordOf(&b, version.DeliveryRecordV2)) {
 		t.Error("a version 2 delivery hash changed with the layer")
+	}
+}
+
+// Spec: §4.7.10, §7.2 (Record fields) — a version 3 record frames the
+// admitted content digest and each resource content digest, and a version 2
+// record and response carry neither.
+func TestDeliveryRecordOf_Version3FramesTheDigests(t *testing.T) {
+	t.Parallel()
+	res := &core.LoadArtifactResult{
+		ID: "team/x", ContentHash: "sha256:c", ContentDigest: "sha384:cd",
+		Resources:       []store.ResourceRef{{Path: "a.md", ContentHash: "sha256:a"}, {Path: "b.md", ContentHash: "sha256:b"}},
+		ResourceDigests: map[string]string{"a.md": "sha384:a", "b.md": "sha384:b"},
+	}
+	v3 := deliveryRecordOf(res, version.DeliveryRecordV3)
+	if v3.ContentDigest != "sha384:cd" || v3.ResourceDigests["a.md"] != "sha384:a" || v3.ResourceDigests["b.md"] != "sha384:b" {
+		t.Errorf("version 3 record = %+v", v3)
+	}
+	if v2 := deliveryRecordOf(res, version.DeliveryRecordV2); v2.ContentDigest != "" || v2.ResourceDigests != nil {
+		t.Errorf("version 2 record framed digests: %+v", v2)
+	}
+	if d, m := servedDigests(res, version.DeliveryRecordV2); d != "" || m != nil {
+		t.Errorf("servedDigests(version 2) = %q, %v, want none", d, m)
+	}
+	if d, m := servedDigests(res, version.DeliveryRecordV3); d != "sha384:cd" || m["a.md"] != "sha384:a" {
+		t.Errorf("servedDigests(version 3) = %q, %v", d, m)
 	}
 }
 

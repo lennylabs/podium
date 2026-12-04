@@ -1631,6 +1631,17 @@ type LoadArtifactResult struct {
 	//
 	// Spec: §7.2, §13.4.
 	PackageDigest string
+	// ContentDigest is the content digest a version 3 §4.7.10 delivery
+	// record frames: "sha384:" followed by the SHA-384 digest of the
+	// admitted §4.7.6 serialization. ResourceDigests maps each bundled
+	// resource's path to its resource content digest. §13.4 admission
+	// computes both from the bytes it read for this load, and the registry
+	// stores neither, so a revalidation result, which is answered without
+	// admission and serves no record, carries neither.
+	//
+	// Spec: §4.7.10, §13.4.
+	ContentDigest   string
+	ResourceDigests map[string]string
 	// Attestations and AttestationOutcome are the §7.2 attestation members:
 	// the links of the served version and the outcome the registry serves
 	// for it, nil for not_evaluated. The registry asserts both, and neither is
@@ -2031,7 +2042,7 @@ func (r *Registry) recordSessionPin(k sessionKey, c sessionCopy) {
 // directive nor any internal field, so the record travels beside the result
 // rather than widening the wire contract.
 func (r *Registry) assembleResult(ctx context.Context, rec store.ManifestRecord) (*LoadArtifactResult, store.ManifestRecord, error) {
-	served, err := r.admit(ctx, rec)
+	served, digests, err := r.admit(ctx, rec)
 	if err != nil {
 		return nil, store.ManifestRecord{}, err
 	}
@@ -2041,6 +2052,9 @@ func (r *Registry) assembleResult(ctx context.Context, rec store.ManifestRecord)
 		return nil, store.ManifestRecord{}, err
 	}
 	res := withDeprecationWarning(resultFromRecord(served))
+	// Spec: §4.7.10 — the SHA-384 values of the admitted bytes, which a
+	// version 3 record frames.
+	res.ContentDigest, res.ResourceDigests = digests.content, digests.resources
 	// Spec: §4.7.10 — the revision is the resolved row's ingest time.
 	res.ArtifactRevision = version.FormatArtifactRevision(rec.IngestedAt)
 	// Spec: §7.2 (Attestation members) — the provenance of the served
@@ -2058,7 +2072,7 @@ func (r *Registry) assembleResult(ctx context.Context, rec store.ManifestRecord)
 // reaches agents, so it is read from the admitted row alone, and a row
 // admission refuses warns with no target.
 func (r *Registry) admittedReplacedBy(ctx context.Context, rec store.ManifestRecord) string {
-	admitted, err := r.admit(ctx, rec)
+	admitted, _, err := r.admit(ctx, rec)
 	if err != nil {
 		return ""
 	}

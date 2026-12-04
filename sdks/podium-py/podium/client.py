@@ -277,14 +277,17 @@ def _apply_manifest_body_url(served: _delivery.Served, fetch: Callable[[str], by
     link with the inline manifest fields cleared. The document is fetched from
     the link's exact-name ``presigned_url``, so an unknown ``url`` member is
     ignored as the Go consumers ignore it, and the fetched bytes are checked
-    against the link's ``content_hash`` before the body is derived. The record
+    against the link's ``content_hash`` and, in a version 3 response, its
+    ``content_digest`` before the body is derived. The record
     keeps the fetched bytes rather than decoded text, because the registry
     frames the raw document and a document that is not valid UTF-8 would
     otherwise fail the delivery hash.
     """
     link = served.manifest_link
     doc = fetch(link["presigned_url"])
-    _delivery.check_linked(doc, link.get("content_hash") or "", "manifest_body_url document")
+    _delivery.check_linked(
+        doc, link.get("content_hash") or "", "manifest_body_url document", link.get("content_digest") or ""
+    )
     _delivery.place_manifest_document(served, doc, _delivery.manifest_body_of(doc))
 
 
@@ -306,8 +309,8 @@ class LoadedArtifact:
     ``materialize`` writes the artifact to disk in the canonical layout
     (spec §7.6, §2.2). ``resources`` are inline bytes returned in the
     response; ``large_resources`` are §7.2 link objects, each keyed
-    ``presigned_url`` and ``content_hash``, that materialize fetches on
-    demand.
+    ``presigned_url`` and ``content_hash``, and ``content_digest`` in a
+    version 3 response, that materialize fetches on demand.
     """
 
     id: str
@@ -409,7 +412,8 @@ class BatchResult:
     skill_raw: str = ""
     # Each reference holds only the members §4.7.10 step 2 reads: a link
     # reference {path, presigned_url, content_hash}, and an inline reference
-    # {path, content_hash, inline, inline_base64} whose body passed step 6.
+    # {path, content_hash, inline, inline_base64} whose body passed step 6. A
+    # reference of a version 3 entry also holds content_digest.
     resources: list[dict[str, Any]] = field(default_factory=list)
     # spec: §4.7.10, §7.6.3 — the registry's delivery attestation. On every ok
     # batch entry the client recomputes delivery_hash from the served record,
@@ -465,6 +469,7 @@ class BatchResult:
                 large[r["path"]] = {
                     "presigned_url": r["presigned_url"],
                     "content_hash": r.get("content_hash", ""),
+                    "content_digest": r.get("content_digest", ""),
                 }
             else:
                 value = r.get("inline", "")
@@ -560,7 +565,8 @@ def _materialize_canonical(
     Spec: §4.7.10, §6.6.1, §6.6.2, §7.6.3
 
     Every large resource is fetched and checked against its link's
-    ``content_hash`` before the first file is written, so a mismatch raises
+    ``content_hash`` and, in a version 3 response, its ``content_digest``
+    before the first file is written, so a mismatch raises
     ``materialize.content_hash_mismatch`` and leaves no file of the artifact
     on disk. Destination paths are resolved first too, so a path that escapes
     the root raises before any fetch. The write then follows the output
@@ -584,7 +590,9 @@ def _materialize_canonical(
     ]
     for path, rel, link in links:
         body = fetch(link["presigned_url"])
-        _delivery.check_linked(body, link.get("content_hash") or "", f"large resource {rel!r}")
+        _delivery.check_linked(
+            body, link.get("content_hash") or "", f"large resource {rel!r}", link.get("content_digest") or ""
+        )
         files.append((path, body))
     base = os.path.realpath(to)
     owned = []

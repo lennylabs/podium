@@ -58,10 +58,13 @@ or returned to the agent.
    received and compares it with the value the registry served. A response with
    no `delivery_hash`, or with a value that differs, fails with
    `materialize.content_hash_mismatch`. Before that comparison, each resource
-   body and manifest document fetched from a URL is checked against the content
-   hash its link carries, and a body that does not match fails the load with the
-   same code. This check runs under every signature policy and for every
-   artifact type.
+   body and manifest document fetched from a URL is checked against the SHA-256
+   content hash its link carries and, in a version 3 record, against the SHA-384
+   content digest the link also carries. A body that does not match either
+   value fails the load with the same code. A version 3 record is hashed with
+   SHA-384 and a version 2 record with SHA-256, so a `delivery_hash` whose
+   algorithm does not match the record version fails with the same code too.
+   This check runs under every signature policy and for every artifact type.
 2. **Signature.** The MCP server applies its
    [signature policy](#signature-policy) to `delivery_signature`. Under
    `always`, a response with no signature fails with
@@ -354,7 +357,10 @@ lists the codes.
 
 The registry then builds the delivery record, computes `delivery_hash` over it,
 and, with signing on, signs that hash per response with its registry-managed key
-as `delivery_signature`. The consumer checks that record.
+as `delivery_signature`. The consumer checks that record. For a version 3
+record, the registry computes the SHA-384 content digest of the artifact and of
+each bundled resource from the bytes the first check read, so composing the
+record reads nothing more from object storage, and it stores neither digest.
 
 ### Signature settings
 

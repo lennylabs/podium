@@ -51,7 +51,9 @@ _POLICIES = (POLICY_NEVER, POLICY_ALWAYS)
 # The framed leading value of the delivery stream of each record version, and
 # the record's scalar fields in framing order. Both mirror
 # pkg/version.DeliveryHash, and each field name is the wire member §7.2 "Record
-# fields" maps it to. A version 3 record frames the layer after the ID.
+# fields" maps it to. A version 3 record frames the layer after the ID and the
+# content digest after the content hash, frames a resource content digest after
+# each resource content hash, and is hashed with SHA-384.
 RECORD_V2 = 2
 RECORD_V3 = 3
 _RECORD_TAG = "podium/delivery-record/2"
@@ -291,19 +293,32 @@ def resource_digest(body: bytes) -> str:
     return "sha256:" + hashlib.sha256(body).hexdigest()
 
 
-def check_linked(body: bytes, want: str, what: str) -> None:
-    """Apply the §4.7.10 step 6 check to one fetched or decoded body.
-
-    An empty ``want`` is not checked on its own, because the record frames
-    the empty value and the delivery-hash comparison refuses it.
+def resource_content_digest(body: bytes) -> str:
+    """Return ``sha384:`` and the lowercase hex SHA-384 digest of ``body``.
 
     Spec: §4.7.10
     """
-    if not want:
-        return
-    got = resource_digest(body)
-    if got != want:
-        raise _malformed(f"{what}: content hash {got} does not match {want}")
+    return "sha384:" + hashlib.sha384(body).hexdigest()
+
+
+def check_linked(body: bytes, want: str, what: str, want_digest: str = "") -> None:
+    """Apply the §4.7.10 step 6 check to one fetched or decoded body.
+
+    ``want`` is the link's or reference's ``content_hash`` and
+    ``want_digest`` its ``content_digest``, which only a version 3 response
+    carries. An empty value is not checked on its own, because the record
+    frames the empty value and the delivery-hash comparison refuses it.
+
+    Spec: §4.7.10
+    """
+    if want:
+        got = resource_digest(body)
+        if got != want:
+            raise _malformed(f"{what}: content hash {got} does not match {want}")
+    if want_digest:
+        got = resource_content_digest(body)
+        if got != want_digest:
+            raise _malformed(f"{what}: content digest {got} does not match {want_digest}")
 
 
 def _framed(value: str | bytes) -> bytes:
@@ -312,34 +327,44 @@ def _framed(value: str | bytes) -> bytes:
 
 
 def delivery_hash(record: Mapping[str, Any]) -> str:
-    """Return the §4.7.10 delivery hash of ``record`` as ``sha256:<hex>``.
+    """Return the §4.7.10 delivery hash of ``record``.
 
     ``record`` maps each name in ``_RECORD_FIELDS`` to a ``str``, framed as
     its UTF-8 encoding, or ``bytes``, framed as is, and ``resources`` to a
     path-to-content-hash map. A ``record_version`` of 3 frames the version 3
-    tag and ``layer`` after the ID; any other value frames version 2, which
-    frames no layer. ``sorted`` orders paths by code point, which is
-    UTF-8 byte order for text that holds no unpaired surrogate, and the step 1
-    JSON rule refuses every body that would carry one.
+    tag, ``layer`` after the ID, ``content_digest`` after the content hash,
+    and each path's entry of ``resource_digests`` after its content hash, and
+    the result is ``sha384:<hex>``; any other value frames version 2, which
+    frames none of them, and the result is ``sha256:<hex>``. A path that only
+    one of the two resource maps names frames an empty value for the other.
+    ``sorted`` orders paths by code point, which is UTF-8 byte order for text
+    that holds no unpaired surrogate, and the step 1 JSON rule refuses every
+    body that would carry one.
 
     Spec: §4.7.10
     """
-    h = hashlib.sha256()
-    if record.get("record_version") == RECORD_V3:
-        h.update(_framed(_RECORD_TAG_V3))
-        h.update(_framed(record.get("id") or ""))
-        h.update(_framed(record.get("layer") or ""))
-        names = _RECORD_FIELDS[1:]
-    else:
-        h.update(_framed(_RECORD_TAG))
-        names = _RECORD_FIELDS
-    for name in names:
-        h.update(_framed(record.get(name) or ""))
     resources = record.get("resources") or {}
-    for path in sorted(resources):
+    if record.get("record_version") != RECORD_V3:
+        h = hashlib.sha256()
+        h.update(_framed(_RECORD_TAG))
+        for name in _RECORD_FIELDS:
+            h.update(_framed(record.get(name) or ""))
+        for path in sorted(resources):
+            h.update(_framed(path))
+            h.update(_framed(resources[path]))
+        return "sha256:" + h.hexdigest()
+    digests = record.get("resource_digests") or {}
+    h = hashlib.sha384()
+    h.update(_framed(_RECORD_TAG_V3))
+    for name in ("id", "layer", "version", "type", "content_hash", "content_digest"):
+        h.update(_framed(record.get(name) or ""))
+    for name in _RECORD_FIELDS[4:]:
+        h.update(_framed(record.get(name) or ""))
+    for path in sorted(set(resources) | set(digests)):
         h.update(_framed(path))
-        h.update(_framed(resources[path]))
-    return "sha256:" + h.hexdigest()
+        h.update(_framed(resources.get(path) or ""))
+        h.update(_framed(digests.get(path) or ""))
+    return "sha384:" + h.hexdigest()
 
 
 @dataclass
@@ -412,9 +437,12 @@ def _record_version(m: Mapping[str, Any]) -> int:
 def _read_record_members(m: Mapping[str, Any]) -> Served:
     record: dict[str, Any] = {name: _opt_str(m, name) for name in _RECORD_FIELDS}
     record["record_version"] = _record_version(m)
-    # A version 2 record frames no layer, so its layer member stays outside
-    # the record whatever it holds.
-    record["layer"] = _opt_str(m, "layer") if record["record_version"] == RECORD_V3 else ""
+    # A version 2 record frames no layer and no digest, so its layer and
+    # content_digest members stay outside the record whatever they hold.
+    v3 = record["record_version"] == RECORD_V3
+    record["layer"] = _opt_str(m, "layer") if v3 else ""
+    record["content_digest"] = _opt_str(m, "content_digest") if v3 else ""
+    record["resource_digests"] = {}
     return Served(
         record=record,
         members=plain_json(dict(m)),
@@ -426,19 +454,32 @@ def _read_record_members(m: Mapping[str, Any]) -> Served:
     )
 
 
-def _parse_link(raw: Any, where: str) -> dict[str, Any]:
+def _parse_link(raw: Any, where: str, v3: bool) -> dict[str, Any]:
+    """Decode one link object; ``v3`` reads its ``content_digest``.
+
+    A version 2 link's ``content_digest`` lies outside the record, so it is
+    dropped rather than type-checked, and no caller can check a body against
+    it.
+    """
     if not isinstance(raw, dict):
         raise _malformed(f"{where} is not an object")
     url = _opt_str(raw, "presigned_url", where + ".")
     _opt_str(raw, "content_hash", where + ".")
+    if v3:
+        _opt_str(raw, "content_digest", where + ".")
     if not url:
         raise _malformed(f"{where} has no presigned_url")
-    return plain_json(raw)
+    link = plain_json(raw)
+    if not v3:
+        link.pop("content_digest", None)
+    return link
 
 
 def _read_load_resources(m: Mapping[str, Any], s: Served) -> None:
     b64 = _opt_bool(m, "resources_base64")
+    v3 = s.record["record_version"] == RECORD_V3
     hashes: dict[str, str] = {}
+    digests: dict[str, str] = {}
     for path, value in _opt_object(m, "resources").items():
         if value is None:
             continue
@@ -447,15 +488,20 @@ def _read_load_resources(m: Mapping[str, Any], s: Served) -> None:
         body = _body_of(value, b64)
         s.resources[path] = body if b64 else value
         hashes[path] = resource_digest(body)
+        if v3:
+            digests[path] = resource_content_digest(body)
     for path, raw in _opt_object(m, "large_resources").items():
         if raw is None:
             continue
-        link = _parse_link(raw, f"large_resources[{path!r}]")
+        link = _parse_link(raw, f"large_resources[{path!r}]", v3)
         if path in s.resources:
             raise _malformed(f"resource {path!r} is in both resources and large_resources")
         s.links[path] = link
         hashes[path] = link.get("content_hash") or ""
+        if v3:
+            digests[path] = link.get("content_digest") or ""
     s.record["resources"] = hashes
+    s.record["resource_digests"] = digests
 
 
 def parse_load_response(raw: bytes) -> Served:
@@ -475,7 +521,7 @@ def parse_load_response(raw: bytes) -> Served:
     _read_load_resources(m, s)
     link = m.get("manifest_body_url")
     if link is not None:
-        s.manifest_link = _parse_link(link, "manifest_body_url")
+        s.manifest_link = _parse_link(link, "manifest_body_url", s.record["record_version"] == RECORD_V3)
     return s
 
 
@@ -493,8 +539,12 @@ def place_manifest_document(served: Served, doc: bytes, body: bytes) -> None:
     served.record["manifest_body"] = bytes(body)
 
 
-def _read_reference(ref: Any, i: int, seen: set[str]) -> tuple[str, str, dict[str, Any]]:
-    """Decode one batch reference and return its path, hash, and public form."""
+def _read_reference(ref: Any, i: int, seen: set[str], v3: bool) -> tuple[str, str, str, dict[str, Any]]:
+    """Decode one batch reference and return its path, hash, digest, and public form.
+
+    The digest is the reference's ``content_digest`` in a version 3 entry and
+    empty in a version 2 entry, which ignores the member.
+    """
     where = f"resources[{i}]."
     if not isinstance(ref, dict):
         raise _malformed(f"resources[{i}] is not an object")
@@ -507,25 +557,30 @@ def _read_reference(ref: Any, i: int, seen: set[str]) -> tuple[str, str, dict[st
     url = _opt_str(ref, "presigned_url", where)
     inline = _opt_str(ref, "inline", where)
     b64 = _opt_bool(ref, "inline_base64", where)
+    digest = _opt_str(ref, "content_digest", where) if v3 else ""
     if url:
-        return path, content_hash, {"path": path, "presigned_url": url, "content_hash": content_hash}
-    check_linked(_body_of(inline, b64), content_hash, f"resource {path!r}")
-    return path, content_hash, {
-        "path": path,
-        "content_hash": content_hash,
-        "inline": inline,
-        "inline_base64": b64,
-    }
+        public: dict[str, Any] = {"path": path, "presigned_url": url, "content_hash": content_hash}
+    else:
+        check_linked(_body_of(inline, b64), content_hash, f"resource {path!r}", digest)
+        public = {"path": path, "content_hash": content_hash, "inline": inline, "inline_base64": b64}
+    if v3:
+        public["content_digest"] = digest
+    return path, content_hash, digest, public
 
 
 def _parse_ok_entry(m: Mapping[str, Any]) -> Served:
     s = _read_record_members(m)
+    v3 = s.record["record_version"] == RECORD_V3
     hashes: dict[str, str] = {}
+    digests: dict[str, str] = {}
     for i, ref in enumerate(_opt_array(m, "resources")):
-        path, content_hash, public = _read_reference(ref, i, hashes.keys())
+        path, content_hash, digest, public = _read_reference(ref, i, hashes.keys(), v3)
         hashes[path] = content_hash
+        if v3:
+            digests[path] = digest
         s.references.append(public)
     s.record["resources"] = hashes
+    s.record["resource_digests"] = digests
     return s
 
 
@@ -683,22 +738,41 @@ def _envelope_members(envelope: str) -> tuple[str, bytes]:
     return key_id, sig
 
 
+# The tags the registry-managed verifier accepts and the digit count of each.
+_SIGNED_DIGEST_DIGITS = {"sha256:": 64, "sha384:": 96}
+_LOWER_HEX = re.compile(r"[0-9a-f]*")
+
+
 def _hash_bytes(signed_hash: str) -> bytes:
-    _, sep, hex_part = signed_hash.partition(":")
-    try:
-        if not sep or not hex_part:
-            raise ValueError("hash must be alg:hex")
-        return binascii.unhexlify(hex_part)
-    except (binascii.Error, ValueError) as exc:
-        raise _error(CODE_SIGNATURE_INVALID, f"signed hash {signed_hash!r}: {exc}") from exc
+    """Return the message a registry-managed signature covers for ``signed_hash``.
+
+    The port of ``pkg/sign.registryManagedMessage``: exactly ``sha256:`` with
+    64 lowercase hexadecimal digits or ``sha384:`` with 96, decoded to 32 or
+    48 bytes. Every other value, an unknown tag, an uppercase digit, and a
+    digit count that does not match the tag included, is refused with
+    ``materialize.signature_invalid``, so a signature over a value of one tag
+    never verifies for the same digits under another.
+
+    Spec: §4.7.9
+    """
+    for tag, digits in _SIGNED_DIGEST_DIGITS.items():
+        if signed_hash.startswith(tag):
+            hex_part = signed_hash[len(tag):]
+            if len(hex_part) == digits and _LOWER_HEX.fullmatch(hex_part):
+                return bytes.fromhex(hex_part)
+            raise _error(
+                CODE_SIGNATURE_INVALID,
+                f"signed hash {signed_hash!r} is not {tag} followed by {digits} lowercase hexadecimal digits",
+            )
+    raise _error(CODE_SIGNATURE_INVALID, f"signed hash {signed_hash!r} does not start with sha256: or sha384:")
 
 
 def verify_envelope(envelope: str, signed_hash: str, keys: list[bytes]) -> str:
     """Verify a registry-managed envelope over ``signed_hash`` and return the
     ``key_id`` of the key that verified it.
 
-    The signed message is the 32-byte digest ``signed_hash`` (``sha256:<hex>``)
-    encodes. The key the envelope's ``key_id`` names is tried first and then
+    The signed message is the digest ``signed_hash`` encodes: the 32 bytes of
+    a ``sha256:<hex>`` value or the 48 bytes of a ``sha384:<hex>`` value. The key the envelope's ``key_id`` names is tried first and then
     every other key, because the ``key_id`` is unauthenticated. Every refusal
     raises ``RegistryError`` with ``materialize.signature_invalid``; an empty
     key set raises ``config.signature_provider_unavailable``.

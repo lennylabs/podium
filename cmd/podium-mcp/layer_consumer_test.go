@@ -65,6 +65,7 @@ func (c *copyStub) answer(t *testing.T, r *http.Request) (loadArtifactResponse, 
 	}
 	if !c.legacy && r.Header.Get(deliveryRecordHeader) == "3" {
 		rec.RecordVersion, rec.Layer = version.DeliveryRecordV3, layer
+		rec.ContentDigest = stubContentDigest(rec)
 		if c.forceLayer != "" {
 			rec.Layer, members["layer"] = c.forceLayer, c.forceLayer
 		}

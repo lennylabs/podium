@@ -71,14 +71,19 @@ type batchItem struct {
 // including sensitivity, so a client rebuilds the delivery record from the
 // entry alone.
 type BatchLoadEnvelope struct {
-	ID           string `json:"id"`
-	Status       string `json:"status"`
-	Type         string `json:"type,omitempty"`
-	Version      string `json:"version,omitempty"`
-	ContentHash  string `json:"content_hash,omitempty"`
-	Sensitivity  string `json:"sensitivity,omitempty"` // Spec: §4.7.10, §7.6.2
-	ManifestBody string `json:"manifest_body,omitempty"`
-	Frontmatter  string `json:"frontmatter,omitempty"`
+	ID          string `json:"id"`
+	Status      string `json:"status"`
+	Type        string `json:"type,omitempty"`
+	Version     string `json:"version,omitempty"`
+	ContentHash string `json:"content_hash,omitempty"`
+	// ContentDigest is the §4.7.10 content digest of an ok entry that
+	// carries a version 3 record, absent on one that carries version 2.
+	//
+	// Spec: §7.6.2 (Delivery record)
+	ContentDigest string `json:"content_digest,omitempty"`
+	Sensitivity   string `json:"sensitivity,omitempty"` // Spec: §4.7.10, §7.6.2
+	ManifestBody  string `json:"manifest_body,omitempty"`
+	Frontmatter   string `json:"frontmatter,omitempty"`
 	// SkillRaw is the verbatim SKILL.md for a type: skill artifact (§4.3.4),
 	// delivered so the SDK materializes the authored skill file byte-for-byte
 	// rather than reconstructing it from frontmatter plus body. Empty for
@@ -135,8 +140,12 @@ type BatchResource struct {
 	Path         string `json:"path"`
 	PresignedURL string `json:"presigned_url,omitempty"`
 	ContentHash  string `json:"content_hash"`
-	Inline       string `json:"inline,omitempty"`
-	InlineBase64 bool   `json:"inline_base64,omitempty"`
+	// ContentDigest is the §4.7.10 resource content digest of the body, on a
+	// reference of an entry that carries a version 3 record and absent on
+	// one of an entry that carries version 2 (§7.6.2 Delivery record).
+	ContentDigest string `json:"content_digest,omitempty"`
+	Inline        string `json:"inline,omitempty"`
+	InlineBase64  bool   `json:"inline_base64,omitempty"`
 }
 
 // handleBatchLoad answers POST /v1/artifacts:batchLoad per
@@ -294,6 +303,10 @@ func (s *Server) loadOneForBatch(ctx context.Context, id layer.Identity, artifac
 	if item.recordVersion == version.DeliveryRecordV3 {
 		env.DeliveryRecord = item.recordVersion
 	}
+	// Spec: §7.6.2 (Delivery record) — only a version 3 entry serves the
+	// digests its record frames.
+	contentDigest, resourceDigests := servedDigests(res, item.recordVersion)
+	env.ContentDigest = contentDigest
 	// Spec: §4.7.10 — the batch entry carries the attestation the single-load
 	// response carries for the same admitted result.
 	deliveryHash, deliverySig, err := s.attestDelivery(ctx, res, item.recordVersion)
@@ -318,6 +331,7 @@ func (s *Server) loadOneForBatch(ctx context.Context, id layer.Identity, artifac
 				Error:  errorEnvelopeFor(ctx, artifactID, err),
 			}
 		}
+		br.ContentDigest = resourceDigests[ref.Path]
 		env.Resources = append(env.Resources, br)
 	}
 	return env

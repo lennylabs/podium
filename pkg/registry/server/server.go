@@ -718,12 +718,16 @@ type SearchResponse struct {
 // object-held resource above the cutoff is returned in LargeResources as a
 // follow-the-URL reference the consumer fetches separately (§7.2).
 type LoadArtifactResponse struct {
-	ID           string `json:"id"`
-	Type         string `json:"type"`
-	Version      string `json:"version"`
-	ContentHash  string `json:"content_hash"`
-	ManifestBody string `json:"manifest_body"`
-	Frontmatter  string `json:"frontmatter"`
+	ID          string `json:"id"`
+	Type        string `json:"type"`
+	Version     string `json:"version"`
+	ContentHash string `json:"content_hash"`
+	// ContentDigest is the §4.7.10 content digest a version 3 record frames,
+	// absent on a response that carries a version 2 record (§7.2 Record
+	// fields).
+	ContentDigest string `json:"content_digest,omitempty"`
+	ManifestBody  string `json:"manifest_body"`
+	Frontmatter   string `json:"frontmatter"`
 	// SkillRaw is the verbatim SKILL.md for a type: skill artifact (§4.3.4),
 	// so a server-source consumer materializes the authored skill file
 	// byte-for-byte instead of reconstructing it from ARTIFACT.md frontmatter
@@ -786,15 +790,19 @@ type LoadArtifactResponse struct {
 // the inline cutoff. The presigned URL's auth model is backend-specific:
 // the S3 backend embeds an AWS Signature V4 in the URL; the
 // filesystem backend's URL points at the registry's authenticated
-// /objects/{content_hash} route. ContentHash lets the consumer
-// verify the bytes after fetching. The field is named presigned_url to
-// match the §7.6.2 batch-load wire example, so both load paths use one
-// name for the same reference.
+// /objects/{content_hash} route. ContentHash, and on a response that carries
+// a version 3 record ContentDigest, let the consumer verify the bytes after
+// fetching. The field is named presigned_url to match the §7.6.2 batch-load
+// wire example, so both load paths use one name for the same reference.
 type LargeResourceLink struct {
 	URL         string `json:"presigned_url"`
 	ContentHash string `json:"content_hash"`
-	Size        int64  `json:"size"`
-	ContentType string `json:"content_type,omitempty"`
+	// ContentDigest is the §4.7.10 resource content digest of the linked
+	// bytes, absent on a response that carries a version 2 record (§7.2
+	// Record fields).
+	ContentDigest string `json:"content_digest,omitempty"`
+	Size          int64  `json:"size"`
+	ContentType   string `json:"content_type,omitempty"`
 }
 
 // ErrorResponse is the JSON envelope for §6.10 structured errors. The
@@ -1362,6 +1370,10 @@ func (s *Server) handleLoadArtifact(w http.ResponseWriter, r *http.Request) {
 	if recordVersion == version.DeliveryRecordV3 {
 		resp.DeliveryRecord = recordVersion
 	}
+	// Spec: §7.2 (Record fields) — only a version 3 response serves the
+	// digests its record frames.
+	contentDigest, resourceDigests := servedDigests(res, recordVersion)
+	resp.ContentDigest = contentDigest
 	// Spec: §4.7.10 — attest the record before the manifest-body channel
 	// clears the inline document, because the record frames the served
 	// document whichever channel carries it.
@@ -1373,7 +1385,7 @@ func (s *Server) handleLoadArtifact(w http.ResponseWriter, r *http.Request) {
 	resp.DeliveryHash, resp.DeliverySignature = deliveryHash, deliverySig
 	// §7.2 data plane: each resource's source follows where admission read
 	// its bytes (see attachResources).
-	if err := s.attachResources(r.Context(), &resp, res.Resources); err != nil {
+	if err := s.attachResources(r.Context(), &resp, res.Resources, resourceDigests); err != nil {
 		writeUnavailable(w, r, err)
 		return
 	}
@@ -1504,16 +1516,19 @@ func ifNoneMatchHit(ifNoneMatch, etag string) bool {
 //     inline delivery.
 //
 // A server with no object store answers an object-held ref with an error
-// rather than serving bytes.
+// rather than serving bytes. digests holds the resource content digests a
+// version 3 record frames, keyed by path, and is nil for a version 2 record;
+// each link carries its path's value as content_digest.
 //
 // Spec: §4.1, §7.2, §13.4.
-func (s *Server) attachResources(ctx context.Context, resp *LoadArtifactResponse, refs []store.ResourceRef) error {
+func (s *Server) attachResources(ctx context.Context, resp *LoadArtifactResponse, refs []store.ResourceRef, digests map[string]string) error {
 	for _, ref := range refs {
 		if ref.Inline == nil && ref.Size > objectstore.InlineCutoff {
 			link, err := s.presignResource(ctx, ref)
 			if err != nil {
 				return err
 			}
+			link.ContentDigest = digests[ref.Path]
 			if resp.LargeResources == nil {
 				resp.LargeResources = map[string]LargeResourceLink{}
 			}
@@ -1564,7 +1579,9 @@ func encodeBinaryInlineResources(resp *LoadArtifactResponse) {
 //
 // Every manifest above the cutoff takes the channel. The §4.7.10 delivery hash
 // frames the served document itself, so the bytes the URL delivers are the
-// bytes the consumer hashes.
+// bytes the consumer hashes. A response that carries a version 3 record also
+// serves the document's SHA-384 digest as the link's content_digest, computed
+// from the in-memory document like its content_hash.
 func (s *Server) attachManifestBody(ctx context.Context, resp *LoadArtifactResponse, res *core.LoadArtifactResult) error {
 	if s.objectStore == nil {
 		return nil
@@ -1592,6 +1609,11 @@ func (s *Server) attachManifestBody(ctx context.Context, resp *LoadArtifactRespo
 		ContentHash: "sha256:" + key,
 		Size:        int64(len(doc)),
 		ContentType: "text/markdown",
+	}
+	// Spec: §7.2 (Record fields) — the link of a version 3 response carries
+	// the linked bytes' resource content digest.
+	if resp.DeliveryRecord == version.DeliveryRecordV3 {
+		resp.ManifestBodyURL.ContentDigest = version.ResourceContentDigest(doc)
 	}
 	// §6.6: clear the inline copies so the large body does not also travel
 	// inline. ManifestBody is a substring of the canonical document the URL

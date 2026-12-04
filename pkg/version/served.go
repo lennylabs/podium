@@ -35,6 +35,7 @@ const (
 	memberVersion           = "version"
 	memberType              = "type"
 	memberContentHash       = "content_hash"
+	memberContentDigest     = "content_digest"
 	memberSensitivity       = "sensitivity"
 	memberArtifactRevision  = "artifact_revision"
 	memberFrontmatter       = "frontmatter"
@@ -69,6 +70,10 @@ type Link struct {
 	URL string
 	// ContentHash is the content_hash member, empty when absent.
 	ContentHash string
+	// ContentDigest is the content_digest member of a link of a version 3
+	// response, empty when absent and on every link of a version 2 response,
+	// which §4.7.10 step 2 ignores.
+	ContentDigest string
 	// Members holds every member of the link object by exact name.
 	Members map[string]json.RawMessage
 }
@@ -153,7 +158,7 @@ func ParseLoadResponse(body []byte) (Served, error) {
 	if err := readLoadResources(m, &s); err != nil {
 		return Served{}, err
 	}
-	if s.ManifestLink, err = optionalLink(m, memberManifestBodyURL); err != nil {
+	if s.ManifestLink, err = optionalLink(m, memberManifestBodyURL, s.Record.RecordVersion == DeliveryRecordV3); err != nil {
 		return Served{}, err
 	}
 	return s, nil
@@ -258,7 +263,12 @@ func readRecordMembers(m map[string]json.RawMessage) (Served, error) {
 	}
 	s.Record.RecordVersion = recordVersion
 	if recordVersion == DeliveryRecordV3 {
+		// Spec: §4.7.10 step 2 — a version 2 body's layer and content_digest
+		// lie outside its record, so only version 3 reads them.
 		if s.Record.Layer, err = optionalString(m, memberLayer); err != nil {
+			return Served{}, err
+		}
+		if s.Record.ContentDigest, err = optionalString(m, memberContentDigest); err != nil {
 			return Served{}, err
 		}
 	}
@@ -298,17 +308,23 @@ func readLoadResources(m map[string]json.RawMessage, s *Served) error {
 	if s.Inline, err = readInlineMap(m, b64); err != nil {
 		return err
 	}
-	if s.Links, err = readLinkMap(m); err != nil {
+	v3 := s.Record.RecordVersion == DeliveryRecordV3
+	if s.Links, err = readLinkMap(m, v3); err != nil {
 		return err
 	}
 	linkHashes := make(map[string]string, len(s.Links))
+	linkDigests := make(map[string]string, len(s.Links))
 	for path, link := range s.Links {
 		if _, dup := s.Inline[path]; dup {
 			return fmt.Errorf("%w: resource %q is in both resources and large_resources", ErrMalformedRecord, path)
 		}
 		linkHashes[path] = link.ContentHash
+		linkDigests[path] = link.ContentDigest
 	}
 	s.Record.Resources = ResourceHashes(s.Inline, linkHashes)
+	if v3 {
+		s.Record.ResourceDigests = ResourceDigests(s.Inline, linkDigests)
+	}
 	return nil
 }
 
@@ -337,8 +353,9 @@ func readInlineMap(m map[string]json.RawMessage, b64 bool) (map[string][]byte, e
 	return out, nil
 }
 
-// readLinkMap reads the large_resources object.
-func readLinkMap(m map[string]json.RawMessage) (map[string]Link, error) {
+// readLinkMap reads the large_resources object. v3 reads each link's
+// content_digest.
+func readLinkMap(m map[string]json.RawMessage, v3 bool) (map[string]Link, error) {
 	obj, err := optionalObject(m, memberLargeResources)
 	if err != nil {
 		return nil, err
@@ -348,7 +365,7 @@ func readLinkMap(m map[string]json.RawMessage) (map[string]Link, error) {
 		if isAbsent(raw) {
 			continue
 		}
-		link, err := parseLink(raw, memberLargeResources+"["+strconv.Quote(path)+"]")
+		link, err := parseLink(raw, memberLargeResources+"["+strconv.Quote(path)+"]", v3)
 		if err != nil {
 			return nil, err
 		}
@@ -359,75 +376,96 @@ func readLinkMap(m map[string]json.RawMessage) (map[string]Link, error) {
 
 // readBatchResources reads a batch entry's resources array, classifies each
 // reference by §4.7.10 step 2, refuses a repeated path, checks each inline
-// body by step 6, and fills the record's resource map from the references'
-// content hashes.
+// body by step 6, and fills the record's resource maps from the references'
+// content hashes and, for a version 3 entry, their content digests.
 func readBatchResources(m map[string]json.RawMessage, s *Served) error {
 	refs, err := optionalArray(m, memberResources)
 	if err != nil {
 		return err
 	}
+	v3 := s.Record.RecordVersion == DeliveryRecordV3
 	s.Inline = make(map[string][]byte)
 	s.Links = make(map[string]Link)
 	hashes := make(map[string]string, len(refs))
+	digests := make(map[string]string, len(refs))
 	for i, raw := range refs {
 		ref, err := decodeObject(raw, fmt.Sprintf("resources[%d]", i))
 		if err != nil {
 			return err
 		}
-		path, hash, err := readReference(ref, s)
+		path, values, err := readReference(ref, s, v3)
 		if err != nil {
 			return fmt.Errorf("resources[%d]: %w", i, err)
 		}
-		hashes[path] = hash
+		hashes[path] = values.ContentHash
+		digests[path] = values.ContentDigest
 	}
 	s.Record.Resources = ResourceHashes(s.Inline, hashes)
+	if v3 {
+		s.Record.ResourceDigests = ResourceDigests(s.Inline, digests)
+	}
 	return nil
 }
 
 // readReference decodes one batch reference into s and returns its path and
-// content hash.
-func readReference(ref map[string]json.RawMessage, s *Served) (string, string, error) {
+// its link values: the content hash and, for a reference of a version 3
+// entry, the content digest.
+func readReference(ref map[string]json.RawMessage, s *Served, v3 bool) (string, Link, error) {
 	raw, ok := ref[memberPath]
 	if !ok || isAbsent(raw) {
-		return "", "", fmt.Errorf("%w: reference has no path", ErrMalformedRecord)
+		return "", Link{}, fmt.Errorf("%w: reference has no path", ErrMalformedRecord)
 	}
 	path, _, err := stringValue(raw, memberPath)
 	if err != nil {
-		return "", "", err
+		return "", Link{}, err
 	}
 	if _, dup := s.Inline[path]; dup {
-		return "", "", fmt.Errorf("%w: resource %q is named more than once", ErrMalformedRecord, path)
+		return "", Link{}, fmt.Errorf("%w: resource %q is named more than once", ErrMalformedRecord, path)
 	}
 	if _, dup := s.Links[path]; dup {
-		return "", "", fmt.Errorf("%w: resource %q is named more than once", ErrMalformedRecord, path)
+		return "", Link{}, fmt.Errorf("%w: resource %q is named more than once", ErrMalformedRecord, path)
 	}
 	vals, err := readStrings(ref, memberContentHash, memberPresignedURL, memberInline)
 	if err != nil {
-		return "", "", err
+		return "", Link{}, err
 	}
-	hash, url, inline := vals[0], vals[1], vals[2]
+	link := Link{URL: vals[1], ContentHash: vals[0], Members: ref}
+	inline := vals[2]
+	if link.ContentDigest, err = linkDigest(ref, v3); err != nil {
+		return "", Link{}, err
+	}
 	b64, err := optionalBool(ref, memberInlineBase64)
 	if err != nil {
-		return "", "", err
+		return "", Link{}, err
 	}
-	if url != "" {
-		s.Links[path] = Link{URL: url, ContentHash: hash, Members: ref}
-		return path, hash, nil
+	if link.URL != "" {
+		s.Links[path] = link
+		return path, link, nil
 	}
 	body, err := bodyOf(inline, b64)
 	if err != nil {
-		return "", "", fmt.Errorf("resource %q: %w", path, err)
+		return "", Link{}, fmt.Errorf("resource %q: %w", path, err)
 	}
-	if err := CheckLinked(body, hash); err != nil {
-		return "", "", fmt.Errorf("%w: resource %q: %w", ErrMalformedRecord, path, err)
+	if err := CheckLinked(body, link.ContentHash, link.ContentDigest); err != nil {
+		return "", Link{}, fmt.Errorf("%w: resource %q: %w", ErrMalformedRecord, path, err)
 	}
 	s.Inline[path] = body
-	return path, hash, nil
+	return path, link, nil
+}
+
+// linkDigest reads the content_digest member of a link object or batch
+// reference of a version 3 response. A version 2 response's member lies
+// outside its record, so it is neither read nor type-checked.
+func linkDigest(m map[string]json.RawMessage, v3 bool) (string, error) {
+	if !v3 {
+		return "", nil
+	}
+	return optionalString(m, memberContentDigest)
 }
 
 // parseLink decodes one link object. A link whose presigned_url is absent or
-// empty is refused.
-func parseLink(raw json.RawMessage, where string) (Link, error) {
+// empty is refused. v3 reads the link's content_digest.
+func parseLink(raw json.RawMessage, where string, v3 bool) (Link, error) {
 	m, err := decodeObject(raw, where)
 	if err != nil {
 		return Link{}, err
@@ -439,16 +477,21 @@ func parseLink(raw json.RawMessage, where string) (Link, error) {
 	if vals[0] == "" {
 		return Link{}, fmt.Errorf("%w: %s has no presigned_url", ErrMalformedRecord, where)
 	}
-	return Link{URL: vals[0], ContentHash: vals[1], Members: m}, nil
+	digest, err := linkDigest(m, v3)
+	if err != nil {
+		return Link{}, fmt.Errorf("%s: %w", where, err)
+	}
+	return Link{URL: vals[0], ContentHash: vals[1], ContentDigest: digest, Members: m}, nil
 }
 
-// optionalLink reads the link object member name, nil when absent.
-func optionalLink(m map[string]json.RawMessage, name string) (*Link, error) {
+// optionalLink reads the link object member name, nil when absent. v3 reads
+// the link's content_digest.
+func optionalLink(m map[string]json.RawMessage, name string, v3 bool) (*Link, error) {
 	raw, ok := m[name]
 	if !ok || isAbsent(raw) {
 		return nil, nil
 	}
-	link, err := parseLink(raw, name)
+	link, err := parseLink(raw, name, v3)
 	if err != nil {
 		return nil, err
 	}

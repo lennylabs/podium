@@ -1846,6 +1846,7 @@ func applyServed(served version.Served) (loadArtifactResponse, error) {
 		Type:              rec.Type,
 		Version:           rec.Version,
 		ContentHash:       rec.ContentHash,
+		ContentDigest:     rec.ContentDigest,
 		ManifestBody:      rec.ManifestBody,
 		Frontmatter:       rec.Frontmatter,
 		SkillRaw:          rec.SkillRaw,
@@ -1906,7 +1907,7 @@ func applyServed(served version.Served) (loadArtifactResponse, error) {
 // linkOf builds a largeResourceLink from a decoded link, reading size and
 // content_type by exact name.
 func linkOf(link version.Link) (largeResourceLink, error) {
-	out := largeResourceLink{URL: link.URL, ContentHash: link.ContentHash}
+	out := largeResourceLink{URL: link.URL, ContentHash: link.ContentHash, ContentDigest: link.ContentDigest}
 	if err := memberValue(link.Members, "size", &out.Size); err != nil {
 		return largeResourceLink{}, err
 	}
@@ -2310,6 +2311,7 @@ func (s *mcpServer) cacheVerifiedRecord(resp loadArtifactResponse) error {
 		Version:           resp.Version,
 		Type:              resp.Type,
 		Attestations:      string(resp.Attestations),
+		ContentDigest:     resp.ContentDigest,
 	})
 }
 
@@ -2618,13 +2620,20 @@ func fetchFailure(err error) error {
 // top-level sensitivity rather than any value parsed from the frontmatter, so
 // every byte the consumer returns or materializes is covered. A large resource
 // contributes the content hash its link carries and an inline resource the
-// digest of its body, through version.ResourceHashes.
+// digest of its body, through version.ResourceHashes. A version 3 record also
+// frames the content digest and, by the same membership rule, each large
+// resource's link content digest, even an empty one, and the SHA-384 digest of
+// every other body. fetchLargeResources merges each fetched body into
+// resp.Resources, so the link value must win over the digest of that body:
+// the registry framed the link value.
 //
 // Spec: §4.7.10
 func deliveryRecordOf(resp loadArtifactResponse) version.DeliveryRecord {
 	linkHashes := make(map[string]string, len(resp.LargeResources))
+	linkDigests := make(map[string]string, len(resp.LargeResources))
 	for path, link := range resp.LargeResources {
 		linkHashes[path] = link.ContentHash
+		linkDigests[path] = link.ContentDigest
 	}
 	rec := version.DeliveryRecord{
 		RecordVersion:    resp.RecordVersion,
@@ -2639,9 +2648,12 @@ func deliveryRecordOf(resp loadArtifactResponse) version.DeliveryRecord {
 		SkillRaw:         resp.SkillRaw,
 		Resources:        version.ResourceHashes(resourcesAsBytes(resp.Resources), linkHashes),
 	}
-	// Spec: §4.7.10 — only a version 3 record frames the layer.
+	// Spec: §4.7.10 — only a version 3 record frames the layer and the
+	// digests.
 	if resp.RecordVersion == version.DeliveryRecordV3 {
 		rec.Layer = resp.Layer
+		rec.ContentDigest = resp.ContentDigest
+		rec.ResourceDigests = version.ResourceDigests(resourcesAsBytes(resp.Resources), linkDigests)
 	}
 	return rec
 }
@@ -2877,13 +2889,16 @@ type loadArtifactResponse struct {
 	// ETag is the entity tag of the registry response this record came
 	// from, which the cache keeps with the record and sends back as
 	// If-None-Match (§7.2). It is no member of the body.
-	ETag         string `json:"-"`
-	ID           string `json:"id"`
-	Type         string `json:"type"`
-	Version      string `json:"version"`
-	ContentHash  string `json:"content_hash"`
-	ManifestBody string `json:"manifest_body"`
-	Frontmatter  string `json:"frontmatter"`
+	ETag        string `json:"-"`
+	ID          string `json:"id"`
+	Type        string `json:"type"`
+	Version     string `json:"version"`
+	ContentHash string `json:"content_hash"`
+	// ContentDigest is the content digest a version 3 record frames, empty
+	// for a version 2 record (§4.7.10).
+	ContentDigest string `json:"content_digest,omitempty"`
+	ManifestBody  string `json:"manifest_body"`
+	Frontmatter   string `json:"frontmatter"`
 	// SkillRaw is the verbatim SKILL.md for a type: skill artifact (§4.3.4),
 	// delivered so materialization reproduces the authored skill file exactly
 	// rather than reconstructing it from ARTIFACT.md frontmatter plus body.
@@ -2942,8 +2957,11 @@ type loadArtifactResponse struct {
 type largeResourceLink struct {
 	URL         string `json:"presigned_url"`
 	ContentHash string `json:"content_hash"`
-	Size        int64  `json:"size"`
-	ContentType string `json:"content_type,omitempty"`
+	// ContentDigest is the content_digest of a link of a version 3
+	// response, empty for a version 2 response (§4.7.10 step 2).
+	ContentDigest string `json:"content_digest,omitempty"`
+	Size          int64  `json:"size"`
+	ContentType   string `json:"content_type,omitempty"`
 }
 
 // enforceSandboxPolicy applies the §4.4.1 sandbox-profile gate.
@@ -3589,6 +3607,12 @@ type deliveryFiles struct {
 	//
 	// Spec: §4.7.11 (Attestation check), §6.5
 	Attestations string
+	// ContentDigest is the content digest a version 3 record frames. A
+	// cache-served load frames it in its delivery check, so it is cached
+	// with the record; a version 3 record cached without one is a miss.
+	//
+	// Spec: §6.5 (Content cache), §4.7.10
+	ContentDigest string
 }
 
 // putDelivery writes d as one record of the copy of layerRef and id in the
@@ -3660,16 +3684,18 @@ func writeRecordFiles(dir, id string, d deliveryFiles) error {
 var recordFileNames = []string{
 	"record_version", "layer", "id", "frontmatter", "body", "delivery_hash",
 	"delivery_signature", "sensitivity", "artifact_revision", "version", "type", "attestations",
+	"content_digest",
 }
 
 // recordFiles returns the content of each file of the record d of id, keyed
 // by the names in recordFileNames.
 func recordFiles(id string, d deliveryFiles) map[string]string {
 	// A record that names no version is a version 2 record, and only a
-	// version 3 record frames a layer the directory may keep.
-	recordVersion, layer := version.DeliveryRecordV2, ""
+	// version 3 record frames a layer and a content digest the directory may
+	// keep.
+	recordVersion, layer, contentDigest := version.DeliveryRecordV2, "", ""
 	if d.RecordVersion == version.DeliveryRecordV3 {
-		recordVersion, layer = version.DeliveryRecordV3, d.Layer
+		recordVersion, layer, contentDigest = version.DeliveryRecordV3, d.Layer, d.ContentDigest
 	}
 	return map[string]string{
 		"record_version":     strconv.Itoa(recordVersion),
@@ -3684,6 +3710,7 @@ func recordFiles(id string, d deliveryFiles) map[string]string {
 		"version":            d.Version,
 		"type":               d.Type,
 		"attestations":       d.Attestations,
+		"content_digest":     contentDigest,
 	}
 }
 

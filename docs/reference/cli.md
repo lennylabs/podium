@@ -694,7 +694,7 @@ An invalid `listing_budgets` entry for the run's harness exits 2 before the view
 Against a server source, `podium sync` runs the delivery check on every record it loads:
 
 - It recomputes `delivery_hash` from the bytes it received.
-- It checks every fetched manifest document and bundled-resource body against its `content_hash`.
+- It checks every fetched manifest document and bundled-resource body against its `content_hash` and, in a version 3 record, against its `content_digest`.
 - It applies its signature policy to `delivery_signature`.
 
 [Verifying a response](http-api#verifying-a-response) states the procedure. A filesystem-source sync runs no delivery check and needs no key material.
@@ -1963,7 +1963,7 @@ The `<artifact>` form resolves the artifact's canonical content hash through the
 | Flag | Effect |
 |:--|:--|
 | `--registry <url>` | Registry URL used to resolve the `<artifact>` form. Defaults to `PODIUM_REGISTRY`. |
-| `--content-hash sha256:<hex>` | Sign this content hash directly, instead of resolving an artifact. |
+| `--content-hash sha256:<hex>` | Sign this content hash directly, instead of resolving an artifact. The default `registry-managed` provider accepts `sha256:` followed by 64 lowercase hexadecimal digits or `sha384:` followed by 96, and refuses any other value, such as one with an uppercase digit or another tag, with `sign failed:` and exit status 1, without signing. `--provider noop` signs any value, and `--provider sigstore-keyless` refuses every tag other than `sha256:`, as before. |
 | `--provider <name>` | Signature provider: `registry-managed`, `sigstore-keyless`, or `noop`. Defaults to `PODIUM_SIGNATURE_PROVIDER`, then `registry-managed`. |
 
 | Provider | Behavior |
@@ -2011,7 +2011,7 @@ podium verify --content-hash sha256:<hex> --signature <envelope> [--provider <na
 | Flag | Effect |
 |:--|:--|
 | `--registry <url>` | Registry URL used to resolve the `<artifact>` form. Defaults to `PODIUM_REGISTRY`. |
-| `--content-hash sha256:<hex>` | Verify against this content hash directly, instead of resolving an artifact. |
+| `--content-hash sha256:<hex>` | Verify against this content hash directly, instead of resolving an artifact. The default `registry-managed` provider accepts `sha256:` followed by 64 lowercase hexadecimal digits or `sha384:` followed by 96, and refuses any other value with `materialize.signature_invalid` and exit status 1 before it checks the signature. `--provider noop` refuses every envelope, and `--provider sigstore-keyless` refuses every tag other than `sha256:`, as before. |
 | `--signature <envelope>` | Signature envelope to verify. Pairs with `--content-hash`. In the `<artifact>` form, it is verified against the resolved content hash in addition to the served delivery signature. |
 | `--provider <name>` | Signature provider: `registry-managed`, `sigstore-keyless`, or `noop`. Defaults to `PODIUM_SIGNATURE_PROVIDER`, then `registry-managed`. |
 
@@ -2031,6 +2031,7 @@ The `<artifact>` form also reports the request binding and the author attestatio
 
 - The provider resolves the verification key set from `PODIUM_SIGNATURE_VERIFY_KEY` when that variable is set, as one base64 key or a comma-separated list. Otherwise it reads the `public:` line and every `verify:` line of the key file at `PODIUM_SIGN_KEY_PATH` (default `~/.podium/standalone/registry-signing.key`).
 - A signature that verifies under any key of the set is accepted. The envelope's `key_id` selects the key tried first, without refusing an envelope another key of the set verifies.
+- The signed message is the digest the attested value encodes: the 32 bytes of a `sha256:` value or the 48 bytes of a `sha384:` value. A version 3 delivery hash is a `sha384:` value. Any other value is refused with `materialize.signature_invalid`, so a signature over a `sha256:` value never verifies for the same digits under another tag.
 - A set variable with an entry that is empty or does not decode is an error naming it.
 - `podium verify` reads no private key. An invocation that cannot resolve the key exits non-zero naming `config.signature_provider_unavailable`.
 - `--provider noop` refuses every envelope.

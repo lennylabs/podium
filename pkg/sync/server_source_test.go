@@ -229,16 +229,29 @@ func stubLoadResponse(t *testing.T, base, id string, a stubArtifact, signer *del
 	if !a.legacy {
 		testharness.NegotiateDelivery(header, resp, a.layer)
 	}
+	// Spec: §7.2 (Record fields) — a version 3 response carries the content
+	// digest and each link's content_digest, which the record frames.
+	v3 := resp["delivery_record"] == version.DeliveryRecordV3
+	if v3 {
+		resp["content_digest"] = version.ResourceContentDigest([]byte(id + " stored package"))
+		for path, body := range a.largeResource {
+			resp["large_resources"].(map[string]any)[path].(map[string]any)["content_digest"] = version.ResourceContentDigest([]byte(body))
+		}
+	}
 	seal(t, resp, signer)
 	if a.manifestURL {
 		doc := stubManifestDocument(a)
 		delete(resp, "frontmatter")
 		delete(resp, "skill_raw")
 		delete(resp, "manifest_body")
-		resp["manifest_body_url"] = map[string]any{
+		link := map[string]any{
 			"presigned_url": blob(stubManifestPath),
 			"content_hash":  version.ResourceDigest([]byte(doc)),
 		}
+		if v3 {
+			link["content_digest"] = version.ResourceContentDigest([]byte(doc))
+		}
+		resp["manifest_body_url"] = link
 	}
 	if a.mutate != nil {
 		a.mutate(resp)

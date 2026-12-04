@@ -453,7 +453,7 @@ GET /v1/load_artifact?id={id}&layer={layer}&version={v}&session_id={uuid}&as_adm
 
 | Header | Description |
 |:--|:--|
-| `X-Podium-Delivery-Record` | `3` requests a version 3 delivery record, which names the serving layer. Every other value, and an absent header, selects version 2. [Delivery record version](#delivery-record-version) describes both. |
+| `X-Podium-Delivery-Record` | `3` requests a version 3 delivery record, which names the serving layer and carries SHA-384 digests. Every other value, and an absent header, selects version 2. [Delivery record version](#delivery-record-version) describes both. |
 | `If-None-Match` | The entity tag of a cached response, for [revalidation](#revalidation). |
 
 #### Copies in several layers
@@ -472,7 +472,7 @@ Layer IDs are not secret. Layer registration answers differently for a taken ID,
 
 #### Delivery record version
 
-The [delivery record](#verifying-a-response) exists in two versions. Version 3 also frames the serving layer, so a client that verifies a version 3 record knows which copy it received. Version 2 frames no layer. A request selects the version:
+The [delivery record](#verifying-a-response) exists in two versions. Version 3 also frames the serving layer, so a client that verifies a version 3 record knows which copy it received. Version 3 also frames SHA-384 digests: the content digest of the stored artifact and a content digest for each bundled resource, and its `delivery_hash` is a SHA-384 digest written `sha384:` followed by 96 lowercase hexadecimal digits. Version 2 frames no layer and no SHA-384 digest, and its `delivery_hash` is a SHA-256 digest written `sha256:` followed by 64 lowercase hexadecimal digits. A request selects the version:
 
 | Request | Record version |
 |:--|:--|
@@ -480,7 +480,7 @@ The [delivery record](#verifying-a-response) exists in two versions. Version 3 a
 | `load_artifacts` whose body carries `"delivery_record": 3` | 3, for every item |
 | Every other request, including another header value or body value | 2 |
 
-A response, and each `ok` batch item, that carries a version 3 record carries `"delivery_record": 3`. A response or item that carries a version 2 record carries no `delivery_record` member. A party on the network path that removes the request header makes the registry serve version 2, which leaves the serving layer unattested.
+A response, and each `ok` batch item, that carries a version 3 record carries `"delivery_record": 3` and the `content_digest` members. A response or item that carries a version 2 record carries no `delivery_record` member and no `content_digest` member, at the top level, in a link object, or in a batch reference. A party on the network path that removes the request header makes the registry serve version 2, which leaves the serving layer unattested.
 
 The consumers of this release, `podium-mcp`, `podium sync`, `podium verify`, and the language SDKs, send `X-Podium-Delivery-Record: 3` on every load, and the SDKs send `"delivery_record": 3` on every bulk load. They accept a version 2 record from a registry before 0.8.0, except on a load that names a layer explicitly, under the [layer verification setting](configuration#layer-verification-setting) set to `true`, and in a `podium sync` target whose lock records the [record version floor](cli#record-version-floor), each of which refuses it.
 
@@ -520,16 +520,17 @@ A load that returns a deprecation warning is the exception: its `HEAD` also carr
   "layer": "team-finance",
   "overrides": ["org-defaults"],
   "content_hash": "sha256:...",
+  "content_digest": "sha384:...",
   "frontmatter": "---\ntype: skill\nversion: 1.2.0\n---\n<!-- Skill body lives in SKILL.md. -->\n",
   "manifest_body": "...",
   "resources": {
     "scripts/variance.py": "...inline bytes..."
   },
   "large_resources": {
-    "assets/model.bin": { "presigned_url": "...", "content_hash": "sha256:...", "size": 5242880 }
+    "assets/model.bin": { "presigned_url": "...", "content_hash": "sha256:...", "content_digest": "sha384:...", "size": 5242880 }
   },
   "delivery_record": 3,
-  "delivery_hash": "sha256:...",
+  "delivery_hash": "sha384:...",
   "delivery_signature": "...",
   "artifact_revision": "2025-01-01T00:00:00.000000Z",
   "package_digest": "sha256:...",
@@ -563,7 +564,8 @@ The example answers a request that sent `X-Podium-Delivery-Record: 3`. The respo
 - `overrides` lists the layers below the serving layer that the caller sees and that hold the ID, highest precedence first, as in `"overrides": ["team-finance", "org-defaults"]`. It is absent when no layer is overridden and on every response to a request that names a `layer`, and it never names the rows an earlier release stored with no layer. Within a session, a load served from the session's recorded copy lists the layers below that copy's layer. No record version covers it, and the entity tag does.
 - `delivery_record` is `3` when the response carries a version 3 record and absent for version 2.
 - `content_hash` names the stored artifact. It is the resolution-cache key, the `sync.lock` value, and the target of an `@sha256:` pin.
-- `delivery_hash` is a SHA-256 digest over the record this response delivers. The record covers the identity, version, type, content hash, sensitivity, ingest time, served `ARTIFACT.md` document, manifest body, `SKILL.md`, and each bundled resource's path and content hash. A version 3 record also covers the serving layer. It is present on every response, for every artifact. The record is framed under the tag `podium/delivery-record/2` or `podium/delivery-record/3`, so a verifying consumer must frame the record version the response carries, or the load fails with `materialize.content_hash_mismatch`.
+- `content_digest` is present only on a response that carries a version 3 record. It is `sha384:` followed by the lowercase hexadecimal SHA-384 digest of the same canonical serialization of the stored artifact that `content_hash` digests with SHA-256. The registry computes it per response from the bytes its stored-row admission check read, and stores it nowhere. Each link object of such a response, in `large_resources` and in `manifest_body_url`, also carries `content_digest`, the SHA-384 digest of the linked bytes in the same form.
+- `delivery_hash` is a digest over the record this response delivers: a SHA-256 digest written `sha256:<hex>` for a version 2 record, and a SHA-384 digest written `sha384:<hex>` for a version 3 record. The record covers the identity, version, type, content hash, sensitivity, ingest time, served `ARTIFACT.md` document, manifest body, `SKILL.md`, and each bundled resource's path and content hash. A version 3 record also covers the serving layer, the content digest, and each bundled resource's content digest. It is present on every response, for every artifact. The record is framed under the tag `podium/delivery-record/2` or `podium/delivery-record/3`, so a verifying consumer must frame the record version the response carries, or the load fails with `materialize.content_hash_mismatch`.
 - `delivery_signature` is the registry's signature over `delivery_hash`, minted per response with the registry-managed key. It is absent when the registry runs without a signing key. It is a registry-managed envelope whatever key model signed the artifact at ingest, so a consumer verifies it with the registry-managed verifier under its verification key set.
 - `artifact_revision` is the time the registry stored the served version, an RFC 3339 UTC timestamp with six fractional digits, such as `2025-01-01T00:00:00.000000Z`. `delivery_hash` covers it. It is present on every response and on every `ok` batch item, and the entity tag covers it.
 - `package_digest` is the package digest that the registry stored for the served version, written `sha256:` followed by 64 lowercase hexadecimal digits. It covers the path and SHA-256 digest of every file of the package and the `type`, `sensitivity`, `deprecated`, and `replaced_by` values that the package's documents declare. Ingest stores it, and a registry start fills it once for each version stored before the registry computed it. It is absent for a version the registry holds no digest for, such as one a 0.7.0 process stored after that fill, until an ingest finds that version unchanged and stores its digest. `delivery_hash` does not cover it, and no consumer check reads it. A batch item does not carry it.
@@ -630,23 +632,24 @@ A client that reads the HTTP API directly verifies a `load_artifact` response bo
 
 1. **JSON rule.** The body is valid UTF-8 JSON with no byte order mark, nests arrays and objects no deeper than 64 levels, and has an object at the top level, or an array of objects for a batch body. The top-level array or object is level 1. `NaN` and `Infinity` are not JSON and fail the rule. A `\u` escape of a UTF-16 surrogate is valid only as a high surrogate escape followed directly by a low surrogate escape. The depth and surrogate conditions apply to the whole text, including a member that a later member of the same name replaces. Of two members with one name, the later is used. A batch body that fails this rule refuses the whole call.
 2. **Members.** Read `delivery_record` first. Verify the body as a version 3 record when it holds the number 3 and as a version 2 record when it is absent, and refuse a body whose `delivery_record` holds any other value. Then read the record members by exact name:
-   - For a version 3 record, `layer` as a string.
+   - For a version 3 record, `layer` and `content_digest` as strings.
    - `id`, `version`, `type`, `content_hash`, `sensitivity`, `artifact_revision`, `frontmatter`, `manifest_body`, `skill_raw`, `delivery_hash`, and `delivery_signature` as strings.
    - `resources` as an object of strings, with the boolean `resources_base64`.
-   - `large_resources` as an object of link objects, and `manifest_body_url` as a link object. A link object carries the strings `presigned_url` and `content_hash`.
-   - A batch item's `resources` as an array of reference objects with the strings `path`, `content_hash`, `presigned_url`, and `inline`, and the boolean `inline_base64`.
+   - `large_resources` as an object of link objects, and `manifest_body_url` as a link object. A link object carries the strings `presigned_url` and `content_hash`, and in a version 3 record also the string `content_digest`.
+   - A batch item's `resources` as an array of reference objects with the strings `path`, `content_hash`, `presigned_url`, and `inline`, and the boolean `inline_base64`. A reference of a version 3 item also carries the string `content_digest`.
 
-   Ignore every other member, including a member whose name differs only in letter case, `layer` in a version 2 body, `overrides`, and a link's `size` and `content_type`. Treat `null` as absent, an absent string as empty, and an absent boolean as false. Refuse the body when a member has another JSON type, when a link's `presigned_url` is absent or empty, or when a batch reference has no `path`. A batch reference with a non-empty `presigned_url` is a link reference. Every other reference is an inline reference whose body is its `inline` value.
+   Ignore every other member, including a member whose name differs only in letter case, `layer` and `content_digest` in a version 2 body and in its link objects and references, `overrides`, and a link's `size` and `content_type`. Treat `null` as absent, an absent string as empty, and an absent boolean as false. Refuse the body when a member has another JSON type, when a link's `presigned_url` is absent or empty, or when a batch reference has no `path`. A batch reference with a non-empty `presigned_url` is a link reference. Every other reference is an inline reference whose body is its `inline` value.
 3. **Base64.** Accept a base64 value only in canonical form: decoding it with the standard RFC 4648 alphabet and re-encoding the bytes with `=` padding reproduces the value exactly. A line break, whitespace, a URL-safe character, missing padding, or a non-zero pad bit is refused. Every `resources` value is base64 when `resources_base64` is true. An inline reference's `inline` value is base64 when its `inline_base64` is true.
 4. **Paths.** Compare resource paths as the bytes of their UTF-8 encoding, without normalization. Refuse a `load_artifact` body whose `resources` and `large_resources` name the same path. Refuse a batch item whose `resources` array names a path more than once.
 5. **Record.** Build the record from the members of step 2.
    - The content hash of a `large_resources` path is its link's `content_hash`, including an empty one.
    - The content hash of an inline `resources` path is `sha256:` followed by the lowercase hexadecimal SHA-256 digest of its body.
    - A batch item takes each resource's content hash from its reference's `content_hash`.
+   - A version 3 record takes each resource's content digest the same way: a `large_resources` path from its link's `content_digest`, including an empty one, an inline `resources` path as `sha384:` followed by the lowercase hexadecimal SHA-384 digest of its body, and a batch item's resource from its reference's `content_digest`.
    - When the body carries `manifest_body_url`, fetch the document and check it by step 6. Place its bytes in `skill_raw` for a skill, and in `frontmatter` for every other type. Batch items carry no `manifest_body_url`.
    - Derive the manifest body from the same bytes. The document opens with `---`, an optional CR, and an LF. The frontmatter closes at the earliest later CR-optional LF followed by `---`. The body is every byte after that closing `---`, with leading CR and LF characters removed. A document that does not open and close this way has an empty body.
-6. **Bodies.** Check each body fetched through a link, and the decoded body of each inline batch reference, before returning or writing it. `sha256:` and the lowercase hexadecimal digest of the body must equal the `content_hash` as an exact string. A link or reference with an empty `content_hash` is not checked here. For a large resource or a batch reference, that empty value is the hash the record frames, so step 7 refuses it. A `manifest_body_url` document is framed into the record itself, so step 7 still covers its bytes.
-7. **Compare and verify.** Serialize the record in the order and framing the specification fixes, under the tag `podium/delivery-record/2` for a version 2 record. A version 3 record is framed under the tag `podium/delivery-record/3`, with the layer framed after the identity and an absent layer framed as a zero-length value. Compare `sha256:` and the lowercase hexadecimal digest with `delivery_hash` as exact strings. An absent or empty `delivery_hash`, or any difference including letter case, is refused with `materialize.content_hash_mismatch`. Then apply the signature policy to `delivery_signature`. Decode the envelope by the envelope rule below only when the policy verifies a signature. The `never` policy decodes and checks nothing, including a signature the response carries.
+6. **Bodies.** Check each body fetched through a link, and the decoded body of each inline batch reference, before returning or writing it. `sha256:` and the lowercase hexadecimal SHA-256 digest of the body must equal the `content_hash` as an exact string. In a version 3 record, `sha384:` and the lowercase hexadecimal SHA-384 digest of the body must also equal the `content_digest` as an exact string, so a body that matches its `content_hash` and not its `content_digest` is refused. A link or reference with an empty `content_hash` or `content_digest` is not checked against that value here. For a large resource or a batch reference, that empty value is the hash the record frames, so step 7 refuses it. A `manifest_body_url` document is framed into the record itself, so step 7 still covers its bytes.
+7. **Compare and verify.** Serialize the record in the order and framing the specification fixes, under the tag `podium/delivery-record/2` for a version 2 record, and hash it with SHA-256. A version 3 record is framed under the tag `podium/delivery-record/3`, with the layer framed after the identity, an absent layer framed as a zero-length value, the content digest framed after the content hash, and each resource's content digest framed after its content hash, and it is hashed with SHA-384. Compare `sha256:` or `sha384:` and the lowercase hexadecimal digest with `delivery_hash` as exact strings. An absent or empty `delivery_hash`, or any difference including letter case, is refused with `materialize.content_hash_mismatch`. A version 2 record whose `delivery_hash` is a `sha384:` value, and a version 3 record whose `delivery_hash` is a `sha256:` value, are refused with that code before any signature is decoded. Then apply the signature policy to `delivery_signature`. Decode the envelope by the envelope rule below only when the policy verifies a signature. The `never` policy decodes and checks nothing, including a signature the response carries.
 
 ##### The `delivery_signature` envelope
 
@@ -662,7 +665,7 @@ Under a policy that verifies a signature, a verifier proceeds as follows:
 1. Parse the envelope under the step 1 JSON rule, and require an object at the top level.
 2. Read `signature` and `key_id` by exact name, ignore every other member, and treat `null` as absent.
 3. Refuse with `materialize.signature_invalid` an envelope that fails the JSON rule, whose top-level value is not an object, that has no `signature`, whose `signature` or `key_id` is present and not a string, or whose `signature` is not the canonical encoding of exactly 64 bytes.
-4. Verify the signature over the 32-byte SHA-256 digest that `delivery_hash` encodes, rather than over the text of `delivery_hash`.
+4. Verify the signature over the digest that `delivery_hash` encodes, rather than over the text of `delivery_hash`: the 32 bytes of a `sha256:` value or the 48 bytes of a `sha384:` value. The verifier accepts exactly `sha256:` followed by 64 lowercase hexadecimal digits and `sha384:` followed by 96, and refuses any other value, such as an unknown tag, an uppercase digit, or a digit count that does not match the tag, with `materialize.signature_invalid` before it checks a signature.
 5. Try the key of the verification key set that `key_id` names first, then every other key in the set. Accept the envelope when any key verifies it.
 
 A signature that no key verifies is refused with `materialize.signature_invalid`. A missing signature under the `always` policy is refused with `materialize.signature_missing`. The verification key set comes from `PODIUM_SIGNATURE_VERIFY_KEY`, or otherwise from the `public:` and `verify:` lines of the key file at `PODIUM_SIGN_KEY_PATH`.
@@ -712,10 +715,11 @@ POST /v1/artifacts:batchLoad
     "overrides": ["org-defaults"],
     "delivery_record": 3,
     "content_hash": "sha256:...",
+    "content_digest": "sha384:...",
     "manifest_body": "...",
     "sensitivity": "low",
     "resources": [...],
-    "delivery_hash": "sha256:...",
+    "delivery_hash": "sha384:...",
     "delivery_signature": "...",
     "artifact_revision": "2025-01-01T00:00:00.000000Z"
   },
@@ -727,9 +731,9 @@ POST /v1/artifacts:batchLoad
 ]
 ```
 
-Each entry of an item's `resources` array carries `path` and `content_hash`. It also carries either `presigned_url` or, for a resource the registry holds inline, `inline`, with `inline_base64: true` when the bytes are not valid UTF-8. On a deployment with an object store, a resource at or below the inline cutoff arrives in `inline`. Only a resource the registry read from object storage carries a `presigned_url`.
+Each entry of an item's `resources` array carries `path` and `content_hash`, and, in an item that carries a version 3 record, `content_digest`, the SHA-384 digest of the resource's body written `sha384:<hex>`. It also carries either `presigned_url` or, for a resource the registry holds inline, `inline`, with `inline_base64: true` when the bytes are not valid UTF-8. On a deployment with an object store, a resource at or below the inline cutoff arrives in `inline`. Only a resource the registry read from object storage carries a `presigned_url`.
 
-Each `ok` item carries `delivery_hash`, `delivery_signature`, and `artifact_revision`, composed and signed by the same code as the `load_artifact` response, so both endpoints serve one delivery hash per artifact. Each `ok` item also carries `sensitivity`, absent when the artifact declares none, so a client rebuilds the item's delivery record from the item alone. Each `ok` item carries the `attestations` and `attestation_outcome` members of the `load_artifact` response, and no `package_digest`. Each `ok` item carries `layer`, the serving layer, whichever record version it carries, absent for a row that a release before layers were recorded stored, `overrides` as the `load_artifact` response carries it, absent for an item whose ID has a `layer_pins` entry, and `"delivery_record": 3` when it carries a version 3 record.
+Each `ok` item carries `delivery_hash`, `delivery_signature`, and `artifact_revision`, composed and signed by the same code as the `load_artifact` response, so both endpoints serve one delivery hash per artifact. Each `ok` item also carries `sensitivity`, absent when the artifact declares none, so a client rebuilds the item's delivery record from the item alone. Each `ok` item carries the `attestations` and `attestation_outcome` members of the `load_artifact` response, and no `package_digest`. Each `ok` item carries `layer`, the serving layer, whichever record version it carries, absent for a row that a release before layers were recorded stored, `overrides` as the `load_artifact` response carries it, absent for an item whose ID has a `layer_pins` entry, and `"delivery_record": 3` and `content_digest` when it carries a version 3 record.
 
 **Errors.** The batch status stays `200` when individual items fail. Item-level codes:
 

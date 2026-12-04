@@ -33,11 +33,14 @@ def _verify_response(body, fetched):
     served = _delivery.parse_load_response(body)
     if served.manifest_link is not None:
         doc = _fetch(fetched, served.manifest_link["presigned_url"])
-        _delivery.check_linked(doc, served.manifest_link["content_hash"], "manifest document")
+        link = served.manifest_link
+        _delivery.check_linked(doc, link["content_hash"], "manifest document", link.get("content_digest", ""))
         _delivery.place_manifest_document(served, doc, _delivery.manifest_body_of(doc))
     for path in sorted(served.links):
         link = served.links[path]
-        _delivery.check_linked(_fetch(fetched, link["presigned_url"]), link["content_hash"], path)
+        _delivery.check_linked(
+            _fetch(fetched, link["presigned_url"]), link["content_hash"], path, link.get("content_digest", "")
+        )
     _delivery.check_delivery(served, _delivery.Verification(_delivery.POLICY_NEVER))
     return served
 

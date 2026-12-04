@@ -12,6 +12,7 @@ import (
 
 	"github.com/lennylabs/podium/internal/testharness"
 	"github.com/lennylabs/podium/pkg/sign"
+	"github.com/lennylabs/podium/pkg/version"
 )
 
 // glossaryStub is the one-artifact effective view most delivery cases serve.
@@ -208,6 +209,59 @@ func TestRun_ServerSourceRefusesUnverifiedRecords(t *testing.T) {
 			code:     "materialize.content_hash_mismatch: recomputed delivery hash",
 		},
 		{
+			// Spec: §4.7.10 step 6 — the fetched body matches the link's
+			// content_hash and differs from its content_digest.
+			name: "version 3 large resource whose content_digest differs from the body",
+			art: func() stubArtifact {
+				a := withLarge(glossaryStub())
+				a.mutate = func(r map[string]any) {
+					r["large_resources"].(map[string]any)["data/big.bin"].(map[string]any)["content_digest"] = version.ResourceContentDigest([]byte("other"))
+				}
+				return a
+			}(),
+			delivery: neverDelivery,
+			code:     "materialize.content_hash_mismatch: large resource data/big.bin",
+		},
+		{
+			name: "version 3 manifest document whose content_digest differs from the document",
+			art: func() stubArtifact {
+				a := glossaryStub()
+				a.manifestURL = true
+				a.mutate = func(r map[string]any) {
+					r["manifest_body_url"].(map[string]any)["content_digest"] = version.ResourceContentDigest([]byte("other"))
+				}
+				return a
+			}(),
+			delivery: neverDelivery,
+			code:     "materialize.content_hash_mismatch: manifest body",
+		},
+		{
+			// Spec: §4.7.10 step 7 — the registry framed the true digest and
+			// the link serves none.
+			name: "version 3 large resource link with an emptied content_digest",
+			art: func() stubArtifact {
+				a := withLarge(glossaryStub())
+				a.mutate = func(r map[string]any) {
+					delete(r["large_resources"].(map[string]any)["data/big.bin"].(map[string]any), "content_digest")
+				}
+				return a
+			}(),
+			delivery: neverDelivery,
+			code:     "materialize.content_hash_mismatch: recomputed delivery hash",
+		},
+		{
+			name: "version 3 record under a sha256 delivery hash",
+			art: func() stubArtifact {
+				a := glossaryStub()
+				a.mutate = func(r map[string]any) {
+					r["delivery_hash"] = "sha256:" + strings.Repeat("0", 64)
+				}
+				return a
+			}(),
+			delivery: neverDelivery,
+			code:     "materialize.content_hash_mismatch: recomputed delivery hash",
+		},
+		{
 			name: "missing delivery_hash",
 			art: func() stubArtifact {
 				a := glossaryStub()
@@ -259,13 +313,15 @@ func TestRun_ServerSourceRefusesSharedResourcePath(t *testing.T) {
 	}
 }
 
-// Spec: §4.7.10 — a manifest_body_url link with an empty content_hash frames
-// the empty value: the authentic document loads, and a tampered one is
-// refused by the delivery-hash comparison.
+// Spec: §4.7.10 — a manifest_body_url link with an empty content_hash and,
+// in a version 3 response, an empty content_digest skips the step 6 check:
+// the authentic document loads, and a tampered one is refused by the
+// delivery-hash comparison, because the record frames the document itself.
 func TestRun_ServerSourceManifestLinkWithEmptyContentHash(t *testing.T) {
 	t.Parallel()
 	emptyLinkHash := func(r map[string]any) {
 		r["manifest_body_url"].(map[string]any)["content_hash"] = ""
+		r["manifest_body_url"].(map[string]any)["content_digest"] = ""
 	}
 	t.Run("authentic", func(t *testing.T) {
 		t.Parallel()

@@ -80,16 +80,36 @@ func servedDeliveryHashOf(resp loadArtifactResponse) string {
 		SkillRaw:         resp.SkillRaw,
 		Resources:        map[string]string{},
 	}
-	if resp.RecordVersion == version.DeliveryRecordV3 {
-		rec.Layer = resp.Layer
+	v3 := resp.RecordVersion == version.DeliveryRecordV3
+	if v3 {
+		rec.Layer, rec.ContentDigest = resp.Layer, resp.ContentDigest
+		rec.ResourceDigests = map[string]string{}
 	}
 	for path, body := range resp.Resources {
 		rec.Resources[path] = sha256Hex([]byte(body))
+		if v3 {
+			rec.ResourceDigests[path] = version.ResourceContentDigest([]byte(body))
+		}
 	}
 	for path, link := range resp.LargeResources {
 		rec.Resources[path] = link.ContentHash
+		if v3 {
+			rec.ResourceDigests[path] = link.ContentDigest
+		}
 	}
 	return version.DeliveryHash(rec)
+}
+
+// stubContentDigest returns the §4.7.10 content digest a registry serves in a
+// version 3 record of resp: the SHA-384 digest of the canonical serialization
+// of its frontmatter and inline resources, the package cachedRecord hashes.
+func stubContentDigest(resp loadArtifactResponse) string {
+	raw := make(map[string][]byte, len(resp.Resources))
+	for path, body := range resp.Resources {
+		raw[path] = []byte(body)
+	}
+	_, digest := version.CanonicalDigests([]byte(resp.Frontmatter), nil, raw)
+	return digest
 }
 
 // primeCachedRecord writes the sealed record cachedRecord builds for
