@@ -287,9 +287,31 @@ func TestDeployment_MCPLoadArtifactNotFound(t *testing.T) {
 	}
 }
 
-// sync in server-source mode.
+// Spec: §7.5, §7.5.1 — server-source podium sync applies the include scope to
+// the effective view it reads over HTTP: an include that names one artifact
+// materializes that artifact alone and records only it in the lock.
 func TestDeployment_SyncServerSource(t *testing.T) {
-	t.Skip("blocked by a known gap: podium sync has no server-source HTTP path; a URL registry is treated as a filesystem path")
+	t.Parallel()
+	srv := startServer(t, writeRegistry(t, map[string]string{
+		"finance/ap/pay-invoice/ARTIFACT.md":   agentArtifact("pay invoice"),
+		"finance/ar/send-reminder/ARTIFACT.md": agentArtifact("send reminder"),
+	}))
+	tgt := t.TempDir()
+	res := runPodium(t, "", append(srvSyncEnv(srv), "HOME="+t.TempDir()),
+		"sync", "--registry", srv.BaseURL, "--target", tgt, "--harness", "none", "--include", "finance/ap/**")
+	if res.Exit != 0 {
+		t.Fatalf("server-source sync exit=%d stderr=%s", res.Exit, res.Stderr)
+	}
+	files := readTreeFiltered(t, tgt)
+	if _, ok := files["finance/ap/pay-invoice/ARTIFACT.md"]; !ok {
+		t.Errorf("the included artifact was not written: %v", files)
+	}
+	if _, ok := files["finance/ar/send-reminder/ARTIFACT.md"]; ok {
+		t.Errorf("an artifact outside the include was written: %v", files)
+	}
+	if lock := readFile(t, filepath.Join(tgt, ".podium", "sync.lock")); strings.Contains(lock, "send-reminder") {
+		t.Errorf("lock records an artifact outside the include:\n%s", lock)
+	}
 }
 
 // sync writes an independent .podium/sync.lock per target.
@@ -863,9 +885,36 @@ func TestDeployment_CachePrune(t *testing.T) {
 	}
 }
 
-// shared library: filesystem and server modes byte-equal.
+// Spec: §2.2 (Shared library code), §13.11.3, §13.11.6 — filesystem-source
+// sync and a sync against a server started on the same directory produce
+// byte-equal claude-code adapter output for a skill and a rule.
 func TestDeployment_SharedLibraryEquivalence(t *testing.T) {
-	t.Skip("blocked by a known gap: the server-source sync path is unimplemented, so the filesystem-vs-server adapter-output comparison cannot run")
+	t.Parallel()
+	reg := writeRegistry(t, map[string]string{
+		"team/greet/ARTIFACT.md":    greetSkillArtifact,
+		"team/greet/SKILL.md":       greetSkillBody,
+		"team/ts-style/ARTIFACT.md": "---\ntype: rule\nversion: 1.0.0\ndescription: TS style rule.\nsensitivity: low\n---\n\nUse tabs.\n",
+	})
+	srv := startServer(t, reg)
+	fsTarget, srvTarget := t.TempDir(), t.TempDir()
+	if res := runPodium(t, "", []string{"HOME=" + t.TempDir()}, "sync", "--registry", reg, "--target", fsTarget, "--harness", "claude-code"); res.Exit != 0 {
+		t.Fatalf("filesystem sync exit=%d stderr=%s", res.Exit, res.Stderr)
+	}
+	if res := runPodium(t, "", append(srvSyncEnv(srv), "HOME="+t.TempDir()), "sync", "--registry", srv.BaseURL, "--target", srvTarget, "--harness", "claude-code"); res.Exit != 0 {
+		t.Fatalf("server-source sync exit=%d stderr=%s", res.Exit, res.Stderr)
+	}
+	fsFiles, srvFiles := readTreeFiltered(t, fsTarget), readTreeFiltered(t, srvTarget)
+	if len(fsFiles) < 2 {
+		t.Fatalf("filesystem sync wrote %v, want the skill and the rule", fsFiles)
+	}
+	if len(fsFiles) != len(srvFiles) {
+		t.Errorf("filesystem wrote %v, server %v", keysOf(fsFiles), keysOf(srvFiles))
+	}
+	for path, content := range fsFiles {
+		if srvFiles[path] != content {
+			t.Errorf("%s differs:\nfs:     %q\nserver: %q", path, content, srvFiles[path])
+		}
+	}
 }
 
 // Python SDK requires a server.
