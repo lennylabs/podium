@@ -1053,6 +1053,8 @@ type rpcResponse struct {
 type rpcError struct {
 	Code    int    `json:"code"`
 	Message string `json:"message"`
+	// Data is the §6.10 envelope of a failed resource request (§6.1.1).
+	Data any `json:"data,omitempty"`
 }
 
 // maxFrameBytes caps the size of a single inbound JSON-RPC line. The §6.8
@@ -1382,10 +1384,11 @@ func (s *mcpServer) handle(req rpcRequest) rpcResponse {
 		resp.Result = toolCallResult(s.callTool(req.Params))
 	case "resources/list":
 		// §5.0 — read-only mirror of load_artifact: artifact bodies are
-		// also exposed through MCP's resource protocol.
-		resp.Result = s.handleResourcesList()
+		// also exposed through MCP's resource protocol. A failure is a
+		// JSON-RPC error (§6.1.1 Resource requests).
+		resp.Result, resp.Error = resourceResponse(s.handleResourcesList())
 	case "resources/read":
-		resp.Result = s.handleResourcesRead(req.Params)
+		resp.Result, resp.Error = resourceResponse(s.handleResourcesRead(req.Params))
 	default:
 		resp.Error = &rpcError{Code: -32601, Message: "method not found: " + req.Method}
 	}

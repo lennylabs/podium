@@ -706,6 +706,24 @@ func rpcResult(t testing.TB, stdout string, id int) map[string]any {
 	return res
 }
 
+// rpcResourceError returns the JSON-RPC error of the response with the given
+// id, which a failed resources/list or resources/read carries in place of a
+// result (§6.1.1), and fails when the response carries a result instead.
+func rpcResourceError(t testing.TB, stdout string, id int) (code int, message string, data map[string]any) {
+	t.Helper()
+	env := rpcEnvelope(t, stdout, id)
+	if r, ok := env["result"]; ok && r != nil {
+		t.Fatalf("JSON-RPC id=%d returned a result, want an error: %v", id, r)
+	}
+	e, _ := env["error"].(map[string]any)
+	if e == nil {
+		t.Fatalf("JSON-RPC id=%d carries no error: %v", id, env)
+	}
+	message, _ = e["message"].(string)
+	data, _ = e["data"].(map[string]any)
+	return asInt(e["code"]), message, data
+}
+
 func asInt(v any) int {
 	switch n := v.(type) {
 	case float64:
