@@ -21,6 +21,7 @@ From 0.8.0, a registry can refuse requests from releases of the `podium` CLI, th
 - The refusal runs before authentication, so a caller with no credential can read the minimum of each client name and the message. Do not put internal information in `PODIUM_CLIENT_UPGRADE_MESSAGE`.
 - A 0.7.0 client reports the refusal as it reports any other error. The 0.7.0 `podium` CLI prints `error: HTTP 400:` followed by the response body, which carries the message. The 0.7.0 MCP server and SDKs report the code and the message. A 0.8.0 client prints the message alone (the CLI, which exits 1), returns it as the tool error (the MCP server), or raises `ClientVersionUnsupported` (the SDKs).
 - A Python SDK pre-release or development build reports a PEP 440 version, such as `0.8.0rc1`, that is not a Semantic Versioning version, so the registry admits it whatever the minimum.
+- A TypeScript SDK used from a source checkout or through `npm link` reports the version `0.0.0-dev` from its `package.json`. That is a Semantic Versioning version lower than every minimum, so the registry refuses such a build whenever `sdk` has a minimum. A published release reports its release version.
 - A rollback to 0.7.0 needs no step. 0.7.0 does not read either setting.
 
 ### Layer write and webhook refusals

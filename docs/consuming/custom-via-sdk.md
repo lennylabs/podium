@@ -133,7 +133,7 @@ except ClientVersionUnsupported as err:
     print(err.details["minimum"])
 ```
 
-In TypeScript, the rejection is a `ClientVersionUnsupported` whose `message` is the notice alone. The registry applies the minimum to the client name `sdk` only, so a program that sets `client_name` (`clientName`) to its own name is not refused.
+In TypeScript, the rejection is a `ClientVersionUnsupported` whose `message` is the notice alone. The registry applies the minimum to the client name `sdk` only, so a program that sets `client_name` (`clientName`) to its own name is not refused. A Python pre-release or development build reports a PEP 440 version such as `0.8.0rc1`, which the registry does not compare and so admits. A TypeScript SDK used from a source checkout or through `npm link` reports `0.0.0-dev`, which is lower than every minimum, so the registry refuses it whenever `sdk` has a minimum.
 
 ---
 
