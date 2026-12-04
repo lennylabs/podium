@@ -2,18 +2,18 @@
 
 | Field | Value |
 |:--|:--|
-| Status | Draft, revision 2 |
+| Status | Draft, revision 3 |
 | Date | 2026-12-03 |
 | Branch | `design/pqc-cnsa2-plan` |
 | Base | `origin/main` at `e0f9934b`, Go 1.27.4 |
 | Scope | Every signature, key exchange, digest, MAC, and TLS connection that Podium creates, verifies, or depends on, in the Go module, the Python and TypeScript SDKs, the release pipeline, and the Helm chart |
-| Review | Revision 1 received two independent adversarial reviews (simplification and tier promotion; security and completeness) and an empirical test run. Their findings and dispositions are in [Changes in revision 2](#changes-in-revision-2). |
+| Review | Revision 1 received two independent adversarial reviews (simplification and tier promotion; security and completeness) and an empirical test run. Revision 2 received a third independent review. The findings and their dispositions are in [Changes in revision 3](#changes-in-revision-3) and [Changes in revision 2](#changes-in-revision-2). |
 
 ## Summary
 
 Podium uses classical public-key cryptography on every surface. The registry-managed key, the delivery signature, and the audit anchor use Ed25519. Sigstore keyless signing and key-based author attestation use ECDSA P-256. Identity tokens are verified under RSA, ECDSA, or Ed25519. Integrity digests are SHA-256. Outbound TLS uses the Go defaults, which negotiate `X25519MLKEM768` where the peer supports it. None of these meets CNSA 2.0.
 
-The plan takes the signature algorithm from the trusted key, so ML-DSA-87 fits into the existing envelope, key files, and key rotation without a new format. Operators opt in to ML-DSA-87 for the registry key and the anchor key in the first release, and the default for new keys changes one release later. Integrity digests that a verifier compares against delivered bytes move to SHA-384 in one release-bound switch, while SHA-256 values that serve only as identifiers stay as they are. Every outbound connection goes through one TLS policy whose checks run in `VerifyConnection`. An opt-in `cnsa2` profile refuses every non-CNSA configuration that the operator has not named as an exception, and it logs the resulting posture at startup.
+The plan takes the signature algorithm from the trusted key, so ML-DSA-87 fits into the existing envelope, key files, and key rotation without a new format. Operators opt in to ML-DSA-87 for the registry key and the anchor key in the first release, and the default for new keys changes one release later. Integrity digests move to SHA-384 in one release-bound switch, while SHA-256 values that serve only as identifiers stay as they are. Every outbound connection goes through one policy package whose checks run in `VerifyConnection` and in its dialer. An opt-in `cnsa2` profile refuses every non-CNSA configuration, registration, and connection that the operator has not named as an exception, and it logs the resulting posture.
 
 External parties that cannot produce or verify CNSA 2.0 algorithms today become documented exceptions. They include SaaS identity providers, GitHub, AWS, the Sigstore public-good instance, and every public TLS endpoint tested. Changes are ranked on two axes only: backward compatibility and ecosystem compatibility.
 
@@ -64,11 +64,12 @@ Each change carries two ratings.
 ### D1. The algorithm comes from the key
 
 - The delivery, stored-row, and anchor envelopes keep their current form, `{"key_id","signature"}`. They gain no algorithm member and no list of signatures.
-- Key carriers keep their current form: the key file lines, `PODIUM_SIGNATURE_VERIFY_KEY`, the SDK key lists, and the anchor key file. A reader identifies the algorithm from the decoded length. An Ed25519 public key is 32 bytes and its private value is 64 bytes. An ML-DSA-87 public key is 2592 bytes and its private value is the 32-byte seed. An algorithm tag becomes necessary only when Podium accepts an algorithm whose lengths collide with an accepted one.
+- Key carriers keep their current form: the key file lines, `PODIUM_SIGNATURE_VERIFY_KEY`, the SDK key lists, and the anchor key file. A reader identifies the algorithm from the line type and the decoded length. An Ed25519 public key is 32 bytes and its private value is 64 bytes. An ML-DSA-87 public key is 2592 bytes and its private value is the 32-byte seed. Every reader accepts only a 64-byte value as an Ed25519 private value, so a 32-byte `private:` value is an ML-DSA-87 seed. An algorithm tag becomes necessary only when Podium accepts an algorithm whose lengths collide with an accepted one.
+- A seed has the length of an Ed25519 public key. A seed pasted into `PODIUM_SIGNATURE_VERIFY_KEY` or onto a `verify:` line is accepted as an Ed25519 key and fails closed at the first verification with `materialize.signature_invalid`. The documentation names this mistake, and `cnsa2` refuses the key at startup as an Ed25519 key.
 - A verifier tries each key of its set under that key's own algorithm. `key_id` stays an unauthenticated ordering hint and keeps its definition (the first 8 bytes of SHA-256 of the raw public key). A colliding `key_id` changes only the order in which keys are tried.
-- A key file reader checks that an ML-DSA-87 seed derives the public key on the `public:` line, as it checks an Ed25519 private key today.
+- A key file reader checks that an ML-DSA-87 seed derives the public key on the `public:` line, as it checks an Ed25519 private key today. Go, pyca/cryptography 48, and Node 24.7.0 and later derive the public key from a seed.
 - Podium-defined ML-DSA signatures carry a per-purpose context string: `podium/artifact/v1`, `podium/delivery/v1`, and `podium/audit-anchor/v1`. The context strings remove the residual risk that §8.6 accepts today, where a verifier outside the registry that trusts one key for both purposes accepts an anchor signature as an artifact signature. Formats defined elsewhere use the empty context: JWS (RFC 9964 requires it), DSSE in Sigstore bundles (the Sigstore libraries refuse a non-empty context), and release signatures that users check with stock tools.
-- The signed message stays the raw digest. The tag check of T1.3 and the different digest lengths keep a SHA-256 signature and a SHA-384 signature distinct. A future digest whose length equals an accepted one gets a new context-string version.
+- The signed message stays the raw digest. The tag check of T1.3 and the different digest lengths keep a SHA-256 signature and a SHA-384 signature distinct. Adding a digest whose length equals an accepted one requires a new context-string version for ML-DSA and either a framed message or the removal of Ed25519, because Ed25519 has no context.
 
 ### D2. ML-DSA-87 for every online signer
 
@@ -80,32 +81,36 @@ Measured on an Apple M3 Pro with Go 1.27.4, ML-DSA-87 signs in about 0.41 ms and
 
 The switch from Ed25519 to ML-DSA-87 uses the rotation that §4.7.9 already specifies.
 
-1. Consumers upgrade to a release that verifies ML-DSA-87 (T1.4).
+1. Every registry replica and every consumer upgrades to a release that verifies ML-DSA-87 (T1.4). A replica on an older release refuses a key file that holds an ML-DSA-87 line.
 2. Each consumer adds the registry's ML-DSA-87 public key beside the Ed25519 key.
 3. The registry runs `podium admin signing-key rotate --algorithm ml-dsa-87`, staged across replicas as today. The Ed25519 key moves to a `verify:` line, so stored-row admission keeps admitting rows it signed.
 4. `sign-stored-rows` re-signs every stored row under the ML-DSA-87 key.
-5. Consumers remove the Ed25519 key. A consumer in `offline-only` mode refreshes its §6.5 cache online before removing the key, because a cached record whose signature no longer verifies is refused in that mode.
+5. Each consumer removes the Ed25519 key while it runs in `always-revalidate` or `offline-first` mode, or empties its content cache. The extended cache-miss rule of T1.12 then refetches every cached record whose Ed25519 signature no longer verifies. A consumer in `offline-only` mode returns to that mode only after this step, because a `304` revalidation confirms the content hash and keeps the cached signature.
 
-During the window between steps 2 and 5, an attacker who can forge Ed25519 can present an Ed25519-signed envelope to a consumer that still trusts the Ed25519 key. This is the risk that §4.7.9 accepts for every rotation. An Ed25519 forgery needs a cryptographically relevant quantum computer at the time of the attack, because signatures are not exposed to harvest-now-decrypt-later collection. A consumer under the `cnsa2` profile refuses an Ed25519 key at startup, which gives a compliance-bound consumer the same protection that a runtime downgrade rule would.
-
-Revision 1 dual-signed the delivery envelope and added a downgrade rule. The reviews showed that it needed a second signing key in the key file, broke stored-row admission and offline caches, reversed the §4.7.9 rotation order, and admitted a stripping attack under a literal reading. It bought protection only for consumers that upgrade early, against an attacker who does not exist today. Revision 2 removes it.
+During the window between steps 2 and 5, an attacker who can forge Ed25519 can present an Ed25519-signed envelope to a consumer that still trusts the Ed25519 key. This is the risk that §4.7.9 accepts for every rotation. An Ed25519 forgery needs a cryptographically relevant quantum computer at the time of the attack, because signatures are not exposed to harvest-now-decrypt-later collection. A consumer under the `cnsa2` profile refuses an Ed25519 key unless the `signing` surface is excepted, so a `cnsa2` deployment names that exception from step 2 until step 5 and removes it afterward.
 
 ### D4. Digests
 
-- **Integrity digests move to SHA-384.** An integrity digest is one that a verifier compares against bytes it received or signs over. These are the delivery hash, the resource content hashes that the delivery record frames and that batch references carry, the package and layer digests that attestation subjects name, the audit chain, and the digest that the stored-row signature covers.
-- **Identifiers stay SHA-256.** `content_hash`, object-store keys, `key_id`, the key-based signer identifier, attestation bundle file names, cache and revision-mark scopes, the `--plan-digest`, ETags and attestation fingerprints, and the erasure tombstone serve to name or deduplicate. A SHA-256 collision at an object-store address makes a consumer refuse the body against the SHA-384 resource hash in the signed record, so the worst outcome is a refusal. The posture lists these values as non-security identifiers. Keeping `content_hash` at SHA-256 also keeps `@sha256:` pins resolving and leaves object storage untouched.
-- **The switch is release-bound.** It has no setting. The §13.4 first-start rewrite computes and stores a SHA-384 for every resource from the bytes it already reads, and re-signs stored rows over the SHA-384 digest of the content serialization. A filesystem-source sync and a server-source sync of the same release use the same algorithm, so the §7.5.3 and §11 lock equivalence holds. A consumer-computed value follows the tag of the value it is compared with.
-- **Verification rule.** A verifier accepts `sha256:` and `sha384:` on read for values the registry cannot rewrite: committed attestation bundles, committed lock files, audit history, and anchors. When a value lists several digests, as an in-toto subject does, every digest the verifier recognizes must match, and the strongest one is required. Under `cnsa2` a verifier ignores `sha256` and requires `sha384`. A man in the middle can choose a SHA-256 value only where SHA-256 is still accepted, and gaining anything from that choice needs a SHA-256 second preimage.
-- **Untagged values** (the audit `hash` and `prev_hash`) are distinguished by length: 64 hexadecimal digits for SHA-256 and 96 for SHA-384.
+- **Integrity digests move to SHA-384.** An integrity digest is one that a verifier compares against bytes it received, or that a signature or pin covers. These are the delivery hash, the resource content hashes that the delivery record frames and that batch references carry, the package and layer digests that attestation subjects name, the content digest defined below, the lock `file_hash`, and the audit chain.
+- **The content digest.** T2.2 adds `content_digest`, the SHA-384 digest of the §4.7.6 content serialization, stored per row by the §13.4 rewrite and computed at ingest. The stored-row signature covers it, the delivery record frames it, `podium sign` and `podium verify --content-hash` use it, and a `sha384:` content pin selects by it. A `sha256:` content pin keeps selecting by `content_hash` under `default`, and `cnsa2` refuses it unless the `content-pin` surface is excepted, because the binding from such a pin to bytes rests on SHA-256.
+- **Identifiers stay SHA-256.** `content_hash`, object-store keys, `key_id`, the key-based signer identifier, attestation bundle file names, cache and revision-mark scopes, the `--plan-digest`, ETags and attestation fingerprints, and the erasure tombstone serve to name or deduplicate. A SHA-256 collision at an object-store address makes a consumer refuse the body against the SHA-384 resource hash in the signed record, so the worst outcome is a refusal. The posture lists these values as non-security identifiers. Keeping `content_hash` at SHA-256 keeps `@sha256:` pins resolving and leaves object storage untouched.
+- **The switch is release-bound.** It has no setting. A filesystem-source sync and a server-source sync of the same release use the same algorithm, so the §7.5.3 and §11 lock equivalence holds. A consumer-computed value follows the tag of the value it is compared with.
+- **Verification rule.** A verifier accepts `sha256:` and `sha384:` on read for values the registry cannot rewrite: committed attestation bundles, committed lock files, audit history, and anchors. When a value lists several digests, as an in-toto subject does, every digest the verifier recognizes must match. Under `default` at least one recognized digest must be present. Under `cnsa2` the value must carry `sha384`, and a verifier ignores `sha256`. A man in the middle can choose a SHA-256 value only where SHA-256 is still accepted, and gaining anything from that choice needs a SHA-256 second preimage.
+- **Untagged values** (the audit `hash` and `prev_hash`) are distinguished by length: 64 hexadecimal digits for SHA-256 and 96 for SHA-384. A verifier accepts each link under the algorithm its length names.
 - SHA-256 is not practically broken by quantum computers. Grover's algorithm reduces preimage resistance to about 2^128, and the theoretical quantum collision bound of about 2^85 is impractical. The digest change is a compliance and margin requirement, and it ranks below the signature changes. Until it lands, an ML-DSA-87 delivery signature covers a SHA-256 digest, and the posture reports the delivery surface as not compliant.
 
-### D5. One outbound TLS policy, enforced in `VerifyConnection`
+### D5. One outbound policy package, enforced at the connection
 
-A single policy package builds every outbound HTTP client, `tls.Config`, SMTP client, and SSH client configuration. A test fails when a non-test file outside that package constructs an `http.Client`, an `http.Transport`, or a `tls.Config`, or uses `http.DefaultClient`.
+A single policy package builds every outbound HTTP client and transport, `tls.Config`, dialer, SMTP client, and SSH client configuration.
 
-- Under `default` the policy reproduces the Go 1.27 defaults, except that the SSH configuration names its key-exchange, cipher, and MAC lists explicitly and omits `diffie-hellman-group14-sha1`.
-- Under `cnsa2` the policy offers TLS 1.3 with `SecP384r1MLKEM1024` and `MLKEM1024`. Its `VerifyConnection` callback checks the negotiated version, group, and cipher suite, and the signature algorithms of the verified peer chain. The checks run in `VerifyConnection` because a library that clones the configuration can overwrite `MinVersion` and `CurvePreferences`. lib/pq does this, and it also replaces the DSN's `sslmode`, so the policy reproduces `verify-full` itself.
-- Go cannot restrict TLS 1.3 cipher suites, and a Go client always offers AES-128-GCM first. A peer configured to select only AES-256-GCM (for example OpenSSL 3.5 or later with `-ciphersuites TLS_AES_256_GCM_SHA384`) negotiates AES-256-GCM with a default Go client. A Go-based TLS 1.3 server selects AES-128-GCM whenever it is offered, so MinIO, the OpenTelemetry Collector, Caddy, Traefik, and a native Podium listener cannot serve a CNSA session. These peers need an OpenSSL front end or a named exception.
+- **Static check.** A test fails when a non-test file outside the policy package constructs an `http.Client`, an `http.Transport`, or a `tls.Config`, or uses `http.DefaultClient`, `http.DefaultTransport`, or the package-level `http.Get`, `http.Post`, `http.Head`, and `http.PostForm`.
+- **Third-party constructors.** These receive the policy client or configuration explicitly: minio-go through `Options.Transport`, the AWS IAM credentials client, `otlptracehttp` through `WithHTTPClient`, the `otelhttp` transport wrapper, go-git through `client.InstallProtocol("https", ...)` at package initialization (go-git otherwise uses `http.DefaultTransport`), lib/pq through a registered configuration, and the sigstore and TUF fetchers.
+- **Runtime check.** A `cnsa2` integration test drives each outbound surface against a TLS 1.2-only server and an X25519-only server and asserts the refusal. A static test cannot see inside libraries, so this test is what shows the policy holds.
+- **Under `default`** the policy reproduces the Go 1.27 defaults, except that the SSH configuration names its key-exchange, cipher, and MAC lists explicitly and omits `diffie-hellman-group14-sha1`.
+- **Under `cnsa2`** the policy offers TLS 1.3 with `SecP384r1MLKEM1024` and `MLKEM1024`. Its `VerifyConnection` callback checks the negotiated version, group, and cipher suite, and the leaf key and chain signature algorithms of the verified peer. The checks run in `VerifyConnection` because a library that clones the configuration can overwrite `MinVersion` and `CurvePreferences`. lib/pq does this, and it also replaces the DSN's `sslmode`, so the policy reproduces `verify-full` itself.
+- **Leaf keys.** `VerifyConnection` cannot see the TLS 1.3 handshake signature scheme. TLS 1.3 binds the scheme to an ML-DSA-87 or ECDSA P-384 key, but an RSA key may sign the handshake with SHA-256. Under `cnsa2` the policy accepts ML-DSA-87 leaf keys, accepts P-384 leaf keys under the CNSA 1.0 exception of the surface, and accepts RSA leaf keys only when the surface itself is excepted.
+- **Plaintext.** `VerifyConnection` runs only on TLS. Under `cnsa2` the policy's dialer refuses a connection without TLS to a non-loopback address unless the surface is excepted, the SMTP client requires STARTTLS, and the registry refuses to bind a non-loopback address unless the `listener` surface is excepted. This covers every outbound URL, including `PODIUM_REGISTRY`, webhook receivers, embedding and vector endpoints, identity providers, Git remotes, and the Sigstore and TUF endpoints.
+- **Cipher suites.** Go cannot restrict TLS 1.3 cipher suites, and a Go client always offers AES-128-GCM first. A peer configured to select only AES-256-GCM (for example OpenSSL 3.5 or later with `-ciphersuites TLS_AES_256_GCM_SHA384`) negotiates AES-256-GCM with a default Go client. A Go-based TLS 1.3 server selects AES-128-GCM whenever it is offered, so MinIO, the OpenTelemetry Collector, Caddy, Traefik, and a native Podium listener cannot serve a CNSA session. These peers need an OpenSSL front end or a named exception.
 - `smtp.SendMail` accepts no `tls.Config`, so notifications move to `smtp.NewClient` with `StartTLS`.
 
 ### D6. Exception to the pre-1.0 compatibility rule
@@ -114,9 +119,10 @@ A single policy package builds every outbound HTTP client, `tls.Config`, SMTP cl
 
 | Dual path | Removal condition |
 |:--|:--|
-| Verifiers accept `sha256:` and `sha384:` integrity digests | Podium drops SHA-256 integrity digests, announced in the changelog |
+| Verifiers accept `sha256:` and `sha384:` integrity digests, including lock `file_hash` | Podium drops SHA-256 integrity digests, announced in the changelog |
 | Consumers accept delivery records `/2` and `/3` | The same release |
 | Verifiers compute package and layer digests `/1` and `/2` for committed bundles | The same release |
+| `sha256:` and `sha384:` content pins | The same release |
 | Audit verifiers accept 64-digit and 96-digit links | Audit retention has expired every SHA-256 record |
 
 The verification of Ed25519 and ML-DSA-87 keys side by side is permanent agility and needs no exception.
@@ -137,20 +143,28 @@ The Sigstore project builds its post-quantum support as a separate stack with Bu
 
 ### The `cnsa2` profile
 
-The profile has two settings, each with a §13.12 entry.
+The profile has two settings, each with a §13.12 entry in the class of variables that a white-space value would relax, so an empty or white-space value refuses startup rather than selecting `default`.
 
 - `PODIUM_CRYPTO_PROFILE` takes `default` or `cnsa2`, with `default` as the default.
 - `PODIUM_CRYPTO_EXCEPTIONS` takes a comma-separated list of surface names from the posture table, for example `identity,git,objectstore`. It has no effect under `default`.
 
+Under `cnsa2` the profile is evaluated at three points:
+
+- **At startup**, for every configured surface. A surface that does not meet CNSA 2.0 and is not named in `PODIUM_CRYPTO_EXCEPTIONS` refuses startup. The refusal lists every violation at once, so the startup error serves as the pre-flight report.
+- **At registration**, for surfaces created at run time, such as a layer registered with `podium layer register` or a webhook receiver created through `POST /v1/webhooks`. A registration that would create a non-compliant surface that is not excepted is refused with a new §6.10 code, `config.crypto_profile_violation`, whose `details.surface` names the surface.
+- **Per connection and per response**, for peer-dependent surfaces: the TLS and plaintext checks of D5, and a consumer's checks of the delivery digest algorithm and signing key.
+
+The process logs the posture table at startup and re-evaluates it when a surface is created, with each surface marked compliant, excepted, or a non-security identifier. `podium verify` and `podium attest check` print the algorithm of every key, leaf, and trust root they used.
+
 Under `cnsa2`:
 
-- The process computes the posture of every surface from its effective configuration. A surface that does not meet CNSA 2.0 and is not named in `PODIUM_CRYPTO_EXCEPTIONS` refuses startup. The refusal lists every violation at once, so the startup error serves as the pre-flight report.
-- The process logs the posture table at startup, with each surface marked compliant, excepted, or a non-security identifier.
 - A consumer's §4.7.9 verification policy becomes `always`. A policy of `never` must be named as an exception.
-- The profile refuses non-ML-DSA-87 signing, verification, and anchor keys; the outbound TLS checks of D5; a Postgres DSN whose `sslmode` is weaker than `verify-full`; plaintext URLs to non-loopback hosts for object storage, audit export, and OTLP; JWS algorithms outside `ML-DSA-87`, `ES384`, `RS384`, `RS512`, `PS384`, and `PS512` with RSA of at least 3072 bits; SHA-256 integrity digests once T2.2 has shipped; and SHA-256-only attestation subjects.
+- The profile refuses non-ML-DSA-87 signing, verification, and anchor keys; the outbound TLS and plaintext checks of D5; a Postgres DSN whose `sslmode` is weaker than `verify-full`; JWS algorithms outside `ML-DSA-87`, `ES384`, `RS384`, `RS512`, `PS384`, and `PS512` with RSA of at least 3072 bits; SHA-256 integrity digests and `sha256:` content pins; and SHA-256-only attestation subjects.
+- Outbound webhooks and notifications send only the SHA-384 signature header (T1.9).
 - CNSA 1.0 algorithms (P-384, RSA of at least 3072 bits) need a named exception, so a CNSA 1.0 posture is always visible.
-- Each process reads its own profile. The registry never pushes a profile to consumers, because consumer-side verification exists to protect consumers from the registry. The SDKs read `PODIUM_CRYPTO_PROFILE` for signature and digest checks, and apply TLS checks where their runtime allows (T3.4).
-- The Helm chart exposes the profile and refuses `cnsa2` with the bundled Postgres, which runs with `sslmode=disable`, unless `postgres` is excepted.
+- Each process reads its own profile. The registry never pushes a profile to consumers, because consumer-side verification exists to protect consumers from the registry.
+- The SDKs read `PODIUM_CRYPTO_PROFILE` for signature and digest checks. The TypeScript SDK on Node 24.8.0 or later refuses construction under `cnsa2` unless the process TLS defaults (`tls.DEFAULT_MIN_VERSION`, `tls.DEFAULT_ECDH_CURVE`, and `tls.DEFAULT_CIPHERS`) hold the CNSA values, and it sets them when the caller opts in. The Python SDK applies the checks that its runtime allows (T3.4).
+- The Helm chart exposes the profile, omits the variable rather than rendering it empty, and refuses `cnsa2` with the bundled Postgres, which runs with `sslmode=disable`, unless `postgres` is excepted.
 
 A single switch with no exceptions was rejected, because against current peers it refuses every SaaS identity provider, GitHub, AWS S3, the Sigstore public-good instance, and every public TLS endpoint tested. A setting per surface was rejected, because a value carried over from an old configuration would silently weaken a deployment that believes it complies.
 
@@ -160,11 +174,11 @@ Rows marked *tested* come from experiments run for this plan.
 
 | Party | Status |
 |:--|:--|
-| Go 1.27.4 | `crypto/mldsa` (32-byte seeds, context strings), ML-DSA in `crypto/x509` and `crypto/tls`, and the `SecP384r1MLKEM1024` and `MLKEM1024` groups. The default curve list prefers `X25519MLKEM768` and includes `SecP384r1MLKEM1024`; it omits `MLKEM1024`. TLS 1.3 cipher suites are not configurable. *Tested:* `crypto/mldsa` fails under FIPS module v1.0.0, which the `certified` alias selects, and works under v1.26.0 in every FIPS mode. go.dev states that the CMVP-certified iteration of v1.26.0 (certificate #5581) ships from Go 1.27.5, which is unreleased. |
+| Go 1.27.4 | `crypto/mldsa` (32-byte seeds, context strings), ML-DSA in `crypto/x509` and `crypto/tls`, and the `SecP384r1MLKEM1024` and `MLKEM1024` groups. The default curve list prefers `X25519MLKEM768` and includes `SecP384r1MLKEM1024`; it omits `MLKEM1024`. TLS 1.3 cipher suites are not configurable, and `ConnectionState` does not expose the handshake signature scheme. *Tested:* `crypto/mldsa` fails under FIPS module v1.0.0, which the `certified` alias selects, and works under v1.26.0 in every FIPS mode. go.dev states that the CMVP-certified iteration of v1.26.0 (certificate #5581) ships from Go 1.27.5, which is unreleased. |
 | Python | *Tested:* pyca/cryptography 48.0.0 and later provide ML-DSA-87 with context strings. 47.0.0 has the API and raises `UnsupportedAlgorithm` on the macOS wheel. Python 3.14.5 cannot restrict TLS 1.3 groups or cipher suites. |
-| Node.js | *Tested:* WebCrypto ML-DSA-87 from 24.7.0, with the `context` parameter from 24.8.0 (24.7.0 refuses a non-empty context). `node:crypto` has ML-DSA-87 from 24.6.0 and ignores the context in 24.6.0 and 24.7.0. Node 22.20.0 and later verify ML-DSA through an imported SPKI key without a context. No 22.x release has WebCrypto ML-DSA. |
+| Node.js | *Tested:* WebCrypto ML-DSA-87 from 24.7.0, with the `context` parameter from 24.8.0 (24.7.0 refuses a non-empty context). `node:crypto` has ML-DSA-87 from 24.6.0 and ignores the context in 24.6.0 and 24.7.0, so an empty-context signature verifies under any context there. Node 22.20.0 and later verify ML-DSA through an imported SPKI key without a context. No 22.x release has WebCrypto ML-DSA. On Node 24.8.0, `fetch` honors `tls.DEFAULT_MIN_VERSION`, `tls.DEFAULT_ECDH_CURVE`, and `tls.DEFAULT_CIPHERS`, and reaches `SecP384r1MLKEM1024` and `MLKEM1024` servers with AES-256-GCM. |
 | Interop | *Tested:* Go, cryptography 48 and later, Node 24.8.0 and later, and OpenSSL 3.6 sign and verify each other's ML-DSA-87 signatures with context strings, using a 32-byte seed or seed-only PKCS#8 and a raw or SPKI public key. OpenSSL's default private-key file holds the seed and the expanded key, which Go and cryptography refuse; `-provparam ml-dsa.output_formats=seed-only` produces the accepted form. |
-| Sigstore tools | *Tested:* cosign v3.1.6 verifies ML-DSA-44, 65, and 87 blob signatures and key-signed v0.3 bundles; cosign v3.0.6 cannot load the keys. No cosign version generates, imports, or signs with ML-DSA. cosign imports and signs with a P-384 key. sigstore-go v1.4.1 verifies ML-DSA-87 and P-384 key-signed bundles with the empty context, and its new `KeyVerifier` returns not implemented. `@sigstore/verify` 4.1.4 verifies ML-DSA-87 and refuses P-384 with SHA-384, because `@sigstore/core` 4.0.2 defaults EC keys to SHA-256. sigstore-python 4.6.0 has no key-signed verification. |
+| Sigstore tools | *Tested:* cosign v3.1.6 verifies ML-DSA-44, 65, and 87 blob signatures and key-signed v0.3 bundles; cosign v3.0.6 cannot load the keys. No cosign version generates, imports, or signs with ML-DSA. cosign imports and signs with a P-384 key. sigstore-go v1.4.1 verifies ML-DSA-87 and P-384 key-signed bundles with the empty context, and its new `KeyVerifier` returns not implemented. `@sigstore/verify` 4.1.4 verifies ML-DSA-87 and refuses P-384 with SHA-384 in the DSSE, checkpoint, and signed-entry-timestamp checks, because `@sigstore/core` 4.0.2 defaults EC keys to SHA-256. sigstore-python 4.6.0 has no key-signed verification. |
 | Sigstore services | The post-quantum stack is a separate deployment with Bundle v2. A production post-quantum public-good instance is targeted for mid-2027, and the classical instance is planned to turn down in 2029 or 2030. *Tested:* the public-good root holds P-384 Fulcio and TSA intermediates, a P-256 Rekor v1 key, an Ed25519 Rekor v2 key, and P-256 CT log keys. GitHub's instance holds P-384 CA and TSA certificates. Neither holds an ML-DSA key. |
 | TLS peers | *Tested:* no public endpoint accepts `SecP384r1MLKEM1024`, including GitHub, GitLab, Bitbucket, S3, Google, Entra, Okta, Auth0, the Sigstore services, OpenAI, PyPI, npm, and Cloudflare. Google endpoints accept `MLKEM1024`. GitHub and Bitbucket refuse P-384 and every post-quantum group. Entra negotiates P-384 with AES-256-GCM. Every peer tested accepts AES-256-GCM when it is the only suite offered. npm and Okta tenant domains serve TLS 1.2 only. |
 | Identity providers | *Tested:* Google, Entra, Okta, Auth0, GitHub Actions, and Sigstore publish only RSA-2048 keys, and GitLab adds one RSA-4096 key. RFC 9964 registers ML-DSA-87 for JWS with the empty context and the `AKP` key type. *Tested:* a custom golang-jwt method needs about 40 lines, and an ML-DSA-87 token is about 6.4 KB. |
@@ -177,17 +191,18 @@ Every change in this tier is additive or refuses only an unsafe input, and every
 
 | ID | Change | Spec |
 |:--|:--|:--|
-| T1.1 | **Outbound TLS policy package** (D5). Route every outbound connection through it: the audit destinations, object storage and its IAM client, Postgres, the embedding providers, the vector stores (Pinecone, Qdrant, Weaviate), outbound webhooks, SMTP notifications, OIDC discovery and JWKS, the web UI code exchange, Sigstore and TUF, attestation bundle fetch and the GitHub API, URL probes at ingest, Git over HTTPS and SSH, OTLP tracing, server-source sync, and the MCP server's and CLI's registry and presigned-URL clients. Add the construction test. | §13.12 |
+| T1.1 | **Outbound policy package** (D5), with the static check, the third-party constructor list, and the `cnsa2` integration test. Route every outbound connection through it: the audit destinations, object storage and its IAM client, Postgres, the embedding providers, the vector stores (Pinecone, Qdrant, Weaviate), outbound webhooks, SMTP notifications, OIDC discovery and JWKS, the web UI code exchange, Sigstore and TUF, attestation bundle fetch and the GitHub API, URL probes at ingest, Git over HTTPS and SSH, OTLP tracing, server-source sync, and the MCP server's and CLI's registry and presigned-URL clients. | §13.12 |
 | T1.2 | **Identity keys.** Enforce the RSA minimum and the curve binding, add `PS256`, `PS384`, and `PS512`, and accept `ML-DSA-87` JWS for runtime keys and OIDC tokens: an `AKP` JWK with a required `alg`, a key whose parameter set is checked to be ML-DSA-87, and the empty context. | §6.3.2, §6.3.3 |
 | T1.3 | **Digest tag hardening.** The registry-managed signer and verifier, and both SDKs, accept exactly `sha256` with 32 bytes, and `sha384` with 48 bytes once T1.5 lands, in lower-case hex. Today `decodeContentHash` discards the tag, so `md5:` is signed as a 16-byte message and a signature over `sha256:X` verifies for `sha3-256:X`. No verifier is exploitable today, because every verifier recomputes the digest. | §4.7.9 |
-| T1.4 | **ML-DSA-87 for Podium signatures, opt-in** (D1, D3). Every verifier (registry admission, MCP server, CLI, Python SDK, and TypeScript SDK) accepts ML-DSA-87 keys in the existing carriers and ML-DSA-87 signatures in the existing `signature` member. `podium admin signing-key generate` and `rotate`, and the anchor key generator, take `--algorithm ml-dsa-87`. The anchor shared-key refusal compares keys of any algorithm. The SDKs detect ML-DSA support when a configured key is ML-DSA-87 and fail construction with `config.signature_provider_unavailable` when the runtime lacks it (Node earlier than 24.8.0, cryptography earlier than 48, or a runtime linked against OpenSSL earlier than 3.5). A client with Ed25519 keys only runs as today. The documentation states how auditors verify anchors and delivery signatures with OpenSSL 3.5 or later, including the context string and the seed-only key form. Add ML-DSA-87 vectors to `test/vectors` and to the test harnesses. | §4.7.9, §4.7.10, §6.2, §7.6.3, §8.6, §13.12 |
+| T1.4 | **ML-DSA-87 for Podium signatures, opt-in** (D1, D3). Every verifier (registry admission, MCP server, CLI, Python SDK, and TypeScript SDK) accepts ML-DSA-87 keys in the existing carriers and ML-DSA-87 signatures in the existing `signature` member. `podium admin signing-key generate` and `rotate`, and the anchor key generator, take `--algorithm ml-dsa-87`. The anchor shared-key refusal compares keys of any algorithm. When a configured key is ML-DSA-87, an SDK runs a known-answer test at construction through the API it uses (WebCrypto in TypeScript): a fixed ML-DSA-87 vector signed under a Podium context must verify under that context and fail under the empty context. A runtime that fails the test refuses construction with `config.signature_provider_unavailable`, which covers Node 24.6.0 and 24.7.0, cryptography earlier than 48, and runtimes linked against OpenSSL earlier than 3.5. A client with Ed25519 keys only runs as today. The documentation states how auditors verify anchors and delivery signatures with OpenSSL 3.5 or later, including the context string and the seed-only key form. Add ML-DSA-87 vectors to `test/vectors` and to the test harnesses. | §4.7.9, §4.7.10, §6.2, §7.6.3, §8.6, §13.12 |
 | T1.5 | **SHA-384 acceptance.** Every verifier accepts `sha384:` wherever it accepts `sha256:`, applies the D4 verification rule, and accepts 96-digit audit links. `podium attest` writes both digests into each in-toto subject. | §4.7.6, §4.7.10, §4.7.11, §8.6 |
-| T1.6 | **Key-based author signers.** Go, Python, and TypeScript verifiers accept ECDSA P-384 with SHA-384 and ML-DSA-87 with the empty context. The TypeScript SDK verifies key-signed DSSE in Podium code, because `@sigstore/verify` refuses P-384 with SHA-384. `podium attest sign --key` produces ML-DSA-87 and P-384 key-signed v0.3 bundles (D7). Authors who use cosign can sign with an imported P-384 key. | §4.7.11 |
-| T1.7 | **Operator-defined Sigstore instances** accept P-384 leaves, log keys, and TSA keys as a CNSA 1.0 option. sigstore-go v1.4.1 verifies P-384. | §4.7.9, §4.7.11 |
-| T1.8 | **The `cnsa2` profile**: `PODIUM_CRYPTO_PROFILE`, `PODIUM_CRYPTO_EXCEPTIONS`, the posture table, the startup refusals, the forced verification policy, and the Helm chart value. The profile covers the surfaces that exist in each release and grows as later items land. | §4.7.9, §13.12, new §13.12 subsection, §6.10 |
-| T1.9 | **Outbound webhook `signature_algorithm`** per receiver, `sha256` by default or `sha384`. | §7.3.2 |
+| T1.6 | **Key-based author signers.** Go, Python, and TypeScript verifiers accept ECDSA P-384 with SHA-384 and ML-DSA-87 with the empty context. The TypeScript SDK verifies key-signed DSSE in Podium code, because `@sigstore/verify` refuses P-384 with SHA-384. T1.6 adds `podium attest sign --key`, which produces ML-DSA-87 and P-384 key-signed v0.3 bundles (D7) from a seed-only PKCS#8 or PKCS#8 P-384 key file, with the empty context. No external tool signs ML-DSA-87. Authors who use cosign can sign with an imported P-384 key. | §4.7.11, §7.3.5 |
+| T1.7 | **Operator-defined Sigstore instances** accept P-384 leaves, log keys, and TSA keys as a CNSA 1.0 option in the Go and Python verifiers. sigstore-go v1.4.1 verifies P-384. The TypeScript part is T3.7. | §4.7.9, §4.7.11 |
+| T1.8 | **The `cnsa2` profile**: `PODIUM_CRYPTO_PROFILE`, `PODIUM_CRYPTO_EXCEPTIONS`, the posture table, the evaluation at startup, at registration, and per connection or response, `config.crypto_profile_violation`, the forced verification policy, algorithm reporting in `podium verify` and `podium attest check`, the TypeScript SDK's TLS defaults check, and the Helm chart value. The profile covers the surfaces that exist in each release and grows as later items land. | §4.7.9, §6.10, §7.3.1, §7.3.2, §13.12, new §13.12 subsection |
+| T1.9 | **SHA-384 webhook signatures.** Every outbound webhook and notification delivery adds a second header that carries `sha384=<hex>` under the same secret, beside the existing `X-Podium-Signature: sha256=<hex>`. Receivers that ignore it are unaffected, and the change needs no setting and no API change. Under `cnsa2` the delivery omits the SHA-256 header. | §7.3.2, §8.2 |
 | T1.10 | **Release signing.** Publish a `SHA384SUMS` file that covers the binaries, archives, and container image digests, with a detached ML-DSA-87 signature (empty context) from an offline or HSM-held key. Publish the public key in the repository and on the documentation site, and document verification with OpenSSL 3.5 or later. | none |
 | T1.11 | **Deployment documentation and FIPS build.** Document an OpenSSL 3.5 or later proxy restricted to `TLS_AES_256_GCM_SHA384`, `SecP384r1MLKEM1024`, and `MLKEM1024`, with an ML-DSA-87 or P-384 certificate, placed on the loopback interface beside the registry so the plaintext hop stays inside the pod. State that a Go-based proxy cannot meet CNSA 2.0. Ship a FIPS build variant with `GOFIPS140=v1.26.0`, labelled as the in-process module until Go 1.27.5 ships the certified iteration. | none |
+| T1.12 | **Cache-miss rule.** In `always-revalidate` and `offline-first`, the MCP server treats every §6.6 step-2 refusal of a cached record as a cache miss, as it treats `materialize.signature_invalid` today. A key removal (D3 step 5), a delivery-record version change (T2.2), and the end of SHA-256 acceptance then refetch the affected records instead of failing until the cache is emptied. | §6.5, §6.6 |
 
 ## Tier 2
 
@@ -196,8 +211,8 @@ Every change in this tier needs an ordered rollout that Podium documents, and Po
 | ID | Change | Backward compatibility | Spec |
 |:--|:--|:--|:--|
 | T2.1 | **New registry and anchor keys default to ML-DSA-87.** Existing key files keep their algorithm. A new registry whose consumers run a release older than T1.4 must generate an Ed25519 key with `--algorithm ed25519`. | wire for a new registry with older consumers | §4.7.9, §8.6, §13.10, §13.12 |
-| T2.2 | **SHA-384 integrity digests** (D4): delivery record `/3`, stored per-resource SHA-384 values written by the §13.4 rewrite, package and layer digests `/2`, and stored-row signatures over the SHA-384 digest of the content serialization. `content_hash` and object-store keys stay SHA-256. Consumers upgrade to a release with T1.5 first. The §11 equivalence test runs under both algorithms. | migration and wire, ordered | §4.7.6, §4.7.10, §7.2, §7.5.3, §11, §13.4 |
-| T2.3 | **Audit chain under SHA-384**, distinguished by length. A retention or erasure rewrite re-hashes the whole file under the current algorithm and records the superseded head, which the existing `superseded_head` reconciliation covers. After the first SHA-384 record, a verifier refuses a SHA-256 link. External chain verifiers update, so the changelog announces the change. | wire for external chain verifiers, announced | §8.4, §8.5, §8.6 |
+| T2.2 | **SHA-384 integrity digests** (D4): `content_digest` stored per row and computed at ingest, delivery record `/3` framing `content_digest` and SHA-384 resource hashes, stored per-resource SHA-384 values, package and layer digests `/2`, lock `file_hash` under SHA-384, `sha384:` content pins, and stored-row signatures over `content_digest`. `content_hash` and object-store keys stay SHA-256. The §13.4 rewrite, its classification, the `--plan-digest` inputs, the stranding refusals, and admission key on `content_digest` instead of the stored `content_hash`. Consumers upgrade to a release with T1.5 and T1.12 first. Every release N registry process stops before the first N+1 process starts, as §13.4 requires for a change to a stored value. The §11 equivalence test runs under both algorithms. | migration and wire, ordered | §4.7.6, §4.7.9, §4.7.10, §7.2, §7.5.3, §11, §13.4 |
+| T2.3 | **Audit chain under SHA-384**, distinguished by length. A retention or erasure rewrite re-hashes the whole file under the current algorithm and records the superseded head, which the existing `superseded_head` reconciliation covers. A verifier accepts each link under the algorithm its length names, so a file that processes of two releases append to during a staggered upgrade still verifies. External chain verifiers update, so the changelog announces the change. | wire for external chain verifiers, announced | §8.4, §8.5, §8.6 |
 
 ## Tier 3
 
@@ -207,10 +222,11 @@ Every change in this tier depends on a party that supports the algorithm only pa
 |:--|:--|:--|
 | T3.1 | Outbound TLS under `cnsa2` | Self-hosted peers behind OpenSSL 3.5 or later comply. No public endpoint tested accepts `SecP384r1MLKEM1024`, and only Google accepts `MLKEM1024`. Go-based servers select AES-128-GCM. |
 | T3.2 | JWS under `cnsa2` | Self-hosted identity providers and runtime issuers that sign with ML-DSA-87, ES384, or RSA of at least 3072 bits comply. |
-| T3.3 | Git over SSH under `cnsa2` | A CNSA 1.0 configuration (`ecdh-sha2-nistp384`, `aes256-gcm`, P-384 host key) works against a self-hosted server. The public forges offer no P-384 host key. |
-| T3.4 | SDK TLS | Node exposes group and cipher-suite options through OpenSSL 3.5. Python cannot restrict TLS 1.3 groups or cipher suites, so it can only check the negotiated suite after the handshake. |
+| T3.3 | Git over SSH under `cnsa2` | A CNSA 1.0 configuration (`ecdh-sha2-nistp384`, `aes256-gcm`, a P-384 host key, and a P-384 user key) works against a self-hosted server. The public forges offer no P-384 host key. No CNSA 2.0 SSH key exchange or user key exists. |
+| T3.4 | Python SDK TLS and TypeScript peer-certificate checks | Python cannot restrict TLS 1.3 groups or cipher suites, so it can only check the negotiated suite after the handshake. Node's `fetch` exposes no peer-certificate algorithm check. |
 | T3.5 | Sigstore Bundle v2 (D7) | sigstore-go's managed-key and PKI verifiers are unimplemented, ML-DSA-87 is pending in sigstore-go signing, and the post-quantum public-good instance is targeted for mid-2027. |
 | T3.6 | LMS release signing | Needs an HSM that tracks state. User-side LMS verification tooling is sparse. |
+| T3.7 | P-384 Sigstore instances in the TypeScript SDK | `@sigstore/core` 4.0.2 defaults EC keys to SHA-256 in the DSSE, checkpoint, and signed-entry-timestamp checks. An upstream fix or Podium-side verification of those signatures clears it. |
 
 ## Tier 4: documented exceptions
 
@@ -226,7 +242,7 @@ These surfaces depend on parties that cannot produce or verify CNSA 2.0 algorith
 | PKCE | RFC 7636 fixes `S256` |
 | Git object IDs | Repositories use SHA-1, and go-git v5 reads SHA-1 only. Attestation digests carry content integrity. |
 | Browser-facing TLS and Go-based TLS servers | Go selects AES-128-GCM when offered, and browsers do not offer `SecP384r1MLKEM1024` |
-| SSH key exchange | No library or forge offers ML-KEM-1024 |
+| SSH key exchange and keys | No library or forge offers ML-KEM-1024 or an ML-DSA-87 key type |
 | Rekor log hashing | The Rekor Merkle tree uses SHA-256 |
 
 ## Reviewed with no change
@@ -239,8 +255,13 @@ These surfaces depend on parties that cannot produce or verify CNSA 2.0 algorith
 ## Release sequencing
 
 1. A proposal pipeline run stages the spec changes for D1, D3, D4, D5, the profile, and Tier 1.
-2. Release N ships Tier 1. Defaults are unchanged. Operators may rotate to ML-DSA-87 after their consumers run release N.
-3. Release N+1 ships T2.1 and T2.2. Consumers upgrade to release N or later before the registry upgrades to N+1.
+2. Release N ships Tier 1. Defaults are unchanged.
+   - Operators may rotate to ML-DSA-87 (D3) once every registry replica and every consumer runs release N.
+   - A `cnsa2` deployment on release N names `delivery`, `content-pin`, and `audit` as exceptions, because their digests stay SHA-256 until T2.2 and T2.3. It also names `signing` during the rotation window of D3.
+3. Release N+1 ships T2.1 and T2.2.
+   - Consumers upgrade to release N or later before the registry upgrades to N+1.
+   - Every release N registry process stops before the first N+1 process starts.
+   - A `cnsa2` consumer refuses SHA-256 deliveries once it runs N+1, so a `cnsa2` consumer upgrades to N+1 only after its registry does, or keeps `delivery` excepted until then.
 4. T2.3 ships in N+1 or N+2 with a changelog notice for external chain verifiers.
 5. Tier 3 and Tier 4 rows move as their constraints clear.
 
@@ -250,6 +271,7 @@ These surfaces depend on parties that cannot produce or verify CNSA 2.0 algorith
 2. The names and granularity of the posture-table surfaces used by `PODIUM_CRYPTO_EXCEPTIONS`.
 3. Whether the registry exposes its posture through an endpoint in addition to the startup log.
 4. When Podium drops SHA-256 integrity digests and the D6 read paths.
+5. The name of the SHA-384 webhook signature header (T1.9).
 
 ## Defects found during the assessment
 
@@ -258,47 +280,59 @@ These surfaces depend on parties that cannot produce or verify CNSA 2.0 algorith
 
 ## Spec sections affected
 
-§4.7.6, §4.7.9, §4.7.10, §4.7.11, §6.2, §6.3.2, §6.3.3, §6.5, §6.10, §7.2, §7.3.2, §7.5.3, §7.6.2, §7.6.3, §8.4, §8.5, §8.6, §11, §13.4, §13.10, and §13.12.
+§4.7.6, §4.7.9, §4.7.10, §4.7.11, §6.2, §6.3.2, §6.3.3, §6.5, §6.6, §6.9, §6.10, §7.2, §7.3.1, §7.3.2, §7.3.5, §7.5.3, §7.6.2, §7.6.3, §8.2, §8.4, §8.5, §8.6, §11, §13.4, §13.10, and §13.12.
+
+## Changes in revision 3
+
+Revision 3 applies the findings of an independent adversarial review of revision 2, cited as *V*. The review confirmed that removing dual signing and the downgrade rule, keeping `key_id`, removing the digest framing, identifying keys by length, and the D4 object-store argument are sound.
+
+**Corrections to designs that did not work**
+
+- **Content pins and `podium sign`** (V1). After T2.2 a `sha256:` content pin and `podium sign` would still bind bytes through SHA-256 while the posture called `content_hash` an identifier. T2.2 now stores `content_digest`, the SHA-384 digest of the content serialization that the stored-row signature already needed (V8). The delivery record frames it, `podium sign` uses it, and `sha384:` pins select by it. `cnsa2` refuses `sha256:` pins unless excepted.
+- **Cache transitions** (V2). The ETag is the content hash and a `304` keeps the cached signature, and the cache-miss rule fired only on `signature_invalid`. T1.12 extends the rule to every step-2 refusal, and D3 step 5 removes the key while the consumer revalidates.
+- **Runtime surfaces** (V3). The profile is now evaluated at startup, at registration with `config.crypto_profile_violation`, and per connection or response.
+- **Plaintext** (V4). The policy's dialer refuses connections without TLS to non-loopback addresses under `cnsa2`, SMTP requires STARTTLS, and the registry refuses a non-loopback bind unless `listener` is excepted. The per-surface list of three is removed.
+- **Library default clients** (V5). The static check covers `http.DefaultTransport` and the package-level request functions. D5 lists the third-party constructors that receive the policy client, and a `cnsa2` integration test asserts each refusal.
+- **Audit chain** (V6). The rule that refused a SHA-256 link after the first SHA-384 link is removed, because several processes of different releases append to one file during an upgrade. This is a simplification.
+- **TypeScript Sigstore** (V7). P-384 instances in the TypeScript SDK move to T3.7, because `@sigstore/verify` defaults EC keys to SHA-256 in three checks.
+
+**Smaller corrections**
+
+- D5 states that `VerifyConnection` cannot see the handshake signature scheme and limits RSA leaves to excepted surfaces (V9).
+- T1.4 specifies a known-answer test for ML-DSA support, which catches Node 24.6.0 and 24.7.0 (V10).
+- T1.9 replaces the per-receiver setting with a second SHA-384 header on every webhook and notification delivery, which restores notifications (V11).
+- The TypeScript SDK's TLS defaults check moves to Tier 1 inside T1.8 (V12).
+- Lock `file_hash` migrates with T2.2. Algorithm reporting in `podium verify` and `podium attest check` returns in T1.8. SSH user keys join T3.3. §6.6, §6.9, §7.3.1, §7.3.5, and §8.2 join the spec list. The profile variables join the §13.12 white-space class, and the chart omits an empty value (V13).
+- T1.6 states that it adds `podium attest sign --key` and specifies its key format (V14).
+- D1 names the seed-paste mistake and the Ed25519 caveat for equal-length digests (V15).
+- D3 and Release sequencing state the replica upgrade, the `cnsa2` exceptions on release N and during rotation, the `cnsa2` consumer order at N+1, and the §13.4 stop for T2.2 (V16).
+- The D4 verification rule no longer contradicts accepting SHA-256 under `default` (V17).
 
 ## Changes in revision 2
 
-Revision 2 applies the findings of two independent adversarial reviews of revision 1 and of an empirical test run. Findings are cited as *S* (security and completeness review), *R* (simplification and tier-promotion review), and *Q* (test run).
+Revision 2 applied the findings of two independent adversarial reviews of revision 1 and of an empirical test run, cited as *S* (security and completeness), *R* (simplification and tier promotion), and *Q* (test run).
 
 **Simplifications**
 
-- **Dual signing, the `signatures` list, the `alg` hint, and the downgrade rule are removed** (R1, R3, R4, R5, S2, S3, S23). The algorithm comes from the key, and the switch uses the existing rotation (D3). The reviews showed that dual signing needed two signing keys in one key file, which every reader refuses (`pkg/sign/keyfile.go:80-86`). They also showed that the downgrade rule refused stored rows during re-signing, refused old anchors and offline caches, and could be bypassed under a literal reading. D3 states the security argument.
-- **Key algorithm tags, the `key_id` redefinition, and the digest framing in the signed message are removed** (R7, R8, R9). Decoded lengths identify the algorithm, `key_id` only orders verification, and digest lengths keep signatures distinct.
-- **`PODIUM_SIGNATURE_VERIFY_KEY_FILE` is removed** (R6). Consumers already read a public-only key file through `PODIUM_SIGN_KEY_PATH`.
-- **The profile has two settings** (R11). `PODIUM_TLS_MIN_VERSION`, `PODIUM_DIGEST_ALGORITHM`, and `podium admin crypto check` are removed. The `cnsa2` startup error lists every violation at once.
-- **The SHA-384 migration is narrower** (R17, R18, S8, S9). `content_hash` and object-store keys stay SHA-256 identifiers, so object storage is not re-keyed, the §13.4 sentence stays valid, `@sha256:` pins keep resolving, and ingest needs no wait. The switch is release-bound, which keeps the filesystem and server lock equivalence.
+- Dual signing, the `signatures` list, the `alg` hint, and the downgrade rule were removed (R1, R3, R4, R5, S2, S3, S23). Dual signing needed two signing keys in one key file, which every reader refuses (`pkg/sign/keyfile.go:80-86`). The downgrade rule refused stored rows during re-signing, refused old anchors and offline caches, and could be bypassed under a literal reading. D3 states the security argument for rotation.
+- Key algorithm tags, the `key_id` redefinition, and the digest framing in the signed message were removed (R7, R8, R9).
+- `PODIUM_SIGNATURE_VERIFY_KEY_FILE` was removed, because consumers read a public-only key file through `PODIUM_SIGN_KEY_PATH` (R6).
+- The profile was reduced to two settings, and `PODIUM_TLS_MIN_VERSION`, `PODIUM_DIGEST_ALGORITHM`, and `podium admin crypto check` were removed (R11).
+- The SHA-384 migration was narrowed: `content_hash` and object-store keys stay SHA-256 identifiers, object storage is not re-keyed, and the switch is release-bound (R17, R18, S8, S9).
 
 **Promotions**
 
-- Opt-in ML-DSA-87 for the registry and anchor keys moves to Tier 1 as T1.4 (R12, R26). Only the default for new keys stays in Tier 2.
-- The `cnsa2` profile moves to Tier 1 as T1.8, because revision 1 rated it `none` (R13). The `verify-full` and plaintext refusals join it (R15).
-- ML-DSA-87 release signing moves to Tier 1 as T1.10 and covers container image digests (R14, S15).
-- ML-DSA-87 key-signed attestations, signing and verification, move to Tier 1 as T1.6, because cosign v3.1.6, sigstore-go, and `@sigstore/verify` verify them today (Q1).
-- The TypeScript SDK needs no Node floor bump. ML-DSA support is detected when an ML-DSA-87 key is configured, and the same lazy import applies in Python (R16, S13, Q2).
+- Opt-in ML-DSA-87 for the registry and anchor keys, the `cnsa2` profile with the `verify-full` and plaintext refusals, ML-DSA-87 release signing covering container image digests, and ML-DSA-87 key-signed attestations moved to Tier 1 (R12 to R15, R26, S15, Q1).
+- The TypeScript SDK needs no Node floor bump, because ML-DSA support is detected when an ML-DSA-87 key is configured (R16, S13, Q2).
 
 **Corrections**
 
-- Revision 1 said rotating the registry key affected no consumer. The same key signs every delivery envelope (`internal/serverboot/serverboot.go:1651-1655`) (R2, S1). D3 orders the rotation accordingly.
-- The AES-256 check moves into `VerifyConnection` with the version, group, and peer-certificate checks, and D5 states which peers it refuses (R20, S4, S5, S6, Q4). The native TLS listener (revision 1 T3.6) is removed, because a Go server selects AES-128-GCM and a Podium Go client always offers it. `MLKEM1024` joins the `cnsa2` groups.
-- The `cnsa2` profile refuses an unnamed deviation instead of recording it silently, forces the consumer verification policy to `always`, and covers peer and client certificate algorithms (S6, S7). The posture is not shown by `podium config show`, which renders client configuration (R11, S7).
-- T1.1 lists the outbound clients that revision 1 omitted and adds a construction test. SMTP moves to `StartTLS` with the policy (R21, S10).
-- T2.3 states how retention and erasure rewrites re-hash the audit chain (S11).
-- Context strings apply to Podium envelopes only. JWS, Sigstore bundles, and release signatures use the empty context (S12, Q1, Q9).
-- T1.2 binds ECDSA curves because golang-jwt does not, and the ML-DSA-87 JWS method checks the parameter set (S21).
-- In-toto subjects require every recognized digest to match (R19, S20).
-- T1.6 covers the TypeScript P-384 gap in `@sigstore/core` 4.0.2 (R22, Q1).
-- T1.11 labels the FIPS v1.26.0 module as in-process until Go 1.27.5 (R23, Q6).
-- D2 states the batch cost (R24).
-- Tier 4 adds release provenance, Homebrew and Scoop pins, presigned URLs, and the Sigstore TSA, CT, and TUF keys. D4 lists the SHA-256 identifiers (R25, S14, S15, S16).
-- T1.3 is described as hardening (R27, S17). The SSH change sets an explicit list because Podium sets none today (R28, S19).
-- The Bitbucket defect is confirmed (S18, Q8). The ecosystem table is replaced with tested results (Q1 to Q9). D6 lists every dual path, and the affected spec sections add §6.10, §7.6.2, §8.4, §11, and §13.10 (S22).
+- Rotating the registry key affects every consumer, because the same key signs every delivery envelope (`internal/serverboot/serverboot.go:1651-1655`) (R2, S1).
+- TLS checks moved into `VerifyConnection`, `MLKEM1024` joined the groups, and the native TLS listener was removed (R20, S4, S5, S6, Q4).
+- The profile refuses an unnamed deviation, forces the verification policy to `always`, and covers peer certificate algorithms (S6, S7).
+- T1.1 listed the omitted outbound clients and added a construction test, and SMTP moved to `StartTLS` (R21, S10).
+- Context strings apply to Podium envelopes only (S12, Q1, Q9). T1.2 binds ECDSA curves (S21). In-toto subjects require every recognized digest to match (R19, S20). T1.11 labels the FIPS module as in-process (R23, Q6). D2 states the batch cost (R24). Tier 4 and D4 were completed (R25, S14, S15, S16). T1.3 is hardening (R27, S17). The Bitbucket defect was confirmed (S18, Q8).
 
 **Not adopted**
 
-- Splitting the registry key into a stored-row key and a delivery key (S1). Rotation covers both roles with one key.
-- A per-entry cap on the `signatures` list (S23). The list is removed.
-- A running-registry check command (S7). The startup refusal lists every violation. An endpoint is open question 3.
+- Splitting the registry key into a stored-row key and a delivery key (S1), a per-entry cap on the removed `signatures` list (S23), and a running-registry check command (S7).
