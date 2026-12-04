@@ -901,10 +901,16 @@ func filesystemRecords(opts Options, att *Attestation) ([]materialRecord, []laye
 	// a server never stores it.
 	var dropped []layer.Drop
 	var shadowed []filesystem.Shadow
+	plan := newLayerPlan(opts.Scope, opts.toggleLayers)
 	records, err := reg.Walk(filesystem.WalkOptions{
 		CollisionPolicy: filesystem.CollisionPolicyDefault,
 		OnDrop:          func(d layer.Drop) { dropped = append(dropped, d) },
 		OnShadow:        func(s filesystem.Shadow) { shadowed = append(shadowed, s) },
+		// Spec: §7.5.1, §13.11.3 — a qualified include and a toggles.add
+		// entry that records a layer select that layer's copy, including
+		// a copy the composition overrides, as a server-source sync loads
+		// it, so the two sources stay equivalent.
+		Choose: plan.chooseCopy,
 		// Spec: §13.11.3 — the layer digest lists the packages the walk
 		// read, so the digested bytes are the bytes the run writes.
 		OnLayer: func(l filesystem.Layer, all []filesystem.ArtifactRecord, fsys fs.FS) {

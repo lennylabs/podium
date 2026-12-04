@@ -591,6 +591,7 @@ An include pattern can end in a layer qualifier, `@layer:<layer-ref>`, such as `
 
 - A qualified include selects the named layer's copy of each matching ID that the caller can see, in place of the copy of the serving layer, and the sync loads that copy by naming the layer.
 - A qualified include of a layer that holds no copy of a matching ID selects nothing for that ID. An unqualified include that also matches the ID still selects the serving copy.
+- Against a local catalog, a qualified include selects the named layer's copy even when a higher-precedence layer overrides it, which is the copy a server started on the same directory serves for the include, and the lock records the named layer. The `overridden:` line still names the copy that the composition overrides.
 - Two qualified includes that select copies from two layers for one ID make the run exit 2, and the message names the ID.
 - An exclude pattern with a qualifier, and a qualifier that is not in the canonical encoding, make the run exit 2 with `config.invalid` before any request.
 

@@ -145,9 +145,57 @@ func TestCoreConcept_FilesystemSyncNoServer(t *testing.T) {
 	mustExist(t, filepath.Join(tgt, "greetings/hi/ARTIFACT.md"))
 }
 
-// filesystem and standalone modes produce equivalent content.
+// Spec: §13.11.3 (Same-ID copies), §13.11.6, §7.5.1 (Layer-qualified
+// includes) — filesystem-source sync and a sync against a server started on
+// the same directory write the same files and record the same layer: for the
+// full view, which keeps the higher layer's copy of an ID two layers hold, and
+// for a qualified include of the overridden layer, which selects that layer's
+// copy from both sources.
 func TestCoreConcept_FilesystemVsStandaloneEquivalent(t *testing.T) {
-	t.Skip("blocked by a known gap: the server-source sync path is unimplemented, so the filesystem-vs-server content comparison cannot run")
+	t.Parallel()
+	reg := writeRegistry(t, map[string]string{
+		".registry-config":                 "multi_layer: true\nlayer_order: [layer-a, layer-b]\n",
+		"layer-a/shared/thing/ARTIFACT.md": agentArtifact("from-layer-a"),
+		"layer-a/a/only/ARTIFACT.md":       agentArtifact("only-in-a"),
+		"layer-b/shared/thing/ARTIFACT.md": agentArtifact("from-layer-b"),
+	})
+	srv := startServer(t, reg)
+	for _, c := range []struct {
+		name, want, layer string
+		scope             []string
+	}{
+		{"full view", "from-layer-b", "layer: layer-b", nil},
+		{"qualified include of the overridden layer", "from-layer-a", "layer: layer-a", []string{"--include", "shared/thing@layer:layer-a"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			fsTarget, srvTarget := t.TempDir(), t.TempDir()
+			args := append([]string{"sync", "--target", fsTarget, "--harness", "none", "--registry", reg}, c.scope...)
+			if res := runPodium(t, "", []string{"HOME=" + t.TempDir()}, args...); res.Exit != 0 {
+				t.Fatalf("filesystem sync exit=%d stderr=%s", res.Exit, res.Stderr)
+			}
+			args = append([]string{"sync", "--target", srvTarget, "--harness", "none", "--registry", srv.BaseURL}, c.scope...)
+			if res := runPodium(t, "", append(srvSyncEnv(srv), "HOME="+t.TempDir()), args...); res.Exit != 0 {
+				t.Fatalf("server-source sync exit=%d stderr=%s", res.Exit, res.Stderr)
+			}
+			fsFiles, srvFiles := readTreeFiltered(t, fsTarget), readTreeFiltered(t, srvTarget)
+			if got := fsFiles["shared/thing/ARTIFACT.md"]; !strings.Contains(got, "description: "+c.want) {
+				t.Errorf("filesystem source wrote %q, want the %s copy", got, c.want)
+			}
+			if len(fsFiles) != len(srvFiles) {
+				t.Errorf("filesystem wrote %d files, server %d", len(fsFiles), len(srvFiles))
+			}
+			for path, content := range fsFiles {
+				if srvFiles[path] != content {
+					t.Errorf("%s differs:\nfs:     %q\nserver: %q", path, content, srvFiles[path])
+				}
+			}
+			for _, target := range []string{fsTarget, srvTarget} {
+				if lock := readFile(t, filepath.Join(target, ".podium", "sync.lock")); !strings.Contains(lock, c.layer) {
+					t.Errorf("lock of %s lacks %q:\n%s", target, c.layer, lock)
+				}
+			}
+		})
+	}
 }
 
 // Spec: §4.6 (Same-ID copies), §13.11.3 — two layers that contribute the same
@@ -617,9 +665,26 @@ func TestCoreConcept_EagerLazyIdentical(t *testing.T) {
 	t.Skip("blocked by a known gap: the eager path (podium sync against a server URL) is unimplemented, so eager-vs-lazy adapter output cannot be compared")
 }
 
-// sync works against a server registry.
+// Spec: §7.5, §7.5.2 — podium sync against a server URL reads the caller's
+// effective view over HTTP, materializes it, and records each artifact in
+// the lock.
 func TestCoreConcept_SyncServerRegistry(t *testing.T) {
-	t.Skip("blocked by a known gap: podium sync has no server-source HTTP path; a URL registry is treated as a filesystem path")
+	t.Parallel()
+	srv := startServer(t, writeRegistry(t, map[string]string{
+		"team/glossary/ARTIFACT.md": agentArtifact("glossary"),
+	}))
+	tgt := t.TempDir()
+	res := runPodium(t, "", append(srvSyncEnv(srv), "HOME="+t.TempDir()),
+		"sync", "--registry", srv.BaseURL, "--target", tgt, "--harness", "none")
+	if res.Exit != 0 {
+		t.Fatalf("server-source sync exit=%d stderr=%s", res.Exit, res.Stderr)
+	}
+	if got := readFile(t, filepath.Join(tgt, "team/glossary/ARTIFACT.md")); !strings.Contains(got, "description: glossary") {
+		t.Errorf("materialized ARTIFACT.md = %q", got)
+	}
+	if lock := readFile(t, filepath.Join(tgt, ".podium", "sync.lock")); !strings.Contains(lock, "team/glossary") {
+		t.Errorf("lock lacks team/glossary:\n%s", lock)
+	}
 }
 
 // version prints a version string and exits cleanly.

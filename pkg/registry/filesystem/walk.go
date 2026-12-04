@@ -191,6 +191,11 @@ func (r *Registry) Walk(opts WalkOptions) ([]ArtifactRecord, error) {
 		return nil, err
 	}
 	records, shadows := dedupe(kept)
+	if opts.Choose != nil {
+		if records, err = chooseCopies(records, kept, opts.Choose); err != nil {
+			return nil, err
+		}
+	}
 	reportDrops(opts, refused)
 	if opts.OnShadow != nil && opts.CollisionPolicy != CollisionPolicyHighestWins {
 		for _, s := range shadows {
@@ -350,6 +355,40 @@ func dedupe(all []ArtifactRecord) ([]ArtifactRecord, []Shadow) {
 	return deduped, shadows
 }
 
+// chooseCopies replaces the record dedupe kept for an ID with the copy of the
+// layer that choose names, when choose names a layer other than the kept
+// one. kept holds every copy that survived the refusals, so a refused copy is
+// never chosen. choose receives the layers that hold a copy of the ID,
+// highest precedence first. The overridden copies dedupe reported stay as
+// they are, because they describe the composition and not the selection.
+//
+// Spec: §7.5.1 (Layer-qualified includes), §13.11.3 (Same-ID copies)
+func chooseCopies(records, kept []ArtifactRecord, choose func(id string, layers []string) (string, error)) ([]ArtifactRecord, error) {
+	copies := map[string][]ArtifactRecord{}
+	for _, rec := range kept {
+		copies[rec.ID] = append(copies[rec.ID], rec)
+	}
+	out := make([]ArtifactRecord, len(records))
+	for i, rec := range records {
+		out[i] = rec
+		held := copies[rec.ID]
+		layers := make([]string, len(held))
+		for j := range held {
+			layers[len(held)-1-j] = held[j].Layer.ID
+		}
+		want, err := choose(rec.ID, layers)
+		if err != nil {
+			return nil, err
+		}
+		for _, c := range held {
+			if want != "" && c.Layer.ID == want {
+				out[i] = c
+			}
+		}
+	}
+	return out, nil
+}
+
 // CollisionPolicy selects whether Walk applies the ingest rules. Both
 // policies keep the highest-precedence copy of each canonical ID.
 type CollisionPolicy int
@@ -399,6 +438,15 @@ type WalkOptions struct {
 	// walk read and returns (§13.11.3). Walk calls it synchronously, once
 	// per layer, in layer order.
 	OnLayer func(l Layer, records []ArtifactRecord, fsys fs.FS)
+	// Choose, when set under CollisionPolicyDefault, selects the copy of
+	// each canonical ID that Walk returns. It receives the ID and the
+	// layers that hold a copy of it after the refusals, highest precedence
+	// first, and returns one of them, or "" for the highest-precedence copy.
+	// An error fails the walk. Filesystem-source sync sets it so a
+	// layer-qualified include and a toggles.add entry that records a layer
+	// select that layer's copy, overridden or not, as a server-source sync
+	// loads it (§7.5.1, §13.11.3).
+	Choose func(id string, layers []string) (string, error)
 }
 
 // walkLayer enumerates every artifact package in a single layer. A
