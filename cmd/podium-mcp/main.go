@@ -54,6 +54,7 @@ import (
 	"github.com/lennylabs/podium/pkg/adapter"
 	"github.com/lennylabs/podium/pkg/attest"
 	"github.com/lennylabs/podium/pkg/audit"
+	"github.com/lennylabs/podium/pkg/clientfloor"
 	"github.com/lennylabs/podium/pkg/hook"
 	"github.com/lennylabs/podium/pkg/identity"
 	"github.com/lennylabs/podium/pkg/manifest"
@@ -1075,6 +1076,8 @@ type rpcResponse struct {
 type rpcError struct {
 	Code    int    `json:"code"`
 	Message string `json:"message"`
+	// Data is the §6.10 envelope of a failed resource request (§6.1.1).
+	Data any `json:"data,omitempty"`
 }
 
 // maxFrameBytes caps the size of a single inbound JSON-RPC line. The §6.8
@@ -1404,10 +1407,11 @@ func (s *mcpServer) handle(req rpcRequest) rpcResponse {
 		resp.Result = toolCallResult(s.callTool(req.Params))
 	case "resources/list":
 		// §5.0 — read-only mirror of load_artifact: artifact bodies are
-		// also exposed through MCP's resource protocol.
-		resp.Result = s.handleResourcesList()
+		// also exposed through MCP's resource protocol. A failure is a
+		// JSON-RPC error (§6.1.1 Resource requests).
+		resp.Result, resp.Error = resourceResponse(s.handleResourcesList())
 	case "resources/read":
-		resp.Result = s.handleResourcesRead(req.Params)
+		resp.Result, resp.Error = resourceResponse(s.handleResourcesRead(req.Params))
 	default:
 		resp.Error = &rpcError{Code: -32601, Message: "method not found: " + req.Method}
 	}
@@ -1473,13 +1477,28 @@ func toolCallResult(domain any) any {
 		text = []byte(fmt.Sprintf("%v", domain))
 	}
 	out := map[string]any{
-		"content":           []map[string]any{{"type": "text", "text": string(text)}},
+		"content":           []map[string]any{{"type": "text", "text": contentText(domain, text)}},
 		"structuredContent": domain,
 	}
 	if isErrorResult(domain) {
 		out["isError"] = true
 	}
 	return out
+}
+
+// contentText is the text of a result's content block: the serialized
+// domain object, except for a §7.2.3 client version refusal, whose block is
+// the rendered message alone so the host shows the upgrade notice as the
+// output of the call (§6.1.1). structuredContent keeps the envelope.
+//
+// Spec: §6.1.1, §7.2.3
+func contentText(domain any, serialized []byte) string {
+	if m, ok := domain.(map[string]any); ok && m["code"] == clientfloor.Code {
+		if msg, ok := m["message"].(string); ok && msg != "" {
+			return msg
+		}
+	}
+	return string(serialized)
 }
 
 // isErrorResult reports whether a meta-tool result is a §6.10 error envelope,
@@ -3143,7 +3162,7 @@ func (s *mcpServer) newRegistryRequest(method, path string, args map[string]any)
 	// (cached in the keychain, acquired via the device flow on first use).
 	tok, err := s.bearerToken()
 	if err != nil {
-		return nil, err
+		return nil, &credentialError{err: err}
 	}
 	if tok != "" {
 		req.Header.Set("Authorization", "Bearer "+tok)

@@ -386,6 +386,15 @@ a registration discovered mid-session would only add planning noise.
 `registry.not_found`. They reach a harness's own configuration through
 `podium sync`, and the SDKs return them.
 
+### Resource mirror
+
+The MCP server also exposes artifact bodies through the MCP resource methods,
+as a read-only mirror of `load_artifact`: `resources/list` lists
+`podium://artifact/<id>` for each artifact in the caller's view, and
+`resources/read` returns the manifest of one. A request that fails is answered
+with a JSON-RPC error whose `data` is the Podium error envelope, as
+[Error codes](../reference/error-codes#error-envelope) describes.
+
 ---
 
 ## Latency and cost

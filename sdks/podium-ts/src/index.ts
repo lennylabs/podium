@@ -22,7 +22,13 @@ import {
   type Verification,
   type VerifyPolicy,
 } from "./delivery.js";
-import { RegistryError, RegistryReadOnly, registryErrorFromEnvelope } from "./errors.js";
+import {
+  ClientVersionUnsupported,
+  errorFromResponse,
+  RegistryError,
+  RegistryReadOnly,
+  registryErrorFromEnvelope,
+} from "./errors.js";
 import {
   LocalOverlay,
   OverlayRefused,
@@ -86,7 +92,7 @@ import {
 import { loadSigstore } from "./attest/verify.js";
 
 export { DeviceCodeError, PendingLogin, type DeviceCodeErrorReason, type Tokens };
-export { RegistryError, RegistryReadOnly, registryErrorFromEnvelope };
+export { ClientVersionUnsupported, RegistryError, RegistryReadOnly, registryErrorFromEnvelope };
 export { AttestationFailure };
 
 // LoginOptions configures the device-authorization request that startLogin()
@@ -1516,6 +1522,12 @@ export class Client {
     } catch {
       throw fail(CODE_REGISTRY_UNREACHABLE, "", "the bundle fetch did not reach the registry");
     }
+    // spec: §7.2.3 — a bundle fetch the client version floor refuses raises
+    // ClientVersionUnsupported, which the attestation check passes on.
+    if (resp.status === 400) {
+      const err = await errorFromResponse(resp.clone(), "", "");
+      if (err instanceof ClientVersionUnsupported) throw err;
+    }
     if (resp.status === 404) throw new BundleNotFound(digest);
     if (resp.status >= 500) throw new BundleUnavailable(digest);
     if (resp.status !== 200) throw fail(CODE_ATTESTATION_INVALID, C.fetch, `the registry answered the bundle fetch with ${resp.status}`);
@@ -2338,11 +2350,14 @@ export class Client {
       // structured no-cache error.
       throw this.unreachableError(e);
     }
-    if (!resp.ok || !resp.body) {
-      throw new RegistryError(
-        "registry.unavailable",
-        `subscribe HTTP ${resp.status}`,
-      );
+    // spec: §6.10, §7.2.3 — a refused subscription surfaces its envelope, so
+    // a client version refusal raises ClientVersionUnsupported here as on
+    // every other request.
+    if (!resp.ok) {
+      throw await errorFromResponse(resp, "registry.unavailable", `subscribe HTTP ${resp.status}`);
+    }
+    if (!resp.body) {
+      throw new RegistryError("registry.unavailable", `subscribe HTTP ${resp.status}`);
     }
     const reader = resp.body.getReader();
     const decoder = new TextDecoder();

@@ -54,8 +54,8 @@ func TestKnownMatrices_ReturnsCells(t *testing.T) {
 	}
 }
 
-// The browser acquisition flow's codes are audited like every other
-// §6.10 code, so the axis has to carry them. Without the cells the
+// The browser acquisition flow's codes and the §7.2.3 client version
+// floor's code are audited like every other §6.10 code, so the axis has to carry them. Without the cells the
 // `// Matrix: §6.10 (...)` annotations on their envelope tests name no
 // cell and the audit passes whether or not those tests exist.
 // Spec: §6.10
@@ -74,7 +74,7 @@ func TestKnownMatrices_ErrorCodes_CoverBrowserFlow(t *testing.T) {
 	if codes == nil {
 		t.Fatal("KnownMatrices carries no §6.10 matrix")
 	}
-	for _, want := range []string{"auth.csrf_invalid", "auth.exchange_failed"} {
+	for _, want := range []string{"auth.csrf_invalid", "auth.exchange_failed", "registry.client_version_unsupported"} {
 		if !codes[want] {
 			t.Errorf("§6.10 axis missing error code %q", want)
 		}

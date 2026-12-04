@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/lennylabs/podium/pkg/attest"
+	"github.com/lennylabs/podium/pkg/clientfloor"
 	"github.com/lennylabs/podium/pkg/registry/filesystem"
 	"github.com/lennylabs/podium/pkg/version"
 )
@@ -158,10 +160,17 @@ func normalizeLoadArgs(args map[string]any) map[string]any {
 }
 
 // verifyFailureResult converts a failure of the §6.6 step-2 checks to the
-// load result: a §4.7.11 failure becomes the §6.10 envelope with its
-// details.constraint and the requested ID, and every other error keeps the
-// code its message leads with.
+// load result: a §7.2.3 client version refusal becomes its envelope, a
+// §4.7.11 failure becomes the §6.10 envelope with its details.constraint and
+// the requested ID, and every other error keeps the code its message leads
+// with.
 func verifyFailureResult(err error, requestedID string) map[string]any {
+	// Spec: §7.2.3 — a client version refusal of a bundle fetch is returned
+	// as the refusal, with the registry's rendered message and details.
+	var refusal *clientfloor.RefusalError
+	if errors.As(err, &refusal) {
+		return errorEnvelope(clientfloor.Code, refusal.Message, refusal.Details, false, refusal.SuggestedAction)
+	}
 	f, ok := attest.FailureOf(err)
 	if !ok {
 		return errorResult(err.Error())

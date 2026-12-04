@@ -420,8 +420,8 @@ func TestResourcesRead_LayerQualifiedURI(t *testing.T) {
 		t.Errorf("layer parameter = %q", got)
 	}
 	bad := envelope(t, s.resourcesRead([]byte(`{"uri":"podium://artifact/team/x@layer:team%2dfinance"}`)))
-	if !strings.Contains(errorMessageText(bad), "resources.invalid_argument") {
-		t.Errorf("malformed qualifier = %v, want resources.invalid_argument", bad)
+	if !strings.Contains(errorMessageText(bad), "registry.invalid_argument") {
+		t.Errorf("malformed qualifier = %v, want registry.invalid_argument", bad)
 	}
 	stub.set(func(c *copyStub) { c.legacy = true })
 	wantVersion2Refusal(t, s.resourcesRead([]byte(`{"uri":"podium://artifact/team/x@layer:team-finance"}`)))
