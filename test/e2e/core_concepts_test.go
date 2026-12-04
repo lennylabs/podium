@@ -660,9 +660,39 @@ func TestCoreConcept_WatchRematerializes(t *testing.T) {
 	}
 }
 
-// eager and lazy produce identical adapter output.
+// Spec: §2.2 (Shared library code), §6.6, §7.5 — the eager path, podium sync
+// against a server URL, and the lazy path, a podium-mcp load_artifact, write
+// identical claude-code adapter output for the same artifact.
 func TestCoreConcept_EagerLazyIdentical(t *testing.T) {
-	t.Skip("blocked by a known gap: the eager path (podium sync against a server URL) is unimplemented, so eager-vs-lazy adapter output cannot be compared")
+	t.Parallel()
+	srv := startServer(t, writeRegistry(t, map[string]string{
+		"team/ts-style/ARTIFACT.md": "---\ntype: rule\nversion: 1.0.0\ndescription: TS style rule.\nsensitivity: low\n---\n\nUse tabs.\n",
+	}))
+	eager := t.TempDir()
+	if res := runPodium(t, "", append(srvSyncEnv(srv), "HOME="+t.TempDir()),
+		"sync", "--registry", srv.BaseURL, "--target", eager, "--harness", "claude-code"); res.Exit != 0 {
+		t.Fatalf("server-source sync exit=%d stderr=%s", res.Exit, res.Stderr)
+	}
+	lazy := t.TempDir()
+	res := mcpExec(t, append(srvSyncEnv(srv),
+		"PODIUM_REGISTRY="+srv.BaseURL, "PODIUM_HARNESS=claude-code",
+		"PODIUM_MATERIALIZE_ROOT="+lazy, "PODIUM_CACHE_DIR="+t.TempDir()),
+		toolCall(1, "load_artifact", map[string]any{"id": "team/ts-style"}))
+	if got := rpcResult(t, res.Stdout, 1); got == nil || got["code"] != nil {
+		t.Fatalf("load_artifact = %v, stderr=%s", got, res.Stderr)
+	}
+	eagerFiles, lazyFiles := readTreeFiltered(t, eager), readTreeFiltered(t, lazy)
+	if len(eagerFiles) == 0 {
+		t.Fatal("the eager path wrote nothing")
+	}
+	if len(eagerFiles) != len(lazyFiles) {
+		t.Errorf("eager wrote %v, lazy %v", keysOf(eagerFiles), keysOf(lazyFiles))
+	}
+	for path, content := range eagerFiles {
+		if lazyFiles[path] != content {
+			t.Errorf("%s differs:\neager: %q\nlazy:  %q", path, content, lazyFiles[path])
+		}
+	}
 }
 
 // Spec: §7.5, §7.5.2 — podium sync against a server URL reads the caller's
