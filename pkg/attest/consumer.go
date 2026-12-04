@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/lennylabs/podium/pkg/clientfloor"
 	"github.com/lennylabs/podium/pkg/sign"
 	"github.com/lennylabs/podium/pkg/version"
 )
@@ -80,7 +81,8 @@ type AcceptedBundle struct {
 // materialize.request_mismatch. The attestation check runs when the
 // requested ID resolves to a mode above none: under require a failure is
 // returned as the error, and under warn it is a warning in the result. Every
-// error is a *Failure.
+// error is a *Failure, except a §7.2.3 client version refusal of a bundle
+// fetch, which is returned as its *clientfloor.RefusalError under every mode.
 //
 // Spec: §4.7.11 (Well-formed requests and records, Request binding,
 // Attestation check)
@@ -119,7 +121,10 @@ func (r Result) settle(err error) (Result, error) {
 	if err == nil {
 		return r, nil
 	}
-	if r.Resolution.Mode == ModeRequire {
+	// Spec: §7.2.3 — a client version refusal of a bundle fetch is no
+	// attestation outcome: it is returned as it is under every mode.
+	var refusal *clientfloor.RefusalError
+	if errors.As(err, &refusal) || r.Resolution.Mode == ModeRequire {
 		return Result{}, err
 	}
 	r.Warnings = append(r.Warnings, asFailure(err))
@@ -261,10 +266,14 @@ func (c *Checker) fetch(ctx context.Context, served version.Served) ([]fetched, 
 
 // classifyFetchError sorts the error of one bundle fetch. A refusal that
 // stops the check (a body over the size limit, a malformed response) is
-// returned as stop. Every other error makes the reference unusable, and
-// reached is false when the fetch did not reach the registry.
+// returned as stop, and so is a §7.2.3 client version refusal. Every other
+// error makes the reference unusable, and reached is false when the fetch
+// did not reach the registry.
 func classifyFetchError(err error) (stop error, reached bool) {
+	var refusal *clientfloor.RefusalError
 	switch {
+	case errors.As(err, &refusal):
+		return refusal, true
 	case errors.Is(err, ErrBundleNotFound), errors.Is(err, ErrBundleUnavailable):
 		return nil, true
 	}

@@ -36,6 +36,42 @@ Replicas on the previous and the new version run together during a rolling upgra
 - A release whose changelog names a migration of stored values does not permit mixed-version replicas.
 - A release whose changelog names a rollback floor permits mixed-version replicas only at or above that floor. [Rollback floor for the layer credential columns](upgrade-notes#rollback-floor-for-the-layer-credential-columns) describes such a release.
 
+## Retiring an old client version
+
+A registry can refuse requests from releases of the `podium` CLI, the MCP server, and the SDKs that are older than a minimum version, so the users of an old client read an upgrade notice instead of failures they cannot explain. Each registry release carries a built-in minimum for each client, stated in its [upgrade notes](upgrade-notes), and an operator can raise it. [Client versions](../../reference/configuration#client-versions) lists the settings.
+
+To retire a client version:
+
+1. Find which client versions still reach the registry. The [usage report](../../managing/usage#built-in-usage-report) counts calls per client name, and the `caller.client` member of each audit record carries the reported `version` ([Client software](../../reference/audit-events#client-software)).
+2. Announce the minimum, the date, and the upgrade instructions to the users of each client.
+3. Write the upgrade message. It names the remedy and, when it helps, a page with the instructions, and it can carry `{version}` and `{minimum}`:
+
+   ```bash
+   export PODIUM_CLIENT_UPGRADE_MESSAGE='Your current version ({version}) is no longer supported. Please update podium to {minimum} or later. More info: https://wiki.acme.com/podium'
+   ```
+
+4. Set the minimum of each client name to retire, and restart every replica with the same values:
+
+   ```bash
+   export PODIUM_CLIENT_MIN_VERSIONS='cli=0.8.0,mcp=0.8.0'
+   ```
+
+   A minimum below the built-in minimum of the release refuses the start with `config.invalid`, which names both versions. Raise the value, or leave that client name out to keep the built-in minimum.
+
+5. Confirm the refusal with a request that reports an old version:
+
+   ```bash
+   curl -s -H 'X-Podium-Client: name=cli&version=0.7.0' "https://podium.acme.com/v1/search_artifacts?query=x"
+   ```
+
+   The response is `400` with the code `registry.client_version_unsupported` and the message. The registry writes a log line that starts with `client floor: refused` for each refusal, which shows the clients that still need an update.
+
+The check reads the version that the client reports about itself. It is an upgrade notice and does not keep a caller out: a caller that reports a newer version, or another client name, is served. Health and readiness checks, `/metrics`, and the web UI are never refused.
+
+A client released before 0.8.0 does not recognize the refusal and reports it as it reports any other error. The 0.7.0 `podium` CLI prints the HTTP status and the response body, which carries the message. The 0.7.0 MCP server and SDKs report the code and the message.
+
+To lift a minimum, remove the client name from `PODIUM_CLIENT_MIN_VERSIONS` and restart. A built-in minimum cannot be lowered without a registry release that lowers it.
+
 ## Releases that migrate stored values
 
 A release that migrates stored values has no canary phase. The new version computes different values over the stored bytes than a process on the previous version, which still reads and writes them, so every process on the previous version stops before the first process on the new version starts.

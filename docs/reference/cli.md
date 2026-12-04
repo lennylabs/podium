@@ -57,6 +57,10 @@ Subcommands:
   signing-key          Generate or rotate the registry signing key file.
 ```
 
+## Unsupported client version
+
+A registry can refuse a `podium` release older than its minimum version for the client name `cli`, as [Client version floor](http-api#client-version-floor) describes. Every command that sends a request to the registry, `podium sync` and its watch mode included, then writes the registry's upgrade message alone on standard error, with control characters removed, and exits 1. It writes nothing else after the refusal, `--json` output included, and `podium sync` does not fall back to its cache. `podium serve` is a registry and is not affected.
+
 ---
 
 ## Setup and config

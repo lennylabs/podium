@@ -41,6 +41,9 @@ type attestRegistry struct {
 	bundleHits atomic.Int64
 	// down makes every request fail at the transport.
 	down atomic.Bool
+	// refuseBundles answers every bundle request with a §7.2.3 client
+	// version refusal, as a replica with a higher minimum would.
+	refuseBundles atomic.Bool
 }
 
 // newAttestRegistry builds and serves the signed layer.
@@ -107,6 +110,12 @@ func newAttestRegistry(t *testing.T) *attestRegistry {
 			r.loads.Add(1)
 		case strings.HasPrefix(req.URL.Path, "/v1/attestations/"):
 			r.bundleHits.Add(1)
+			if r.refuseBundles.Load() {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = io.WriteString(w, `{"code":"registry.client_version_unsupported","message":"Update podium-mcp to 0.8.0.","details":{"client":"mcp","version":"0.7.0","minimum":"0.8.0"},"retryable":false,"suggested_action":"Update the client to version 0.8.0 or later."}`)
+				return
+			}
 		}
 		inner.ServeHTTP(w, req)
 	}))

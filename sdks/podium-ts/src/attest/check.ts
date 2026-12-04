@@ -24,6 +24,7 @@ import {
   readReferences,
   type CheckedRecord,
 } from "./record.js";
+import { ClientVersionUnsupported } from "../errors.js";
 import { bindRequest, checkRecordPaths, checkRequestedID, type Request } from "./request.js";
 import { plan, PUBLIC_GOOD, ruleOf, type Policy, type PolicyFile, type Requirement, type Resolution, type RuleMatch, type Signer } from "./policy.js";
 import {
@@ -164,6 +165,10 @@ export class Checker {
     try {
       await this.check(d, res);
     } catch (err) {
+      // spec: §7.2.3 — a client version refusal of a bundle fetch is raised as
+      // it is under every mode, never turned into an attestation code or a
+      // warning.
+      if (err instanceof ClientVersionUnsupported) throw err;
       if (res.resolution.mode === "require") throw asFailure(err);
       res.warnings.push(asFailure(err));
     }
@@ -220,6 +225,8 @@ export class Checker {
       try {
         raw = await this.bundles.bundle(digest);
       } catch (err) {
+        // spec: §7.2.3 — a client version refusal is no attestation outcome.
+        if (err instanceof ClientVersionUnsupported) throw err;
         if (err instanceof BundleNotFound || err instanceof BundleUnavailable) continue;
         if (err instanceof AttestationFailure && err.code === CODE_ATTESTATION_MISSING) continue;
         if (err instanceof AttestationFailure && err.code !== CODE_REGISTRY_UNREACHABLE) throw err;

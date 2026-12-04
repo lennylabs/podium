@@ -42,6 +42,7 @@ func main() {
 		fmt.Fprint(os.Stderr, usage)
 		os.Exit(2)
 	}
+	installClientFloorFor(os.Args[1])
 	switch os.Args[1] {
 	case "serve":
 		os.Exit(serveCmd(os.Args[2:]))
