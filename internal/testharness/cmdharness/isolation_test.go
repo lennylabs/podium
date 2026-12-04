@@ -1,8 +1,10 @@
 package cmdharness
 
 import (
+	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -60,5 +62,27 @@ func TestMCPSeamArgs_NameTheTemporaryHome(t *testing.T) {
 	want := []string{"--test-account-home", home, "--test-machine-config-dir", filepath.Join(home, ".no-machine-config")}
 	if got := MCPSeamArgs(t); !slices.Equal(got, want) {
 		t.Errorf("MCPSeamArgs = %q, want %q", got, want)
+	}
+}
+
+// Run gives podium-mcp the test's temporary home as its account home: the
+// process reads the sync.yaml under IsolatedHome, whose filesystem registry
+// it refuses by name.
+//
+// Spec: §4.7.11 (Test seam)
+func TestRun_PodiumMCPReadsTheTemporaryAccountHome(t *testing.T) {
+	t.Setenv("PODIUM_REGISTRY", "")
+	registry := filepath.Join(t.TempDir(), "isolation-marker-registry")
+	podium := filepath.Join(IsolatedHome(t), ".podium")
+	if err := os.MkdirAll(podium, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	body := "defaults:\n  registry: " + registry + "\n  verify_signatures: never\n"
+	if err := os.WriteFile(filepath.Join(podium, "sync.yaml"), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res := Run(t, "podium-mcp", "")
+	if res.ExitCode != 2 || !strings.Contains(res.Stderr, "config.filesystem_registry_unsupported") || !strings.Contains(res.Stderr, registry) {
+		t.Errorf("podium-mcp = %d, stderr:\n%s\nwant exit 2 refusing %s", res.ExitCode, res.Stderr, registry)
 	}
 }

@@ -29,19 +29,36 @@ type tree struct {
 // podiumDir is the .podium directory under home.
 func podiumDir(home string) string { return filepath.Join(home, ".podium") }
 
-// snapshot records the metadata of every path under root without following
-// symbolic links. A path that disappears between the listing of its
-// directory and its Lstat is skipped, because a concurrent removal is a
-// change the next snapshot reports.
+// snapshot records the metadata of every path under root. A root that is a
+// symbolic link is recorded under the key "" and followed to its target,
+// which the walk covers with keys relative to the target; a dangling link
+// records the link alone, so a target created later shows as created
+// entries. Links below the root are not followed. A path that disappears
+// between the listing of its directory and its Lstat is skipped, because a
+// concurrent removal is a change the next snapshot reports.
 func snapshot(root string) (tree, error) {
 	t := tree{root: root, entries: map[string]entry{}}
-	if _, err := os.Lstat(root); errors.Is(err, fs.ErrNotExist) {
+	info, err := os.Lstat(root)
+	if errors.Is(err, fs.ErrNotExist) {
 		return t, nil
-	} else if err != nil {
+	}
+	if err != nil {
 		return t, err
 	}
 	t.exists = true
-	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+	walkRoot := root
+	if info.Mode()&fs.ModeSymlink != 0 {
+		t.entries[""] = entryOf(info)
+		resolved, err := filepath.EvalSymlinks(root)
+		if errors.Is(err, fs.ErrNotExist) {
+			return t, nil
+		}
+		if err != nil {
+			return t, err
+		}
+		walkRoot = resolved
+	}
+	err = filepath.WalkDir(walkRoot, func(path string, d fs.DirEntry, err error) error {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil
 		}
@@ -55,14 +72,17 @@ func snapshot(root string) (tree, error) {
 		if err != nil {
 			return err
 		}
-		rel, err := filepath.Rel(root, path)
-		if err != nil {
-			return err
-		}
-		t.entries[rel] = entry{mode: info.Mode(), size: info.Size(), modTime: info.ModTime()}
+		// Rel cannot fail: WalkDir hands back walkRoot and paths under it.
+		rel, _ := filepath.Rel(walkRoot, path)
+		t.entries[rel] = entryOf(info)
 		return nil
 	})
 	return t, err
+}
+
+// entryOf is the metadata of info that the guard compares.
+func entryOf(info fs.FileInfo) entry {
+	return entry{mode: info.Mode(), size: info.Size(), modTime: info.ModTime()}
 }
 
 // diff names every path of after that was created, removed, or changed in

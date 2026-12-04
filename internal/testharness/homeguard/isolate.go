@@ -36,15 +36,19 @@ func isolate(homes []string, chdir bool) (func(), error) {
 		fmt.Fprintf(os.Stderr, "homeguard: %v; the go command builds with caches under the temporary home\n", goErr)
 	}
 	for k, v := range goDirs {
-		err = errors.Join(err, env.set(k, v))
+		err = errors.Join(err, env.change(k, &v))
 	}
 	for _, kv := range os.Environ() {
 		k, v, _ := strings.Cut(kv, "=")
-		if strings.HasPrefix(k, "PODIUM_") && namesPodiumDir(v, homes) {
-			err = errors.Join(err, env.unset(k))
+		if !strings.HasPrefix(k, "PODIUM_") {
+			continue
+		}
+		if p := namedPodiumDir(v, homes); p != "" {
+			fmt.Fprintf(os.Stderr, "homeguard: unset %s for the run because it names a path inside %s\n", k, p)
+			err = errors.Join(err, env.change(k, nil))
 		}
 	}
-	err = errors.Join(err, env.set("HOME", dir), env.set("USERPROFILE", dir))
+	err = errors.Join(err, env.change("HOME", &dir), env.change("USERPROFILE", &dir))
 	back := ""
 	if chdir && err == nil {
 		back, err = enter(dir)
@@ -65,7 +69,9 @@ func isolate(homes []string, chdir bool) (func(), error) {
 	return restore, nil
 }
 
-// enter makes dir the working directory and returns the previous one.
+// enter makes dir the working directory and returns the previous one. Its
+// Getwd failure needs a removed working directory on a platform that
+// reports it, which TestEnter_RemovedWorkingDirectory reaches on Linux.
 func enter(dir string) (string, error) {
 	back, err := os.Getwd()
 	if err != nil {
@@ -77,15 +83,25 @@ func enter(dir string) (string, error) {
 	return back, nil
 }
 
-// namesPodiumDir reports whether value contains the .podium directory of
-// one of homes, which covers a plain path, a file:// URI, and a list.
-func namesPodiumDir(value string, homes []string) bool {
+// namedPodiumDir returns the .podium directory of one of homes that value
+// names, or "". A match must end the value or be followed by a path or list
+// separator, so a plain path, a file:// URI, and a list match, and a sibling
+// such as .podium-old does not.
+func namedPodiumDir(value string, homes []string) string {
 	for _, h := range homes {
-		if strings.Contains(value, podiumDir(h)) {
-			return true
+		dir := podiumDir(h)
+		for rest := value; ; {
+			i := strings.Index(rest, dir)
+			if i < 0 {
+				break
+			}
+			rest = rest[i+len(dir):]
+			if rest == "" || strings.ContainsRune("/\\:;,", rune(rest[0])) {
+				return dir
+			}
 		}
 	}
-	return false
+	return ""
 }
 
 // goDirDefaults returns the effective value of each goDirVars entry that
@@ -133,20 +149,18 @@ func (s *savedEnv) record(k string) {
 	}
 }
 
-// set and unset return an error only for a name the platform refuses, which
-// none of the names isolate passes is.
-func (s *savedEnv) set(k, v string) error {
+// change records k, then sets it to *v, or unsets it when v is nil. It
+// fails for a name the platform refuses, such as one that holds "=".
+func (s *savedEnv) change(k string, v *string) error {
 	s.record(k)
-	if err := os.Setenv(k, v); err != nil {
-		return fmt.Errorf("set %s: %w", k, err)
+	var err error
+	if v == nil {
+		err = os.Unsetenv(k)
+	} else {
+		err = os.Setenv(k, *v)
 	}
-	return nil
-}
-
-func (s *savedEnv) unset(k string) error {
-	s.record(k)
-	if err := os.Unsetenv(k); err != nil {
-		return fmt.Errorf("unset %s: %w", k, err)
+	if err != nil {
+		return fmt.Errorf("change %s: %w", k, err)
 	}
 	return nil
 }
