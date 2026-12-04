@@ -8040,6 +8040,17 @@ button.cluster-row-selected:hover {
   overflow-x: auto;
 }
 
+/* The global focus ring is a shadow drawn outside the element, which the card
+   around a scroll region clips, so a keyboard reader who tabs into a region
+   that scrolls would see no ring. The region draws its ring as an outline set
+   inside its own edge instead: an outline paints above the table's header and
+   row grounds, which an inset shadow would sit beneath, and the card cannot
+   clip what lies within the region's box. */
+.usage-table-scroll:focus-visible {
+  outline: 2px solid var(--link);
+  outline-offset: -2px;
+}
+
 .usage-artifact-table {
   min-width: 940px;
 }

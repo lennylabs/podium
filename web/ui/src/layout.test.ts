@@ -2642,6 +2642,15 @@ describe("usage tables", () => {
     return [...template.matchAll(/(?:^|\s)(\d+)px/g)].reduce((sum, m) => sum + Number(m[1]), 0);
   }
 
+  // The card around a region clips the global ring, which is a shadow drawn
+  // outside the element, so the region draws an outline inside its own edge
+  // in the link tone, which paints above the table it scrolls.
+  it("draws the focus ring of a scroll region inside its edge", () => {
+    const rule = ruleText(".usage-table-scroll:focus-visible");
+    expect(rule).toContain("outline: 2px solid var(--link)");
+    expect(rule).toContain("outline-offset: -2px");
+  });
+
   it.each([
     ["usage-artifact-table", 6],
     ["usage-layer-table", 5],
