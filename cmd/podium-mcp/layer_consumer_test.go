@@ -208,6 +208,69 @@ func TestLoadArtifact_LayerBypassesOverlay(t *testing.T) {
 	}
 }
 
+// Spec: §5.0, §6.4 (Collisions with registry-side artifacts) — with the
+// workspace overlay holding team/x, a bare resources/read is answered by the
+// overlay without a registry request, as a bare load_artifact is, and a read
+// that names a registry layer is answered by that layer's copy.
+func TestResourcesRead_BareReadServesOverlay(t *testing.T) {
+	t.Parallel()
+	stub := twoCopies()
+	s := newCopyBridge(t, stub, "")
+	doc := "---\ntype: agent\nversion: 9.0.0\n---\n\nbody of the overlay\n"
+	s.overlay = []filesystem.ArtifactRecord{{
+		ID:            "team/x",
+		ArtifactBytes: []byte(doc),
+		AuthoredBytes: []byte(doc),
+		Artifact:      &manifest.Artifact{Type: manifest.TypeAgent, Version: "9.0.0", Body: "body of the overlay\n"},
+	}}
+	bare := envelope(t, s.handleResourcesRead([]byte(`{"uri":"podium://artifact/team/x"}`)))
+	contents, _ := bare["contents"].([]map[string]any)
+	if len(contents) != 1 || contents[0]["text"] != doc {
+		t.Fatalf("bare read = %v, want the overlay document", bare)
+	}
+	if n := len(stub.seen()); n != 0 {
+		t.Errorf("the bare read sent %d registry requests, want none", n)
+	}
+	named := envelope(t, s.handleResourcesRead([]byte(`{"uri":"podium://artifact/team/x@layer:team-finance"}`)))
+	contents, _ = named["contents"].([]map[string]any)
+	if len(contents) != 1 || !strings.Contains(contents[0]["text"].(string), "version: 1.2.0") {
+		t.Fatalf("named read = %v, want the team-finance copy", named)
+	}
+}
+
+// Spec: §5.0, §5 — an overlay mcp-server artifact is refused by a bare
+// resources/read with the error a missing ID returns, as load_artifact
+// refuses it, and the SKILL.md is the text of an overlay skill.
+func TestResourcesRead_OverlayTypes(t *testing.T) {
+	t.Parallel()
+	s := newCopyBridge(t, twoCopies(), "")
+	skill := "---\nname: x\ndescription: d\n---\n\nskill prose\n"
+	s.overlay = []filesystem.ArtifactRecord{
+		{ID: "team/mcp", ArtifactBytes: []byte("---\ntype: mcp-server\n---\n"), Artifact: &manifest.Artifact{Type: manifest.TypeMCPServer}},
+		{ID: "team/skill", ArtifactBytes: []byte("---\ntype: skill\n---\n"), SkillBytes: []byte(skill), Artifact: &manifest.Artifact{Type: manifest.TypeSkill}},
+	}
+	if out := envelope(t, s.handleResourcesRead([]byte(`{"uri":"podium://artifact/team/mcp"}`))); !strings.Contains(errorMessageText(out), "registry.not_found") {
+		t.Errorf("overlay mcp-server read = %v, want registry.not_found", out)
+	}
+	out := envelope(t, s.handleResourcesRead([]byte(`{"uri":"podium://artifact/team/skill"}`)))
+	if contents, _ := out["contents"].([]map[string]any); len(contents) != 1 || contents[0]["text"] != skill {
+		t.Errorf("overlay skill read = %v, want its SKILL.md", out)
+	}
+}
+
+// Spec: §6.1.1, §4.7.11 (Workspace overlay) — a resources/read of an ID whose
+// overlay package the policy did not apply carries the overlay warning, as a
+// load_artifact of the ID does.
+func TestResourcesRead_SkippedOverlayWarns(t *testing.T) {
+	t.Parallel()
+	s := newCopyBridge(t, twoCopies(), "")
+	s.overlaySkipped = map[string]bool{"team/x": true}
+	out := envelope(t, s.handleResourcesRead([]byte(`{"uri":"podium://artifact/team/x"}`)))
+	if w, _ := out["attestation_warning"].(string); !strings.Contains(w, "team/x") || !strings.Contains(w, "constraint overlay") {
+		t.Errorf("attestation_warning = %v, want the overlay warning for team/x", out["attestation_warning"])
+	}
+}
+
 // Spec: §5 (Layer in load_artifact) — a layer argument that is not a string
 // is refused with registry.invalid_argument before any request, rather than
 // sent as its printed form; a null layer reads as absent.
