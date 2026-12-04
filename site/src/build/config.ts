@@ -61,13 +61,15 @@ export function loadConfig(overrides: Partial<SiteConfig> = {}): SiteConfig {
     // index to 303,798 bytes (296.7kB), and the budget became 300kB. The
     // source-change rules of a git layer and the layer-qualified podium
     // verify argument then took the merged index to 307,500 bytes (300.3kB),
-    // and 304kB leaves a small margin.
+    // and 304kB leaves a small margin. The client version floor and the
+    // JSON-RPC errors of MCP resource requests then took the merged index to
+    // 311,586 bytes (304.3kB), and the budget became 308kB.
     // Raising the limit is the remedy for growth: splitting the index per
     // section was tried in #362 and dropped, because MiniSearch scores BM25
     // over statistics of the whole collection, so every query needs every
     // section file, and the split files together were about 11% larger than
     // the single index.
-    searchIndexLimitGzipBytes: 304 * 1024,
+    searchIndexLimitGzipBytes: 308 * 1024,
     ...overrides,
   };
 }
