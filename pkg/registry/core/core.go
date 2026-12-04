@@ -1744,6 +1744,14 @@ func (r *Registry) LoadArtifact(ctx context.Context, id layer.Identity, artifact
 	if err := CheckSessionID(opts.SessionID); err != nil {
 		return nil, err
 	}
+	// Spec: §4.6 (What a caller learns about other layers), §4.7.6 — a pin
+	// that is none of the pin forms is refused before anything is resolved,
+	// so the refusal is the same whether the ID exists, is hidden, or is held
+	// by the layer a qualified load names.
+	pin, err := version.ParsePin(opts.Version)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalidArgument, err)
+	}
 	copies, err := r.loadCopies(ctx, id, artifactID, opts)
 	if err != nil {
 		return nil, err
@@ -1830,10 +1838,6 @@ func (r *Registry) LoadArtifact(ctx context.Context, id layer.Identity, artifact
 			ev.RedactKeys = redactKeys
 		}
 		return res, err
-	}
-	pin, err := version.ParsePin(opts.Version)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrInvalidArgument, err)
 	}
 	// resolveIn prepares a load that layerID serves from rows, the layer's
 	// copy of the ID: the overrides member and, for a `latest` lookup, the

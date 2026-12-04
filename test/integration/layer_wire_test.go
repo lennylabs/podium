@@ -415,6 +415,45 @@ func TestLayerWire_QualifiedReferenceInIDIsRefused(t *testing.T) {
 	}
 }
 
+// Spec: §4.6 (Layer-qualified reads, What a caller learns about other
+// layers), §4.7.6 — a pin that is none of the pin forms is refused with one
+// 400 registry.invalid_argument whatever the store holds: for a qualified
+// load of a visible layer that holds the ID, of a hidden layer that holds it,
+// and of a layer that does not exist, and for a load that names no layer of
+// an ID that exists and of one that does not. No answer records a
+// visibility.denied event.
+//
+// Matrix: §6.10 (registry.invalid_argument)
+func TestLayerWire_MalformedPinIsRefusedBeforeResolution(t *testing.T) {
+	t.Parallel()
+	e := newLWEnv(t, lwWorld{personal: "holds"})
+	for _, pin := range []string{"not-a-pin", "1.2", "sha256:abc"} {
+		var want string
+		for i, q := range []url.Values{
+			lwQuery("layer", "team-finance", "version", pin),
+			lwQuery("layer", "alice-personal", "version", pin),
+			lwQuery("layer", "no-such-layer", "version", pin),
+			lwQuery("version", pin),
+			{"id": {"finance/ap/no-such-artifact"}, "version": {pin}},
+		} {
+			r := e.do(t, http.MethodGet, lwLoadPath(q), "bob", nil, nil)
+			var env server.ErrorResponse
+			if err := json.Unmarshal(r.body, &env); err != nil || r.status != http.StatusBadRequest || env.Code != "registry.invalid_argument" {
+				t.Errorf("pin %q request %d = %d %s, want 400 registry.invalid_argument", pin, i, r.status, r.body)
+			}
+			if audit := e.takeEvents(t); bytes.Contains(audit, []byte(`"visibility.denied"`)) {
+				t.Errorf("pin %q request %d recorded visibility.denied: %s", pin, i, audit)
+			}
+			msg := env.Message
+			if i == 0 {
+				want = msg
+			} else if msg != want {
+				t.Errorf("pin %q request %d message %q differs from %q", pin, i, msg, want)
+			}
+		}
+	}
+}
+
 // lwServedRecord rebuilds the delivery record of a load body or ok batch
 // entry, as a consumer does, in the record version its delivery_record member
 // names.
