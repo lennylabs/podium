@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/lennylabs/podium/internal/testharness"
+	"github.com/lennylabs/podium/internal/testharness/cmdharness"
 	"github.com/lennylabs/podium/internal/testharness/registryharness"
 	"github.com/lennylabs/podium/pkg/registry/server"
 )
@@ -27,7 +28,8 @@ type healthToolResult struct {
 func runHealthTool(t *testing.T, registry string) healthToolResult {
 	t.Helper()
 	bin := buildMCP(t)
-	cmd := exec.Command(bin, mcpSeamArgs(t)...)
+	cmd := exec.Command(bin, cmdharness.MCPSeamArgs(t)...)
+	cmd.Dir = cmdharness.IsolatedHome(t)
 	cmd.Env = append(cmd.Env, "PODIUM_VERIFY_SIGNATURES=never", "PODIUM_REGISTRY="+registry)
 	cmd.Stdin = bytes.NewReader(newlineDelimitedRequests([]rpcCall{
 		{Method: "tools/call", ID: 1, Params: map[string]any{"name": "health"}},

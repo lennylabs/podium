@@ -64,7 +64,11 @@ them are documented in
 - `internal/testharness/cmdharness` builds a Podium binary once per test process
   and runs it as a subprocess. It points `HOME` and the working directory at a
   per-test temporary directory so a developer's real `~/.podium` cannot leak into
-  a test. A package that builds binaries through it calls
+  a test. A test that builds its own `exec.Cmd` from `cmdharness.Bin` takes its
+  environment from `cmdharness.IsolatedEnv`, which adds `HOME`, `USERPROFILE`,
+  and `PODIUM_CACHE_DIR` under the per-test home, and passes
+  `cmdharness.MCPSeamArgs` to podium-mcp, whose account home no environment
+  variable changes. A package that builds binaries through it calls
   `cmdharness.RunMain(m)` from its `TestMain`, or `cmdharness.Setup` when the
   `TestMain` composes other wrappers, and the first build in a package without
   either fails with a message naming `RunMain`. The harness builds into one
@@ -82,6 +86,15 @@ them are documented in
   stays until it is deleted by hand. Directories left by a harness version that
   took no lock are never removed automatically. Delete them by hand while no
   test run is active.
+- `internal/testharness/homeguard` runs a package's tests with `HOME` at a
+  temporary directory and fails the run when the `.podium` directory under the
+  real home, or under the home the account database records, was created,
+  changed, or removed. It reads metadata only. The suites under `test/`, the
+  `cmd/` packages, and the packages whose defaults resolve the home call it from
+  their `TestMain`; `RunInHome` also moves the working directory, for packages
+  whose in-process commands would otherwise discover `~/.podium` as a workspace.
+  A change made by a Podium process outside the test run fails the check too;
+  set `PODIUM_TEST_HOME_GUARD=0` to run without it.
 - `internal/testenv` loads `test.env` so a live suite picks up credentials
   without a per-test flag.
 - `pkg/store/storetest` holds the `RegistryStore` conformance suite and a

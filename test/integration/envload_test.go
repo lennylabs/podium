@@ -7,6 +7,7 @@ import (
 
 	"github.com/lennylabs/podium/internal/testenv"
 	"github.com/lennylabs/podium/internal/testharness/cmdharness"
+	"github.com/lennylabs/podium/internal/testharness/homeguard"
 	"github.com/lennylabs/podium/internal/testpg"
 )
 
@@ -18,13 +19,17 @@ import (
 // reset here cannot collide with another package's test binary running
 // concurrently under `go test ./...`. The pgGlobalResetMu below still serializes
 // the resets within this binary. cmdharness.Setup makes the harness remove the
-// binaries the suite builds once the suite returns.
+// binaries the suite builds once the suite returns. homeguard.Run points HOME
+// at a temporary directory for the test binary and its subprocesses, and
+// fails the run when the real ~/.podium changed while it ran.
 func TestMain(m *testing.M) {
-	testenv.Load()
-	cleanup := cmdharness.Setup()
-	code := testpg.RunMain(m)
-	cleanup()
-	os.Exit(code)
+	os.Exit(homeguard.Run(func() int {
+		testenv.Load()
+		cleanup := cmdharness.Setup()
+		code := testpg.RunMain(m)
+		cleanup()
+		return code
+	}))
 }
 
 // pgGlobalResetMu serializes the integration tests that call

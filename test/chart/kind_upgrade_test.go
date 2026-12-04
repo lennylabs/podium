@@ -991,6 +991,10 @@ func (k *cluster) verifyArtifacts(t *testing.T, ids ...string) {
 	}
 	for _, id := range ids {
 		cmd := exec.Command(k.env.podium, "verify", id, "--registry", "http://127.0.0.1:"+port)
+		// The test directory is the working directory as well as HOME, so
+		// §7.5.2 workspace discovery does not climb from test/chart into the
+		// developer's ~/.podium when the checkout lies under the home.
+		cmd.Dir = k.dir
 		cmd.Env = append(os.Environ(),
 			"PODIUM_SIGNATURE_VERIFY_KEY="+k.env.pubKey,
 			"PODIUM_VERIFY_SIGNATURES=always",

@@ -2,6 +2,9 @@ package server_test
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -45,15 +48,24 @@ func (h gitProviderHarness) deliver(t *testing.T, id, providerID, body, secret s
 	if err != nil {
 		t.Fatalf("Sign(%s): %v", providerID, err)
 	}
+	header := "X-Hub-Signature-256"
+	switch providerID {
+	case "gitlab":
+		header = "X-Gitlab-Token"
+	case "bitbucket":
+		header = "X-Hub-Signature"
+	}
+	return h.post(t, id, body, header, sig)
+}
+
+// post sends body to the layer's ingest endpoint with value in header.
+func (h gitProviderHarness) post(t *testing.T, id, body, header, value string) (int, string) {
+	t.Helper()
 	req, err := http.NewRequest(http.MethodPost, h.hook+"/v1/ingest/webhook/"+id, strings.NewReader(body))
 	if err != nil {
 		t.Fatalf("build delivery: %v", err)
 	}
-	if providerID == "gitlab" {
-		req.Header.Set("X-Gitlab-Token", sig)
-	} else {
-		req.Header.Set("X-Hub-Signature-256", sig)
-	}
+	req.Header.Set(header, value)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatalf("deliver: %v", err)
@@ -173,6 +185,46 @@ func TestLayerEndpoint_GitProviderRefusals(t *testing.T) {
 	}
 }
 
+// Spec: §7.3.1 — a bitbucket layer verifies a delivery in the format
+// Bitbucket Cloud sends: HMAC-SHA256 of the raw body under the webhook secret,
+// as "sha256=<hex>" in X-Hub-Signature. The signature is computed here rather
+// than through webhook.Sign, so the arm pins the wire format. A bare hex
+// digest, which Bitbucket does not send, is refused, and so is a valid
+// signature sent in X-Hub-Signature-256, a header Bitbucket does not use.
+// Matrix: §6.10 (ingest.webhook_invalid)
+func TestLayerEndpoint_BitbucketVerifiesTheFormatBitbucketSends(t *testing.T) {
+	t.Parallel()
+	h := newGitProviderHarness(t)
+	resp, body := mustPost(t, h.base, "/v1/layers", map[string]any{
+		"id": "team-finance", "source_type": "git",
+		"repo": "git@bitbucket.org:acme/finance.git", "ref": "main",
+		"git_provider": "bitbucket",
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("register status = %d, body=%s", resp.StatusCode, body)
+	}
+	_, secret := registerResponse(t, body)
+	payload := `{"push":{"changes":[]}}`
+	mac := hmac.New(sha256.New, []byte(secret))
+	_, _ = mac.Write([]byte(payload))
+	digest := hex.EncodeToString(mac.Sum(nil))
+
+	if st, out := h.post(t, "team-finance", payload, "X-Hub-Signature", "sha256="+digest); st != http.StatusOK {
+		t.Errorf("Bitbucket-format delivery status = %d, want 200; body=%s", st, out)
+	}
+	st, out := h.post(t, "team-finance", payload, "X-Hub-Signature", digest)
+	if st != http.StatusUnauthorized || !strings.Contains(out, "ingest.webhook_invalid") {
+		t.Errorf("bare hex delivery = %d %s, want 401 ingest.webhook_invalid", st, out)
+	}
+	// Bitbucket sends X-Hub-Signature alone, so the registry reads no other
+	// header for a bitbucket layer: a valid signature in X-Hub-Signature-256
+	// is refused.
+	st, out = h.post(t, "team-finance", payload, "X-Hub-Signature-256", "sha256="+digest)
+	if st != http.StatusUnauthorized || !strings.Contains(out, "ingest.webhook_invalid") {
+		t.Errorf("valid signature in X-Hub-Signature-256 alone = %d %s, want 401 ingest.webhook_invalid", st, out)
+	}
+}
+
 // Spec: §7.3.1 — the update path patches git_provider on the same terms as
 // the other patchable fields, and refuses an unregistered value.
 func TestLayerEndpoint_UpdatePatchesGitProvider(t *testing.T) {
@@ -197,8 +249,8 @@ func TestLayerEndpoint_UpdatePatchesGitProvider(t *testing.T) {
 	if provider, _ := registerResponse(t, body); provider != "bitbucket" {
 		t.Errorf("git_provider after update = %q, want bitbucket", provider)
 	}
-	// The patched provider governs the delivery scheme: Bitbucket signs with
-	// a bare hex HMAC, which GitHub's scheme does not accept.
+	// The patched provider governs the delivery scheme: Bitbucket signs in
+	// X-Hub-Signature, which the github provider does not read.
 	if st, out := h.deliver(t, "team-finance", "bitbucket", `{}`, secret); st != http.StatusOK {
 		t.Errorf("Bitbucket-signed delivery status = %d, want 200; body=%s", st, out)
 	}

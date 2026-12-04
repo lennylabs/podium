@@ -109,7 +109,10 @@ func cliRunServe(t testing.TB, env []string, timeout time.Duration, args ...stri
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, cmdharness.Bin(t, "podium"), args...)
-	cmd.Env = mergeEnv(env...)
+	// An empty working directory keeps §7.5.2 workspace discovery from
+	// climbing out of the checkout into the real ~/.podium.
+	cmd.Dir = cmdharness.IsolatedHome(t)
+	cmd.Env = isolatedEnv(t, env...)
 	cmd.Stdin = bytes.NewReader(nil)
 	var so, se bytes.Buffer
 	cmd.Stdout = &so
@@ -155,7 +158,10 @@ func cliStartWatchLayer(t testing.TB, baseURL, id string, interval time.Duration
 	}
 	cmd := exec.Command(cmdharness.Bin(t, "podium"),
 		"layer", "watch", "--id", id, "--interval", interval.String(), "--registry", baseURL)
-	cmd.Env = mergeEnv("PODIUM_NO_AUTOSTANDALONE=1")
+	// An empty working directory keeps §7.5.2 workspace discovery from
+	// climbing out of the checkout into the real ~/.podium.
+	cmd.Dir = cmdharness.IsolatedHome(t)
+	cmd.Env = isolatedEnv(t, "PODIUM_NO_AUTOSTANDALONE=1")
 	cmd.Stdin = bytes.NewReader(nil)
 	cmd.Stdout = logf
 	cmd.Stderr = logf

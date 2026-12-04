@@ -27,7 +27,10 @@ func ipvServe(t *testing.T, env []string, args ...string) (string, int) {
 	reg := writeRegistry(t, map[string]string{"seed/ARTIFACT.md": agentArtifact("seed")})
 	argv := append([]string{"serve", "--standalone", "--layer-path", reg}, args...)
 	cmd := exec.CommandContext(ctx, cmdharness.Bin(t, "podium"), argv...)
-	cmd.Env = mergeEnv(env...)
+	// An empty working directory keeps §7.5.2 workspace discovery from
+	// climbing out of the checkout into the real ~/.podium.
+	cmd.Dir = cmdharness.IsolatedHome(t)
+	cmd.Env = isolatedEnv(t, env...)
 	cmd.Stdin = bytes.NewReader(nil)
 	var out bytes.Buffer
 	cmd.Stdout = &out

@@ -6,6 +6,8 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+
+	"github.com/lennylabs/podium/internal/testharness/cmdharness"
 )
 
 // callToolOver runs one meta-tool call through a freshly spawned MCP bridge
@@ -15,7 +17,8 @@ import (
 func callToolOver(t *testing.T, registry, cacheDir, tool string, args map[string]any, extraEnv ...string) map[string]any {
 	t.Helper()
 	bin := buildMCP(t)
-	cmd := exec.Command(bin, mcpSeamArgs(t)...)
+	cmd := exec.Command(bin, cmdharness.MCPSeamArgs(t)...)
+	cmd.Dir = cmdharness.IsolatedHome(t)
 	cmd.Env = append(cmd.Env,
 		"PODIUM_VERIFY_SIGNATURES=never",
 		"PODIUM_REGISTRY="+registry,

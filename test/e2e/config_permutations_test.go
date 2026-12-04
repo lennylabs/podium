@@ -107,7 +107,7 @@ func startZeroFlagServer(t *testing.T, extraEnv ...string) *serverProc {
 		t.Fatalf("server log: %v", err)
 	}
 	cmd := exec.Command(cmdharness.Bin(t, "podium"), "serve")
-	cmd.Env = mergeEnv(env...)
+	cmd.Env = isolatedEnv(t, env...)
 	cmd.Stdin = bytes.NewReader(nil)
 	cmd.Stdout = logf
 	cmd.Stderr = logf

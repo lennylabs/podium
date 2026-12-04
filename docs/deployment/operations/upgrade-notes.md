@@ -176,7 +176,7 @@ From 0.8.0, a registry can refuse requests from releases of the `podium` CLI, th
 - A 0.7.0 client reports the refusal as it reports any other error. The 0.7.0 `podium` CLI prints `error: HTTP 400:` followed by the response body, which carries the message. The 0.7.0 MCP server and SDKs report the code and the message. A 0.8.0 client prints the message alone (the CLI, which exits 1), returns it as the tool error (the MCP server), or raises `ClientVersionUnsupported` (the SDKs).
 - A Python SDK pre-release or development build reports a PEP 440 version, such as `0.8.0rc1`, that is not a Semantic Versioning version, so the registry admits it whatever the minimum.
 - A TypeScript SDK used from a source checkout or through `npm link` reports the version `0.0.0-dev` from its `package.json`. That is a Semantic Versioning version lower than every minimum, so the registry refuses such a build whenever `sdk` has a minimum. A published release reports its release version.
-- A rollback to 0.7.0 needs no step. 0.7.0 does not read either setting.
+- After a rollback to 0.7.0, no client is refused, because 0.7.0 does not read either setting.
 
 ### Layer write and webhook refusals
 
@@ -186,7 +186,9 @@ From 0.8.0, the layer write routes and the inbound webhook route disclose no lay
 - `POST /v1/ingest/webhook/...` answers every delivery it does not accept with `401 ingest.webhook_invalid` and one fixed message. In 0.7.0 a missing layer and an unknown tenant answered `404 registry.not_found`, and a non-`git` layer answered `400 registry.invalid_argument`. A Git host shows the `401` in its delivery log for each of these cases.
 - The `403 auth.forbidden` message of a refused admin check no longer names the tenant identifier.
 - A `github` layer reads the signature from `X-Hub-Signature-256` alone and accepts only its `sha256=` form. GitHub sends that header on every delivery. A sender that signs only with the legacy `X-Hub-Signature` (`sha1=`) header, such as a proxy or a test script, is refused with `401 ingest.webhook_invalid` after the upgrade; have it send `X-Hub-Signature-256`. The same holds for a layer of a custom Git provider plugin: the registry passes the plugin the signature from `X-Hub-Signature-256` alone, so a sender that signs a custom provider's deliveries in `X-Hub-Signature` switches to `X-Hub-Signature-256`.
+- A `bitbucket` layer verifies the `sha256=<hex>` signature that Bitbucket Cloud, Bitbucket Server, and Bitbucket Data Center send in `X-Hub-Signature`, and reads no other header. A signature in `X-Hub-Signature-256` is not read for such a layer. In 0.7.0 the registry expected a bare hex digest, so it refused every delivery from Bitbucket with `401 ingest.webhook_invalid`. A sender that signs a `bitbucket` layer's deliveries itself, such as a test script, sends `sha256=` before the digest and sends the value in `X-Hub-Signature`, because 0.7.0 also read a bare digest from `X-Hub-Signature-256`.
 - The registry drops a group value that holds a control character, from a token's groups claim and from `X-Podium-User-Groups`. No `groups:` visibility entry can name such a value, so no layer's visibility changes.
+- After a rollback to 0.7.0, a `bitbucket` layer refuses every delivery from Bitbucket again, including one from a sender that added the `sha256=` prefix.
 
 ### Concurrent layer writes
 
