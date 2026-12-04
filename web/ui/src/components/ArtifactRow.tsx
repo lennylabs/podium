@@ -74,6 +74,17 @@ export function LayerMark({ layer }: { layer?: string }) {
   );
 }
 
+/** LayerLabel is a layer ID as a sentence states it: in mono, isolated as
+ * its own bidirectional run, escaped, and bounded in length, because the ID
+ * comes from the address or from the registry rather than from the page. The
+ * empty ID, which rows an earlier release stored carry, is stated as such
+ * rather than as an empty run.
+ *
+ * Spec: §13.10 */
+export function LayerLabel({ layer }: { layer: string }) {
+  return layer === '' ? <span>a layer with no ID</span> : <BoundedValue className="mono" text={layer} />;
+}
+
 /** ArtifactRow draws one entry. ranked marks a row that arrived from a ranked
  * result set, which is what decides whether the row carries a relevance
  * indicator and where it places its type and version. */

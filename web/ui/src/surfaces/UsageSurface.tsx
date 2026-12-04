@@ -6,12 +6,14 @@
 // filter narrows the totals, and the table's layer menu must not move the
 // tiles above it (§8.7).
 
+import type { ReactNode, RefObject } from 'react';
 import { useEffect, useRef, useState } from 'react';
 
 import { FilterField } from './DomainAtScale';
 import { firstClassTypes } from './SearchSurface';
 import type { UsageArtifact, UsageQuery, UsageReport } from '../api';
 import { usageReport } from '../api';
+import { LayerLabel } from '../components/ArtifactRow';
 import { BreakdownBar, ShareBar, StatTile } from '../components/Usage';
 import { EmptyState, ErrorState, Loading, TypeBadge } from '../components/primitives';
 import { artifactHref, replaceRoute, usageHref } from '../route';
@@ -265,7 +267,7 @@ function LayerUsage({ report }: { report: UsageReport }) {
         <span className="usage-disclosure-summary">{summary}</span>
       </button>
       {open && (
-        <div className="usage-table-scroll" role="region" aria-label="Usage by layer, scrolls sideways" tabIndex={0}>
+        <ScrollRegion className="usage-table-scroll" label="Usage by layer">
           <div className="usage-table usage-layer-table" role="table" aria-label="Usage by layer">
             <div className="usage-row usage-row-head" role="row">
               <span role="columnheader">LAYER</span>
@@ -302,10 +304,65 @@ function LayerUsage({ report }: { report: UsageReport }) {
               </div>
             ))}
           </div>
-        </div>
+        </ScrollRegion>
       )}
     </div>
   );
+}
+
+/** ScrollRegion is the card a usage table scrolls sideways in. While the
+ * table is wider than the card, the card is a named region in the tab order,
+ * so a keyboard reader can scroll it with the arrow keys. While the table
+ * fits, it is neither, because a tab stop that scrolls nothing, named as
+ * though it scrolled, sends a reader to a control that does nothing.
+ *
+ * Spec: §13.10 (Usage) */
+function ScrollRegion({ className, label, children }: { className: string; label: string; children: ReactNode }) {
+  const ref = useRef<HTMLDivElement | null>(null);
+  const overflows = useOverflows(ref);
+  return (
+    <div
+      ref={ref}
+      className={className}
+      {...(overflows ? { role: 'region', 'aria-label': `${label}, scrolls sideways`, tabIndex: 0 } : {})}
+    >
+      {children}
+    </div>
+  );
+}
+
+/** useOverflows reports whether the element is wider inside than out. It
+ * checks again whenever the element or its first child changes size, so a
+ * window that narrows or widens moves the answer, and where a browser has no
+ * ResizeObserver it checks on each resize of the window. */
+function useOverflows(ref: RefObject<HTMLElement | null>): boolean {
+  const [overflows, setOverflows] = useState(false);
+  useEffect(() => {
+    const element = ref.current;
+    if (element === null) {
+      return undefined;
+    }
+    const check = () => {
+      setOverflows(element.scrollWidth > element.clientWidth);
+    };
+    check();
+    if (typeof ResizeObserver === 'undefined') {
+      window.addEventListener('resize', check);
+      return () => {
+        window.removeEventListener('resize', check);
+      };
+    }
+    const observer = new ResizeObserver(check);
+    observer.observe(element);
+    if (element.firstElementChild !== null) {
+      observer.observe(element.firstElementChild);
+    }
+    return () => {
+      observer.disconnect();
+    };
+    // The ref is stable for the life of the region, so the effect runs once.
+  }, []);
+  return overflows;
 }
 
 /** ArtifactUsage is the By artifact section: the ID filter, the type and
@@ -529,7 +586,7 @@ function ArtifactUsage({
       {copy !== '' && (
         <p className="usage-copy-note" data-testid="usage-copy">
           <span>
-            Counting the copy in <span className="mono">{copy}</span>.
+            Counting the copy in <LayerLabel layer={copy} />.
           </span>
           <button
             type="button"
@@ -547,12 +604,7 @@ function ArtifactUsage({
       )}
       {list.loading && first === null && list.error === null && <Loading label="Loading the artifact list." />}
       {first !== null && (
-        <div
-          className="usage-card usage-table-scroll"
-          role="region"
-          aria-label="Usage by artifact, scrolls sideways"
-          tabIndex={0}
-        >
+        <ScrollRegion className="usage-card usage-table-scroll" label="Usage by artifact">
           <div className="usage-table usage-artifact-table" role="table" aria-label="Usage by artifact">
             <div className="usage-row usage-row-head" role="row">
               <span role="columnheader">ARTIFACT</span>
@@ -584,7 +636,7 @@ function ArtifactUsage({
               rows.map((row) => <ArtifactUsageRow key={row.artifact_id} row={row} peak={peak} today={today} />)
             )}
           </div>
-        </div>
+        </ScrollRegion>
       )}
       {next !== null && first !== null && (
         <div className="usage-more" ref={sentinel}>

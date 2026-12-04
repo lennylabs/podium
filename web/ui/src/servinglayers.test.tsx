@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { App } from './App';
 import { invalidateDomainReads } from './api';
-import { artifactHref, domainHref, searchHref } from './route';
+import { artifactHref, domainHref, searchHref, usageHref } from './route';
 import type { SessionPosture } from './session';
 
 import './index.css';
@@ -623,12 +623,8 @@ describe('the figures of the copy on screen', () => {
     expect(note.textContent).toContain('Counting the copy in org-defaults.');
     const list = await screen.findByRole('table', { name: 'Usage by artifact' });
     await within(list).findByText('org-defaults');
-    // The table scrolls sideways inside a focusable region, so a narrow
-    // viewport keeps every column readable.
-    const region = list.parentElement as HTMLElement;
-    expect(region.getAttribute('role')).toBe('region');
-    expect(region.tabIndex).toBe(0);
-    expect(region.classList.contains('usage-table-scroll')).toBe(true);
+    // The table sits in the card it scrolls sideways in.
+    expect((list.parentElement as HTMLElement).classList.contains('usage-table-scroll')).toBe(true);
     const listReads = usageBodies().filter((body) => body.granularity === undefined);
     expect(listReads.length).toBeGreaterThan(0);
     for (const body of listReads) {
@@ -664,6 +660,103 @@ describe('the figures of the copy on screen', () => {
     expect(usageBodies()).toHaveLength(0);
   });
 
+});
+
+describe("the usage page's view of one copy", () => {
+  async function openUsage(layer: string): Promise<HTMLElement> {
+    stubRegistry(shellStubs());
+    window.location.hash = usageHref(id, layer);
+    render(<App />);
+    return screen.findByTestId('usage-copy');
+  }
+
+  // Spec: §13.10 (Usage) — the page states which copy it counts. The layer
+  // comes from whoever wrote the link, so the note draws it as its own
+  // escaped, bounded bidirectional run, as the artifact viewer draws the
+  // layer of its address.
+  it('escapes, isolates, and bounds the layer it states', async () => {
+    const hostile = await openUsage('\u202eevil');
+    const run = hostile.querySelector('bdi') as HTMLElement;
+    expect(run.textContent).toBe('\\u202eevil');
+    expect(hostile.textContent).not.toContain('\u202e');
+    expect(hostile.textContent).toContain('Counting the copy in \\u202eevil.');
+
+    cleanup();
+    const long = 'a'.repeat(3000);
+    const note = await openUsage(long);
+    const bounded = note.querySelector('bdi') as HTMLElement;
+    expect(bounded.textContent).toHaveLength(96);
+    expect(bounded.getAttribute('title')).toBe(long);
+  });
+});
+
+describe('the usage tables', () => {
+  let wide = false;
+  const observers: (() => void)[] = [];
+  class FakeResizeObserver {
+    private readonly callback: () => void;
+    constructor(callback: () => void) {
+      this.callback = callback;
+    }
+    observe(): void {
+      observers.push(this.callback);
+    }
+    unobserve(): void {}
+    disconnect(): void {}
+  }
+
+  beforeEach(() => {
+    wide = false;
+    observers.length = 0;
+    vi.stubGlobal('ResizeObserver', FakeResizeObserver);
+    // jsdom performs no layout, so the region's widths come from the case:
+    // a 940px table inside a 313px card while the window is narrow.
+    Object.defineProperty(HTMLElement.prototype, 'scrollWidth', {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.classList.contains('usage-table-scroll') ? (wide ? 940 : 313) : 0;
+      },
+    });
+    Object.defineProperty(HTMLElement.prototype, 'clientWidth', {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.classList.contains('usage-table-scroll') ? 313 : 0;
+      },
+    });
+  });
+
+  afterEach(() => {
+    Reflect.deleteProperty(HTMLElement.prototype, 'scrollWidth');
+    Reflect.deleteProperty(HTMLElement.prototype, 'clientWidth');
+  });
+
+  // Spec: §13.10 (Usage) — a table that scrolls sideways sits in a named
+  // region in the tab order, so a keyboard reader can scroll it, and a table
+  // that fits its card is neither a tab stop nor named as scrolling.
+  it('makes the card a named tab stop only while the table overflows it', async () => {
+    stubRegistry(shellStubs());
+    window.location.hash = usageHref(id);
+    render(<App />);
+    const list = await screen.findByRole('table', { name: 'Usage by artifact' });
+    const card = list.parentElement as HTMLElement;
+    expect(screen.queryByRole('region', { name: 'Usage by artifact, scrolls sideways' })).toBeNull();
+    expect(card.hasAttribute('tabindex')).toBe(false);
+
+    wide = true;
+    act(() => {
+      for (const report of observers) report();
+    });
+    const region = screen.getByRole('region', { name: 'Usage by artifact, scrolls sideways' });
+    expect(region).toBe(card);
+    expect(region.tabIndex).toBe(0);
+
+    wide = false;
+    act(() => {
+      for (const report of observers) report();
+    });
+    expect(screen.queryByRole('region', { name: 'Usage by artifact, scrolls sideways' })).toBeNull();
+    expect(card.hasAttribute('tabindex')).toBe(false);
+  });
 });
 
 describe('the layer mark', () => {
