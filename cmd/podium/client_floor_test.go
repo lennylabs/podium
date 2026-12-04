@@ -2,11 +2,13 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
+	"github.com/lennylabs/podium/pkg/attest"
 	"github.com/lennylabs/podium/pkg/audit"
 )
 
@@ -67,5 +69,30 @@ func TestInstallClientFloor(t *testing.T) {
 	}
 	if len(exits) != 2 || exits[0] != 1 || exits[1] != 1 {
 		t.Errorf("exits = %v, want [1 1]", exits)
+	}
+}
+
+// Spec: §7.2.3 — the bundle fetches of podium sync and podium verify send
+// X-Podium-Client through a hooked client, so the CLI's check ends the
+// command on a refused bundle fetch before the attestation check sees it.
+func TestInstallClientFloor_CatchesBundleFetch(t *testing.T) {
+	prevDefault, prevJSON := http.DefaultClient.Transport, doJSONClient.Transport
+	t.Cleanup(func() { http.DefaultClient.Transport, doJSONClient.Transport = prevDefault, prevJSON })
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(w, `{"code":"registry.client_version_unsupported","message":"Update podium."}`)
+	}))
+	t.Cleanup(srv.Close)
+	var stderr bytes.Buffer
+	var exits []int
+	installClientFloor(&stderr, func(code int) { exits = append(exits, code) })
+	prepare := func(r *http.Request) { r.Header.Set(audit.ClientHeader, cliClientHeader()) }
+	// podium verify's source uses doJSONClient; podium sync's uses a client on
+	// http.DefaultClient's transport.
+	for _, c := range []*http.Client{doJSONClient, {Transport: http.DefaultClient.Transport}} {
+		_, _ = attest.HTTPBundleSource{BaseURL: srv.URL, Client: c, Prepare: prepare}.Bundle(context.Background(), "sha256:x")
+	}
+	if len(exits) != 2 || stderr.String() != "Update podium.\nUpdate podium.\n" {
+		t.Errorf("exits = %v, stderr = %q", exits, stderr.String())
 	}
 }

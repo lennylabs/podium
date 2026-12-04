@@ -125,3 +125,38 @@ type readCloser struct {
 }
 
 func (r readCloser) Close() error { return r.closer.Close() }
+
+// RefusalError is a refusal that a client met on a request whose answer it
+// otherwise maps to its own errors, such as an attestation bundle fetch. The
+// code that receives it passes it on unchanged, so the refusal reaches the
+// user as the refusal rather than as the failure the status would map to.
+//
+// Spec: §7.2.3
+type RefusalError struct {
+	ClientRefusal
+}
+
+// Error returns the code and the rendered message.
+func (e *RefusalError) Error() string {
+	return Code + ": " + e.Message
+}
+
+// RefusalFromResponse reads the body of a 400 response and returns the
+// refusal it carries, or nil. A response with another status, or a body
+// that is no refusal, returns nil. The body is consumed.
+//
+// Spec: §7.2.3
+func RefusalFromResponse(resp *http.Response) *RefusalError {
+	if resp == nil || resp.StatusCode != http.StatusBadRequest {
+		return nil
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxRefusalBody))
+	if err != nil {
+		return nil
+	}
+	ref, ok := ParseRefusal(body)
+	if !ok {
+		return nil
+	}
+	return &RefusalError{ClientRefusal: ref}
+}
