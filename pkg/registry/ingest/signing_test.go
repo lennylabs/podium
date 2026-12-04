@@ -38,7 +38,7 @@ func TestIngest_AttachesSignatureWhenSignerConfigured(t *testing.T) {
 	if res.Accepted != 1 {
 		t.Fatalf("Accepted = %d, want 1", res.Accepted)
 	}
-	stored, err := st.GetManifest(context.Background(), "t", "x", "1.0.0")
+	stored, err := st.GetManifest(context.Background(), "t", "L", "x", "1.0.0")
 	if err != nil {
 		t.Fatalf("GetManifest: %v", err)
 	}
@@ -95,10 +95,10 @@ func TestIngest_SignFailureRejectsArtifact(t *testing.T) {
 	if accepted == "" {
 		t.Fatalf("rejected artifact %q is not in the batch", rejected)
 	}
-	if _, err := st.GetManifest(context.Background(), "t", rejected, "1.0.0"); !errors.Is(err, store.ErrNotFound) {
+	if _, err := st.GetManifest(context.Background(), "t", "L", rejected, "1.0.0"); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("manifest %s persisted despite sign failure: %v", rejected, err)
 	}
-	stored, err := st.GetManifest(context.Background(), "t", accepted, "1.0.0")
+	stored, err := st.GetManifest(context.Background(), "t", "L", accepted, "1.0.0")
 	if err != nil {
 		t.Fatalf("GetManifest(%s): %v", accepted, err)
 	}
@@ -125,7 +125,7 @@ func TestIngest_NoSignerProducesEmptySignature(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Ingest: %v", err)
 	}
-	stored, _ := st.GetManifest(context.Background(), "t", "x", "1.0.0")
+	stored, _ := st.GetManifest(context.Background(), "t", "L", "x", "1.0.0")
 	if stored.Signature != "" {
 		t.Errorf("Signature = %q, want empty (no signer wired)", stored.Signature)
 	}

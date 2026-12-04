@@ -316,10 +316,10 @@ func TestVerifyAttestationReports(t *testing.T) {
 // well-formed rule.
 func TestVerifyAttestation_UndecodableFailsUnderNone(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	var buf bytes.Buffer
-	if got := verifyAttestation(&buf, &sync.Attestation{}, "http://127.0.0.1:1", "finance/pay", []byte("not json")); got != 1 ||
-		!strings.Contains(buf.String(), "request binding: refused") {
-		t.Fatalf("verifyAttestation = %d, %q", got, buf.String())
+	var buf, errBuf bytes.Buffer
+	if got := verifyArtifact(&buf, &errBuf, &sync.Attestation{}, "http://127.0.0.1:1", attest.Request{ID: "finance/pay"}, []byte("not json"), "noop", ""); got != 1 ||
+		!strings.Contains(buf.String(), "request binding: refused") || strings.Contains(errBuf.String(), "verify ok") {
+		t.Fatalf("verifyArtifact = %d, stdout %q, stderr %q", got, buf.String(), errBuf.String())
 	}
 	t.Setenv(attestPolicyEnv, "strict")
 	var code int

@@ -30,6 +30,7 @@ import { BoundedValue, FailureStatement, OutcomeBadge, outcomeName } from '../co
 import { ContentHash } from '../components/ContentHash';
 import { CopyButton, formatVersion } from '../components/primitives';
 import { attestationTroubleshootingHref } from '../docs';
+import { encodeLayerRef } from '../layerref';
 import { since } from '../time';
 
 /**
@@ -39,13 +40,23 @@ import { since } from '../time';
  * invite a reader to take an unverified link for a weaker kind of verified
  * one.
  *
- * `latest` is the latest version, or empty where the page has not read it.
- * `podium verify` takes no version, so the command checks the latest version
- * whatever version is on screen, and the tab says which one that is.
+ * `latest` is the latest version of the copy on the page, or empty where the
+ * page has not read it. `podium verify` takes no version, so the command
+ * checks the latest version whatever version is on screen, and the tab says
+ * which one that is. `layer` is the raw ID of the layer the page's address
+ * names, empty where it names none, and the command names that layer's copy.
  *
  * Spec: §13.10 (Artifact viewer), §7.2
  */
-export function AttestationsTab({ artifact, latest }: { artifact: LoadArtifactResponse; latest: string }) {
+export function AttestationsTab({
+  artifact,
+  latest,
+  layer = '',
+}: {
+  artifact: LoadArtifactResponse;
+  latest: string;
+  layer?: string;
+}) {
   const outcome = outcomeName(artifact.attestation_outcome?.outcome);
   const served = artifact.attestation_outcome;
   return (
@@ -62,7 +73,7 @@ export function AttestationsTab({ artifact, latest }: { artifact: LoadArtifactRe
           {artifact.package_digest !== undefined && artifact.package_digest !== '' && (
             <PackageDigest digest={artifact.package_digest} />
           )}
-          <VerifyCommand id={artifact.id} latest={latest} />
+          <VerifyCommand id={artifact.id} layer={layer} latest={latest} />
         </>
       )}
     </div>
@@ -308,12 +319,17 @@ function PackageDigest({ digest }: { digest: string }) {
 
 /** VerifyCommand is the command that checks the registry's claim on the
  * reader's machine, under the reader's own consumer trust policy. It takes
- * the artifact ID alone, because `podium verify` reads the version the
- * registry serves by default and accepts no pin. The command is a padded box
- * that wraps inside itself, with a break opportunity after each `/` of the
- * ID, and its copy control stands at the box's top right. */
-function VerifyCommand({ id, latest }: { id: string; latest: string }) {
-  const command = `podium verify ${id}`;
+ * the artifact ID and no version, because `podium verify` reads the latest
+ * version and accepts no pin. Where the page's address names a layer, the ID
+ * carries `@layer:` and that layer's canonical layer-ref, so the command
+ * reads the copy on the page rather than the reader's serving copy. The
+ * command is a padded box that wraps inside itself, with a break opportunity
+ * after each `/` of the ID, and its copy control stands at the box's top
+ * right.
+ *
+ * Spec: §13.10 (Artifact viewer), §4.2 (Layer-qualified references), §4.7.9 */
+function VerifyCommand({ id, layer, latest }: { id: string; layer: string; latest: string }) {
+  const command = layer === '' ? `podium verify ${id}` : `podium verify ${id}@layer:${encodeLayerRef(layer)}`;
   return (
     <section className="attest-tab-part" aria-labelledby="attest-tab-verify" data-testid="attest-verify">
       <h2 className="label" id="attest-tab-verify">

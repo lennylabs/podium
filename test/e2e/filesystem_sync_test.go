@@ -7,7 +7,7 @@ package e2e
 //
 // Known gaps and skips:
 //   - layer-order assertions via filesystem.Open are
-//     covered by e2e collision/precedence variants instead; the pure Go API
+//     covered by e2e copies/precedence variants instead; the pure Go API
 //     import is also feasible and used for -6 and -7.
 //   - server-source materialization is wired, so
 //     the bit-identical filesystem-vs-server sync comparison runs.
@@ -990,9 +990,11 @@ func TestFilesystemSync_LayerOrderExtraLayersAppendedAlphabetically(t *testing.T
 	}
 }
 
-// Same artifact ID in two layers raises ingest.collision via lint
-// (lint uses CollisionPolicyDefault; sync uses CollisionPolicyDrop).
-func TestFilesystemSync_CollisionRaisedByLint(t *testing.T) {
+// Spec: §4.6 (Same-ID copies), §7.3.1 (podium lint output) — the same
+// artifact ID in two layers does not fail `podium lint`: it exits 0 and
+// prints the warning lint.shadowed_artifact naming the ID, the kept
+// higher-precedence layer, and the overridden layer.
+func TestFilesystemSync_CopiesReportedByLint(t *testing.T) {
 	t.Parallel()
 	reg := writeRegistry(t, map[string]string{
 		".registry-config":                solofsMultiLayerConfig,
@@ -1000,19 +1002,20 @@ func TestFilesystemSync_CollisionRaisedByLint(t *testing.T) {
 		"layer-b/shared/note/ARTIFACT.md": agentArtifact("from-b"),
 	})
 	res := runPodium(t, "", nil, "lint", "--registry", reg)
-	if res.Exit == 0 {
-		t.Fatalf("expected non-zero exit for collision, got 0 (stdout=%s)", res.Stdout)
+	if res.Exit != 0 {
+		t.Fatalf("lint exit=%d, want 0 for two copies (stdout=%s stderr=%s)", res.Exit, res.Stdout, res.Stderr)
 	}
-	combined := res.Stdout + res.Stderr
-	if !strings.Contains(combined, "collision") && !strings.Contains(combined, "ingest.collision") {
-		t.Errorf("output missing collision diagnostic: stdout=%q stderr=%q", res.Stdout, res.Stderr)
+	want := `[warning] shared/note: layer "layer-a" holds a copy of "shared/note" that layer "layer-b" overrides; ` +
+		`a filesystem-source sync keeps the copy of layer "layer-b" (lint.shadowed_artifact)`
+	if !strings.Contains(res.Stdout, want) || strings.Contains(res.Stdout+res.Stderr, "ingest.collision") {
+		t.Errorf("stdout missing %q:\nstdout=%q\nstderr=%q", want, res.Stdout, res.Stderr)
 	}
 }
 
-// collidingSyncRegistry writes a two-layer filesystem registry in which
-// override-layer contributes its own shared/note, colliding with
-// base-layer's copy, plus a non-colliding base-layer/shared/other.
-func collidingSyncRegistry(t *testing.T) string {
+// copiesSyncRegistry writes a two-layer filesystem registry in which
+// override-layer contributes its own copy of shared/note beside base-layer's
+// copy, plus base-layer/shared/other, which one layer holds.
+func copiesSyncRegistry(t *testing.T) string {
 	t.Helper()
 	return writeRegistry(t, map[string]string{
 		".registry-config":                       solofsRegistryConfig("base-layer", "override-layer"),
@@ -1022,64 +1025,63 @@ func collidingSyncRegistry(t *testing.T) string {
 	})
 }
 
-// collisionRejectedLine is the standard-error line a filesystem-source sync
-// prints for the dropped override-layer/shared/note.
-const collisionRejectedLine = "rejected: shared/note (ingest.collision): cross-layer collision"
+// overriddenLine is the standard-error line a filesystem-source sync prints
+// for the overridden base-layer/shared/note.
+const overriddenLine = `overridden: shared/note in layer "base-layer"; the copy of layer "override-layer" is kept`
 
-// assertCollisionReported checks the rejected line and the rename-or-remove
-// remedy on standard error. The remedy names no inheritance, because §4.6
-// rejects every same-ID collision between registry-side layers.
-func assertCollisionReported(t *testing.T, res cliResult) {
+// assertOverriddenReported checks that standard error names the overridden
+// copy and reports no rejection.
+func assertOverriddenReported(t *testing.T, res cliResult) {
 	t.Helper()
-	if !strings.Contains(res.Stderr, collisionRejectedLine) {
-		t.Errorf("stderr missing %q:\n%s", collisionRejectedLine, res.Stderr)
+	if !strings.Contains(res.Stderr, overriddenLine) {
+		t.Errorf("stderr missing %q:\n%s", overriddenLine, res.Stderr)
 	}
-	if !strings.Contains(res.Stderr, "rename this artifact or remove the other copy first") {
-		t.Errorf("stderr missing the rename-or-remove remedy:\n%s", res.Stderr)
-	}
-	if strings.Contains(res.Stderr, "extends") {
-		t.Errorf("stderr names the removed extends: remedy:\n%s", res.Stderr)
+	if strings.Contains(res.Stderr, "rejected:") {
+		t.Errorf("stderr reports a rejection:\n%s", res.Stderr)
 	}
 }
 
-// assertLowerCopyMaterialized checks that target holds base-layer's
-// shared/note and the non-colliding shared/other.
-func assertLowerCopyMaterialized(t *testing.T, target string) {
+// assertHigherCopyMaterialized checks that target holds override-layer's
+// shared/note and shared/other.
+func assertHigherCopyMaterialized(t *testing.T, target string) {
 	t.Helper()
 	got := readFile(t, filepath.Join(target, "shared", "note", "ARTIFACT.md"))
-	if !strings.Contains(got, "from-base") || strings.Contains(got, "from-override") {
-		t.Errorf("shared/note should hold the lower layer's copy; got:\n%s", got)
+	if !strings.Contains(got, "from-override") || strings.Contains(got, "from-base") {
+		t.Errorf("shared/note should hold the higher layer's copy; got:\n%s", got)
 	}
 	mustExist(t, filepath.Join(target, "shared", "other", "ARTIFACT.md"))
 }
 
-// A filesystem-source sync drops the higher-precedence copy of an artifact
-// two layers contribute, reports it on standard error, materializes the
-// rest, and exits 1.
+// A filesystem-source sync keeps the copy of the highest-precedence layer
+// that holds an ID, names each overridden copy on standard error, records the
+// kept layer in the lock, materializes the rest, and exits 0. The overridden
+// copy fails no --config target, and a watch, an override, and a dry run
+// report it the same way.
 //
-// Spec: §13.11.3
-// Matrix: §6.10 (ingest.collision)
-func TestFilesystemSync_CollisionDropsHigherLayer(t *testing.T) {
+// Spec: §4.6 (Same-ID copies), §13.11.3
+func TestFilesystemSync_CopiesKeepTheHigherLayer(t *testing.T) {
 	t.Parallel()
-	reg := collidingSyncRegistry(t)
+	reg := copiesSyncRegistry(t)
 
 	t.Run("one-shot", func(t *testing.T) {
 		t.Parallel()
 		target := t.TempDir()
 		res := runPodium(t, "", nil, "sync", "--registry", reg, "--target", target, "--harness", "none")
-		if res.Exit != 1 {
-			t.Fatalf("sync exit=%d, want 1\nstderr=%s", res.Exit, res.Stderr)
+		if res.Exit != 0 {
+			t.Fatalf("sync exit=%d, want 0\nstderr=%s", res.Exit, res.Stderr)
 		}
-		assertCollisionReported(t, res)
-		assertLowerCopyMaterialized(t, target)
-		lock := readFile(t, filepath.Join(target, ".podium", "sync.lock"))
-		for _, want := range []string{"shared/note", "shared/other"} {
-			if !strings.Contains(lock, want) {
-				t.Errorf("lock missing %q:\n%s", want, lock)
-			}
+		assertOverriddenReported(t, res)
+		assertHigherCopyMaterialized(t, target)
+		lock, err := podsync.ReadLock(target)
+		if err != nil || lock == nil {
+			t.Fatalf("read lock: %v", err)
 		}
-		if strings.Contains(lock, "override-layer") {
-			t.Errorf("lock records the dropped override-layer copy:\n%s", lock)
+		layers := map[string]string{}
+		for _, a := range lock.Artifacts {
+			layers[a.ID] = a.Layer
+		}
+		if layers["shared/note"] != "override-layer" || layers["shared/other"] != "base-layer" {
+			t.Errorf("lock layers = %v, want shared/note from override-layer and shared/other from base-layer", layers)
 		}
 	})
 
@@ -1087,10 +1089,10 @@ func TestFilesystemSync_CollisionDropsHigherLayer(t *testing.T) {
 		t.Parallel()
 		target := t.TempDir()
 		res := runPodium(t, "", nil, "sync", "--registry", reg, "--target", target, "--harness", "none", "--dry-run")
-		if res.Exit != 1 {
-			t.Fatalf("sync --dry-run exit=%d, want 1\nstderr=%s", res.Exit, res.Stderr)
+		if res.Exit != 0 {
+			t.Fatalf("sync --dry-run exit=%d, want 0\nstderr=%s", res.Exit, res.Stderr)
 		}
-		assertCollisionReported(t, res)
+		assertOverriddenReported(t, res)
 		if entries, _ := os.ReadDir(target); len(entries) != 0 {
 			t.Errorf("--dry-run wrote into the target: %v", entries)
 		}
@@ -1100,45 +1102,45 @@ func TestFilesystemSync_CollisionDropsHigherLayer(t *testing.T) {
 		t.Parallel()
 		target := t.TempDir()
 		res := runPodium(t, "", nil, "sync", "--registry", reg, "--target", target, "--harness", "none", "--json")
-		if res.Exit != 1 {
-			t.Fatalf("sync --json exit=%d, want 1\nstderr=%s", res.Exit, res.Stderr)
+		if res.Exit != 0 {
+			t.Fatalf("sync --json exit=%d, want 0\nstderr=%s", res.Exit, res.Stderr)
 		}
 		var envelope map[string]any
 		if err := json.Unmarshal([]byte(res.Stdout), &envelope); err != nil {
 			t.Errorf("stdout is not the JSON envelope: %v\n%s", err, res.Stdout)
 		}
-		if strings.Contains(res.Stdout, "rejected:") {
-			t.Errorf("rejected line leaked into stdout:\n%s", res.Stdout)
+		if strings.Contains(res.Stdout, "overridden:") {
+			t.Errorf("overridden line leaked into stdout:\n%s", res.Stdout)
 		}
-		assertCollisionReported(t, res)
+		assertOverriddenReported(t, res)
 	})
 
 	t.Run("config workspace target", func(t *testing.T) {
 		t.Parallel()
 		ws := t.TempDir()
 		target := filepath.Join(ws, "out")
-		cfg := writeCollisionWorkspaceConfig(t, ws, reg, target)
+		cfg := writeWorkspaceTargetConfig(t, ws, reg, target)
 		res := runPodium(t, "", nil, "sync", "--config", cfg)
-		if res.Exit != 1 {
-			t.Fatalf("sync --config exit=%d, want 1\nstderr=%s", res.Exit, res.Stderr)
+		if res.Exit != 0 {
+			t.Fatalf("sync --config exit=%d, want 0\nstderr=%s", res.Exit, res.Stderr)
 		}
-		assertCollisionReported(t, res)
-		if !strings.Contains(res.Stderr, "target collide-ws:") {
-			t.Errorf("stderr missing the target failure line:\n%s", res.Stderr)
+		assertOverriddenReported(t, res)
+		if strings.Contains(res.Stderr, "target collide-ws:") {
+			t.Errorf("the overridden copy failed the target:\n%s", res.Stderr)
 		}
-		assertLowerCopyMaterialized(t, target)
+		assertHigherCopyMaterialized(t, target)
 	})
 
 	t.Run("config check", func(t *testing.T) {
 		t.Parallel()
 		ws := t.TempDir()
 		target := filepath.Join(ws, "out")
-		cfg := writeCollisionWorkspaceConfig(t, ws, reg, target)
+		cfg := writeWorkspaceTargetConfig(t, ws, reg, target)
 		res := runPodium(t, "", nil, "sync", "--config", cfg, "--check")
-		if res.Exit != 1 {
-			t.Fatalf("sync --config --check exit=%d, want 1\nstderr=%s", res.Exit, res.Stderr)
+		if res.Exit != 0 {
+			t.Fatalf("sync --config --check exit=%d, want 0\nstderr=%s", res.Exit, res.Stderr)
 		}
-		assertCollisionReported(t, res)
+		assertOverriddenReported(t, res)
 		if _, err := os.Stat(target); !os.IsNotExist(err) {
 			t.Errorf("--check wrote the target (stat err=%v)", err)
 		}
@@ -1152,8 +1154,8 @@ func TestFilesystemSync_CollisionDropsHigherLayer(t *testing.T) {
 		if res.Exit != 0 {
 			t.Fatalf("sync --check exit=%d, want 0\nstderr=%s", res.Exit, res.Stderr)
 		}
-		if strings.Contains(res.Stderr, "rejected:") {
-			t.Errorf("sync --check composed the layers and reported a drop:\n%s", res.Stderr)
+		if strings.Contains(res.Stderr, "overridden:") {
+			t.Errorf("sync --check composed the layers and reported an overridden copy:\n%s", res.Stderr)
 		}
 	})
 
@@ -1161,14 +1163,13 @@ func TestFilesystemSync_CollisionDropsHigherLayer(t *testing.T) {
 		t.Parallel()
 		target := t.TempDir()
 		w := startWatch(t, reg, target, "none")
-		// Wait on the rejected line rather than the materialized file: the file
-		// exists before the watcher emits the cycle's event, so an interrupt sent
-		// then could discard the event, and the watcher would exit 0.
-		if !pollLog(w, "rejected: shared/note (ingest.collision):", 10*time.Second) {
-			t.Fatalf("watch did not report the drop\nlog:\n%s", w.log())
+		// Wait on the overridden line rather than the materialized file: the
+		// file exists before the watcher emits the cycle's event.
+		if !pollLog(w, overriddenLine, 10*time.Second) {
+			t.Fatalf("watch did not report the overridden copy\nlog:\n%s", w.log())
 		}
-		if code := w.stop(t); code != 1 {
-			t.Errorf("watch exit=%d on SIGINT after a drop, want 1\nlog:\n%s", code, w.log())
+		if code := w.stop(t); code != 0 {
+			t.Errorf("watch exit=%d on SIGINT after an overridden copy, want 0\nlog:\n%s", code, w.log())
 		}
 	})
 
@@ -1178,15 +1179,15 @@ func TestFilesystemSync_CollisionDropsHigherLayer(t *testing.T) {
 		// Scope the first sync to shared/note so shared/other is outside the
 		// materialized set; --add of a materialized ID is a §7.5.5 no-op.
 		first := runPodium(t, "", nil, "sync", "--registry", reg, "--target", target, "--harness", "none", "--include", "shared/note")
-		if first.Exit != 1 {
-			t.Fatalf("first sync exit=%d, want 1\nstderr=%s", first.Exit, first.Stderr)
+		if first.Exit != 0 {
+			t.Fatalf("first sync exit=%d, want 0\nstderr=%s", first.Exit, first.Stderr)
 		}
 		res := runPodium(t, "", nil, "sync", "override", "--target", target, "--add", "shared/other", "--registry", reg, "--harness", "none")
-		if res.Exit != 1 {
-			t.Fatalf("override exit=%d, want 1\nstdout=%s\nstderr=%s", res.Exit, res.Stdout, res.Stderr)
+		if res.Exit != 0 {
+			t.Fatalf("override exit=%d, want 0\nstdout=%s\nstderr=%s", res.Exit, res.Stdout, res.Stderr)
 		}
-		assertCollisionReported(t, res)
-		assertLowerCopyMaterialized(t, target)
+		assertOverriddenReported(t, res)
+		assertHigherCopyMaterialized(t, target)
 		lock, err := podsync.ReadLock(target)
 		if err != nil || lock == nil {
 			t.Fatalf("read lock: %v", err)
@@ -1200,23 +1201,23 @@ func TestFilesystemSync_CollisionDropsHigherLayer(t *testing.T) {
 		t.Parallel()
 		target := t.TempDir()
 		first := runPodium(t, "", nil, "sync", "--registry", reg, "--target", target, "--harness", "none", "--include", "shared/note")
-		if first.Exit != 1 {
-			t.Fatalf("first sync exit=%d, want 1\nstderr=%s", first.Exit, first.Stderr)
+		if first.Exit != 0 {
+			t.Fatalf("first sync exit=%d, want 0\nstderr=%s", first.Exit, first.Stderr)
 		}
 		res := runPodium(t, "", nil, "sync", "override", "--target", target, "--add", "shared/other", "--registry", reg, "--harness", "none", "--dry-run")
 		if res.Exit != 0 {
 			t.Fatalf("override --dry-run exit=%d, want 0\nstderr=%s", res.Exit, res.Stderr)
 		}
-		if strings.Contains(res.Stderr, "rejected:") {
-			t.Errorf("override --dry-run reported a drop:\n%s", res.Stderr)
+		if strings.Contains(res.Stderr, "overridden:") || strings.Contains(res.Stderr, "rejected:") {
+			t.Errorf("override --dry-run composed the layers:\n%s", res.Stderr)
 		}
 	})
 }
 
-// writeCollisionWorkspaceConfig writes a sync.yaml with one kind: workspace
+// writeWorkspaceTargetConfig writes a sync.yaml with one kind: workspace
 // target, collide-ws, that materializes registry into target with the none
 // harness.
-func writeCollisionWorkspaceConfig(t *testing.T, ws, registry, target string) string {
+func writeWorkspaceTargetConfig(t *testing.T, ws, registry, target string) string {
 	t.Helper()
 	return writeWorkspaceConfig(t, ws, ""+
 		"defaults:\n"+
@@ -1316,12 +1317,12 @@ func TestFilesystemSync_ExtendsDeclarationDropsArtifact(t *testing.T) {
 	})
 
 	// The --config arm returns errDropped for the target, so the refusal fails
-	// the target run the same way a collision does.
+	// the target run.
 	t.Run("config workspace target", func(t *testing.T) {
 		t.Parallel()
 		ws := t.TempDir()
 		target := filepath.Join(ws, "out")
-		cfg := writeCollisionWorkspaceConfig(t, ws, reg, target)
+		cfg := writeWorkspaceTargetConfig(t, ws, reg, target)
 		res := runPodium(t, "", nil, "sync", "--config", cfg)
 		if res.Exit != 1 {
 			t.Fatalf("sync --config exit=%d, want 1\nstderr=%s", res.Exit, res.Stderr)
@@ -1411,7 +1412,7 @@ func TestFilesystemSync_RemovedTypeDropsArtifact(t *testing.T) {
 		t.Parallel()
 		ws := t.TempDir()
 		target := filepath.Join(ws, "out")
-		cfg := writeCollisionWorkspaceConfig(t, ws, reg, target)
+		cfg := writeWorkspaceTargetConfig(t, ws, reg, target)
 		res := runPodium(t, "", nil, "sync", "--config", cfg)
 		if res.Exit != 1 {
 			t.Fatalf("sync --config exit=%d, want 1\nstderr=%s", res.Exit, res.Stderr)

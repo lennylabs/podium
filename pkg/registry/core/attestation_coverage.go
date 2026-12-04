@@ -71,12 +71,15 @@ type AttestationCoverage struct {
 	Layers []LayerCoverage `json:"layers"`
 }
 
-// AttestationCoverage counts the artifacts the caller can see, each at its
-// latest version, by the outcome the registry serves for that version, for
-// the catalog, for each layer of the caller's effective view, and for each
-// type. It reads only the caller's visible versions under its read scopes,
-// so a layer the caller cannot see contributes nothing and is not listed.
-// The §5 bridge filter does not apply.
+// AttestationCoverage counts the artifacts the caller can see, each once as
+// the copy of its serving layer at that copy's latest version, by the outcome
+// the registry serves for that version, for the catalog, for each layer of
+// the caller's effective view, and for each type. It reads only the caller's
+// resolved view under its read scopes, so a layer the caller cannot see
+// contributes nothing and is not listed, and an overridden copy counts
+// nowhere. An artifact whose serving layer the report lists no entry for,
+// which is the empty layer of rows an earlier release stored with no layer,
+// counts in the totals alone. The §5 bridge filter does not apply.
 //
 // Spec: §7.3.5 (Attestation coverage), §4.6, §6.3.1, §4.7.11 (Served outcome)
 func (r *Registry) AttestationCoverage(ctx context.Context, id layer.Identity) (*AttestationCoverage, error) {
@@ -86,7 +89,6 @@ func (r *Registry) AttestationCoverage(ctx context.Context, id layer.Identity) (
 	}
 	served := dedupeLatest(visible)
 	layers := r.usageLayers(ctx, id, served)
-	served = keepArtifactsIn(served, layers)
 	report := &AttestationCoverage{
 		Totals: CoverageTotals{ByType: map[string]CoverageCounts{}},
 		Layers: make([]LayerCoverage, len(layers)),
@@ -113,7 +115,12 @@ func (r *Registry) AttestationCoverage(ctx context.Context, id layer.Identity) (
 			name = so.Outcome
 		}
 		report.Totals.add(m.Type, name)
-		lc := byLayer[m.Layer]
+		// Spec: §7.3.5 (Attestation coverage) — an ID whose serving layer
+		// is the empty layer counts in the totals and in no layer entry.
+		lc, listed := byLayer[m.Layer]
+		if !listed {
+			continue
+		}
 		lc.add(m.Type, name)
 		if name == store.OutcomeFailed {
 			lc.FailedArtifacts = append(lc.FailedArtifacts, FailedArtifact{ID: m.ArtifactID, Type: m.Type, Version: m.Version, Failure: so.Failure})

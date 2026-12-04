@@ -14,6 +14,8 @@ import (
 	"github.com/lennylabs/podium/pkg/adapter"
 	"github.com/lennylabs/podium/pkg/layer"
 	"github.com/lennylabs/podium/pkg/materialize"
+	"github.com/lennylabs/podium/pkg/registry/filesystem"
+	"github.com/lennylabs/podium/pkg/version"
 )
 
 // This file implements the §7.8 render phase of a kind: marketplace target: it
@@ -50,6 +52,9 @@ type RenderOptions struct {
 	// render, the policy of the podium sync process (§7.8 Author
 	// attestation).
 	Attestation AttestationFunc
+	// LayerVerification resolves the §4.7.10 layer verification setting of
+	// the render, the setting the podium sync process resolves (§7.8).
+	LayerVerification LayerVerificationFunc
 }
 
 // RenderResult describes one render. Changed reports whether the render produced
@@ -64,10 +69,14 @@ type RenderResult struct {
 	ChangedArtifacts []string
 	Files            []string
 	// Dropped lists the artifacts the filesystem-source composition dropped
-	// under the §4.6 collision rule, the §4.1 unparseable-manifest rule, the
-	// §4.6 no-inheritance rule, or the §4.1 removed-type rule (§13.11.3). The render omits them; callers report
-	// each entry with its Code and Reason.
+	// under the §4.1 unparseable-manifest rule, the §4.6 no-inheritance
+	// rule, or the §4.1 removed-type rule (§13.11.3). The render omits them;
+	// callers report each entry with its Code and Reason.
 	Dropped []layer.Drop
+	// Shadowed lists the copies the filesystem-source composition overrode,
+	// which callers name on standard error without failing the render
+	// (§13.11.3).
+	Shadowed []filesystem.Shadow
 	// Warnings are the §4.7.11 warning texts of the records the render
 	// rendered under warn, which callers write on standard error (§7.8).
 	Warnings []string
@@ -94,6 +103,9 @@ func (e *ErrNoEmitter) Unwrap() error { return e.Err }
 type assigned struct {
 	record Record
 	plugin PluginFilter
+	// source is the loaded record behind record, which carries the
+	// attestation check and the delivery record version.
+	source materialRecord
 }
 
 // Render runs the §7.8 render phase for one marketplace output. It fetches the
@@ -114,25 +126,25 @@ type assigned struct {
 //
 // spec: §7.8 (render pipeline), §4.6 (effective view), §7.5.1 (scope filters).
 func Render(ctx context.Context, opts RenderOptions) (*RenderResult, error) {
-	view, err := fetchView(Options{
-		RegistryPath: opts.Registry,
-		Token:        opts.Token,
-		HTTPClient:   opts.HTTPClient,
-		Delivery:     opts.Delivery,
-		Attestation:  opts.Attestation,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("publish %q: fetch effective view: %w", opts.OutputID, err)
+	// Spec: §7.8, §7.5.1 — a plugin filter reuses the §7.5.1 selection, so a
+	// qualified exclude and a malformed qualifier are refused before any
+	// request.
+	if err := validatePlugins(opts.Plugins); err != nil {
+		return nil, fmt.Errorf("publish %q: %w", opts.OutputID, err)
 	}
-	records := make([]Record, len(view.records))
-	for i, rec := range view.records {
-		records[i] = rec.export()
+	// Spec: §7.8, §7.5 (Record version floor) — the render's previous lock
+	// decides the version 2 records of the render as a target's lock does.
+	prior, _ := ReadLock(opts.Workdir)
+	floor := prior != nil && prior.DeliveryRecord == version.DeliveryRecordV3
+	view, views, err := fetchPluginViews(opts, floor)
+	if err != nil {
+		return nil, err
 	}
 
-	assignments := assignPlugins(records, opts.Plugins)
+	assignments := assignPlugins(view.records, views, opts.Plugins)
 	// Spec: §7.8 (Author attestation) — the check of every record a plugin
 	// selects decides the target before the render writes a file.
-	warnings, err := checkAssigned(ctx, view.records, assignments)
+	warnings, err := checkAssigned(ctx, assignments)
 	if err != nil {
 		return nil, fmt.Errorf("publish %q: %w", opts.OutputID, err)
 	}
@@ -156,11 +168,12 @@ func Render(ctx context.Context, opts RenderOptions) (*RenderResult, error) {
 		return nil, fmt.Errorf("publish %q: %w", opts.OutputID, err)
 	}
 
-	res, err := reconcile(opts.Workdir, opts.OutputID, rendered)
+	res, err := reconcile(opts.Workdir, opts.OutputID, rendered, renderFloor(floor, assignments))
 	if err != nil {
 		return nil, err
 	}
 	res.Dropped = view.dropped
+	res.Shadowed = view.shadowed
 	res.Warnings = append(view.warnings, warnings...)
 	return res, nil
 }
@@ -209,29 +222,24 @@ func contestRendered(rendered []renderedFile, units map[string][]materialize.Uni
 }
 
 // checkAssigned runs the §4.7.11 attestation check on each record a plugin
-// selected, once per ID. A record that the check refuses under require
-// fails the render, and a failure under warn is a warning. Records that no
-// plugin selects are not checked, so they cannot fail the render.
+// was assigned, the copy that the plugin renders. A record that the check
+// refuses under require fails the render, and a failure under warn is a
+// warning. Records that no plugin selects are not checked, so they cannot
+// fail the render.
 //
 // Spec: §7.8 (Author attestation)
-func checkAssigned(ctx context.Context, all []materialRecord, assignments []assigned) ([]string, error) {
-	selected := make(map[string]bool, len(assignments))
-	for _, a := range assignments {
-		selected[a.record.ID] = true
-	}
+func checkAssigned(ctx context.Context, assignments []assigned) ([]string, error) {
 	var warnings []string
-	// Every record of a selected ID is checked, each copy apart, because
-	// every copy is rendered; fetchView already refuses a repeated ID.
-	for _, rec := range all {
-		if !selected[rec.ID] || rec.check == nil {
+	for _, a := range assignments {
+		if a.source.check == nil {
 			continue
 		}
-		r, err := rec.check(ctx)
+		r, err := a.source.check(ctx)
 		if err != nil {
-			return nil, &RecordRefusedError{ID: rec.ID, Err: err}
+			return nil, &RecordRefusedError{ID: a.source.ID, Err: err}
 		}
 		for _, w := range r.Warnings {
-			warnings = append(warnings, w.WarningText(rec.ID))
+			warnings = append(warnings, w.WarningText(a.source.ID))
 		}
 	}
 	return warnings, nil
@@ -256,16 +264,42 @@ const manifestOwner = "(manifest)"
 const removedOwner = "(removed)"
 
 // assignPlugins intersects the effective view with the plugin scope filters and
-// assigns each selected record to the first plugin (in declaration order) whose
-// filter selects it (§7.8). A record selected by no plugin is dropped. The
-// result preserves the input record order within each plugin so the render is
+// assigns each selected ID to the first plugin (in declaration order) whose
+// filter selects it (§7.8). Each plugin selects from its own resolution of the
+// view, views[i] for plugins[i], so the copy an assignment carries is the copy
+// that plugin's includes select (§7.8 Plugin composition). An ID selected by
+// no plugin is dropped. The result follows the record order of the serving
+// view, then any ID only a plugin's resolution holds, so the render is
 // deterministic.
-func assignPlugins(records []Record, plugins []PluginFilter) []assigned {
-	out := make([]assigned, 0, len(records))
-	for _, rec := range records {
-		for _, p := range plugins {
-			if pluginSelects(p, rec) {
-				out = append(out, assigned{record: rec, plugin: p})
+func assignPlugins(serving []materialRecord, views [][]materialRecord, plugins []PluginFilter) []assigned {
+	byPlugin := make([]map[string]materialRecord, len(views))
+	var order []string
+	seen := map[string]bool{}
+	note := func(id string) {
+		if !seen[id] {
+			seen[id] = true
+			order = append(order, id)
+		}
+	}
+	for _, rec := range serving {
+		note(rec.ID)
+	}
+	for i, recs := range views {
+		byPlugin[i] = make(map[string]materialRecord, len(recs))
+		for _, rec := range recs {
+			byPlugin[i][rec.ID] = rec
+			note(rec.ID)
+		}
+	}
+	out := make([]assigned, 0, len(order))
+	for _, id := range order {
+		for i, p := range plugins {
+			rec, ok := byPlugin[i][id]
+			if !ok {
+				continue
+			}
+			if exported := rec.export(); pluginSelects(p, exported) {
+				out = append(out, assigned{record: exported, plugin: p, source: rec})
 				break
 			}
 		}
@@ -410,7 +444,7 @@ func pluginsInOrder(assignments []assigned) []PluginFilter {
 // against the checkout"). This holds for a fresh actions/checkout that carries no
 // prior-render lock: an unchanged tree reports Changed=false even though no lock
 // is present, which the lock-based comparison could not do.
-func reconcile(workdir, outputID string, rendered []renderedFile) (*RenderResult, error) {
+func reconcile(workdir, outputID string, rendered []renderedFile, floor int) (*RenderResult, error) {
 	// The prior lock is committed to the marketplace repository, so the
 	// §7.5.3 recorded-path rule drops every entry the cleanup must not touch
 	// before the comparison or the cleanup reads it. A committed .podium link
@@ -483,7 +517,7 @@ func reconcile(workdir, outputID string, rendered []renderedFile) (*RenderResult
 		return nil, fmt.Errorf("publish %q: read checkout after render: %w", outputID, err)
 	}
 
-	if err := writeLock(workdir, currentPaths, merge, afterDigests); err != nil {
+	if err := writeLock(workdir, currentPaths, merge, afterDigests, floor); err != nil {
 		return nil, err
 	}
 
@@ -556,8 +590,8 @@ func digest(content []byte) string {
 // content hash everywhere else in pkg/sync, stays unset.
 //
 // Spec: §7.5.3, §7.8
-func writeLock(workdir string, paths map[string]bool, merge, hashes map[string]string) error {
-	lock := &LockFile{Target: workdir}
+func writeLock(workdir string, paths map[string]bool, merge, hashes map[string]string, floor int) error {
+	lock := &LockFile{Target: workdir, DeliveryRecord: floor}
 	for _, p := range sortedKeys(paths) {
 		lock.Artifacts = append(lock.Artifacts, LockArtifact{
 			MaterializedPath: p,
@@ -630,4 +664,96 @@ func sortedKeys(m map[string]bool) []string {
 
 func sortedSet(m map[string]bool) []string {
 	return sortedKeys(m)
+}
+
+// validatePlugins validates the scope filter of every plugin by the §7.5.1
+// rules, so a qualified exclude and a malformed qualifier refuse the render
+// before any request.
+//
+// Spec: §7.8, §7.5.1 (Layer-qualified includes)
+func validatePlugins(plugins []PluginFilter) error {
+	for _, p := range plugins {
+		if err := p.ScopeFilter().Validate(); err != nil {
+			return fmt.Errorf("plugin %q: %w", p.Name, err)
+		}
+	}
+	return nil
+}
+
+// qualifiedScope returns the layer-qualified includes of one plugin, the scope
+// whose qualifiers name the layers that plugin's resolution loads.
+func qualifiedScope(p PluginFilter) ScopeFilter {
+	var scope ScopeFilter
+	for _, inc := range p.Include {
+		if _, layerID, _ := SplitIncludePattern(inc); layerID != "" {
+			scope.Include = append(scope.Include, inc)
+		}
+	}
+	return scope
+}
+
+// fetchPluginViews resolves the effective view once with no qualifier, the
+// serving view, and once more for each plugin that holds a layer-qualified
+// include, with that plugin's qualified includes alone. Each plugin's
+// includes resolve independently, so a qualified include in one plugin
+// affects only that plugin, and two qualified includes of one plugin that
+// select two layers for one ID refuse the render as they refuse a sync. A
+// plugin with no qualified include shares the serving view. The record
+// version floor and the in-materialization rule then decide the version 2
+// records across every load of the render, which is one materialization.
+//
+// Spec: §7.8 (Plugin composition, Author attestation), §7.5 (Record version
+// floor), §7.5.1 (Layer-qualified includes)
+func fetchPluginViews(opts RenderOptions, floor bool) (resolvedView, [][]materialRecord, error) {
+	base := Options{
+		RegistryPath:      opts.Registry,
+		Token:             opts.Token,
+		HTTPClient:        opts.HTTPClient,
+		Delivery:          opts.Delivery,
+		Attestation:       opts.Attestation,
+		LayerVerification: opts.LayerVerification,
+		recordFloor:       floor,
+	}
+	view, err := fetchView(base)
+	if err != nil {
+		return resolvedView{}, nil, fmt.Errorf("publish %q: fetch effective view: %w", opts.OutputID, err)
+	}
+	all := append([]materialRecord(nil), view.records...)
+	views := make([][]materialRecord, len(opts.Plugins))
+	for i, p := range opts.Plugins {
+		scope := qualifiedScope(p)
+		if len(scope.Include) == 0 {
+			views[i] = view.records
+			continue
+		}
+		o := base
+		o.Scope = scope
+		pv, err := fetchView(o)
+		if err != nil {
+			return resolvedView{}, nil, fmt.Errorf("publish %q: plugin %q: fetch effective view: %w", opts.OutputID, p.Name, err)
+		}
+		views[i] = pv.records
+		all = append(all, pv.records...)
+	}
+	if err := checkRecordVersions(all, floor); err != nil {
+		return resolvedView{}, nil, fmt.Errorf("publish %q: fetch effective view: %w", opts.OutputID, err)
+	}
+	return view, views, nil
+}
+
+// renderFloor returns the record version floor of the lock a render writes:
+// 3 when the previous lock records it or a plugin selects a record that a
+// version 3 delivery record served, which the render writes.
+//
+// Spec: §7.5.3 (Record version floor), §7.8
+func renderFloor(prior bool, assignments []assigned) int {
+	if prior {
+		return version.DeliveryRecordV3
+	}
+	for _, a := range assignments {
+		if a.source.recordVersion == version.DeliveryRecordV3 {
+			return version.DeliveryRecordV3
+		}
+	}
+	return 0
 }

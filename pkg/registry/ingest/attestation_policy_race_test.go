@@ -14,7 +14,7 @@ import (
 )
 
 // hookStore runs a hook once, before the first call of the named method,
-// and counts the tenant listings of the versions.
+// and counts the listings of the layer's versions.
 type hookStore struct {
 	store.Store
 	onList func()
@@ -22,13 +22,13 @@ type hookStore struct {
 	lists  int
 }
 
-func (h *hookStore) ListManifestsIncludingDeleted(ctx context.Context, tenantID string) ([]store.ManifestRecord, error) {
+func (h *hookStore) ListLayerManifests(ctx context.Context, tenantID, layerID string, includeDeleted bool) ([]store.ManifestRecord, error) {
 	h.lists++
 	if fn := h.onList; fn != nil {
 		h.onList = nil
 		fn()
 	}
-	return h.Store.ListManifestsIncludingDeleted(ctx, tenantID)
+	return h.Store.ListLayerManifests(ctx, tenantID, layerID, includeDeleted)
 }
 
 func (h *hookStore) GetAttestation(ctx context.Context, tenantID, digest string) (store.StoredAttestation, error) {

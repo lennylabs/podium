@@ -679,7 +679,13 @@ function Surface({
       );
     case 'artifact':
       return (
-        <ArtifactViewer id={route.id} viewing={route.version} opened={route.tab} onError={onCatalogOutcome} />
+        <ArtifactViewer
+          id={route.id}
+          viewing={route.version}
+          layer={route.layer}
+          opened={route.tab}
+          onError={onCatalogOutcome}
+        />
       );
     case 'similarity':
       return (
@@ -694,7 +700,7 @@ function Surface({
       // The page holds its filter in the address as the reader types, so it
       // is not keyed on the route: a remount per keystroke would drop the
       // focus from the field.
-      return <UsageSurface query={route.query} onError={onCatalogOutcome} />;
+      return <UsageSurface query={route.query} copy={route.copy} onError={onCatalogOutcome} />;
     case 'layers':
       // A restore moves the same figures the sidebar footer states, so the
       // recovery surface reports it the way every other layer write does.
@@ -726,7 +732,7 @@ function Surface({
       // states its own refusal, as the layer panel does.
       return <TrustFloor caps={caps} subject={subject} readOnly={readOnly} />;
     case 'domain':
-      return <DomainBrowser path={route.path} onError={onCatalogOutcome} />;
+      return <DomainBrowser path={route.path} subtree={route.subtree} onError={onCatalogOutcome} />;
   }
 }
 

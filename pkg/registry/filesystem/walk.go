@@ -151,23 +151,26 @@ func (r *ArtifactRecord) Type() manifest.ArtifactType {
 //
 // An ARTIFACT.md or SKILL.md whose frontmatter does not parse is refused
 // under the §4.1 unparseable-manifest rule, an ARTIFACT.md that declares
-// extends: is refused under the §4.6 no-inheritance rule, an ARTIFACT.md
+// extends: is refused under the §4.6 no-inheritance rule, and an ARTIFACT.md
 // whose type is command or context is refused under the §4.1 removed-type
-// rule, and two layers that contribute the same canonical ID collide (§4.6).
-// Under every policy except CollisionPolicyHighestWins, Walk removes each
-// refused record before it applies the collision rule, reporting it through
-// OnDrop when OnDrop is set and failing the walk when it is not. A package
-// that cannot hold an artifact at all, such as a root-level manifest with no
-// canonical ID (§4.2), and an I/O failure still fail the walk.
-// WalkOptions.CollisionPolicy selects the outcome of a collision: an
-// ingest.collision error (the default), a drop reported through OnDrop
-// (filesystem-source sync, §13.11.3), or highest-precedence-wins (the
-// workspace overlay's walk of its own directory, §6.4), which applies no
-// ingest rule and fails on an unparseable manifest it cannot serve.
+// rule. Under CollisionPolicyDefault, Walk removes each refused record before
+// it chooses among the copies of an ID, so a refused record overrides no
+// other copy, reporting it through OnDrop when OnDrop is set and failing the
+// walk when it is not. A package that cannot hold an artifact at all, such
+// as a root-level manifest with no canonical ID (§4.2), and an I/O failure
+// still fail the walk.
+//
+// Two layers that contribute one canonical ID hold two copies of it (§4.6
+// Same-ID copies). Every layer of a filesystem registry is admin-defined, so
+// Walk keeps the copy of the highest-precedence layer that holds the ID,
+// which is the copy a server started on the same directory serves, and
+// reports each overridden copy through OnShadow. Under
+// CollisionPolicyHighestWins (the workspace overlay's walk of its own
+// directory, §6.4) it applies no ingest rule, fails on an unparseable
+// manifest it cannot serve, and reports no overridden copy.
+//
+// Spec: §4.6 (Same-ID copies), §13.11.3
 func (r *Registry) Walk(opts WalkOptions) ([]ArtifactRecord, error) {
-	if opts.CollisionPolicy == CollisionPolicyDrop && opts.OnDrop == nil {
-		return nil, errors.New("filesystem: CollisionPolicyDrop requires OnDrop")
-	}
 	all := []ArtifactRecord{}
 	for _, layer := range r.Layers {
 		records, fsys, err := walkLayer(layer)
@@ -187,11 +190,20 @@ func (r *Registry) Walk(opts WalkOptions) ([]ArtifactRecord, error) {
 	if err != nil {
 		return nil, err
 	}
-	records, collisions, err := dedupe(kept, opts)
-	if err != nil {
-		return nil, err
+	records, shadows := dedupe(kept)
+	if opts.Choose != nil {
+		var chosen map[string]string
+		if records, chosen, err = chooseCopies(records, kept, opts.Choose); err != nil {
+			return nil, err
+		}
+		shadows = reshadow(shadows, kept, chosen)
 	}
-	reportDrops(opts, append(refused, collisions...))
+	reportDrops(opts, refused)
+	if opts.OnShadow != nil && opts.CollisionPolicy != CollisionPolicyHighestWins {
+		for _, s := range shadows {
+			opts.OnShadow(s)
+		}
+	}
 	// Synthesis follows composition, so every caller receives a plain
 	// skill's synthesized ARTIFACT.md.
 	if err := synthesizeSkillDocuments(records); err != nil {
@@ -292,28 +304,42 @@ func synthesizeSkillDocuments(records []ArtifactRecord) error {
 }
 
 // reportDrops passes each drop to opts.OnDrop in order. A non-empty drops
-// slice arises under CollisionPolicyDrop, which Walk refuses without OnDrop,
-// and for a pre-lint refusal (the §4.1 unparseable-manifest rule, the §4.6
-// no-inheritance rule, or the §4.1 removed-type rule) under any refusing
-// policy with OnDrop set, because a refusal with OnDrop nil fails the walk
-// before reportDrops runs.
+// slice arises only for a pre-lint refusal (the §4.1 unparseable-manifest
+// rule, the §4.6 no-inheritance rule, or the §4.1 removed-type rule) under
+// CollisionPolicyDefault with OnDrop set, because a refusal with OnDrop nil
+// fails the walk before reportDrops runs.
 func reportDrops(opts WalkOptions, drops []layer.Drop) {
 	for _, d := range drops {
 		opts.OnDrop(d)
 	}
 }
 
-// dedupe applies the §4.6 collision rule to all, which is in layer order.
-// It returns one record per canonical ID and, under CollisionPolicyDrop, the
-// drop of each record the rule removed, in the order it met them. It calls no
-// callback, so Walk reports every drop in one pass.
+// Shadow is one overridden copy of a canonical ID in a filesystem registry:
+// Layer is the higher-precedence layer whose copy the walk keeps, and
+// Overridden the layer whose copy it leaves out. A filesystem-source sync
+// names it on standard error, and `podium lint` reports it as
+// lint.shadowed_artifact.
 //
-// Spec: §4.6, §13.11.3
-func dedupe(all []ArtifactRecord, opts WalkOptions) (deduped []ArtifactRecord, collisions []layer.Drop, err error) {
-	collisionError := opts.CollisionPolicy == CollisionPolicyDefault ||
-		opts.CollisionPolicy == CollisionPolicyError
+// Spec: §4.6 (Same-ID copies), §13.11.3
+type Shadow struct {
+	ArtifactID string
+	Layer      string
+	Overridden string
+}
+
+// dedupe keeps, for each canonical ID, the copy of the highest-precedence
+// layer that holds it. all is in layer order, lowest precedence first, so a
+// later record overrides an earlier one. It returns one record per canonical
+// ID, at the position of the ID's first record, and one Shadow for each
+// overridden copy, in the order the walk met the overriding records. With
+// three layers that hold an ID, each overridden copy names the layer the
+// walk finally keeps.
+//
+// Spec: §4.6 (Same-ID copies), §13.11.3
+func dedupe(all []ArtifactRecord) ([]ArtifactRecord, []Shadow) {
 	byID := map[string]int{}
-	deduped = make([]ArtifactRecord, 0, len(all))
+	var overridden []ArtifactRecord
+	deduped := make([]ArtifactRecord, 0, len(all))
 	for _, rec := range all {
 		idx, seen := byID[rec.ID]
 		if !seen {
@@ -321,64 +347,124 @@ func dedupe(all []ArtifactRecord, opts WalkOptions) (deduped []ArtifactRecord, c
 			deduped = append(deduped, rec)
 			continue
 		}
-		// rec is the higher-precedence record (later layers override
-		// earlier), and every same-ID pair is a forbidden silent shadow.
-		switch {
-		case collisionError:
-			return nil, nil, fmt.Errorf("%s: artifact %q present in layers %q and %q",
-				layer.CollisionCode, rec.ID, deduped[idx].Layer.ID, rec.Layer.ID)
-		case opts.CollisionPolicy == CollisionPolicyDrop:
-			// The comparison is against the kept record, so a third
-			// layer's drop collides with the first contributor.
-			collisions = append(collisions, layer.Collision{ArtifactID: rec.ID, Layer: rec.Layer.ID, ExistingLayer: deduped[idx].Layer.ID}.Drop())
-			continue
-		}
+		overridden = append(overridden, deduped[idx])
 		deduped[idx] = rec
 	}
-	return deduped, collisions, nil
+	shadows := make([]Shadow, 0, len(overridden))
+	for _, rec := range overridden {
+		shadows = append(shadows, Shadow{ArtifactID: rec.ID, Layer: deduped[byID[rec.ID]].Layer.ID, Overridden: rec.Layer.ID})
+	}
+	return deduped, shadows
 }
 
-// CollisionPolicy controls how Walk handles two layers contributing the
-// same canonical artifact ID.
+// chooseCopies replaces the record dedupe kept for an ID with the copy of the
+// layer that choose names, when choose names a layer other than the kept
+// one. kept holds every copy that survived the refusals, so a refused copy is
+// never chosen. choose receives the layers that hold a copy of the ID,
+// highest precedence first. chosen maps each ID whose returned copy differs
+// from the composition's to the layer of the copy returned.
+//
+// Spec: §7.5.1 (Layer-qualified includes), §13.11.3 (Same-ID copies)
+func chooseCopies(records, kept []ArtifactRecord, choose func(id string, layers []string) (string, error)) ([]ArtifactRecord, map[string]string, error) {
+	copies := map[string][]ArtifactRecord{}
+	for _, rec := range kept {
+		copies[rec.ID] = append(copies[rec.ID], rec)
+	}
+	out := make([]ArtifactRecord, len(records))
+	chosen := map[string]string{}
+	for i, rec := range records {
+		out[i] = rec
+		held := copies[rec.ID]
+		layers := make([]string, len(held))
+		for j := range held {
+			layers[len(held)-1-j] = held[j].Layer.ID
+		}
+		want, err := choose(rec.ID, layers)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, c := range held {
+			if want != "" && want != rec.Layer.ID && c.Layer.ID == want {
+				out[i] = c
+				chosen[rec.ID] = want
+			}
+		}
+	}
+	return out, chosen, nil
+}
+
+// reshadow rewrites the overridden-copy reports of each ID in chosen so they
+// name the copy the walk returns as the kept one and every other copy as
+// overridden, which keeps the §13.11.3 line true for a run that selected a
+// lower layer's copy. The reports of every other ID stay as dedupe made them.
+//
+// Spec: §13.11.3 (Same-ID copies)
+func reshadow(shadows []Shadow, kept []ArtifactRecord, chosen map[string]string) []Shadow {
+	if len(chosen) == 0 {
+		return shadows
+	}
+	out := make([]Shadow, 0, len(shadows))
+	done := map[string]bool{}
+	for _, s := range shadows {
+		layer, ok := chosen[s.ArtifactID]
+		if !ok {
+			out = append(out, s)
+			continue
+		}
+		if done[s.ArtifactID] {
+			continue
+		}
+		done[s.ArtifactID] = true
+		for _, rec := range kept {
+			if rec.ID == s.ArtifactID && rec.Layer.ID != layer {
+				out = append(out, Shadow{ArtifactID: rec.ID, Layer: layer, Overridden: rec.Layer.ID})
+			}
+		}
+	}
+	return out
+}
+
+// CollisionPolicy selects whether Walk applies the ingest rules. Both
+// policies keep the highest-precedence copy of each canonical ID.
 type CollisionPolicy int
 
 // CollisionPolicy values.
 const (
-	// CollisionPolicyDefault is alias for CollisionPolicyError.
+	// CollisionPolicyDefault applies the §4.1 and §4.6 refusals before it
+	// chooses among the copies of an ID, keeps the highest-precedence copy,
+	// and reports each overridden copy through WalkOptions.OnShadow (§4.6
+	// Same-ID copies, §13.11.3). Filesystem-source sync and `podium lint`
+	// use it.
 	CollisionPolicyDefault CollisionPolicy = iota
-	// CollisionPolicyError makes Walk return ingest.collision on duplicate
-	// IDs across layers (§4.6), and fail on a manifest that does not parse
-	// (§4.1) or an ARTIFACT.md that declares extends: (§4.6) or a removed
-	// type (§4.1) when OnDrop is nil.
-	CollisionPolicyError
 	// CollisionPolicyHighestWins keeps the highest-precedence layer's
 	// record and drops earlier ones. Used by the workspace overlay's walk
 	// of its own directory (pkg/overlay, §6.4), which applies no ingest
-	// rule: neither the §4.6 collision rule, the §4.6 no-inheritance rule,
-	// nor the §4.1 removed-type rule. A manifest that does not parse fails
-	// the walk, because the overlay has no parsed artifact to serve.
+	// rule: neither the §4.6 no-inheritance rule nor the §4.1 removed-type
+	// rule, and it reports no overridden copy. A manifest that does not
+	// parse fails the walk, because the overlay has no parsed artifact to
+	// serve.
 	CollisionPolicyHighestWins
-	// CollisionPolicyDrop keeps the lower-precedence record, drops every
-	// higher-precedence one with the same ID, and reports it through
-	// WalkOptions.OnDrop (§4.6, §13.11.3). Used by filesystem-source sync.
-	CollisionPolicyDrop
 )
 
 // WalkOptions configures Walk behavior.
 type WalkOptions struct {
 	CollisionPolicy CollisionPolicy
-	// OnDrop receives each record the walk drops: a pre-lint refusal (the
-	// §4.1 unparseable-manifest rule, then the §4.6 no-inheritance rule,
-	// then the §4.1 removed-type rule, with details.constraint
-	// manifest_unparseable, extends_removed, or type_removed) under
-	// CollisionPolicyDefault, CollisionPolicyError, and CollisionPolicyDrop,
-	// and a collision drop under CollisionPolicyDrop only. Walk refuses
-	// CollisionPolicyDrop when it is nil, so no drop goes unreported. Under
-	// CollisionPolicyDefault or CollisionPolicyError with OnDrop nil, a
-	// manifest that does not parse and an ARTIFACT.md that declares extends:
-	// or a removed type fail the walk.
-	// Walk calls it synchronously in the calling goroutine.
+	// OnDrop receives each record the walk drops under
+	// CollisionPolicyDefault: a pre-lint refusal (the §4.1
+	// unparseable-manifest rule, then the §4.6 no-inheritance rule, then the
+	// §4.1 removed-type rule, with details.constraint manifest_unparseable,
+	// extends_removed, or type_removed). With OnDrop nil, a manifest that
+	// does not parse and an ARTIFACT.md that declares extends: or a removed
+	// type fail the walk. Walk calls it synchronously in the calling
+	// goroutine.
 	OnDrop func(layer.Drop)
+	// OnShadow receives each overridden copy of a canonical ID under
+	// CollisionPolicyDefault, after every OnDrop call. An overridden copy is
+	// no failure: the walk keeps the highest-precedence copy and goes on.
+	// Walk calls it synchronously in the calling goroutine.
+	//
+	// Spec: §4.6 (Same-ID copies), §13.11.3
+	OnShadow func(Shadow)
 	// OnLayer, when set, receives each layer with every package the walk
 	// found in it, before any refusal, and the layer's tree read through
 	// its resolved root. Filesystem-source sync computes the §4.7.6 layer
@@ -387,6 +473,15 @@ type WalkOptions struct {
 	// walk read and returns (§13.11.3). Walk calls it synchronously, once
 	// per layer, in layer order.
 	OnLayer func(l Layer, records []ArtifactRecord, fsys fs.FS)
+	// Choose, when set under CollisionPolicyDefault, selects the copy of
+	// each canonical ID that Walk returns. It receives the ID and the
+	// layers that hold a copy of it after the refusals, highest precedence
+	// first, and returns one of them, or "" for the highest-precedence copy.
+	// An error fails the walk. Filesystem-source sync sets it so a
+	// layer-qualified include and a toggles.add entry that records a layer
+	// select that layer's copy, overridden or not, as a server-source sync
+	// loads it (§7.5.1, §13.11.3).
+	Choose func(id string, layers []string) (string, error)
 }
 
 // walkLayer enumerates every artifact package in a single layer. A

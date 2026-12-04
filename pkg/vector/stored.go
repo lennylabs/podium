@@ -10,8 +10,13 @@ import (
 // no row for the requested (artifact, version).
 var ErrNotFound = errors.New("vector: row not found")
 
-// RowKey names one stored row of a tenant by artifact identifier and version.
+// RowKey names one stored row of a tenant by the layer it was written for,
+// its artifact identifier, and its version: the per-layer key of every vector
+// backend (§4.7 Vector keys). Layer is empty for a row written without one.
+//
+// Spec: §4.7
 type RowKey struct {
+	Layer      string
 	ArtifactID string
 	Version    string
 }
@@ -24,11 +29,10 @@ type RowKey struct {
 // too; one that does not is queried with the projection text, whose
 // query-to-passage score is not symmetric.
 type VectorReader interface {
-	// StoredVector returns the stored vector of the (tenant, id, version) row
-	// and the embedding model the row is tagged with. modelID is empty on a
-	// backend that records no model per row (§4.7 model versioning). A
-	// missing row returns ErrNotFound. layerID is the layer the row was
-	// written for, as for Provider.Delete.
+	// StoredVector returns the stored vector of the (tenant, layer, id,
+	// version) row and the embedding model the row is tagged with. modelID is
+	// empty on a backend that records no model per row (§4.7 model
+	// versioning). A missing row returns ErrNotFound.
 	StoredVector(ctx context.Context, tenantID, layerID, artifactID, version string) (vec []float32, modelID string, err error)
 }
 
@@ -76,11 +80,12 @@ func cosineSimilarity(a, b []float32) float64 {
 	return dot / (math.Sqrt(na) * math.Sqrt(nb))
 }
 
-// StoredVector returns a copy of the stored vector for (tenant, id, version).
-func (m *Memory) StoredVector(_ context.Context, tenantID, _, artifactID, version string) ([]float32, string, error) {
+// StoredVector returns a copy of the stored vector of the (tenant, layer, id,
+// version) row.
+func (m *Memory) StoredVector(_ context.Context, tenantID, layerID, artifactID, version string) ([]float32, string, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	row, ok := m.rows[tenantID][memKey(artifactID, version)]
+	row, ok := m.rows[tenantID][RowKey{Layer: layerID, ArtifactID: artifactID, Version: version}]
 	if !ok {
 		return nil, "", ErrNotFound
 	}
@@ -97,7 +102,7 @@ func (m *Memory) CosineSimilarities(_ context.Context, tenantID string, vec []fl
 	bucket := m.rows[tenantID]
 	out := make(map[RowKey]float64, len(rows))
 	for _, k := range rows {
-		row, ok := bucket[memKey(k.ArtifactID, k.Version)]
+		row, ok := bucket[k]
 		if !ok || len(row.vec) != len(vec) {
 			continue
 		}

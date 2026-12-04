@@ -30,6 +30,29 @@ resolves the policy and keys in `Client.fromEnv()`, or before the first registry
 request of a directly constructed client, and verifies through the Web Crypto
 API with no added dependency.
 
+Every load asks for a version 3 delivery record, which frames the serving
+layer (§4.7.10). `loadArtifact(id, version, { layer })` loads the named layer's
+copy of an ID, and `loadArtifacts(ids, { layerPins })` maps an ID to the layer
+of its copy; an empty or absent value loads the copy of the caller's serving
+layer. A call that names a layer refuses a version 2 record, and a record of
+another layer, with `materialize.request_mismatch`. A registry before 0.8.0
+ignores the request and serves version 2, which the client accepts on a call
+that names no layer. The `requireLayerVerification` option (a boolean) refuses
+a version 2 record on every call. It takes precedence over
+`PODIUM_REQUIRE_LAYER_VERIFICATION` and `defaults.require_layer_verification`,
+which take `true` or `false`; an empty value counts as unset, any other value
+fails the client's resolution, and the default is `false`. The client resolves
+the setting with the signature policy.
+
+A loaded artifact and an `ok` batch item name the copy they hold.
+`deliveryRecord` is the delivery record version, `3` or `2`. `layer` is the
+serving layer: for a version 3 record the layer the record frames, which the
+delivery hash covers, and for a version 2 record the unattested `layer` member
+of the response, `undefined` when the response omits it. `overrides` lists the
+visible layers below the serving layer that hold the ID, highest first, and is
+`undefined` when the response omits the member. An overlay load carries none of
+the three.
+
 The client also runs the author attestation procedure of §4.7.11 and the
 output ownership rule of §6.6 (§7.6.3). It refuses a requested ID that is not
 well formed before any request, and a served record that does not answer its

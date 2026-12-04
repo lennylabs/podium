@@ -46,6 +46,21 @@ def test_refusal_raises_client_version_unsupported(stub_server):
     assert err.retryable is False
 
 
+# spec: §7.2.3, §7.6, §4.6 (Layer-qualified reads) — a refused load that
+# names one layer's copy, and a refused batch load with a layer pin, raise
+# ClientVersionUnsupported, and each request carried its layer.
+def test_layer_qualified_loads_raise_client_version_unsupported(stub_server):
+    stub_server.next_status = 400
+    stub_server.next_response = _REFUSAL
+    client = Client(registry=f"http://127.0.0.1:{stub_server.server_port}")
+    with pytest.raises(ClientVersionUnsupported):
+        client.load_artifact("team/x", layer="team-finance")
+    assert "layer=team-finance" in stub_server.last_path
+    with pytest.raises(ClientVersionUnsupported):
+        client.load_artifacts(["team/x"], layer_pins={"team/x": "team-finance"})
+    assert stub_server.last_path == "/v1/artifacts:batchLoad"
+
+
 # spec: §7.2.3 — the message is rendered whatever the registry sends: control
 # characters removed, invalid UTF-8 replaced, and at most 1024 code points.
 def test_refusal_message_is_rendered(stub_server):

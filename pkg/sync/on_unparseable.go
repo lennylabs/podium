@@ -15,7 +15,7 @@ const (
 	// file in the middle of an edit.
 	OnUnparseableKeep OnUnparseable = "keep"
 	// OnUnparseableRemove removes the refused artifact's previous output, as a
-	// collision, no-inheritance, or removed-type drop does.
+	// no-inheritance or removed-type drop does.
 	OnUnparseableRemove OnUnparseable = "remove"
 )
 

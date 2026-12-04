@@ -106,11 +106,11 @@ func TestAttestStoredDigest_RowWithoutDigestOmitsTheMember(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st, ts := corpusRegistry(t)
-	row, err := st.GetManifest(ctx, "t", "forms/anchor", "1.0.0")
+	row, err := st.GetManifest(ctx, "t", "corpus", "forms/anchor", "1.0.0")
 	if err != nil {
 		t.Fatalf("GetManifest: %v", err)
 	}
-	if err := st.SetPackageDigest(ctx, "t", row.ArtifactID, row.Version, row.ContentHash, ""); err != nil {
+	if err := st.SetPackageDigest(ctx, "t", row.Layer, row.ArtifactID, row.Version, row.ContentHash, ""); err != nil {
 		t.Fatalf("SetPackageDigest: %v", err)
 	}
 	body, _ := fetchJSON(t, http.MethodGet, ts.URL+"/v1/load_artifact?id=forms/anchor", nil).(map[string]any)

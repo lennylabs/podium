@@ -379,7 +379,7 @@ func TestPostgres_DropOrg_RemovesExactlyOneOrg(t *testing.T) {
 	if _, err := s.GetTenant(ctx, "orgb"); err != nil {
 		t.Errorf("GetTenant(orgb) after dropping org A = %v, want intact", err)
 	}
-	got, err := s.GetManifest(ctx, "orgb", "skill/b", "1.0.0")
+	got, err := s.GetManifest(ctx, "orgb", "team", "skill/b", "1.0.0")
 	if err != nil {
 		t.Fatalf("GetManifest(orgb) after dropping org A: %v", err)
 	}
@@ -507,7 +507,7 @@ func TestPostgres_DependencyReadsReturnConnectionErrors(t *testing.T) {
 	if got, err := s.DependentsOf(ctx, "deporg", "parent"); err == nil {
 		t.Errorf("DependentsOf on a canceled context = %v, nil; want an error", got)
 	}
-	if got, err := s.DependencyInDegree(ctx, "deporg"); err == nil {
-		t.Errorf("DependencyInDegree on a canceled context = %v, nil; want an error", got)
+	if got, err := s.DependencySources(ctx, "deporg", []string{"parent"}); err == nil {
+		t.Errorf("DependencySources on a canceled context = %v, nil; want an error", got)
 	}
 }

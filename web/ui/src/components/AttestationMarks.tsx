@@ -104,8 +104,8 @@ export function OutcomeBadge({
 
 /**
  * RowOutcome is the outcome mark of an artifact row in a list: the search
- * results, the domain browser's rows, the curated rows, and the compact
- * table, which read the outcome from the result or the notable entry. A
+ * results and the rows of the domain table, which read the outcome from the
+ * result or the listing entry. A
  * verified outcome is a shield holding a tick, and a failed one a shield
  * holding a cross followed by the word "Failed", so the two differ in shape
  * and in text as well as in colour, and a failure stands out in a list of
@@ -168,6 +168,40 @@ export function RowOutcome({ outcome }: { outcome: AttestationOutcome | undefine
       </span>
     </TooltipButton>
   );
+}
+
+/**
+ * OptionOutcome is the outcome mark of a row in a listbox, such as the version
+ * control's list. It draws the icon and the word of the row mark, RowOutcome,
+ * for the same outcome, and it is no control: the listbox keeps the focus in
+ * its text box, so the mark is hidden from assistive technology and the row
+ * adds optionOutcomeName to its own accessible name instead. An unchecked
+ * version draws nothing, as RowOutcome draws nothing for it.
+ *
+ * Spec: §13.10 (Artifact viewer), §7.2
+ */
+export function OptionOutcome({ outcome }: { outcome: AttestationOutcome | undefined }) {
+  const name = outcomeName(outcome?.outcome);
+  if (name === 'not_evaluated') {
+    return null;
+  }
+  return (
+    <span className={`outcome-mark outcome-mark-${name}`} aria-hidden="true" data-testid="option-outcome">
+      <ShieldMark kind={name} />
+      {name === 'failed' && <span className="outcome-mark-word">{shortText.failed}</span>}
+    </span>
+  );
+}
+
+/** optionOutcomeName is the outcome as a listbox row's accessible name states
+ * it, the name RowOutcome gives the same outcome, and the empty string for an
+ * unchecked version. */
+export function optionOutcomeName(outcome: AttestationOutcome | undefined): string {
+  const name = outcomeName(outcome?.outcome);
+  if (name === 'not_evaluated') {
+    return '';
+  }
+  return name === 'verified' ? shortText.verified : fullText.failed;
 }
 
 /** ShieldMark is the shield a row's outcome mark draws, holding a tick for a

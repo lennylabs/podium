@@ -183,7 +183,7 @@ func TestRender_AssignmentByDeclarationOrder(t *testing.T) {
 	t.Parallel()
 	reg := renderFixtureRegistry(t)
 
-	records, _, err := FetchRecords(Options{RegistryPath: reg})
+	view, err := fetchView(Options{RegistryPath: reg})
 	if err != nil {
 		t.Fatalf("fetch records: %v", err)
 	}
@@ -193,7 +193,7 @@ func TestRender_AssignmentByDeclarationOrder(t *testing.T) {
 		{Name: "first", Include: []string{"finance/ap/**"}},
 		{Name: "second", Include: []string{"finance/**"}},
 	}
-	got := assignPlugins(records, plugins)
+	got := assignPlugins(view.records, [][]materialRecord{view.records, view.records}, plugins)
 
 	byID := map[string]string{}
 	for _, a := range got {
@@ -659,7 +659,7 @@ func TestWriteLock_Error(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(workdir, ".podium"), []byte("x"), 0o644); err != nil {
 		t.Fatalf("write blocker: %v", err)
 	}
-	err := writeLock(workdir, map[string]bool{"a.md": true}, map[string]string{"a.md": ""}, nil)
+	err := writeLock(workdir, map[string]bool{"a.md": true}, map[string]string{"a.md": ""}, nil, 0)
 	if err == nil {
 		t.Fatalf("writeLock must error when the lock directory cannot be created")
 	}

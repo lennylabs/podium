@@ -223,6 +223,12 @@ func ruStageLegacyDatabase(t *testing.T, dsn string) (id, version, contentHash s
 	if err := pg.SetDataMigrationApplied(context.Background(), store.DataMigrationContentHashFraming, false); err != nil {
 		t.Fatalf("clear the rewrite record: %v", err)
 	}
+	// Spec: §13.4 (Key migrations) — the schema an earlier binary left records
+	// no part of the per-layer key migration; a prior run on this shared
+	// Postgres may have recorded the default org's part.
+	if err := pg.SetDataMigrationApplied(context.Background(), store.KeyMigrationLayerKeys+"/"+tenantID, false); err != nil {
+		t.Fatalf("clear the key migration record: %v", err)
+	}
 	_ = pg.Close()
 	// Precondition: the legacy tables genuinely lack a recent additive column, so
 	// the assertion that the boot adds it is meaningful.
@@ -382,16 +388,16 @@ func ruIngestLayer(t *testing.T, srv *serverProc, token, layerID, artifactID, bo
 }
 
 // TestServerOps_RollingUpgradeCoexistence drives the operator guide's upgrade
-// procedure over a live Postgres metadata store: a database written by an
-// earlier binary's schema is migrated forward in place by the current binary,
-// the pre-existing data survives, two current binaries coexist against the one
-// Postgres during the overlap, and both serve reads and writes. The re-applied
-// migration is a clean idempotent no-op (the additive schema has no contract
-// phase that drops columns, so "finalize" is the no-op re-migrate).
+// procedure over a live Postgres metadata store: a start over a database
+// written by an earlier binary's schema is refused until podium admin
+// layer-keys migrate has moved its keys to the per-layer form, the additive
+// setup then adds the recent columns in place, the pre-existing data survives,
+// two replicas of the current binary coexist against the one Postgres, and
+// both serve reads and writes. The re-applied setup is a clean idempotent
+// no-op.
 //
-// Spec: §13.4 (additive forward migration in place, idempotent, without a
-// separate migration step and without downtime), §4.7.1 (schema-per-org), §7.2
-// (control plane).
+// Spec: §13.4 (additive forward migration in place, idempotent; Key
+// migrations), §4.7.1 (schema-per-org), §7.2 (control plane).
 func TestServerOps_RollingUpgradeCoexistence(t *testing.T) {
 	// Not parallel: the default org schema is shared and is reset to the legacy
 	// state at the start of the run (ruStageLegacyDatabase).
@@ -405,9 +411,25 @@ func TestServerOps_RollingUpgradeCoexistence(t *testing.T) {
 	// runs the §13.4 additive migration on the legacy schema at boot.
 	priv, pemPath := injKeyPair(t)
 	keysPath := injSeedRuntimeKeys(t, pemPath)
-	// Spec: §13.4 — a start over the staged store, which holds a manifest row
-	// and no completion record, is refused before sign-stored-rows runs and
-	// leaves the seeded row at its stored hash.
+	// Spec: §13.4 (Key migrations) — a start over the staged store, whose
+	// manifest table is keyed without the layer, is refused with
+	// config.layer_keys_migration_required and writes nothing; podium admin
+	// layer-keys migrate then moves the keys.
+	keyRefused := runPodium(t, "", ruUpgradedEnv(t, dsn, keysPath), "serve", "--bind", "127.0.0.1:0")
+	if keyRefused.Exit == 0 || !strings.Contains(keyRefused.Stderr, "config.layer_keys_migration_required") ||
+		!strings.Contains(keyRefused.Stderr, "podium-server layer-keys migrate") {
+		t.Fatalf("start before layer-keys migrate exit=%d, want config.layer_keys_migration_required naming the command\nstdout:\n%s\nstderr:\n%s", keyRefused.Exit, keyRefused.Stdout, keyRefused.Stderr)
+	}
+	if ruColumnExists(t, dsn, "manifests", "deleted_at") {
+		t.Error("the refused start changed the staged manifest table")
+	}
+	migrated := runPodium(t, "", ruUpgradedEnv(t, dsn, keysPath), "admin", "layer-keys", "migrate")
+	if migrated.Exit != 0 || !strings.Contains(migrated.Stdout, "layer-keys: "+store.KeyMigrationLayerKeys+"/"+lcDefaultOrgID()+": manifests key") {
+		t.Fatalf("layer-keys migrate exit=%d, want 0 and the default org's part migrated\nstdout:\n%s\nstderr:\n%s", migrated.Exit, migrated.Stdout, migrated.Stderr)
+	}
+	// Spec: §13.4 — a start over the migrated store, which holds a manifest
+	// row and no completion record, is refused before sign-stored-rows runs
+	// and leaves the seeded row at its stored hash.
 	refused := runPodium(t, "", ruUpgradedEnv(t, dsn, keysPath), "serve", "--bind", "127.0.0.1:0")
 	if refused.Exit == 0 || !strings.Contains(refused.Stdout+refused.Stderr, "sign-stored-rows") {
 		t.Fatalf("start before sign-stored-rows exit=%d, want a refusal naming sign-stored-rows\nstdout:\n%s\nstderr:\n%s", refused.Exit, refused.Stdout, refused.Stderr)
@@ -457,13 +479,12 @@ func TestServerOps_RollingUpgradeCoexistence(t *testing.T) {
 	// columns the ingest writes (layer, frontmatter, body, ...) now exist.
 	newID := ruIngestLayer(t, srvNew, token, "ops-new", "ops/runbooks/rotate-keys", "rotate keys")
 
-	// ---- Overlap: a second binary coexists against the one Postgres ----------
-	// A second current binary boots against the same Postgres and the same
-	// already-migrated org schema, standing in for the older replica that
-	// continues serving during the roll. The additive schema is forward- and
-	// backward-compatible, so the two processes coexist over one database. The
-	// same seeded runtime key set backs the second server so the admin's token
-	// verifies against both.
+	// ---- Overlap: a second replica coexists against the one Postgres --------
+	// A second replica of the current binary boots against the same Postgres
+	// and the same already-migrated org schema. §13.4 lets no replica of the
+	// earlier release run beside it, because the release carries a key
+	// migration and names a rollback floor. The same seeded runtime key set
+	// backs the second server so the admin's token verifies against both.
 	srvOther := ruStartUpgradedServer(t, dsn, keysPath)
 
 	// During the overlap both binaries serve reads: each resolves the seeded
@@ -510,143 +531,5 @@ func TestServerOps_RollingUpgradeCoexistence(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("seeded row %s@%s absent after idempotent re-migrate (manifests: %d rows)", id, version, len(manifests))
-	}
-}
-
-// TestServerOps_RollbackBeforeFinalize asserts the operator guide's rollback
-// claim over a live Postgres metadata store: after the current binary migrates
-// the database forward (the expand step), reverting to the earlier binary is
-// safe because the additive schema stays forward-compatible with the previous
-// version's binary. The earlier binary referenced only its prior-version column
-// set, without the recent additive columns; this test reproduces that binary by
-// issuing reads and writes against the migrated (wider) manifests table using
-// only that prior column set, and asserts they still succeed. It also boots a
-// current binary afterward to confirm the post-rollback writes coexist with the
-// migrated schema. There is no contract phase that drops columns (§13.4), so a
-// rollback before any finalize never loses the new binary's data.
-//
-// Spec: §13.4 (the additive schema stays forward-compatible with the previous
-// binary, so an older binary continues to run against the migrated database),
-// §4.7.1 (schema-per-org).
-func TestServerOps_RollbackBeforeFinalize(t *testing.T) {
-	// Not parallel: shares and resets the default org schema.
-	dsn := ruSkipIfNoPostgres(t)
-
-	// ---- Stage the earlier binary's database, then expand with the new binary -
-	id, version, contentHash := ruStageLegacyDatabase(t, dsn)
-	priv, pemPath := injKeyPair(t)
-	keysPath := injSeedRuntimeKeys(t, pemPath)
-	ruSignLegacyRows(t, dsn, keysPath)
-	srvNew := ruStartUpgradedServer(t, dsn, keysPath)
-	token := injSignJWT(t, priv, injClaims("alice@acme.com"))
-
-	// The new binary ingests an artifact, populating the recent additive
-	// columns. A rollback before any finalize must not lose this row.
-	newID := ruIngestLayer(t, srvNew, token, "ops-new", "ops/runbooks/rotate-keys", "rotate keys")
-	if !ruColumnExists(t, dsn, "manifests", "deleted_at") {
-		t.Fatalf("expand step did not add manifests.deleted_at; cannot test rollback")
-	}
-
-	// ---- Roll back: the earlier binary's column set still reads and writes ----
-	// The earlier binary's queries never reference the recent additive columns.
-	// A rollback reverts to that binary, which must keep reading and writing the
-	// migrated database. Reproduce it with a raw connection that touches only the
-	// prior-version columns against the now-wider manifests table.
-	db, err := sql.Open("postgres", dsn)
-	if err != nil {
-		t.Fatalf("open postgres as rolled-back binary: %v", err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-	db.SetMaxOpenConns(1)
-	ruExec(t, db, "SET search_path TO "+ruDefaultOrgSchema(t))
-
-	// Read: the earlier binary selects only its original columns and still finds
-	// both the seeded row and the new binary's ingest in the migrated table.
-	rollbackRead := func(artifactID string) (gotVersion, gotHash, gotType string, ok bool) {
-		row := db.QueryRowContext(context.Background(),
-			`SELECT version, content_hash, type FROM manifests WHERE tenant_id = $1 AND artifact_id = $2`,
-			lcDefaultOrgID(), artifactID)
-		err := row.Scan(&gotVersion, &gotHash, &gotType)
-		if err == sql.ErrNoRows {
-			return "", "", "", false
-		}
-		if err != nil {
-			t.Fatalf("rolled-back read of %q (legacy column set) failed against migrated table: %v", artifactID, err)
-		}
-		return gotVersion, gotHash, gotType, true
-	}
-	if v, h, _, ok := rollbackRead(id); !ok {
-		t.Errorf("rolled-back binary cannot read the seeded row from the migrated table")
-	} else if v != version || h != contentHash {
-		t.Errorf("rolled-back read of seeded row = %s/%s, want %s/%s", v, h, version, contentHash)
-	}
-	if _, _, _, ok := rollbackRead(newID); !ok {
-		t.Errorf("rolled-back binary cannot read the new binary's ingest %q (rollback lost the new data)", newID)
-	}
-
-	// Write: the earlier binary inserts a row naming only the columns it knew
-	// (its prior-version column set, which did not include the recent additive
-	// columns). Those recent columns carry NOT-NULL defaults or are nullable, so
-	// the insert against the wider migrated table succeeds without naming them.
-	// The row joins the seeded public layer so the re-upgraded server can load it.
-	rolledBackID := "ops/runbooks/failover-db"
-	if _, err := db.ExecContext(context.Background(),
-		`INSERT INTO manifests (tenant_id, artifact_id, version, content_hash, type, description, layer, ingested_at)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, now())`,
-		lcDefaultOrgID(), rolledBackID, "2.0.0", legacyEmptyRowHash, "agent", "failover the db", ruLegacyLayer); err != nil {
-		t.Fatalf("rolled-back write (legacy column set) failed against migrated table: %v", err)
-	}
-	// The row carries no signature, so a signing registry's §13.4 admission
-	// check refuses it. The default org schema is shared with the other
-	// standard-stack tests, whose syncs load every stored artifact, so the row
-	// is removed when this test ends.
-	t.Cleanup(func() {
-		_, _ = db.ExecContext(context.Background(), `DELETE FROM manifests WHERE artifact_id = $1`, rolledBackID)
-	})
-	if v, h, _, ok := rollbackRead(rolledBackID); !ok || v != "2.0.0" || h != legacyEmptyRowHash {
-		t.Errorf("rolled-back write not durable: got %s/%s ok=%v, want 2.0.0/%s", v, h, ok, legacyEmptyRowHash)
-	}
-
-	// ---- Re-upgrade coexists: a current binary reads every row -----------------
-	// Rolling forward again (a current binary against the same database) reads
-	// the seeded row, the first upgrade's ingest, and the row the rolled-back
-	// binary wrote, so no step in the rollback lost data and the schema stayed
-	// forward-compatible throughout.
-	srvReupgrade := ruStartUpgradedServer(t, dsn, keysPath)
-	for _, want := range []string{id, newID} {
-		if st, _, body := ruLoad(t, srvReupgrade, token, want, ""); st != 200 {
-			t.Errorf("re-upgraded binary cannot load %q after the rollback: HTTP %d\nbody: %s", want, st, body)
-		}
-	}
-	// Spec: §13.4 — the rolled-back binary's row carries no signature, and the
-	// first-start rewrite does not run again once its completion is recorded,
-	// so the signing registry's admission check refuses it rather than serving
-	// an unsigned row. The row is still stored, which the scan below confirms.
-	if st, _, body := ruLoad(t, srvReupgrade, token, rolledBackID, ""); st != 500 || !strings.Contains(string(body), "materialize.signature_missing") {
-		t.Errorf("re-upgraded load of the unsigned rolled-back row = HTTP %d, want 500 materialize.signature_missing\nbody: %s", st, body)
-	}
-
-	// Scan-safety: the row the rolled-back binary wrote omitted every recent
-	// additive column (resources, signature, deleted_at, and the rest), so a
-	// current-binary store read must scan it cleanly with those columns at their
-	// nullable/default backfill rather than erroring. GetManifest returning no
-	// error is the scan-safety witness; the written columns survive verbatim.
-	pg, err := store.OpenPostgres(dsn)
-	if err != nil {
-		t.Fatalf("re-open migrated Postgres: %v", err)
-	}
-	t.Cleanup(func() { _ = pg.Close() })
-	m, err := pg.GetManifest(context.Background(), lcDefaultOrgID(), rolledBackID, "2.0.0")
-	if err != nil {
-		t.Fatalf("store read of the rolled-back binary's row (scan-safety after legacy insert): %v", err)
-	}
-	if m.ContentHash != legacyEmptyRowHash {
-		t.Errorf("rolled-back row content_hash = %q, want %s", m.ContentHash, legacyEmptyRowHash)
-	}
-	if m.Description != "failover the db" {
-		t.Errorf("rolled-back row description = %q, want %q (the legacy-column write must survive the store scan)", m.Description, "failover the db")
-	}
-	if m.Layer != ruLegacyLayer {
-		t.Errorf("rolled-back row layer = %q, want %q", m.Layer, ruLegacyLayer)
 	}
 }

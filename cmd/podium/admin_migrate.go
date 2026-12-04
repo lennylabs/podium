@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/lennylabs/podium/internal/serverboot"
 	"github.com/lennylabs/podium/pkg/objectstore"
 	"github.com/lennylabs/podium/pkg/store"
 )
@@ -158,6 +160,17 @@ func adminMigrateToStandard(args []string) int {
 		return 1
 	}
 	defer closer()
+
+	// Spec: §13.4 (Key migrations), §13.10 — the target's tables are in the
+	// per-layer form before the first row is copied, and a target from a newer
+	// release is refused before anything is written. The command copies no
+	// vector and no re-key entry: the target's embeddings are computed again
+	// on its first ingest (§13.10), so its vector-keys-1 parts reach no vector
+	// store and write their records.
+	if _, err := target.MigrateKeys(ctx, true, store.VectorKeyTarget{}); err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", serverboot.KeyMigrationError("the target store", err))
+		return 1
+	}
 
 	if err := pumpStore(ctx, plan, target); err != nil {
 		fmt.Fprintf(os.Stderr, "error: pump store: %v\n", err)
@@ -432,7 +445,7 @@ func pumpStore(ctx context.Context, plan *migrationPlan, target store.Store) err
 // Spec: §13.10
 func pumpTenant(ctx context.Context, tp tenantPlan, target store.Store) error {
 	if err := target.CreateTenant(ctx, tp.tenant); err != nil {
-		return fmt.Errorf("create tenant %s: %w", tp.tenant.ID, err)
+		return tenantCreateError(tp.tenant.ID, err)
 	}
 	if err := target.UpdateTenant(ctx, tp.tenant); err != nil {
 		return fmt.Errorf("update tenant %s: %w", tp.tenant.ID, err)
@@ -463,6 +476,22 @@ func pumpTenant(ctx context.Context, tp tenantPlan, target store.Store) error {
 		}
 	}
 	return copySCIMDirectory(ctx, target, tp)
+}
+
+// tenantCreateError renders a failed creation of tenant id on the target. A
+// creation that §13.4 refuses, because the tenant's key-migration parts must
+// change the store, leads with its §6.10 code and names the command that runs
+// the parts. The command runs the target's key migrations before it creates a
+// tenant, so the refusal needs a target that changed between the two.
+//
+// Spec: §13.4 (Key migrations), §6.10
+func tenantCreateError(id string, err error) error {
+	var required *store.KeyMigrationRequiredError
+	if !errors.As(err, &required) {
+		return fmt.Errorf("create tenant %s: %w", id, err)
+	}
+	return fmt.Errorf("config.layer_keys_migration_required: the creation of tenant %s must run key-migration parts that change the target store, which a tenant creation does not do, so it wrote no tenant; with the target store backed up, run podium-server layer-keys migrate, or podium admin layer-keys migrate, against it and run this command again: %w",
+		id, err)
 }
 
 // copySCIMDirectory carries the tenant's §6.3.1 SCIM directory exactly,
@@ -599,11 +628,14 @@ func copyFile(src, dst string) error {
 }
 
 // planAttestations reads the source's §4.7.11 links of the migrated
-// manifests and the bundles they reference. Each migrated version replaces
-// its links on the target, including a version the source links to no
-// bundle, so a re-run leaves the target with the source's links.
+// manifests and the bundles they reference. Each migrated copy replaces its
+// links on the target, including a copy the source links to no bundle, so a
+// re-run leaves the target with the source's links. Links are grouped by
+// layer, artifact, and version, so a copy receives its own layer's links and
+// never another layer's links of the same artifact version.
 //
-// Spec: §13.4, §4.7.11 (Attestation storage)
+// Spec: §13.4, §4.7.11 (Attestation storage, Link ownership), §4.6 (Same-ID
+// copies)
 func planAttestations(ctx context.Context, src store.Store, tenantID string, manifests []store.ManifestRecord) (store.AttestationWrites, error) {
 	links, err := src.ListAttestationLinks(ctx, tenantID, store.LinkFilter{})
 	if err != nil {
@@ -613,19 +645,19 @@ func planAttestations(ctx context.Context, src store.Store, tenantID string, man
 	if err != nil {
 		return store.AttestationWrites{}, fmt.Errorf("list attestations for %s: %w", tenantID, err)
 	}
-	byVersion := map[[2]string][]store.AttestationLink{}
+	byVersion := map[[3]string][]store.AttestationLink{}
 	for _, l := range links {
-		k := [2]string{l.ArtifactID, l.Version}
+		k := [3]string{l.Layer, l.ArtifactID, l.Version}
 		byVersion[k] = append(byVersion[k], l)
 	}
 	linked := map[string]bool{}
 	var w store.AttestationWrites
 	for _, m := range manifests {
-		ls := byVersion[[2]string{m.ArtifactID, m.Version}]
+		ls := byVersion[[3]string{m.Layer, m.ArtifactID, m.Version}]
 		for _, l := range ls {
 			linked[l.Digest] = true
 		}
-		w.Versions = append(w.Versions, store.VersionAttestations{ArtifactID: m.ArtifactID, Version: m.Version, ReplaceLinks: true, Links: ls})
+		w.Versions = append(w.Versions, store.VersionAttestations{Layer: m.Layer, ArtifactID: m.ArtifactID, Version: m.Version, ReplaceLinks: true, Links: ls})
 	}
 	for _, b := range bundles {
 		if linked[b.Digest] {

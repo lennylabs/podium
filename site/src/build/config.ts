@@ -53,14 +53,26 @@ export function loadConfig(overrides: Partial<SiteConfig> = {}): SiteConfig {
     // quarter of the raw size and grows correspondingly more slowly. The
     // budget was 256kB until the Signing and attestation section added its
     // concept, tutorial, and troubleshooting pages, which took the index from
-    // about 251kB to about 263kB, and the budget was then 288kB. The
-    // attestation outcome of search and domain listings and the coverage
-    // report took the index to 295,432 bytes (about 288.5kB), so the budget
-    // is 296kB, a small margin above the measured size. Splitting the index
-    // per section, which is the other fix the check's own message names, is
-    // being done separately; the budget is raised in the meantime rather than
-    // cutting documentation.
-    searchIndexLimitGzipBytes: 296 * 1024,
+    // about 251kB to about 263kB, and then 288kB and 292kB as the per-layer
+    // keys and the consumers of copies in several layers documented their
+    // settings and refusals. The index measured 299,009 bytes (292.0kB) when
+    // it passed 292kB, and the budget became 296kB. The attestation outcome of
+    // search and domain listings and the coverage report then took the merged
+    // index to 303,798 bytes (296.7kB), and the budget became 300kB. The
+    // source-change rules of a git layer and the layer-qualified podium
+    // verify argument then took the merged index to 307,500 bytes (300.3kB),
+    // and 304kB leaves a small margin. The client version floor and the
+    // JSON-RPC errors of MCP resource requests then took the merged index to
+    // 311,586 bytes (304.3kB), and the budget became 308kB. The figure is
+    // the CI toolchain's (Node 20). A Node linked against an older zlib
+    // compresses the same index to about 310.5kB, so a local check can fail
+    // where CI passes; run the site check under Node 20.
+    // Raising the limit is the remedy for growth: splitting the index per
+    // section was tried in #362 and dropped, because MiniSearch scores BM25
+    // over statistics of the whole collection, so every query needs every
+    // section file, and the split files together were about 11% larger than
+    // the single index.
+    searchIndexLimitGzipBytes: 308 * 1024,
     ...overrides,
   };
 }

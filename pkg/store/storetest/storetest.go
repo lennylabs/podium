@@ -47,7 +47,7 @@ func Suite(t *testing.T, factory Factory) {
 	t.Run("ListManifestsStableOrder", func(t *testing.T) { listManifestsStableOrder(t, factory(t)) })
 	t.Run("DependencyEdges", func(t *testing.T) { dependencyEdges(t, factory(t)) })
 	t.Run("DependentsScopedToTenant", func(t *testing.T) { dependentsScopedToTenant(t, factory(t)) })
-	t.Run("DependencyInDegree", func(t *testing.T) { dependencyInDegree(t, factory(t)) })
+	t.Run("DependencySources", func(t *testing.T) { dependencySources(t, factory(t)) })
 	t.Run("AdminGrants", func(t *testing.T) { adminGrants(t, factory(t)) })
 	t.Run("AdminGrantsAreOrgScoped", func(t *testing.T) { adminGrantsAreOrgScoped(t, factory(t)) })
 	t.Run("RevokeAdmin", func(t *testing.T) { revokeAdmin(t, factory(t)) })
@@ -67,6 +67,8 @@ func Suite(t *testing.T, factory Factory) {
 	t.Run("LayerRepoCredential", func(t *testing.T) { layerRepoCredential(t, factory(t)) })
 	t.Run("LayerTrustPolicy", func(t *testing.T) { layerTrustPolicy(t, factory(t)) })
 	t.Run("LayerWriteIfTrust", func(t *testing.T) { layerWriteIfTrust(t, factory(t)) })
+	t.Run("LayerUpdateWithReset", func(t *testing.T) { layerUpdateWithReset(t, factory(t)) })
+	t.Run("LayerRecordWriteComparesPolicy", func(t *testing.T) { layerRecordWriteComparesPolicy(t, factory(t)) })
 	t.Run("LayerAttestationRecord", func(t *testing.T) { layerAttestationRecord(t, factory(t)) })
 	t.Run("LayerAttestationMigration", func(t *testing.T) { layerAttestationMigration(t, factory(t)) })
 	t.Run("LayerBootstrapVisibility", func(t *testing.T) { layerBootstrapVisibility(t, factory(t)) })
@@ -80,15 +82,19 @@ func Suite(t *testing.T, factory Factory) {
 	t.Run("LayerRegistrationFollowsTheRead", func(t *testing.T) { layerRegistrationFollowsTheRead(t, factory(t)) })
 	t.Run("LayerReorderIsOneWrite", func(t *testing.T) { layerReorderIsOneWrite(t, factory(t)) })
 	t.Run("LayerOrderScaleRunsOnce", func(t *testing.T) { layerOrderScaleRunsOnce(t, factory(t)) })
+	t.Run("LayerAddressedRows", func(t *testing.T) { layerAddressedRows(t, factory(t)) })
+	t.Run("KeyMigrationsOnANewStore", func(t *testing.T) { keyMigrationsOnANewStore(t, factory(t)) })
+	t.Run("VectorRekeyWorkList", func(t *testing.T) { vectorRekeyWorkList(t, factory(t)) })
+	t.Run("ConcurrentIdenticalPuts", func(t *testing.T) { concurrentIdenticalPuts(t, factory(t)) })
+	t.Run("ConcurrentCopiesOfOneVersion", func(t *testing.T) { concurrentCopiesOfOneVersion(t, factory(t)) })
 	t.Run("ManifestPutsFollowTheClaim", func(t *testing.T) { manifestPutsFollowTheClaim(t, factory(t)) })
 	t.Run("RegistrationTombstonesEarlierRows", func(t *testing.T) { registrationTombstonesEarlierRows(t, factory(t)) })
 	t.Run("DomainRecordLifecycle", func(t *testing.T) { domainRecordLifecycle(t, factory(t)) })
 	t.Run("DomainRecordsAnEarlierReleaseLeft", func(t *testing.T) { domainRecordsAnEarlierReleaseLeft(t, factory(t)) })
 	t.Run("EdgesFollowTheirArtifact", func(t *testing.T) { edgesFollowTheirArtifact(t, factory(t)) })
 	t.Run("AttestationStorage", func(t *testing.T) { attestationStorage(t, factory(t)) })
-	t.Run("TakeArtifact", func(t *testing.T) { takeArtifact(t, factory(t)) })
-	t.Run("TakeoverFollowsTheClaim", func(t *testing.T) { takeoverFollowsTheClaim(t, factory(t)) })
 	t.Run("AttestationLinksBoundToLayerRows", func(t *testing.T) { attestationLinksBoundToLayerRows(t, factory(t)) })
+	t.Run("AttestationLinksOfCopies", func(t *testing.T) { attestationLinksOfCopies(t, factory(t)) })
 	t.Run("LayerConfigDelete", func(t *testing.T) { layerConfigDelete(t, factory(t)) })
 	t.Run("LayerVisibilityEntries", func(t *testing.T) { layerVisibilityEntries(t, factory(t)) })
 	t.Run("DeprecatedAtStampedAndPurged", func(t *testing.T) { deprecatedAtStampedAndPurged(t, factory(t)) })
@@ -109,6 +115,7 @@ func Suite(t *testing.T, factory Factory) {
 	t.Run("OverlapRecordsScopedToTenant", func(t *testing.T) { overlapRecordsScopedToTenant(t, factory(t)) })
 	t.Run("OverlapSupersededComputation", func(t *testing.T) { overlapSupersededComputation(t, factory(t)) })
 	t.Run("OverlapConcurrentReplace", func(t *testing.T) { overlapConcurrentReplace(t, factory(t)) })
+	t.Run("OverlapRecordsPerCopy", func(t *testing.T) { overlapRecordsPerCopy(t, factory(t)) })
 	t.Run("UsageCountsAdd", func(t *testing.T) { usageCountsAdd(t, factory(t)) })
 	t.Run("UsageCountsScopedToTenant", func(t *testing.T) { usageCountsScopedToTenant(t, factory(t)) })
 	t.Run("UsageCountsInvalid", func(t *testing.T) { usageCountsInvalid(t, factory(t)) })
@@ -194,7 +201,7 @@ func searchVisibilityRoundTrip(t *testing.T, s store.Store) {
 	rec.SearchVisibility = "direct-only"
 	mustPut(t, s, rec)
 
-	got, err := s.GetManifest(ctx, "a", "secret-tool", "1.0.0")
+	got, err := s.GetManifest(ctx, "a", "test-layer", "secret-tool", "1.0.0")
 	if err != nil {
 		t.Fatalf("GetManifest: %v", err)
 	}
@@ -226,7 +233,7 @@ func skillRawRoundTrip(t *testing.T, s store.Store) {
 	rec.SkillRaw = skillRaw
 	mustPut(t, s, rec)
 
-	got, err := s.GetManifest(ctx, "a", "skill/demo", "1.0.0")
+	got, err := s.GetManifest(ctx, "a", "test-layer", "skill/demo", "1.0.0")
 	if err != nil {
 		t.Fatalf("GetManifest: %v", err)
 	}
@@ -257,23 +264,23 @@ func packageDigestRoundTrip(t *testing.T, s store.Store) {
 	rec.PackageDigest = "sha256:put"
 	mustPut(t, s, rec)
 	mustPut(t, s, manifestRec("b", "x", "1.0.0", "sha:1"))
-	put, err := s.GetManifest(ctx, "a", "x", "1.0.0")
+	put, err := s.GetManifest(ctx, "a", "test-layer", "x", "1.0.0")
 	must(t, err)
 
-	must(t, s.SetPackageDigest(ctx, "a", "x", "1.0.0", "sha:1", "sha256:filled"))
-	filled, err := s.GetManifest(ctx, "a", "x", "1.0.0")
+	must(t, s.SetPackageDigest(ctx, "a", "test-layer", "x", "1.0.0", "sha:1", "sha256:filled"))
+	filled, err := s.GetManifest(ctx, "a", "test-layer", "x", "1.0.0")
 	must(t, err)
-	staleErr := s.SetPackageDigest(ctx, "a", "x", "1.0.0", "sha:other", "sha256:stale")
-	absentErr := s.SetPackageDigest(ctx, "a", "absent", "1.0.0", "sha:1", "sha256:absent")
+	staleErr := s.SetPackageDigest(ctx, "a", "test-layer", "x", "1.0.0", "sha:other", "sha256:stale")
+	absentErr := s.SetPackageDigest(ctx, "a", "test-layer", "absent", "1.0.0", "sha:1", "sha256:absent")
 	must(t, s.SoftDeleteArtifacts(ctx, "a", "test-layer", []string{"x"}, time.Now(), ""))
-	must(t, s.SetPackageDigest(ctx, "a", "x", "1.0.0", "sha:1", "sha256:deleted"))
+	must(t, s.SetPackageDigest(ctx, "a", "test-layer", "x", "1.0.0", "sha:1", "sha256:deleted"))
 	deleted, err := s.ListManifestsIncludingDeleted(ctx, "a")
 	must(t, err)
 	rec.PackageDigest = "sha256:revived"
 	mustPut(t, s, rec)
 	revived, err := s.ListManifests(ctx, "a")
 	must(t, err)
-	other, err := s.GetManifest(ctx, "b", "x", "1.0.0")
+	other, err := s.GetManifest(ctx, "b", "test-layer", "x", "1.0.0")
 	must(t, err)
 
 	if put.PackageDigest != "sha256:put" || filled.PackageDigest != "sha256:filled" ||
@@ -293,10 +300,10 @@ func tenantIsolation(t *testing.T, s store.Store) {
 	mustCreateTenant(t, s, "b")
 	mustPut(t, s, manifestRec("a", "x", "1.0.0", "sha:1"))
 
-	if _, err := s.GetManifest(ctx, "b", "x", "1.0.0"); !errors.Is(err, store.ErrNotFound) {
+	if _, err := s.GetManifest(ctx, "b", "test-layer", "x", "1.0.0"); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("expected ErrNotFound for cross-tenant read, got %v", err)
 	}
-	got, err := s.GetManifest(ctx, "a", "x", "1.0.0")
+	got, err := s.GetManifest(ctx, "a", "test-layer", "x", "1.0.0")
 	if err != nil {
 		t.Fatalf("GetManifest(a): %v", err)
 	}
@@ -393,7 +400,7 @@ func concurrentImmutabilityViolation(t *testing.T, s store.Store) {
 	}
 
 	// Exactly one set of bytes is durably stored and is one of the racers'.
-	got, err := s.GetManifest(context.Background(), "a", "x", "1.0.0")
+	got, err := s.GetManifest(context.Background(), "a", "test-layer", "x", "1.0.0")
 	if err != nil {
 		t.Fatalf("GetManifest after race: %v", err)
 	}
@@ -437,8 +444,8 @@ func rehashManifest(t *testing.T, s store.Store) {
 	mustPut(t, s, manifestRec("a", "x", "1.0.0", "sha:old"))
 	mustPut(t, s, manifestRec("b", "x", "1.0.0", "sha:old"))
 
-	must(t, s.RehashManifest(ctx, "a", "x", "1.0.0", "sha:old", "", "sha:new", "sig-1"))
-	got, err := s.GetManifest(ctx, "a", "x", "1.0.0")
+	must(t, s.RehashManifest(ctx, "a", "test-layer", "x", "1.0.0", "sha:old", "", "sha:new", "sig-1"))
+	got, err := s.GetManifest(ctx, "a", "test-layer", "x", "1.0.0")
 	must(t, err)
 	if got.ContentHash != "sha:new" || got.Signature != "sig-1" {
 		t.Fatalf("after rehash: hash %q signature %q, want sha:new and sig-1", got.ContentHash, got.Signature)
@@ -446,22 +453,22 @@ func rehashManifest(t *testing.T, s store.Store) {
 
 	// The same call again names a hash the row no longer carries, so it is
 	// the conflict rather than an idempotent repeat.
-	if err := s.RehashManifest(ctx, "a", "x", "1.0.0", "sha:old", "sig-1", "sha:new", "sig-1"); !errors.Is(err, store.ErrImmutableViolation) {
+	if err := s.RehashManifest(ctx, "a", "test-layer", "x", "1.0.0", "sha:old", "sig-1", "sha:new", "sig-1"); !errors.Is(err, store.ErrImmutableViolation) {
 		t.Errorf("repeat rehash = %v, want ErrImmutableViolation", err)
 	}
-	if err := s.RehashManifest(ctx, "a", "x", "1.0.0", "sha:stale", "sig-1", "sha:other", "sig-2"); !errors.Is(err, store.ErrImmutableViolation) {
+	if err := s.RehashManifest(ctx, "a", "test-layer", "x", "1.0.0", "sha:stale", "sig-1", "sha:other", "sig-2"); !errors.Is(err, store.ErrImmutableViolation) {
 		t.Errorf("stale rehash = %v, want ErrImmutableViolation", err)
 	}
-	got, err = s.GetManifest(ctx, "a", "x", "1.0.0")
+	got, err = s.GetManifest(ctx, "a", "test-layer", "x", "1.0.0")
 	must(t, err)
 	if got.ContentHash != "sha:new" || got.Signature != "sig-1" {
 		t.Errorf("refused rehash moved the row: hash %q signature %q", got.ContentHash, got.Signature)
 	}
 
-	if err := s.RehashManifest(ctx, "a", "absent", "1.0.0", "sha:old", "", "sha:new", ""); !errors.Is(err, store.ErrNotFound) {
+	if err := s.RehashManifest(ctx, "a", "test-layer", "absent", "1.0.0", "sha:old", "", "sha:new", ""); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("rehash of a missing key = %v, want ErrNotFound", err)
 	}
-	other, err := s.GetManifest(ctx, "b", "x", "1.0.0")
+	other, err := s.GetManifest(ctx, "b", "test-layer", "x", "1.0.0")
 	must(t, err)
 	if other.ContentHash != "sha:old" || other.Signature != "" {
 		t.Errorf("tenant b moved with tenant a: hash %q signature %q", other.ContentHash, other.Signature)
@@ -474,7 +481,7 @@ func rehashManifest(t *testing.T, s store.Store) {
 	deletedRec.Layer = "alice-personal"
 	mustPut(t, s, deletedRec)
 	must(t, s.DeleteLayerConfig(ctx, "a", "alice-personal"))
-	must(t, s.RehashManifest(ctx, "a", "y", "1.0.0", "sha:old", "", "sha:new-y", "sig-y"))
+	must(t, s.RehashManifest(ctx, "a", "alice-personal", "y", "1.0.0", "sha:old", "", "sha:new-y", "sig-y"))
 	visible, err := s.ListManifests(ctx, "a")
 	must(t, err)
 	all, err := s.ListManifestsIncludingDeleted(ctx, "a")
@@ -526,11 +533,11 @@ func rehashManifestSameHashSignsOnce(t *testing.T, s store.Store) {
 	mustCreateTenant(t, s, "a")
 	mustPut(t, s, manifestRec("a", "x", "1.0.0", "sha:same"))
 
-	first := s.RehashManifest(ctx, "a", "x", "1.0.0", "sha:same", "", "sha:same", "sig-first")
-	signed, err := s.GetManifest(ctx, "a", "x", "1.0.0")
+	first := s.RehashManifest(ctx, "a", "test-layer", "x", "1.0.0", "sha:same", "", "sha:same", "sig-first")
+	signed, err := s.GetManifest(ctx, "a", "test-layer", "x", "1.0.0")
 	must(t, err)
-	second := s.RehashManifest(ctx, "a", "x", "1.0.0", "sha:same", "", "sha:same", "sig-second")
-	after, err := s.GetManifest(ctx, "a", "x", "1.0.0")
+	second := s.RehashManifest(ctx, "a", "test-layer", "x", "1.0.0", "sha:same", "", "sha:same", "sig-second")
+	after, err := s.GetManifest(ctx, "a", "test-layer", "x", "1.0.0")
 	must(t, err)
 	if first != nil || signed.Signature != "sig-first" || !errors.Is(second, store.ErrImmutableViolation) || after.Signature != "sig-first" {
 		t.Errorf("same-hash rehash: first %v signature %q, second %v signature %q; want nil, sig-first, ErrImmutableViolation, sig-first",
@@ -547,12 +554,12 @@ func rehashManifestSignatureCAS(t *testing.T, s store.Store) {
 	ctx := context.Background()
 	mustCreateTenant(t, s, "a")
 	mustPut(t, s, manifestRec("a", "x", "1.0.0", "sha:h"))
-	must(t, s.RehashManifest(ctx, "a", "x", "1.0.0", "sha:h", "", "sha:h", "sig-1"))
+	must(t, s.RehashManifest(ctx, "a", "test-layer", "x", "1.0.0", "sha:h", "", "sha:h", "sig-1"))
 
-	resign := s.RehashManifest(ctx, "a", "x", "1.0.0", "sha:h", "sig-1", "sha:h", "sig-2")
-	repeat := s.RehashManifest(ctx, "a", "x", "1.0.0", "sha:h", "sig-1", "sha:h", "sig-2")
-	stale := s.RehashManifest(ctx, "a", "x", "1.0.0", "sha:h", "sig-stale", "sha:h2", "sig-3")
-	got, err := s.GetManifest(ctx, "a", "x", "1.0.0")
+	resign := s.RehashManifest(ctx, "a", "test-layer", "x", "1.0.0", "sha:h", "sig-1", "sha:h", "sig-2")
+	repeat := s.RehashManifest(ctx, "a", "test-layer", "x", "1.0.0", "sha:h", "sig-1", "sha:h", "sig-2")
+	stale := s.RehashManifest(ctx, "a", "test-layer", "x", "1.0.0", "sha:h", "sig-stale", "sha:h2", "sig-3")
+	got, err := s.GetManifest(ctx, "a", "test-layer", "x", "1.0.0")
 	must(t, err)
 	if resign != nil || !errors.Is(repeat, store.ErrImmutableViolation) || !errors.Is(stale, store.ErrImmutableViolation) ||
 		got.ContentHash != "sha:h" || got.Signature != "sig-2" {
@@ -676,37 +683,60 @@ func dependencyEdges(t *testing.T, s store.Store) {
 }
 
 // Spec: §4.7.3 "frequently-depended-on artifacts surface higher" —
-// DependencyInDegree counts distinct dependents per target, tenant-scoped,
-// collapsing multiple edge kinds from the same source to one and counting no
-// legacy extends edge.
-func dependencyInDegree(t *testing.T, s store.Store) {
+// DependencySources lists each distinct (target, source, recording layer) of
+// the tenant's served edges, tenant-scoped, collapsing two edge kinds from
+// one source copy to one entry, keeping the two copies of one source ID in
+// two layers apart, and reading no legacy extends edge. It reads only the
+// edges whose target is one of the targets it is given, however many targets
+// that is, returns each row once when the list repeats a target, and reads
+// nothing for an empty target list.
+func dependencySources(t *testing.T, s store.Store) {
 	t.Helper()
 	mustCreateTenant(t, s, "a")
 	mustCreateTenant(t, s, "b")
 	ctx := context.Background()
-	// parent has one counted dependent (agent1): the child edge is a legacy
-	// extends edge, and the third edge is a second kind from agent1 that must
-	// not double-count.
 	must(t, s.PutDependency(ctx, "a", store.DependencyEdge{From: "child", To: "parent", Kind: "extends"}, ""))
-	must(t, s.PutDependency(ctx, "a", store.DependencyEdge{From: "agent1", To: "parent", Kind: "delegates_to"}, ""))
-	must(t, s.PutDependency(ctx, "a", store.DependencyEdge{From: "agent1", To: "parent", Kind: "mcpServers"}, ""))
-	// lonely has a single dependent; another tenant's edge must not leak in.
+	must(t, s.PutDependency(ctx, "a", store.DependencyEdge{From: "agent1", To: "parent", Kind: "delegates_to", Layer: "L2"}, ""))
+	must(t, s.PutDependency(ctx, "a", store.DependencyEdge{From: "agent1", To: "parent", Kind: "mcpServers", Layer: "L2"}, ""))
+	must(t, s.PutDependency(ctx, "a", store.DependencyEdge{From: "agent1", To: "parent", Kind: "delegates_to", Layer: "L1"}, ""))
 	must(t, s.PutDependency(ctx, "a", store.DependencyEdge{From: "x", To: "lonely", Kind: "delegates_to"}, ""))
+	must(t, s.PutDependency(ctx, "a", store.DependencyEdge{From: "z", To: "outside", Kind: "delegates_to"}, ""))
 	must(t, s.PutDependency(ctx, "b", store.DependencyEdge{From: "y", To: "parent", Kind: "delegates_to"}, ""))
+	// Many targets that hold no edge precede the ones that do, so a store
+	// that reads the targets in parts reads more than one part. The list is
+	// given twice, so the repeated targets fall in different parts.
+	targets := make([]string, 0, 1003)
+	for i := 0; i < 1000; i++ {
+		targets = append(targets, fmt.Sprintf("none/%d", i))
+	}
+	targets = append(targets, "parent", "lonely", "child")
+	got, err := s.DependencySources(ctx, "a", append(targets, targets...))
+	must(t, err)
+	none, err := s.DependencySources(ctx, "a", nil)
+	must(t, err)
+	want := []store.DependencySource{
+		{Target: "lonely", From: "x"},
+		{Target: "parent", From: "agent1", Layer: "L1"},
+		{Target: "parent", From: "agent1", Layer: "L2"},
+	}
+	if fmt.Sprint(got) != fmt.Sprint(want) || len(none) != 0 {
+		t.Errorf("DependencySources = %v and %v with no target, want %v and none", got, none, want)
+	}
+}
 
-	got, err := s.DependencyInDegree(ctx, "a")
-	if err != nil {
-		t.Fatalf("DependencyInDegree: %v", err)
+// dependentCount returns the number of distinct source IDs that
+// DependencySources lists for target.
+func dependentCount(t *testing.T, s store.Store, tenantID, target string) int {
+	t.Helper()
+	sources, err := s.DependencySources(context.Background(), tenantID, []string{target})
+	must(t, err)
+	from := map[string]bool{}
+	for _, src := range sources {
+		if src.Target == target {
+			from[src.From] = true
+		}
 	}
-	if got["parent"] != 1 {
-		t.Errorf("parent in-degree = %d, want 1", got["parent"])
-	}
-	if got["lonely"] != 1 {
-		t.Errorf("lonely in-degree = %d, want 1", got["lonely"])
-	}
-	if _, ok := got["child"]; ok {
-		t.Errorf("child has no dependents; should be absent, got %d", got["child"])
-	}
+	return len(from)
 }
 
 // Spec: §4.7.3 — DependentsOf is tenant-scoped.
@@ -1019,9 +1049,11 @@ func layerConfigDelete(t *testing.T, s store.Store) {
 }
 
 // Spec: §8.4 — a deprecated version is stamped with DeprecatedAt at put
-// time, and PurgeDeprecatedManifests removes only those whose stamp
-// predates the cutoff ("90 days after the deprecation flag is set"). A
-// non-deprecated version and a freshly deprecated one are left intact.
+// time, SelectExpiredDeprecated selects only those whose stamp predates the
+// cutoff ("90 days after the deprecation flag is set"), and
+// PurgeDeprecatedVersions removes only those among the versions it is given,
+// so a non-deprecated version and a freshly deprecated one are left intact
+// even when they are passed.
 func deprecatedAtStampedAndPurged(t *testing.T, s store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -1045,33 +1077,37 @@ func deprecatedAtStampedAndPurged(t *testing.T, s store.Store) {
 	mustPut(t, s, live)
 
 	// DeprecatedAt is stamped from IngestedAt for deprecated versions only.
-	got, err := s.GetManifest(ctx, "t", "skill/x", "1.0.0")
+	got, err := s.GetManifest(ctx, "t", "test-layer", "skill/x", "1.0.0")
 	if err != nil {
 		t.Fatalf("GetManifest: %v", err)
 	}
 	if got.DeprecatedAt == nil {
 		t.Fatalf("DeprecatedAt not stamped on deprecated version")
 	}
-	if liveRec, _ := s.GetManifest(ctx, "t", "skill/x", "3.0.0"); liveRec.DeprecatedAt != nil {
+	if liveRec, _ := s.GetManifest(ctx, "t", "test-layer", "skill/x", "3.0.0"); liveRec.DeprecatedAt != nil {
 		t.Errorf("DeprecatedAt stamped on non-deprecated version: %v", liveRec.DeprecatedAt)
 	}
 
 	// Purge versions deprecated more than 90 days ago.
 	cutoff := time.Now().UTC().Add(-90 * 24 * time.Hour)
-	n, err := s.PurgeDeprecatedManifests(ctx, cutoff)
+	due, err := store.SelectExpiredDeprecated(ctx, s, "t", cutoff)
+	if err != nil || len(due) != 1 || due[0].Version != "1.0.0" {
+		t.Fatalf("SelectExpiredDeprecated = %+v, %v; want 1.0.0 alone", due, err)
+	}
+	n, err := s.PurgeDeprecatedVersions(ctx, "t", []store.ManifestRecord{oldDep, freshDep, live}, cutoff)
 	if err != nil {
-		t.Fatalf("PurgeDeprecatedManifests: %v", err)
+		t.Fatalf("PurgeDeprecatedVersions: %v", err)
 	}
 	if n != 1 {
 		t.Errorf("purged = %d, want 1", n)
 	}
-	if _, err := s.GetManifest(ctx, "t", "skill/x", "1.0.0"); !errors.Is(err, store.ErrNotFound) {
+	if _, err := s.GetManifest(ctx, "t", "test-layer", "skill/x", "1.0.0"); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("old deprecated version survived purge: %v", err)
 	}
-	if _, err := s.GetManifest(ctx, "t", "skill/x", "2.0.0"); err != nil {
+	if _, err := s.GetManifest(ctx, "t", "test-layer", "skill/x", "2.0.0"); err != nil {
 		t.Errorf("fresh deprecated version wrongly purged: %v", err)
 	}
-	if _, err := s.GetManifest(ctx, "t", "skill/x", "3.0.0"); err != nil {
+	if _, err := s.GetManifest(ctx, "t", "test-layer", "skill/x", "3.0.0"); err != nil {
 		t.Errorf("live version wrongly purged: %v", err)
 	}
 }
@@ -1099,7 +1135,7 @@ func layerSoftDeleteRecovery(t *testing.T, s store.Store) {
 	if _, err := s.GetLayerConfig(ctx, "t", "alice-personal"); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("soft-deleted layer still visible: %v", err)
 	}
-	if _, err := s.GetManifest(ctx, "t", "skill/a", "1.0.0"); !errors.Is(err, store.ErrNotFound) {
+	if _, err := s.GetManifest(ctx, "t", "alice-personal", "skill/a", "1.0.0"); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("soft-deleted artifact still visible: %v", err)
 	}
 	if list, _ := s.ListManifests(ctx, "t"); len(list) != 0 {
@@ -1121,7 +1157,7 @@ func layerSoftDeleteRecovery(t *testing.T, s store.Store) {
 	if _, err := s.GetLayerConfig(ctx, "t", "alice-personal"); err != nil {
 		t.Errorf("layer not recovered: %v", err)
 	}
-	if _, err := s.GetManifest(ctx, "t", "skill/a", "1.0.0"); err != nil {
+	if _, err := s.GetManifest(ctx, "t", "alice-personal", "skill/a", "1.0.0"); err != nil {
 		t.Errorf("artifact not recovered: %v", err)
 	}
 	// Restoring a layer with no tombstone is ErrNotFound.
@@ -1175,12 +1211,14 @@ func layerDeletionPurgedAfterWindow(t *testing.T, s store.Store) {
 	}
 }
 
-// Spec: §7.3.1 (Removed artifacts), §8.4 — SoftDeleteArtifacts tombstones
-// the named artifacts' live rows in one layer and leaves other layers' rows
-// served; the same bytes put again by that layer restore a row, a put of the
-// same bytes from another layer is an immutability violation that leaves it
-// tombstoned, and a different hash is an immutability violation; the retention sweep removes a row tombstoned before the
-// cutoff in a live layer and keeps a recent one.
+// Spec: §7.3.1 (Removed artifacts), §8.4, §4.6 (Same-ID copies) —
+// SoftDeleteArtifacts tombstones the named artifacts' live rows in one layer
+// and leaves other layers' rows served; the same bytes put again by that
+// layer restore a row, a put of the same bytes from another layer stores that
+// layer's own copy and leaves the tombstoned row as it is, and a different
+// hash in the tombstoning layer is an immutability violation; the retention
+// sweep removes a row tombstoned before the cutoff in a live layer, after
+// which the layer stores other bytes under the freed version.
 func removedArtifactLifecycle(t *testing.T, s store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -1213,27 +1251,31 @@ func removedArtifactLifecycle(t *testing.T, s store.Store) {
 
 	foreign := gone
 	foreign.Layer = "M"
-	got = append(got, fmt.Sprint(errors.Is(s.PutManifest(ctx, foreign), store.ErrImmutableViolation)), served())
-	got = append(got, fmt.Sprint(errors.Is(s.PutManifest(ctx, manifestRec("t", "ops/gone", "1.0.0", "changed")), store.ErrImmutableViolation)))
+	got = append(got, fmt.Sprint(s.PutManifest(ctx, foreign)), served())
+	changed := manifestRec("t", "ops/gone", "1.0.0", "changed")
+	changed.Layer = "L"
+	got = append(got, fmt.Sprint(errors.Is(s.PutManifest(ctx, changed), store.ErrImmutableViolation)))
 	got = append(got, fmt.Sprint(s.PutManifest(ctx, gone)), served())
 
 	old := time.Now().UTC().Add(-40 * 24 * time.Hour)
 	must(t, s.SoftDeleteArtifacts(ctx, "t", "L", []string{"ops/kept"}, old, ""))
 	_, err := PurgeExpired(ctx, s, time.Now().UTC().Add(-30*24*time.Hour))
 	must(t, err)
-	_, keptErr := s.GetManifest(ctx, "t", "ops/kept", "1.0.0")
-	got = append(got, fmt.Sprint(errors.Is(keptErr, store.ErrNotFound)), fmt.Sprint(s.PutManifest(ctx, manifestRec("t", "ops/kept", "1.0.0", "fresh"))))
+	_, keptErr := s.GetManifest(ctx, "t", "L", "ops/kept", "1.0.0")
+	fresh := manifestRec("t", "ops/kept", "1.0.0", "fresh")
+	fresh.Layer = "L"
+	got = append(got, fmt.Sprint(errors.Is(keptErr, store.ErrNotFound)), fmt.Sprint(s.PutManifest(ctx, fresh)))
 	all, err := s.ListManifestsIncludingDeleted(ctx, "t")
 	must(t, err)
 	got = append(got, fmt.Sprint(len(all)))
 
 	want := []string{
 		"ops/kept@1.0.0/L,ops/other@1.0.0/M",
-		"true", "ops/kept@1.0.0/L,ops/other@1.0.0/M",
+		"<nil>", "ops/gone@1.0.0/M,ops/kept@1.0.0/L,ops/other@1.0.0/M",
 		"true",
-		"<nil>", "ops/gone@1.0.0/L,ops/kept@1.0.0/L,ops/other@1.0.0/M",
+		"<nil>", "ops/gone@1.0.0/L,ops/gone@1.0.0/M,ops/kept@1.0.0/L,ops/other@1.0.0/M",
 		"true", "<nil>",
-		"4",
+		"5",
 	}
 	if strings.Join(got, " | ") != strings.Join(want, " | ") {
 		t.Errorf("removed-artifact lifecycle:\n got  %q\n want %q", got, want)
@@ -1681,7 +1723,7 @@ func operatorGrantsRoundTrip(t *testing.T, s store.Store) {
 func getManifestNotFound(t *testing.T, s store.Store) {
 	t.Helper()
 	mustCreateTenant(t, s, "a")
-	if _, err := s.GetManifest(context.Background(), "a", "missing", "1.0.0"); !errors.Is(err, store.ErrNotFound) {
+	if _, err := s.GetManifest(context.Background(), "a", "test-layer", "missing", "1.0.0"); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("got %v, want ErrNotFound", err)
 	}
 }
@@ -1731,7 +1773,7 @@ func resourcesRoundTrip(t *testing.T, s store.Store) {
 		}
 	}
 
-	got, err := s.GetManifest(ctx, "a", "finance/run", "1.0.0")
+	got, err := s.GetManifest(ctx, "a", "test-layer", "finance/run", "1.0.0")
 	if err != nil {
 		t.Fatalf("GetManifest: %v", err)
 	}
@@ -1749,7 +1791,7 @@ func resourcesRoundTrip(t *testing.T, s store.Store) {
 	// A record with no bundled resources round-trips to an empty/nil slice.
 	bare := manifestRec("a", "finance/bare", "1.0.0", "sha:2")
 	mustPut(t, s, bare)
-	gotBare, err := s.GetManifest(ctx, "a", "finance/bare", "1.0.0")
+	gotBare, err := s.GetManifest(ctx, "a", "test-layer", "finance/bare", "1.0.0")
 	if err != nil {
 		t.Fatalf("GetManifest(bare): %v", err)
 	}

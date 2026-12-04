@@ -30,3 +30,19 @@ func TestParsePin_AcceptsHexHash(t *testing.T) {
 		t.Errorf("Kind = %v, want PinContentHash", pin.Kind)
 	}
 }
+
+// Spec: §4.7.6, §4.7.9 — the lowercase rule binds only the values the
+// registry-managed key signs. A content pin keeps accepting uppercase
+// hexadecimal digits and keeps them as written, and the §4.7.11 request
+// binding compares them in lowercase.
+func TestParsePin_StillAcceptsUppercaseHexHash(t *testing.T) {
+	t.Parallel()
+	digits := strings.Repeat("AB", 32)
+	pin, err := ParsePin("sha256:" + digits)
+	if err != nil {
+		t.Fatalf("ParsePin(uppercase): %v", err)
+	}
+	if pin.Kind != PinContentHash || pin.Hash != digits {
+		t.Errorf("pin = %+v, want PinContentHash with the digits as written", pin)
+	}
+}

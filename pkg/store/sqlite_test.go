@@ -46,7 +46,7 @@ func TestSQLite_PersistsAcrossOpens(t *testing.T) {
 	}
 	defer func() { _ = s2.Close() }()
 
-	got, err := s2.GetManifest(ctx, "a", "x", "1.0.0")
+	got, err := s2.GetManifest(ctx, "a", "", "x", "1.0.0")
 	if err != nil {
 		t.Fatalf("GetManifest after reopen: %v", err)
 	}
@@ -307,8 +307,8 @@ func TestSQLite_DependencyReadsReturnQueryErrors(t *testing.T) {
 	if got, err := s.DependentsOf(ctx, "a", "parent"); err == nil {
 		t.Errorf("DependentsOf on a canceled context = %v, nil; want an error", got)
 	}
-	if got, err := s.DependencyInDegree(ctx, "a"); err == nil {
-		t.Errorf("DependencyInDegree on a canceled context = %v, nil; want an error", got)
+	if got, err := s.DependencySources(ctx, "a", []string{"parent"}); err == nil {
+		t.Errorf("DependencySources on a canceled context = %v, nil; want an error", got)
 	}
 }
 

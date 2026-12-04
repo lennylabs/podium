@@ -95,7 +95,7 @@ func rewriteStoredRows(t testing.TB, sqlitePath string, next func(store.Manifest
 		}
 		for _, rec := range recs {
 			hash, signature := next(rec)
-			if err := st.RehashManifest(ctx, rec.TenantID, rec.ArtifactID, rec.Version, rec.ContentHash, rec.Signature, hash, signature); err != nil {
+			if err := st.RehashManifest(ctx, rec.TenantID, rec.Layer, rec.ArtifactID, rec.Version, rec.ContentHash, rec.Signature, hash, signature); err != nil {
 				t.Fatalf("rewrite %s: %v", rec.ArtifactID, err)
 			}
 			moved++

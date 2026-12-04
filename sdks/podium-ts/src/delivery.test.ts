@@ -96,12 +96,12 @@ async function verifyResponse(body: Uint8Array, fetched: Record<string, Uint8Arr
   const parsed = await parseLoadResponse(body);
   if (parsed.manifestLink) {
     const doc = get(parsed.manifestLink.presigned_url);
-    await checkLinked(doc, parsed.manifestLink.content_hash, "manifest document");
+    await checkLinked(doc, parsed.manifestLink.content_hash, "manifest document", parsed.manifestLink.content_digest);
     placeManifestDocument(parsed.served, doc, manifestBodyOf(doc));
   }
   for (const path of Object.keys(parsed.largeResources).sort()) {
     const link = parsed.largeResources[path];
-    await checkLinked(get(link.url), link.content_hash ?? "", path);
+    await checkLinked(get(link.url), link.content_hash ?? "", path, link.content_digest ?? "");
   }
   await checkDelivery(parsed.served, NEVER);
   return parsed.served;
@@ -119,6 +119,10 @@ describe("delivery vectors", () => {
         }
         const s = await verifyResponse(body, fetchedOf(c));
         expect(s.hash).toBe(c.served_hash);
+        // The record version and the layer a version 3 record frames, which
+        // the request binding reads.
+        expect(s.record.record_version).toBe(c.record_version);
+        expect(s.record.layer).toBe(c.layer ?? "");
         // Every vector signature is made with the vector seed, so an ok record
         // also passes the always policy under the vector public key.
         await checkDelivery(s, ALWAYS);
@@ -147,6 +151,8 @@ describe("delivery vectors", () => {
           expect(entry.error).toBeUndefined();
           await checkDelivery(entry.served as Served, NEVER);
           expect(entry.served?.hash).toBe(want[i].served_hash);
+          expect(entry.served?.record.record_version).toBe(want[i].record_version);
+          expect(entry.served?.record.layer).toBe(want[i].layer ?? "");
         }
       });
     });

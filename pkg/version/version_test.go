@@ -777,3 +777,34 @@ func TestStripPin(t *testing.T) {
 		}
 	}
 }
+
+// Spec: §4.7.6 — CompareExact orders exact versions by the core, ranks a
+// registry-assigned version below a release of the same core, orders assigned
+// versions by N, and reports a string that is not an exact version.
+func TestCompareExact(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		a, b string
+		want int
+		ok   bool
+	}{
+		{"1.2.0", "1.10.0", -1, true},
+		{"2.0.0", "1.9.9", 1, true},
+		{"1.0.0", "1.0.0", 0, true},
+		{"0.0.0-auto.3", "0.0.0-auto.12", -1, true},
+		{"0.0.0-auto.3", "0.0.0", -1, true},
+		{"1.1z", "1.0.0", 0, false},
+		{"1.0.0", "1.x", 0, false},
+	}
+	for _, c := range cases {
+		got, ok := CompareExact(c.a, c.b)
+		if got != c.want || ok != c.ok {
+			t.Errorf("CompareExact(%q, %q) = %d, %v; want %d, %v", c.a, c.b, got, ok, c.want, c.ok)
+		}
+	}
+	for s, want := range map[string]bool{"1.2.3": true, "0.0.0-auto.4": true, "1.x": false, "build-7": false, "": false, "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": false} {
+		if got := IsExact(s); got != want {
+			t.Errorf("IsExact(%q) = %v, want %v", s, got, want)
+		}
+	}
+}

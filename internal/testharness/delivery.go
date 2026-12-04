@@ -1,10 +1,9 @@
 package testharness
 
 import (
-	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
+	"net/http"
 	"time"
 
 	"github.com/lennylabs/podium/pkg/version"
@@ -16,13 +15,18 @@ import (
 // type, content_hash, sensitivity, artifact_revision, frontmatter,
 // manifest_body, and skill_raw fields; each inline resource's digest over its bytes (decoded when
 // resources_base64 is set); and each large resource's link content_hash. A
+// version 3 record also frames the content_digest member, each large
+// resource's link content_digest, and each inline resource's SHA-384 digest;
+// a stub that serves no content_digest frames the empty value, which a
+// consumer frames alike. A
 // stub seals the untampered response and then alters the one field its test
 // describes. A response that delivers its manifest document by
 // manifest_body_url is sealed before the document moves to the link.
 //
 // A stub that names no artifact_revision is served the epoch, the value the
 // registry serves for a version with no recorded ingest time, so every sealed
-// stub frames the revision it serves.
+// stub frames the revision it serves. A response whose delivery_record is the
+// number 3 is sealed as a version 3 record, which frames its layer member.
 func SealDelivery(fields map[string]any) map[string]any {
 	if _, ok := fields["artifact_revision"]; !ok {
 		fields["artifact_revision"] = version.FormatArtifactRevision(time.Time{})
@@ -31,15 +35,34 @@ func SealDelivery(fields map[string]any) map[string]any {
 	return fields
 }
 
+// NegotiateDelivery applies the §7.2 record version negotiation of a 0.8.0
+// registry to a stub load_artifact response: a request that carries
+// X-Podium-Delivery-Record: 3 is answered with delivery_record 3 and the
+// layer member, which SealDelivery then frames. Every other request leaves
+// the response a version 2 record, as a registry before 0.8.0 serves every
+// request.
+func NegotiateDelivery(header http.Header, fields map[string]any, layer string) map[string]any {
+	if header.Get("X-Podium-Delivery-Record") == "3" {
+		fields["delivery_record"] = version.DeliveryRecordV3
+		if layer != "" {
+			fields["layer"] = layer
+		}
+	}
+	return fields
+}
+
 // deliveryRecordOf reads the delivery record from a load_artifact response
 // map. It round-trips the map through JSON so a caller may build it from any
 // JSON-compatible values.
 func deliveryRecordOf(fields map[string]any) version.DeliveryRecord {
 	var resp struct {
+		RecordVersion  int               `json:"delivery_record"`
+		Layer          string            `json:"layer"`
 		ID             string            `json:"id"`
 		Version        string            `json:"version"`
 		Type           string            `json:"type"`
 		ContentHash    string            `json:"content_hash"`
+		ContentDigest  string            `json:"content_digest"`
 		Sensitivity    string            `json:"sensitivity"`
 		Revision       string            `json:"artifact_revision"`
 		Frontmatter    string            `json:"frontmatter"`
@@ -48,7 +71,8 @@ func deliveryRecordOf(fields map[string]any) version.DeliveryRecord {
 		Resources      map[string]string `json:"resources"`
 		ResourcesB64   bool              `json:"resources_base64"`
 		LargeResources map[string]struct {
-			ContentHash string `json:"content_hash"`
+			ContentHash   string `json:"content_hash"`
+			ContentDigest string `json:"content_digest"`
 		} `json:"large_resources"`
 	}
 	b, _ := json.Marshal(fields)
@@ -59,16 +83,26 @@ func deliveryRecordOf(fields map[string]any) version.DeliveryRecord {
 		Frontmatter: resp.Frontmatter, ManifestBody: resp.ManifestBody, SkillRaw: resp.SkillRaw,
 		Resources: map[string]string{},
 	}
+	v3 := resp.RecordVersion == version.DeliveryRecordV3
+	if v3 {
+		rec.RecordVersion, rec.Layer = version.DeliveryRecordV3, resp.Layer
+		rec.ContentDigest, rec.ResourceDigests = resp.ContentDigest, map[string]string{}
+	}
 	for path, body := range resp.Resources {
 		raw := []byte(body)
 		if dec, err := base64.StdEncoding.DecodeString(body); err == nil && resp.ResourcesB64 {
 			raw = dec
 		}
-		sum := sha256.Sum256(raw)
-		rec.Resources[path] = "sha256:" + hex.EncodeToString(sum[:])
+		rec.Resources[path] = version.ResourceDigest(raw)
+		if v3 {
+			rec.ResourceDigests[path] = version.ResourceContentDigest(raw)
+		}
 	}
 	for path, link := range resp.LargeResources {
 		rec.Resources[path] = link.ContentHash
+		if v3 {
+			rec.ResourceDigests[path] = link.ContentDigest
+		}
 	}
 	return rec
 }

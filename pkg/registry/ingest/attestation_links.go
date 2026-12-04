@@ -104,7 +104,7 @@ func (p *linkPlan) version(rec *filesystem.ArtifactRecord, id, version string, o
 	}
 	k := [2]string{id, version}
 	p.written[k] = true
-	w := store.VersionAttestations{ArtifactID: id, Version: version}
+	w := store.VersionAttestations{Layer: p.cycle.layer.ID, ArtifactID: id, Version: version}
 	stored := p.stored[k]
 	if row == nil {
 		stored = nil
@@ -162,7 +162,7 @@ func (p *linkPlan) outcome(row store.ManifestRecord, o *store.VersionOutcome) {
 		return
 	}
 	p.written[[2]string{row.ArtifactID, row.Version}] = true
-	p.versions = append(p.versions, store.VersionAttestations{ArtifactID: row.ArtifactID, Version: row.Version, Outcome: o})
+	p.versions = append(p.versions, store.VersionAttestations{Layer: row.Layer, ArtifactID: row.ArtifactID, Version: row.Version, Outcome: o})
 }
 
 // links returns the links rec's version holds after the cycle, and whether
@@ -319,15 +319,20 @@ func sameLinks(a, b []store.AttestationLink) bool {
 }
 
 // write stores the plan in one store write under the cycle's claim and the
-// trust policy the cycle claimed under. A plan that writes nothing makes no
-// write. superseded reports a write that a later claim or a changed policy
-// refused: the cycle then stops as a superseded one, so a cycle in flight
-// across a policy change writes no link and no outcome under the earlier
-// policy, and the versions it stored keep the outcome not_evaluated.
+// trust policy the cycle claimed under. A cycle with a claim makes the write
+// and its comparisons even when the plan holds no link and no outcome, such
+// as a cycle of an unchanged tree, under every mode, none included: a policy
+// update that lands before this point then stops the cycle here, before its
+// removals and its recorded reference, and the cycle the update requests
+// ingests the layer under the new policy. superseded reports a write that a
+// later claim or a changed policy refused: the cycle then stops as a
+// superseded one, so a cycle in flight across a policy change writes no link
+// and no outcome under the earlier policy, and the versions it stored keep
+// the outcome not_evaluated.
 //
-// Spec: §4.7.11 (Verified links)
+// Spec: §4.7.11 (Verified links), §7.3.1 (Removed artifacts)
 func (p *linkPlan) write(ctx context.Context, st store.Store, claim string) (superseded bool, err error) {
-	if p == nil || len(p.versions) == 0 {
+	if p == nil || (len(p.versions) == 0 && claim == "") {
 		return false, nil
 	}
 	w := store.AttestationWrites{Versions: p.versions}

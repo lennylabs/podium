@@ -335,7 +335,7 @@ func newSyncStub(t *testing.T, opts syncStubOpts) *syncStub {
 			_ = json.NewEncoder(w).Encode(map[string]any{"artifacts": list})
 		case "/v1/load_artifact":
 			resp := testharness.SealDelivery(map[string]any{
-				"id": syncDeliveryArtifact, "version": "1.0.0", "type": "agent", "layer": "team",
+				"id": syncDeliveryArtifact, "version": "1.0.0", "type": "agent", "layer": "team", "delivery_record": 3,
 				"frontmatter":       agentArtifact("glossary"),
 				"manifest_body":     "glossary body.\n",
 				"artifact_revision": "2025-01-01T00:00:00.000000Z",

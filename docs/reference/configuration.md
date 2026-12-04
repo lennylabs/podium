@@ -300,7 +300,8 @@ An unset or empty variable keeps the default. A value that does not parse, or th
 | Key | Variable | Type | Default | Description |
 |:--|:--|:--|:--|:--|
 | `vector_backend.type` | `PODIUM_VECTOR_BACKEND` | string | `sqlite-vec` on SQLite, `pgvector` on Postgres | `sqlite-vec`, `pgvector`, `pinecone`, `weaviate-cloud`, `qdrant-cloud`, or `none`. The empty string in the variable also selects no backend, over the file key. |
-| (none) | `PODIUM_PGVECTOR_DSN` | string | `PODIUM_POSTGRES_DSN` | Connection string of `pgvector`. It falls back to the `PODIUM_POSTGRES_DSN` variable and does not read `store.dsn`, so a deployment that sets the DSN in the file alone sets one of the variables as well. |
+| (none) | `PODIUM_PGVECTOR_DSN` | string | `PODIUM_POSTGRES_DSN` | Connection string of `pgvector`. It falls back to the `PODIUM_POSTGRES_DSN` variable and does not read `store.dsn`, so a deployment that sets the DSN in the file alone sets one of the variables as well. The key migration `vector-keys-1` looks for `vec_artifacts` in this database and in the metadata database whatever the vector backend, and a start that has a part of it to record, as the first start of a new install does, refuses with `config.vector_store_unavailable` when either does not open. |
+| (none) | `PODIUM_PGVECTOR_SETUP_TIMEOUT_SECONDS` | integer | `60` | Time the open of `pgvector` may take at startup: the TCP connection, the handshake, and the schema setup, including the wait for another process that sets up the same database. A `connect_timeout` that the connection string sets replaces this bound for the handshake alone, and a `connect_timeout` of `0` counts as unset. The key migration opens the metadata database and the `PODIUM_PGVECTOR_DSN` database under the same bound, so a database that does not answer is reported after this time rather than at the TCP timeout. A value below 1 refuses the start. |
 | `vector_backend.api_key` | `PODIUM_PINECONE_API_KEY`, `PODIUM_WEAVIATE_API_KEY`, `PODIUM_QDRANT_API_KEY` | string | (none) | API key of the selected managed backend. Required. |
 | `vector_backend.index` | `PODIUM_PINECONE_INDEX` | string | (none) | Pinecone index. Required unless the host is set. |
 | `vector_backend.host` | `PODIUM_PINECONE_HOST` | string | resolved from the index | Pinecone index host. |
@@ -322,16 +323,16 @@ These variables tune the outbox through which a managed backend receives vectors
 
 | Variable | Type | Default | Description |
 |:--|:--|:--|:--|
-| `PODIUM_VECTOR_OUTBOX_INTERVAL_SECONDS` | integer | `5` | Interval between drain passes. |
-| `PODIUM_VECTOR_OUTBOX_BATCH` | integer | `50` | Rows drained per pass. |
+| `PODIUM_VECTOR_OUTBOX_INTERVAL_SECONDS` | integer | `5` | Interval between drain passes. On Pinecone, Weaviate Cloud, and Qdrant Cloud each pass first takes entries of the re-key work list of the key migration `vector-keys-1`. |
+| `PODIUM_VECTOR_OUTBOX_BATCH` | integer | `50` | Rows drained per pass, and entries of the re-key work list taken per pass. |
 | `PODIUM_VECTOR_OUTBOX_LAG_DEPTH` | integer | `100` | Outbox depth at which the registry records `vector.outbox_lagging`. Rows held for an unregistered layer are not counted. |
 | `PODIUM_VECTOR_OUTBOX_LAG_AGE_SECONDS` | integer | `300` | Age of the oldest row at which the registry records `vector.outbox_lagging`. Rows held for an unregistered layer are not counted. |
+| `PODIUM_VECTOR_REKEY_TIMEOUT_SECONDS` | integer | `30` | Time one entry of the re-key work list may take. An entry that runs out of time stays for a later pass. A value below 1 refuses the start. |
 
 This variable bounds the vector backend reads of one search, on every vector backend. It is an environment variable only.
 
 | Variable | Type | Default | Description |
 |:--|:--|:--|:--|
-| `PODIUM_VECTOR_LAYER_CHECK_INTERVAL_SECONDS` | integer | `300` | The interval at which the registry repeats a check for vectors written without a layer that could not answer, on Pinecone, Qdrant Cloud, and Weaviate Cloud, and a repair of such vectors that failed, on pgvector and sqlite-vec. Search in the tenant reports degraded until the check answers. A value that is not a positive integer, `0` included, refuses the start with `config.invalid`. |
 | `PODIUM_VECTOR_SEARCH_MAX_ROWS` | integer | `1000` | The most vector rows one `search_artifacts` or `search_domains` call reads, across the requests it makes while it widens its window. A value that is not a positive integer, `0` included, refuses the start with `config.invalid`. |
 
 ## Signing
@@ -342,6 +343,34 @@ These settings are environment variables only. [Delivery signing keys](../signin
 |:--|:--|:--|:--|
 | `PODIUM_SIGN` | string | `registry-key` | Ingest signing mode: `registry-key` or `none`. Any other value refuses startup with `config.invalid_sign_mode`. Flag `--sign`. |
 | `PODIUM_SIGN_KEY_PATH` | string | `~/.podium/standalone/registry-signing.key` | Registry signing key file. The registry generates it on first run. A registry on Postgres, or on a SQLite file outside `~/.podium/standalone/`, refuses to start with signing on and this variable unset. Client processes read the same file, as the [CLI reference](cli#signing-and-verification) lists. |
+
+## Layer verification setting
+
+The layer verification setting is configuration of a consumer: the MCP server, server-source `podium sync`, `podium verify <artifact>`, a marketplace render, and the language SDKs. The registry does not read it. An artifact ID can exist in several layers, and a version 3 delivery record frames the layer whose copy the registry served. Every consumer asks for version 3. A registry before 0.8.0 ignores the request and serves version 2, which frames no layer, and a party on the network path that removes the request header has the same effect.
+
+| Value | Effect |
+|:--|:--|
+| `false` (default) | A request that names a layer explicitly refuses a version 2 record. Every other request accepts it, including a `podium sync` load of a sync-manifest entry, whose layer comes from the registry; `podium sync` applies its layer member check and record version floor to such a record (see the [CLI reference](cli#record-version-floor)). |
+| `true` | Every request refuses a version 2 record with `materialize.request_mismatch`, the constraint `delivery_record`, `served: 2`, and `required: 3`. |
+
+Turn the setting on once every registry a consumer reaches runs 0.8.0 or later, so a removed header cannot hide which layer's copy was served.
+
+Each consumer resolves the setting in one order. The first source that sets it decides.
+
+| Consumer | Order |
+|:--|:--|
+| `podium-mcp` | The `--require-layer-verification` flag, the `require-layer-verification` key of the config file, `PODIUM_REQUIRE_LAYER_VERIFICATION`, `defaults.require_layer_verification` in `sync.yaml`, then `false`. |
+| `podium sync`, `podium verify`, a marketplace render | `PODIUM_REQUIRE_LAYER_VERIFICATION`, `defaults.require_layer_verification` in `sync.yaml`, then `false`. |
+| Python SDK | The `require_layer_verification` constructor argument, `PODIUM_REQUIRE_LAYER_VERIFICATION`, `defaults.require_layer_verification`, then `False`. |
+| TypeScript SDK | The `requireLayerVerification` constructor option, `PODIUM_REQUIRE_LAYER_VERIFICATION`, `defaults.require_layer_verification`, then `false`. |
+
+`defaults.require_layer_verification` resolves across the `sync.yaml` scopes as `defaults.verify_signatures` does: the workspace's `.podium/sync.local.yaml`, its `.podium/sync.yaml`, and then `~/.podium/sync.yaml`. The key takes an untagged YAML boolean or the string `"true"` or `"false"`. A value with an explicit YAML tag is accepted only as `!!bool true` or `!!bool false`, in the spellings `true`, `True`, `TRUE`, `false`, `False`, and `FALSE`; any other tagged value, such as `!!str true` or `!!bool yes`, fails resolution. The `podium-mcp` flag written alone, `--require-layer-verification`, sets `true`.
+
+The values are `true` and `false`. A variable or key set to the empty string, and a key set to null, count as unset. Any other value fails resolution wherever it comes from, and the message names the value and its source:
+
+- `podium-mcp` refuses to start.
+- `podium sync` and `podium verify` exit 2 before any request to the registry.
+- An SDK client fails its resolution, at construction in Python and before the first registry request in TypeScript.
 
 ## Author attestation
 
@@ -440,7 +469,7 @@ The registry counts loads, syncs, and search hits for the [usage report](../mana
 
 ## Client versions
 
-These settings raise the minimum version of Podium's own clients that the registry serves. A request from an older release of the `podium` CLI (client name `cli`), the MCP server (`mcp`), or an SDK (`sdk`) is refused with `400 registry.client_version_unsupported` and the upgrade message, as [Client version floor](http-api#client-version-floor) describes. Each registry release also carries a built-in minimum for each client name, which the [upgrade notes](../deployment/operations/upgrade-notes) of the release state. An operator minimum can raise the built-in minimum and cannot lower it, and the registry applies the higher of the two. No built-in minimum is set in 0.8.0, so with both settings unset the registry refuses no client.
+These settings raise the minimum version of Podium's own clients that the registry serves. A request from an older release of the `podium` CLI (client name `cli`), the MCP server (`mcp`), or an SDK (`sdk`) is refused with `400 registry.client_version_unsupported` and the upgrade message, as [Client version floor](http-api#client-version-floor) describes. Each registry release also carries a built-in minimum for each client name, which the [upgrade notes](../deployment/operations/upgrade-notes) of the release state. An operator minimum can raise the built-in minimum and cannot lower it, and the registry applies the higher of the two. In 0.8.0 the built-in minimum of `mcp` is 0.8.0 and the built-in minimums of `cli` and `sdk` are absent, so with both settings unset the registry refuses the MCP server releases before 0.8.0 and no other client.
 
 | Variable | `registry.yaml` key | Default | Description |
 |:--|:--|:--|:--|
@@ -492,7 +521,7 @@ This setting is an environment variable only. A value that does not parse, or th
 
 | Variable | Type | Default | Description |
 |:--|:--|:--|:--|
-| `PODIUM_SHUTDOWN_TIMEOUT` | duration | `15s` | Longest a stopping registry drains the requests in flight, waits for the ingest cycles that trust policy changes requested, and waits for the work it runs in the background that writes its stores, each in turn, such as the store retention sweep, the vector layer repair, the vector outbox drain, the semantic overlap startup pass and sweep, the usage flush and retention pass, the retry of the unserved-row pass, and webhook deliveries. Webhook deliveries are not cancelled when the shutdown begins: they run until the deadline, the open debounce windows are delivered when the wait begins, and a delivery still unfinished at the deadline is cancelled and logged. The wait for the background work ends one deadline after the earlier of the start of that wait and the first work the retention sweep does after the shutdown stopped it, and that work ends by the same time. When the wait ends at the deadline with work still running, the registry logs a line that starts with `shutdown: stopped waiting` and names it. A call that work still makes fails once the registry closes its stores on SQLite, Postgres, sqlite-vec, and pgvector; on Pinecone, Weaviate Cloud, and Qdrant Cloud it continues until its own deadline or until the process exits. |
+| `PODIUM_SHUTDOWN_TIMEOUT` | duration | `15s` | Longest a stopping registry drains the requests in flight, waits for the ingest cycles that trust policy changes requested, and waits for the work it runs in the background that writes its stores, each in turn, such as the store retention sweep, the vector outbox drain and the vector re-key drain it runs, the semantic overlap startup pass and sweep, the usage flush and retention pass, the retry of the unserved-row pass, and webhook deliveries. Webhook deliveries are not cancelled when the shutdown begins: they run until the deadline, the open debounce windows are delivered when the wait begins, and a delivery still unfinished at the deadline is cancelled and logged. The wait for the background work ends one deadline after the earlier of the start of that wait and the first work the retention sweep does after the shutdown stopped it, and that work ends by the same time. When the wait ends at the deadline with work still running, the registry logs a line that starts with `shutdown: stopped waiting` and names it. A call that work still makes fails once the registry closes its stores on SQLite, Postgres, sqlite-vec, and pgvector; on Pinecone, Weaviate Cloud, and Qdrant Cloud it continues until its own deadline or until the process exits. |
 
 ## Quotas
 

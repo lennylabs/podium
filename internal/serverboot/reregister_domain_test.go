@@ -22,12 +22,6 @@ import (
 // ingest wiring embeds no DOMAIN.md for it.
 type managedLikeBackend struct{ *vector.Memory }
 
-// LayerlessKeySeparate makes the fake a managed backend for the purge.
-func (managedLikeBackend) LayerlessKeySeparate() bool { return false }
-
-// DeleteLayerless deletes nothing: the fake holds no layerless vector.
-func (managedLikeBackend) DeleteLayerless(context.Context, string, string, string) error { return nil }
-
 // registerOverHTTP registers layerID through the layer endpoint, as an admin.
 func registerOverHTTP(t *testing.T, base, layerID string) {
 	t.Helper()

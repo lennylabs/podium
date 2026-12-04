@@ -193,7 +193,7 @@ describe("checkSearchIndexSize", () => {
         line: null,
         column: null,
         message:
-          "the search index is 700kB gzipped, over the 600kB limit. Split it per section, or raise the limit deliberately",
+          "the search index is 700kB gzipped, over the 600kB limit. Raise the limit deliberately in site/src/build/config.ts",
       },
     ]);
   });

@@ -199,7 +199,7 @@ func TestLoadArtifact_PurgeOfDeprecatedKeepsLatestRevision(t *testing.T) {
 	if ver, rev := loadRevision(t, reg, "x", core.LoadArtifactOptions{}); ver != "1.0.0" || rev != want {
 		t.Fatalf("before purge latest = %s at %q, want 1.0.0 at %q", ver, rev, want)
 	}
-	n, err := st.PurgeDeprecatedManifests(context.Background(), revAt(3))
+	n, err := purgeDeprecated(context.Background(), st, revAt(3))
 	if err != nil || n != 1 {
 		t.Fatalf("PurgeDeprecatedManifests = %d, %v; want 1 purged", n, err)
 	}

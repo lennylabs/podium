@@ -14,6 +14,9 @@ import (
 type BackendConfig struct {
 	// pgvector
 	PgVectorDSN string
+	// PgVectorSetupTimeout bounds the pgvector schema setup at open; zero
+	// selects DefaultPgVectorSetupTimeout.
+	PgVectorSetupTimeout time.Duration
 	// sqlite-vec
 	SQLitePath string
 	// pinecone
@@ -59,7 +62,7 @@ func OpenBuiltin(id string, cfg BackendConfig, dim int) (Provider, error) {
 		if cfg.PgVectorDSN == "" {
 			return nil, fmt.Errorf("PODIUM_PGVECTOR_DSN or PODIUM_POSTGRES_DSN required for pgvector")
 		}
-		return OpenPgVector(PgVectorConfig{DSN: cfg.PgVectorDSN, Dimensions: dim})
+		return OpenPgVector(PgVectorConfig{DSN: cfg.PgVectorDSN, Dimensions: dim, SetupTimeout: cfg.PgVectorSetupTimeout})
 	case "sqlite-vec":
 		path := cfg.SQLitePath
 		if path == "" {

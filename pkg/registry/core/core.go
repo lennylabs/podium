@@ -156,6 +156,9 @@ type Registry struct {
 	// overlap configuration WithOverlapChecks sets. It is written once,
 	// before the registry serves a request, and only read afterwards.
 	overlap overlapSettings
+	// rekey is where the next §13.4 re-key drain pass continues the work
+	// list.
+	rekey rekeyCursor
 }
 
 // DiscoveryDefaults carries the §13.12 tenant-scope discovery knobs from
@@ -327,14 +330,26 @@ func (r *Registry) vectorSearchActive() bool {
 	return r.vector != nil && (r.embedder != nil || vector.SelfEmbeds(r.vector))
 }
 
-// upsertVector persists the embedding for one (tenant, id, version) row of
-// layerID from its composed text. With a self-embedding backend it sends the
-// text via PutText; otherwise it embeds locally and upserts the vector. An
-// empty text is a no-op. spec: §4.7 / §13.12.
+// upsertVector persists the embedding for one (tenant, layer, id, version)
+// row from its composed text, and then releases the row's old ID (§13.4). With
+// a self-embedding backend it sends the text via PutText; otherwise it embeds
+// locally and upserts the vector. An empty text is a no-op. spec: §4.7 /
+// §13.12.
 func (r *Registry) upsertVector(ctx context.Context, tenantID, layerID, artifactID, version, text string) error {
 	if text == "" {
 		return nil
 	}
+	if err := MarkVectorRekey(ctx, r.store, tenantID, layerID, artifactID, version); err != nil {
+		return err
+	}
+	if err := r.putVector(ctx, tenantID, layerID, artifactID, version, text); err != nil {
+		return err
+	}
+	return ReleaseOldVectorID(ctx, r.store, r.vector, tenantID, layerID, artifactID, version)
+}
+
+// putVector writes the row's vector from text under its per-layer key.
+func (r *Registry) putVector(ctx context.Context, tenantID, layerID, artifactID, version, text string) error {
 	if r.embedder == nil && vector.SelfEmbeds(r.vector) {
 		if err := r.vector.(vector.TextVectorizer).PutText(ctx, tenantID, layerID, artifactID, version, text); err != nil {
 			return fmt.Errorf("vector put: %w", err)
@@ -489,10 +504,20 @@ func (r *Registry) layerConfigs(ctx context.Context, tenant string) ([]layer.Lay
 			admin = append(admin, c)
 		}
 	}
-	// ListLayerConfigs already orders by Order ascending; sort defensively so
-	// precedence does not depend on a backend's iteration order.
-	sort.SliceStable(admin, func(i, j int) bool { return admin[i].Order < admin[j].Order })
-	sort.SliceStable(user, func(i, j int) bool { return user[i].Order < user[j].Order })
+	// Spec: §4.6 (Resolution order) — within a class a higher stored order
+	// ranks higher, and two layers of one order rank by ID compared byte by
+	// byte, the greater ID higher. The sort is in Go, so neither a backend's
+	// iteration order nor a database collation decides a tie.
+	byOrder := func(cs []store.LayerConfig) func(i, j int) bool {
+		return func(i, j int) bool {
+			if cs[i].Order != cs[j].Order {
+				return cs[i].Order < cs[j].Order
+			}
+			return cs[i].ID < cs[j].ID
+		}
+	}
+	sort.SliceStable(admin, byOrder(admin))
+	sort.SliceStable(user, byOrder(user))
 	out := make([]layer.Layer, 0, len(cfgs))
 	prec := 1
 	for _, c := range admin {
@@ -526,7 +551,7 @@ func VisibilityOf(c store.LayerConfig) layer.Visibility {
 // layerFromConfig projects a stored layer config onto the visibility layer
 // the §4.6 evaluator consumes, at the given precedence.
 func layerFromConfig(c store.LayerConfig, precedence int) layer.Layer {
-	return layer.Layer{ID: c.ID, Precedence: precedence, Visibility: VisibilityOf(c), UserDefined: c.UserDefined}
+	return layer.Layer{ID: c.ID, Precedence: precedence, Visibility: VisibilityOf(c), UserDefined: c.UserDefined, Owner: c.Owner}
 }
 
 // ----- LoadDomain ----------------------------------------------------------
@@ -602,6 +627,12 @@ type ArtifactDescriptor struct {
 	// notable entries per the §7.6.1 schema ({id, type, summary, source,
 	// folded_from}). Empty for search results, which carry Frontmatter.
 	Summary string
+	// Layer is the layer of the row the descriptor describes, which is the
+	// caller's serving layer of the artifact. Empty for a row that an earlier
+	// release stored with no layer.
+	//
+	// Spec: §5, §4.6 (Same-ID copies)
+	Layer string
 	// AttestationOutcome is the outcome the registry serves for the version
 	// the entry names, nil for not_evaluated. Search results and load_domain
 	// notable entries carry it.
@@ -671,9 +702,6 @@ func (r *Registry) LoadDomain(ctx context.Context, id layer.Identity, path strin
 	if err != nil {
 		return nil, err
 	}
-	// §5: the MCP bridge's domain map names no artifact whose latest
-	// version is an mcp-server.
-	visible = bridgeView(ctx, visible)
 	// §4.5.1 / §4.5.4 — load every visible DOMAIN.md and merge the
 	// candidates for each path across layers. The merged set drives
 	// description, keywords, unlisted, imports, and per-domain
@@ -683,13 +711,19 @@ func (r *Registry) LoadDomain(ctx context.Context, id layer.Identity, path strin
 		return nil, err
 	}
 
-	// §4.5.3 / §4.5.5 unlisted: a path that resolves only under an
-	// unlisted folder is indistinguishable from a typo and returns
-	// domain.not_found, so unlisted folders are not detectable through
-	// enumeration probing.
-	if path != "" && unlistedAt(path, merged) {
+	// §4.5.5 unknown paths: a path that resolves to no domain the caller can
+	// see returns domain.not_found, and a path that exists only under an
+	// unlisted folder is indistinguishable from a typo. Existence is decided
+	// before the §5 bridge filter and the response budget touch the view, by
+	// the rule the §7.3.6 domain listing applies, so a domain whose rendered
+	// response would be empty still exists.
+	if path != "" && !listedDomainPaths(manifestIDs(visible), merged)[path] {
 		return nil, fmt.Errorf("%w: %s", ErrDomainNotFound, path)
 	}
+	// §5: the MCP bridge's domain map names no artifact whose latest
+	// version is an mcp-server.
+	visible = bridgeView(ctx, visible)
+	tree := r.newDomainTree(visible, merged)
 
 	requested := merged[path]
 	knobs := resolveKnobs(opts, requested, r.discoveryDefaults, r.allowPerDomainOverrides)
@@ -718,20 +752,13 @@ func (r *Registry) LoadDomain(ctx context.Context, id layer.Identity, path strin
 	}
 
 	under := manifestsUnder(visible, path)
-	allIDs := manifestIDs(visible)
-	byID := latestByID(visible)
-	// §12 glob-expansion cache: every include/exclude resolution in this
-	// load_domain runs over the same allIDs snapshot, so route them through
-	// the per-snapshot importCache. resolveImports memoizes the expansion
-	// and invalidates when an ingest changes the visible artifact-ID set.
-	resolveImports := func(include, exclude []string) []string {
-		return r.resolveImports(include, exclude, allIDs)
-	}
+	byID := tree.byID
 	// §4.5.5: domains that carry curated content (a DOMAIN.md
 	// description/body/keywords or resolved include: members) are not bare
 	// pass-throughs and must not be collapsed away. Precomputed once and
-	// shared by the fold/collapse logic at every level.
-	curated := curatedDomainPaths(merged, resolveImports)
+	// shared by the fold/collapse logic at every level. The tree routes every
+	// include/exclude resolution through the §12 per-snapshot import cache.
+	curated := curatedDomainPaths(merged, tree.resolve)
 
 	// §4.5.5 candidate pool for the notable list: the requested
 	// domain's direct artifacts plus those brought in by include:
@@ -751,16 +778,8 @@ func (r *Registry) LoadDomain(ctx context.Context, id layer.Identity, path strin
 		d.Frontmatter = ""
 		notable = append(notable, d)
 	}
-	for _, m := range dedupeLatest(directArtifactsOf(under, path)) {
-		if domainpkg.MatchAny(knobs.exclude, m.ArtifactID) {
-			continue
-		}
-		addCandidate(descriptorOf(m))
-	}
-	for _, iid := range resolveImports(knobs.include, knobs.exclude) {
-		if rec, ok := byID[iid]; ok {
-			addCandidate(descriptorOf(rec))
-		}
+	for _, iid := range tree.pool(path) {
+		addCandidate(descriptorOf(byID[iid]))
 	}
 
 	// Immediate children: fold sparse subdomains into the notable list
@@ -775,25 +794,23 @@ func (r *Registry) LoadDomain(ctx context.Context, id layer.Identity, path strin
 		childNames = append(childNames, name)
 	}
 	sort.Strings(childNames)
+	// §4.5.5 visibility-aware count: a listed child whose canonical
+	// descendants plus the members a DOMAIN.md in its subtree pulls in via
+	// include: number fewer than fold_below_artifacts folds.
+	folded := tree.foldedSubdomains(path, knobs.foldBelow)
 	for _, name := range childNames {
 		childPath := joinPath(path, name)
 		if unlistedAt(childPath, merged) {
 			continue // §4.5.3 unlisted subtree removed from enumeration
 		}
-		// §4.5.5 visibility-aware count: canonical descendants plus any
-		// members a DOMAIN.md in the subtree pulls in via include:.
-		recursiveCount := subtreeMemberCount(groups[name], childPath, merged, resolveImports)
-		if knobs.foldBelow > 0 && recursiveCount < knobs.foldBelow {
+		if folded[childPath] {
+			// §4.5.5 folding mechanics: the folded subdomain contributes
+			// the artifacts of its subtree set whose home lies under it,
+			// less those the parent's exclude: matches.
 			foldedSubdomains++
-			for _, m := range dedupeLatest(groups[name]) {
-				if domainpkg.MatchAny(knobs.exclude, m.ArtifactID) {
-					continue
-				}
-				d := descriptorOf(m)
-				d.FoldedFrom = stripPrefix(parentPath(m.ArtifactID), path)
-				if d.FoldedFrom == "" {
-					d.FoldedFrom = name
-				}
+			for _, f := range tree.foldedFrom(path, childPath, knobs.exclude) {
+				d := descriptorOf(byID[f.id])
+				d.FoldedFrom = f.foldedFrom
 				addCandidate(d)
 			}
 			continue
@@ -886,13 +903,6 @@ func (r *Registry) LoadDomain(ctx context.Context, id layer.Identity, path strin
 		))
 	}
 	res.Note = strings.Join(notes, " ")
-
-	// §4.5.5 unknown paths: a non-root path with no subdomains, no
-	// notable artifacts, and no DOMAIN.md does not resolve to a visible
-	// domain.
-	if path != "" && len(res.Subdomains) == 0 && len(res.Notable) == 0 && requested == nil {
-		return nil, fmt.Errorf("%w: %s", ErrDomainNotFound, path)
-	}
 
 	// spec: §4.5.5 line 540 — "Audit events (§8) record the resolved depth
 	// and fold decisions per call." Record the resolved render depth (after
@@ -1286,19 +1296,16 @@ func (r *Registry) SearchArtifacts(ctx context.Context, id layer.Identity, opts 
 
 	// spec: §4.7.2 — an admin diagnostic search overrides per-layer
 	// visibility (audited inside the helper); otherwise it enumerates only
-	// the caller's effective view.
-	var (
-		visible []store.ManifestRecord
-		err     error
-	)
-	if opts.AsAdmin {
-		visible, err = r.adminVisibleManifests(ctx, id, opts.Query)
-	} else {
-		visible, err = r.visibleManifests(ctx, id)
-	}
+	// the caller's effective view. Spec: §4.6 (Same-ID copies) — each ID
+	// contributes the rows of its serving layer alone.
+	resolved, err := r.resolvedManifests(ctx, id, selection{asAdmin: opts.AsAdmin, target: opts.Query})
 	if err != nil {
 		return nil, err
 	}
+	visible := resolved.rows()
+	// The §4.7.3 ranking signal filters edges by the whole view, which the
+	// bridge filter below does not narrow.
+	view := visible
 	// §5: the MCP bridge's search matches no artifact whose latest version
 	// is an mcp-server. The filter runs before ranking, so total_matched, the
 	// page, the §8.1 results context, and the §8.7 search hits describe only
@@ -1375,10 +1382,8 @@ func (r *Registry) SearchArtifacts(ctx context.Context, id layer.Identity, opts 
 	// embedding, fetch top-K nearest by cosine, and RRF-fuse with the
 	// BM25 ranks. Failures degrade to BM25-only without erroring. The
 	// embedder may be nil when the backend self-embeds (§13.12).
-	// Spec: §4.7 — a tenant whose backend holds vectors without a layer
-	// reports degraded until a full re-embed completes.
 	active := r.vectorSearchActive()
-	degraded := !active || r.hasLegacyVectors(ctx, r.TenantFor(ctx))
+	degraded := !active
 	if active && opts.Query != "" {
 		vecRanks, vecErr := r.vectorRanks(ctx, opts.Query, filtered, visible, opts.TopK)
 		if vecErr != nil {
@@ -1420,11 +1425,13 @@ func (r *Registry) SearchArtifacts(ctx context.Context, id layer.Identity, opts 
 	// §4.7.3 search ranking signal: frequently-depended-on artifacts surface
 	// higher. Blend the reverse-dependency in-degree into the ranked order,
 	// restricted to the current result IDs (like the usage rerank) so it
-	// reorders matches without injecting non-matching artifacts. Empty-query
-	// browse keeps the deterministic §4.7 listing.
+	// reorders matches without injecting non-matching artifacts. The
+	// in-degree counts only the edges whose recording layer serves their
+	// source in the view this search read. Empty-query browse keeps the
+	// deterministic §4.7 listing.
 	if opts.Query != "" && len(scored) > 1 {
 		curIDs := scoredIDs(scored)
-		if depRank := r.dependencyRanking(ctx, idSet(curIDs)); len(depRank) > 0 {
+		if depRank := r.dependencyRanking(ctx, curIDs, view); len(depRank) > 0 {
 			fused := RRFFuse(curIDs, depRank)
 			scored = reorderScored(scored, latestByID(filtered), fused)
 		}
@@ -1493,11 +1500,13 @@ func (r *Registry) recordSearchUsage(ctx context.Context, ev *AuditEvent, query 
 // vectorRanks embeds the query and returns the top-K nearest artifact IDs
 // from the vector store, restricted to the candidate IDs so a leaked vector
 // outside the caller's view never surfaces. servable is the listing the
-// candidates came from, which servableRows already filtered: a match is kept
-// only when its (ArtifactID, Version) names a servable row, so the vector of
-// a row the §4.1 removed-type rule or the §4.6 no-inheritance rule retires,
-// which the index still holds, never returns or ranks its ID. The vector of an
-// older servable version still surfaces its ID.
+// candidates came from, the rows of each ID's serving layer: a match is kept
+// only when its (Layer, ArtifactID, Version) names such a row, so the vector
+// of a row the §4.1 removed-type rule or the §4.6 no-inheritance rule
+// retires, which the index still holds, never returns or ranks its ID, and
+// neither does the vector of a copy that another of the caller's layers
+// overrides. The vector of an older servable version of the serving copy
+// still surfaces its ID.
 //
 // The query itself is restricted to the layers the candidates belong to, so
 // the backend selects the nearest rows among the layers the caller can see,
@@ -1516,10 +1525,10 @@ func (r *Registry) vectorRanks(ctx context.Context, query string, candidates, se
 			layers = append(layers, c.Layer)
 		}
 	}
-	type rowKey struct{ id, version string }
+	type rowKey struct{ layer, id, version string }
 	servableKeys := make(map[rowKey]bool, len(servable))
 	for _, m := range servable {
-		servableKeys[rowKey{m.ArtifactID, m.Version}] = true
+		servableKeys[rowKey{m.Layer, m.ArtifactID, m.Version}] = true
 	}
 	return r.nearestKeys(ctx, query, vector.Layers(layers...), min(topK, len(candidateIDs)), func(m vector.Match) (string, bool) {
 		// §3.2: domain projection vectors share this index under a
@@ -1528,7 +1537,7 @@ func (r *Registry) vectorRanks(ctx context.Context, query string, candidates, se
 		if IsDomainVectorVersion(m.Version) {
 			return "", false
 		}
-		return m.ArtifactID, candidateIDs[m.ArtifactID] && servableKeys[rowKey{m.ArtifactID, m.Version}]
+		return m.ArtifactID, candidateIDs[m.ArtifactID] && servableKeys[rowKey{m.Layer, m.ArtifactID, m.Version}]
 	})
 }
 
@@ -1539,15 +1548,6 @@ func scoredIDs(scored []scoredRecord) []string {
 		out[i] = sc.rec.ArtifactID
 	}
 	return out
-}
-
-// idSet builds a membership set over a slice of artifact IDs.
-func idSet(ids []string) map[string]bool {
-	set := make(map[string]bool, len(ids))
-	for _, id := range ids {
-		set[id] = true
-	}
-	return set
 }
 
 // reorderScored reorders the BM25 score slice to match the order of
@@ -1631,6 +1631,17 @@ type LoadArtifactResult struct {
 	//
 	// Spec: §7.2, §13.4.
 	PackageDigest string
+	// ContentDigest is the content digest a version 3 §4.7.10 delivery
+	// record frames: "sha384:" followed by the SHA-384 digest of the
+	// admitted §4.7.6 serialization. ResourceDigests maps each bundled
+	// resource's path to its resource content digest. §13.4 admission
+	// computes both from the bytes it read for this load, and the registry
+	// stores neither, so a revalidation result, which is answered without
+	// admission and serves no record, carries neither.
+	//
+	// Spec: §4.7.10, §13.4.
+	ContentDigest   string
+	ResourceDigests map[string]string
 	// Attestations and AttestationOutcome are the §7.2 attestation members:
 	// the links of the served version and the outcome the registry serves
 	// for it, nil for not_evaluated. The registry asserts both, and neither is
@@ -1639,6 +1650,13 @@ type LoadArtifactResult struct {
 	// Spec: §7.2 (Attestation members)
 	Attestations       []AttestationReference
 	AttestationOutcome *ServedOutcome
+	// Overrides is the §7.2 overrides member: the layers below the serving
+	// layer in the caller's resolution order that hold a servable row of the
+	// ID, highest first. It is nil when no layer is overridden and on every
+	// load that names a layer.
+	//
+	// Spec: §4.6 (Same-ID copies), §7.2 (Other response members)
+	Overrides []string
 	// ProvenanceUnavailable marks a revalidation result whose attestation
 	// members could not be read, which has no entity tag, so it is never
 	// answered with 304.
@@ -1649,14 +1667,21 @@ type LoadArtifactResult struct {
 // "latest" per §4.7.6.
 type LoadArtifactOptions struct {
 	Version string
+	// Layer names the layer whose copy the load reads, a §4.6 layer-qualified
+	// read: the version resolves over that layer's servable rows alone, and a
+	// layer that does not exist, that the caller cannot see, or that holds no
+	// servable row of the ID meeting the pin answers ErrNotFound alike. Empty
+	// reads the copy of the caller's serving layer.
+	Layer string
 	// SessionID enables consistent latest resolution within a session
 	// (§4.7.6). The first latest lookup within a session is recorded
-	// and reused for all subsequent same-id lookups in the session.
+	// and reused for all subsequent same-id lookups in the session. A load
+	// that names a Layer neither reuses nor records the session's pin.
 	SessionID string
 	// AsAdmin requests the §4.7.2 admin diagnostic override: the read
 	// ignores per-layer visibility so an admin can inspect an artifact in
 	// a layer their own identity cannot otherwise see. The caller must hold
-	// the admin role (adminVisibleManifests re-checks); the override is
+	// the admin role (resolvedManifests re-checks); the override is
 	// itself audited via admin.visibility_override.
 	AsAdmin bool
 	// Revalidate, when set, is consulted after the §6.3.1 load-scope check
@@ -1684,6 +1709,13 @@ func (r *Registry) LoadArtifact(ctx context.Context, id layer.Identity, artifact
 		ResolvedLayers: r.effectiveLayerComposition(ctx, id),
 	}
 	defer func() {
+		// Spec: §8.1 (Usage in audit events) — a load that names a layer
+		// records the named layer beside the serving one. The value is the
+		// caller's own request, so it reads the same whether the layer
+		// exists, is hidden, or serves the ID.
+		if opts.Layer != "" {
+			ev.Context["requested_layer"] = opts.Layer
+		}
 		if res != nil {
 			ev.ResultSize = 1
 			// §8.7 usage counts: a resolved load counts under the layer
@@ -1712,26 +1744,12 @@ func (r *Registry) LoadArtifact(ctx context.Context, id layer.Identity, artifact
 	if err := CheckSessionID(opts.SessionID); err != nil {
 		return nil, err
 	}
-	// spec: §4.7.2 — an admin diagnostic load overrides per-layer
-	// visibility (the override is itself audited inside the helper);
-	// otherwise the read sees only the caller's effective view.
-	var visible []store.ManifestRecord
-	if opts.AsAdmin {
-		visible, err = r.adminVisibleManifests(ctx, id, artifactID)
-	} else {
-		visible, err = r.visibleManifests(ctx, id)
-	}
+	copies, err := r.loadCopies(ctx, id, artifactID, opts)
 	if err != nil {
 		return nil, err
 	}
-	candidates := make([]store.ManifestRecord, 0, 4)
-	for _, m := range visible {
-		if m.ArtifactID == artifactID {
-			candidates = append(candidates, m)
-		}
-	}
-	if len(candidates) == 0 {
-		return nil, fmt.Errorf("%w: artifact %s", ErrNotFound, artifactID)
+	if len(copies.ids) == 0 {
+		return nil, missingArtifact(artifactID)
 	}
 	// §6.3.1 fine-grained scopes: a load grant (with any "@version" pin)
 	// must cover the resolved record, otherwise the load is outside the
@@ -1739,10 +1757,15 @@ func (r *Registry) LoadArtifact(ctx context.Context, id layer.Identity, artifact
 	// path through this check and mirrors the visibility-denial response
 	// so it does not leak that a version the caller may not load exists.
 	scopes := layer.ParseScopes(id.Scopes)
-	// newestDeprecated is the most recently ingested visible version when it
-	// is deprecated and the load is a `latest` lookup; assemble then warns on
-	// every other version it serves (§4.7.4). Nil otherwise.
+	// newestDeprecated is the most recently ingested version of the layer the
+	// load resolves in when it is deprecated and the load is a `latest`
+	// lookup; assemble then warns on every other version it serves (§4.7.4).
+	// Nil otherwise.
 	var newestDeprecated *store.ManifestRecord
+	// overrides is the §7.2 overrides member of the load: the layers below
+	// the layer that serves it that hold a copy of the ID, nil for a load
+	// that names a layer.
+	var overrides []string
 	lifecycle := func(res *LoadArtifactResult) *LoadArtifactResult {
 		if newestDeprecated != nil && res.Version != newestDeprecated.Version {
 			return withNewerDeprecation(res, *newestDeprecated)
@@ -1756,10 +1779,10 @@ func (r *Registry) LoadArtifact(ctx context.Context, id layer.Identity, artifact
 		// exist: the same registry.not_found message, a read event of result
 		// size 0, and no §8.7 load count.
 		if bridgeRefuses(ctx, rec) {
-			return nil, fmt.Errorf("%w: artifact %s", ErrNotFound, artifactID)
+			return nil, missingArtifact(artifactID)
 		}
 		if scopes.Active() && !scopes.AllowsLoad(artifactID, rec.Version) {
-			return nil, fmt.Errorf("%w: artifact %s", ErrNotFound, artifactID)
+			return nil, missingArtifact(artifactID)
 		}
 		// §8.2 manifest-declared redaction + §4.7.5 read-event context:
 		// record the resolved version/content_hash/layer and carry the
@@ -1774,8 +1797,10 @@ func (r *Registry) LoadArtifact(ctx context.Context, id layer.Identity, artifact
 		}
 		if opts.Revalidate != nil {
 			// The revalidation result carries the deprecation warning so the
-			// callback can decline a 304 for a load that warns (§7.2).
+			// callback can decline a 304 for a load that warns (§7.2), and
+			// overrides, which the entity tag covers.
 			unadmitted := lifecycle(r.revalidationResult(ctx, rec))
+			unadmitted.Overrides = overrides
 			if opts.Revalidate(unadmitted) {
 				// Spec: §13.4 — a revalidation returns no content and is
 				// answered from the resolved row without admission, so the
@@ -1788,6 +1813,7 @@ func (r *Registry) LoadArtifact(ctx context.Context, id layer.Identity, artifact
 		res, served, err := r.assembleResult(ctx, rec)
 		if err == nil {
 			res = lifecycle(res)
+			res.Overrides = overrides
 			ev.Context = readContext
 			// The served record carries the admitted audit_redact key set:
 			// admission derives it from the row's bytes.
@@ -1809,58 +1835,77 @@ func (r *Registry) LoadArtifact(ctx context.Context, id layer.Identity, artifact
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidArgument, err)
 	}
+	// resolveIn prepares a load that layerID serves from rows, the layer's
+	// copy of the ID: the overrides member and, for a `latest` lookup, the
+	// deprecation of the layer's newest version.
+	resolveIn := func(layerID string, rows []store.ManifestRecord) {
+		overrides = copies.overrides(artifactID, layerID)
+		if pin.Kind != version.PinLatest {
+			return
+		}
+		if newestDeprecated = newestIfDeprecated(rows); newestDeprecated != nil {
+			newestDeprecated.ReplacedBy = r.admittedReplacedBy(ctx, *newestDeprecated)
+		}
+	}
+
+	// §4.7.6 session-consistent latest: the first latest lookup within a
+	// session records the serving layer and the version it resolved, and a
+	// later same-id lookup in the session serves that pair while its layer
+	// is in the caller's view and its row is servable, even when another
+	// layer of the view now serves the ID or a newer version was ingested.
+	// The pin is keyed by tenant and caller as well; assemble applies the
+	// scope and bridge checks to it as to any resolution.
+	//
+	// Spec: §4.7.6, §7.6.2 — a load that names a layer resolves within that
+	// layer and neither reuses nor records the session's pin.
+	sessionPin := r.sessionKeyFor(ctx, id, opts.SessionID, artifactID)
+	sessionLatest := pin.Kind == version.PinLatest && opts.SessionID != "" && opts.Layer == ""
+	if sessionLatest {
+		if pinned, ok := r.lookupSessionPin(sessionPin); ok {
+			if rows, ok := copies.copyIn(artifactID, pinned.layer); ok {
+				if rec, ok := rowOfVersion(rows, pinned.version); ok {
+					resolveIn(pinned.layer, rows)
+					return assemble(rec)
+				}
+			}
+		}
+	}
+
+	// Spec: §4.6 (Same-ID copies), §4.7.6 (Resolution within one layer) —
+	// the version resolves over the serving layer's rows alone, so a pin
+	// that layer cannot meet is not found whatever another layer holds.
+	serving := copies.copies[artifactID][0]
+	resolveIn(serving.layer, serving.rows)
 	if pin.Kind == version.PinContentHash {
-		if c, ok := contentPinMatch(candidates, "sha256:"+pin.Hash); ok {
+		if c, ok := contentPinMatch(serving.rows, "sha256:"+pin.Hash); ok {
 			return assemble(c)
+		}
+		if opts.Layer != "" {
+			return nil, missingArtifact(artifactID)
 		}
 		return nil, fmt.Errorf("%w: no version with content hash sha256:%s", ErrNotFound, pin.Hash)
 	}
-	versions := make([]string, 0, len(candidates))
-	byVersion := map[string]store.ManifestRecord{}
-	for _, c := range candidates {
+	versions := make([]string, 0, len(serving.rows))
+	for _, c := range serving.rows {
 		versions = append(versions, c.Version)
-		byVersion[c.Version] = c
 	}
-	if pin.Kind == version.PinLatest {
-		newestDeprecated = newestIfDeprecated(versions, byVersion)
-	}
-	if newestDeprecated != nil {
-		newestDeprecated.ReplacedBy = r.admittedReplacedBy(ctx, *newestDeprecated)
-	}
-
-	// §4.7.6 session-consistent latest: the first latest lookup within
-	// a session pins, subsequent same-id lookups in the session
-	// resolve to the same version regardless of newer ingests.
-	// The pin is keyed by tenant and caller as well, and it is served only
-	// when byVersion, the caller's current view, still holds it; assemble
-	// then applies the scope and bridge checks to it as to any resolution.
-	sessionPin := r.sessionKeyFor(ctx, id, opts.SessionID, artifactID)
-	if pin.Kind == version.PinLatest && opts.SessionID != "" {
-		if pinned, ok := r.lookupSessionPin(sessionPin); ok {
-			if rec, ok := byVersion[pinned]; ok {
-				return assemble(rec)
-			}
-		}
-	}
-
 	var resolved string
 	if pin.Kind == version.PinLatest {
-		// §4.7.6 — `latest` is "the most recently ingested
-		// non-deprecated version visible under the caller's effective
-		// view." Order by ingest time (ties broken by higher semver),
-		// not by semver, so a backported fix ingested after a newer
-		// major line still wins. Fall back to the full candidate set
-		// when every version is deprecated so callers still get bytes
-		// (with the deprecation warning).
-		cands := make([]version.Candidate, 0, len(versions))
-		for _, v := range versions {
-			if rec, ok := byVersion[v]; ok && !rec.Deprecated {
-				cands = append(cands, version.Candidate{Version: v, IngestedAt: rec.IngestedAt})
+		// §4.7.6 — `latest` is the most recently ingested non-deprecated
+		// version of the serving layer, ordered by ingest time with ties
+		// broken by higher semver, so a backported fix ingested after a newer
+		// major line still wins. Every version of the layer is a candidate
+		// when each is deprecated, so callers still get bytes (with the
+		// deprecation warning).
+		cands := make([]version.Candidate, 0, len(serving.rows))
+		for _, c := range serving.rows {
+			if !c.Deprecated {
+				cands = append(cands, version.Candidate{Version: c.Version, IngestedAt: c.IngestedAt})
 			}
 		}
 		if len(cands) == 0 {
-			for _, v := range versions {
-				cands = append(cands, version.Candidate{Version: v, IngestedAt: byVersion[v].IngestedAt})
+			for _, c := range serving.rows {
+				cands = append(cands, version.Candidate{Version: c.Version, IngestedAt: c.IngestedAt})
 			}
 		}
 		resolved, err = version.ResolveLatest(cands)
@@ -1868,28 +1913,124 @@ func (r *Registry) LoadArtifact(ctx context.Context, id layer.Identity, artifact
 		resolved, err = version.Resolve(pin, versions)
 	}
 	if err != nil {
+		if opts.Layer != "" {
+			return nil, missingArtifact(artifactID)
+		}
 		return nil, fmt.Errorf("%w: %v", ErrNotFound, err)
 	}
-	rec := byVersion[resolved]
+	rec, _ := rowOfVersion(serving.rows, resolved)
 	// §5: a load the bridge filter refuses resolves nothing, as a load of an
 	// ID that does not exist, so it leaves no session pin; a later ingest of
 	// another type is then the session's latest.
-	if pin.Kind == version.PinLatest && opts.SessionID != "" && !bridgeRefuses(ctx, rec) {
-		r.recordSessionPin(sessionPin, resolved)
+	if sessionLatest && !bridgeRefuses(ctx, rec) {
+		r.recordSessionPin(sessionPin, sessionCopy{layer: rec.Layer, version: rec.Version})
 	}
 	return assemble(rec)
 }
 
-// lookupSessionPin returns the version the caller's session previously
-// resolved to for the artifact k names, if any.
-func (r *Registry) lookupSessionPin(k sessionKey) (string, bool) {
+// missingArtifact is the answer of a load of an ID that does not exist, which
+// every load that must not tell its case apart gives: a hidden or out-of-scope
+// ID, a record refused to the bridge, and each layer-qualified load that
+// resolves nothing. A qualified load of a layer that does not exist, is not
+// visible, or is soft-deleted reads as a missing ID, so a visible layer that
+// holds the ID and no version meeting the pin answers with the same message;
+// a message that named the pin would tell those cases apart.
+//
+// Spec: §4.6 (Layer-qualified reads)
+func missingArtifact(artifactID string) error {
+	return fmt.Errorf("%w: artifact %s", ErrNotFound, artifactID)
+}
+
+// rowOfVersion returns the row of rows, one layer's copy of an ID, that holds
+// ver. A layer holds each version of an ID once.
+func rowOfVersion(rows []store.ManifestRecord, ver string) (store.ManifestRecord, bool) {
+	for _, m := range rows {
+		if m.Version == ver {
+			return m, true
+		}
+	}
+	return store.ManifestRecord{}, false
+}
+
+// loadCopies returns the copies of artifactID that a load resolves over,
+// narrowed by the caller's read scope. A load that names no layer reads the
+// caller's resolved view of the ID: every visible layer's copy, or every
+// layer's under the §4.7.2 admin diagnostic override, in the caller's
+// resolution order. A load that names a layer reads that layer's copy alone,
+// which overrides no layer.
+//
+// Spec: §4.6 (Same-ID copies, Layer-qualified reads), §4.7.2
+func (r *Registry) loadCopies(ctx context.Context, id layer.Identity, artifactID string, opts LoadArtifactOptions) (resolution, error) {
+	if opts.Layer == "" {
+		// spec: §4.7.2 — an admin diagnostic load overrides per-layer
+		// visibility (the override is itself audited inside the helper);
+		// otherwise the read sees only the caller's effective view.
+		return r.resolvedManifests(ctx, id, selection{artifactID: artifactID, asAdmin: opts.AsAdmin, target: artifactID})
+	}
+	rows, err := r.layerCandidates(ctx, id, artifactID, opts.Layer, opts.AsAdmin)
+	if err != nil || len(rows) == 0 {
+		return resolution{}, err
+	}
+	return resolution{
+		ids:    []string{artifactID},
+		copies: map[string][]layerCopy{artifactID: {{layer: opts.Layer, rows: rows}}},
+	}, nil
+}
+
+// layerCandidates returns the servable rows of artifactID in layerID for a
+// layer-qualified load, narrowed by the caller's read scope. It reads the key
+// range of layerID only after it has found the layer in the caller's view, so
+// a layer that does not exist and a layer the caller cannot see both return
+// no row and read no row, and the load answers both as a missing ID. Under the
+// §4.7.2 admin diagnostic override every layer is in the view, and the
+// override is audited before any row is read. The caller chose the copy, so
+// no other layer's rows take part.
+//
+// Spec: §4.6 (Layer-qualified reads), §4.7.2
+func (r *Registry) layerCandidates(ctx context.Context, id layer.Identity, artifactID, layerID string, asAdmin bool) ([]store.ManifestRecord, error) {
+	if asAdmin {
+		if err := r.authorizeVisibilityOverride(ctx, id, artifactID); err != nil {
+			return nil, err
+		}
+	} else if !r.layerInView(ctx, id, layerID) {
+		return nil, nil
+	}
+	rows, err := r.store.ListManifestsInLayers(ctx, r.TenantFor(ctx), []string{layerID}, artifactID)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
+	}
+	return applyReadScope(r.servableRows(ctx, rows), layer.ParseScopes(id.Scopes)), nil
+}
+
+// layerInView reports whether layerID is a layer of the caller's view. A §4.6
+// bypass view, and a registry whose store keeps no layer rows, admit every
+// layer, as callerView does; otherwise the layer must be one of the caller's
+// effective layers.
+//
+// Spec: §4.6
+func (r *Registry) layerInView(ctx context.Context, id layer.Identity, layerID string) bool {
+	resolved := r.resolveLayers(ctx)
+	if id.IsPublic || r.unfiltered(resolved) {
+		return true
+	}
+	for _, l := range layer.EffectiveLayersWith(resolved, id, r.groupsFor(ctx)) {
+		if l.ID == layerID {
+			return true
+		}
+	}
+	return false
+}
+
+// lookupSessionPin returns the layer and version the caller's session
+// previously resolved to for the artifact k names, if any.
+func (r *Registry) lookupSessionPin(k sessionKey) (sessionCopy, bool) {
 	return r.sessions.lookup(k)
 }
 
-// recordSessionPin remembers the version the caller's session resolved to
-// so later calls see the same answer (§4.7.6).
-func (r *Registry) recordSessionPin(k sessionKey, ver string) {
-	r.sessions.record(k, ver)
+// recordSessionPin remembers the layer and version the caller's session
+// resolved to so later calls see the same answer (§4.7.6).
+func (r *Registry) recordSessionPin(k sessionKey, c sessionCopy) {
+	r.sessions.record(k, c)
 }
 
 // assembleResult turns one manifest record into a LoadArtifactResult. It
@@ -1901,7 +2042,7 @@ func (r *Registry) recordSessionPin(k sessionKey, ver string) {
 // directive nor any internal field, so the record travels beside the result
 // rather than widening the wire contract.
 func (r *Registry) assembleResult(ctx context.Context, rec store.ManifestRecord) (*LoadArtifactResult, store.ManifestRecord, error) {
-	served, err := r.admit(ctx, rec)
+	served, digests, err := r.admit(ctx, rec)
 	if err != nil {
 		return nil, store.ManifestRecord{}, err
 	}
@@ -1911,6 +2052,9 @@ func (r *Registry) assembleResult(ctx context.Context, rec store.ManifestRecord)
 		return nil, store.ManifestRecord{}, err
 	}
 	res := withDeprecationWarning(resultFromRecord(served))
+	// Spec: §4.7.10 — the SHA-384 values of the admitted bytes, which a
+	// version 3 record frames.
+	res.ContentDigest, res.ResourceDigests = digests.content, digests.resources
 	// Spec: §4.7.10 — the revision is the resolved row's ingest time.
 	res.ArtifactRevision = version.FormatArtifactRevision(rec.IngestedAt)
 	// Spec: §7.2 (Attestation members) — the provenance of the served
@@ -1928,7 +2072,7 @@ func (r *Registry) assembleResult(ctx context.Context, rec store.ManifestRecord)
 // reaches agents, so it is read from the admitted row alone, and a row
 // admission refuses warns with no target.
 func (r *Registry) admittedReplacedBy(ctx context.Context, rec store.ManifestRecord) string {
-	admitted, err := r.admit(ctx, rec)
+	admitted, _, err := r.admit(ctx, rec)
 	if err != nil {
 		return ""
 	}
@@ -2057,12 +2201,21 @@ func ManifestBodyKey(doc []byte) string {
 // document it serves: the stored SKILL.md for a skill and the stored
 // ARTIFACT.md otherwise. The candidates are the caller's servable rows, so a
 // row the §4.1 removed-type rule or the §4.6 no-inheritance rule retires owns
-// nothing. Only documents above the inline cutoff are stored externally, so
-// the hash is computed for those alone.
+// nothing. The candidates include the rows of a copy that another of the
+// caller's layers overrides in a load without a layer (§4.6 Same-ID copies),
+// because the caller loads that copy, and is handed its URLs, by naming its
+// layer. Only documents above the inline cutoff are stored externally, so the
+// hash is computed for those alone.
 //
-// Spec: §13.12 filesystem backend, §4.1, §4.6.
-func (r *Registry) ResolveResourceOwner(ctx context.Context, id layer.Identity, key string) (string, bool) {
-	visible, err := r.visibleManifests(ctx, id)
+// asAdmin applies the §4.7.2 admin diagnostic override that the read which
+// handed out the URL used: the caller must hold the admin role, the override
+// is audited before any row is read, and the candidates are the tenant's
+// servable rows of every layer, narrowed by the read scope, as an as_admin
+// load reads them. A caller without the role owns nothing through it.
+//
+// Spec: §13.12 filesystem backend, §4.1, §4.6, §4.7.2.
+func (r *Registry) ResolveResourceOwner(ctx context.Context, id layer.Identity, key string, asAdmin bool) (string, bool) {
+	visible, err := r.ownerCandidates(ctx, id, key, asAdmin)
 	if err != nil {
 		return "", false
 	}
@@ -2084,21 +2237,35 @@ func (r *Registry) ResolveResourceOwner(ctx context.Context, id layer.Identity, 
 	return "", false
 }
 
-// newestIfDeprecated returns the most recently ingested of versions, ties
-// broken by the higher semver as `latest` breaks them, when that version is
-// deprecated, and nil otherwise.
+// ownerCandidates returns the rows ResolveResourceOwner searches for an owner
+// of key: the caller's view, or under the admin override every servable row
+// of the tenant within the caller's read scope.
+func (r *Registry) ownerCandidates(ctx context.Context, id layer.Identity, key string, asAdmin bool) ([]store.ManifestRecord, error) {
+	if !asAdmin {
+		view, err := r.callerView(ctx, id)
+		return view.rows, err
+	}
+	if err := r.authorizeVisibilityOverride(ctx, id, "sha256:"+key); err != nil {
+		return nil, err
+	}
+	return r.overrideRows(ctx, id)
+}
+
+// newestIfDeprecated returns the most recently ingested of rows, one layer's
+// copy of an ID, ties broken by the higher semver as `latest` breaks them,
+// when that version is deprecated, and nil otherwise.
 //
 // Spec: §4.7.4, §4.7.6
-func newestIfDeprecated(versions []string, byVersion map[string]store.ManifestRecord) *store.ManifestRecord {
-	cands := make([]version.Candidate, 0, len(versions))
-	for _, v := range versions {
-		cands = append(cands, version.Candidate{Version: v, IngestedAt: byVersion[v].IngestedAt})
+func newestIfDeprecated(rows []store.ManifestRecord) *store.ManifestRecord {
+	cands := make([]version.Candidate, 0, len(rows))
+	for _, m := range rows {
+		cands = append(cands, version.Candidate{Version: m.Version, IngestedAt: m.IngestedAt})
 	}
 	newest, err := version.ResolveLatest(cands)
 	if err != nil {
 		return nil
 	}
-	rec, ok := byVersion[newest]
+	rec, ok := rowOfVersion(rows, newest)
 	if !ok || !rec.Deprecated {
 		return nil
 	}
@@ -2144,15 +2311,29 @@ func withDeprecationWarning(r *LoadArtifactResult) *LoadArtifactResult {
 
 // ----- Visibility ---------------------------------------------------------
 
-// visibleManifests returns every servable manifest from the tenant whose
-// originating layer is visible to id. In standalone / filesystem
-// modes (id.IsPublic), every servable manifest is returned.
-func (r *Registry) visibleManifests(ctx context.Context, id layer.Identity) ([]store.ManifestRecord, error) {
+// callerView is what one read of the caller's view holds: rows, the servable
+// rows of every layer in the view, overridden copies included, narrowed by
+// the read scope; layers, the view's layers, which resolution orders;
+// servable, every servable row of the tenant; and inView, which reports
+// whether a layer is in the view.
+type callerView struct {
+	rows     []store.ManifestRecord
+	layers   []layer.Layer
+	servable []store.ManifestRecord
+	inView   func(layerID string) bool
+}
+
+// callerView reads the caller's view from one listing of the tenant's rows. A
+// §4.6 bypass view, and a registry whose store keeps no layer rows, hold
+// every layer.
+//
+// Spec: §4.6, §6.3.1
+func (r *Registry) callerView(ctx context.Context, id layer.Identity) (callerView, error) {
 	all, err := r.store.ListManifests(ctx, r.TenantFor(ctx))
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
+		return callerView{}, fmt.Errorf("%w: %v", ErrUnavailable, err)
 	}
-	all = r.servableRows(ctx, all)
+	v := callerView{servable: r.servableRows(ctx, all)}
 	// §6.3.1 fine-grained scopes intersect with layer visibility; the
 	// smaller surface wins. A public-mode caller bypasses layer filtering
 	// but a presented scope still narrows the read surface.
@@ -2161,33 +2342,34 @@ func (r *Registry) visibleManifests(ctx context.Context, id layer.Identity) ([]s
 	// per request rather than from a static boot-time slice.
 	resolved := r.resolveLayers(ctx)
 	if id.IsPublic || r.unfiltered(resolved) {
-		return applyReadScope(adminPrecedence(all, resolved), scopes), nil
+		v.layers, v.inView = resolved, func(string) bool { return true }
+		v.rows = applyReadScope(v.servable, scopes)
+		return v, nil
 	}
-	visible := layer.EffectiveLayersWith(resolved, id, r.groupsFor(ctx))
+	v.layers = layer.EffectiveLayersWith(resolved, id, r.groupsFor(ctx))
 	allowed := map[string]bool{}
-	for _, l := range visible {
+	for _, l := range v.layers {
 		allowed[l.ID] = true
 	}
-	out := make([]store.ManifestRecord, 0, len(all))
-	for _, m := range all {
+	v.inView = func(layerID string) bool { return allowed[layerID] }
+	out := make([]store.ManifestRecord, 0, len(v.servable))
+	for _, m := range v.servable {
 		if allowed[m.Layer] {
 			out = append(out, m)
 		}
 	}
-	return applyReadScope(adminPrecedence(out, visible), scopes), nil
+	v.rows = applyReadScope(out, scopes)
+	return v, nil
 }
 
-// adminVisibleManifests returns every manifest in the tenant for a §4.7.2
-// admin diagnostic read that overrides per-layer visibility. The caller
-// must hold the admin role; a non-admin (or public-mode) identity is
-// rejected with ErrForbidden so the bypass cannot be reached without the
-// grant. The override is itself audited via admin.visibility_override
-// before any record is returned, satisfying the spec's "the override is
-// itself audited" clause. OAuth read scopes (§6.3.1) still narrow the
-// surface, so a scoped admin token does not silently widen its read grant.
-func (r *Registry) adminVisibleManifests(ctx context.Context, id layer.Identity, target string) ([]store.ManifestRecord, error) {
+// authorizeVisibilityOverride admits a §4.7.2 admin diagnostic read of target
+// and records admin.visibility_override before the read touches any row. A
+// caller without the admin role is refused with the AdminAuthorize error.
+//
+// Spec: §4.7.2
+func (r *Registry) authorizeVisibilityOverride(ctx context.Context, id layer.Identity, target string) error {
 	if err := r.AdminAuthorize(ctx, id); err != nil {
-		return nil, err
+		return err
 	}
 	r.emit(ctx, AuditEvent{
 		Type:    "admin.visibility_override",
@@ -2195,12 +2377,7 @@ func (r *Registry) adminVisibleManifests(ctx context.Context, id layer.Identity,
 		Target:  target,
 		Context: map[string]string{"override": "visibility"},
 	})
-	all, err := r.store.ListManifests(ctx, r.TenantFor(ctx))
-	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
-	}
-	rows := adminPrecedence(r.servableRows(ctx, all), r.resolveLayers(ctx))
-	return applyReadScope(rows, layer.ParseScopes(id.Scopes)), nil
+	return nil
 }
 
 // applyReadScope narrows a visible-manifest set to the records the
@@ -2228,6 +2405,9 @@ func descriptorOf(m store.ManifestRecord) ArtifactDescriptor {
 		Version:     m.Version,
 		Description: m.Description,
 		Tags:        append([]string(nil), m.Tags...),
+		// Spec: §5 — each search result and notable entry names the layer
+		// of the row it describes.
+		Layer: m.Layer,
 		// spec: §5 / §7.6.1 — search_artifacts results carry the artifact's
 		// frontmatter block for the read-CLI/SDK JSON schema ({..., frontmatter}).
 		// Only the frontmatter metadata travels; the served bytes are the full

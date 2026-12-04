@@ -83,6 +83,7 @@ A `computed` below `total` means some artifacts are not computed yet, or their l
 ### Narrowing the report
 
 - The `artifact` query parameter of `GET /v1/overlap` keeps only the diagnostics of one artifact, and `counts` counts those. The CLI has no equivalent flag.
+- The `layer` query parameter, accepted only with `artifact`, reports the overlap of that layer's copy of the artifact in place of the copy that serves the caller. The peers stay the copies that serve the caller. The CLI has no equivalent flag. [Overlap of one copy](../reference/http-api#overlap-of-one-copy) describes the answer.
 - `--threshold <n>`, or the `threshold` query parameter, replaces the operator's semantic threshold for one read, as a number from 0.5 to 1.0. A higher value reports fewer semantic pairs, and a lower value reports more. It does not change the `lint.colliding_descriptions` threshold.
 - `--fail-on warning` makes `podium overlap` exit 1 when the report contains any diagnostic or `computed` is below `total`, so a scheduled job can alert on new overlap.
 
@@ -91,8 +92,9 @@ A `computed` below `total` means some artifacts are not computed yet, or their l
 A registry started with `--web-ui` shows the report on the Similarity page, which the sidebar lists for every caller who can search, an anonymous caller included. The sidebar row states how many artifacts the page lists: at the registry's threshold until the reader moves the page's threshold control, and at the chosen threshold after, including after the reader leaves the page.
 
 - The Similarity page lists each artifact with overlap once, with its `lint.semantic_overlap` and `lint.colliding_descriptions` diagnostics combined, and the strongest score of each kind beside it. Selecting an artifact shows its description, the registry's messages verbatim, and a table of the artifacts it overlaps. The page does not list `lint.thin_description`.
-- The artifact viewer carries a Similarity tab that reads the report for the artifact on screen. The tab's count is the number of artifacts it overlaps. Selecting a row in its table sets the two descriptions side by side. The tab also states whether the description is long enough, from `lint.thin_description`.
+- The artifact viewer carries a Similarity tab that reads the report for the copy of the artifact on screen. On a page whose address names a layer, the read carries that layer in the `layer` parameter, and on any other page it reads the copy that serves the reader. The tab's count is the number of artifacts it overlaps. Selecting a row in its table sets the two descriptions side by side. The tab also states whether the description is long enough, from `lint.thin_description`.
 - The rail beside every tab of the artifact viewer carries a Similarity section that summarizes the same read and links to the Similarity page.
+- The report describes the latest version of each copy. On a page whose address names an older version, the Similarity tab and the rail section state that their figures describe the latest version, name the latest version and the version on screen, as in "For the latest version, v1.1.0. This page shows v1.0.0.", and link to the latest version in the same layer. While the viewer is still reading the latest version, or where that read fails, they state that the figures describe the latest version of the copy and name no version.
 - The threshold control ranges from 0.5 to 1.0 and starts at the threshold the registry applied. Moving it re-reads the report with the `threshold` parameter, which changes only the semantic peers, so word-overlap entries stay listed at any setting.
 - Similarity is drawn as an orange bar with a decimal, and word overlap as a grey bar with a percentage. The two scores sit in separate columns and are never sorted against each other. A missing score is an em dash.
 - When the semantic check is off, the page and the tab show no threshold control and no Similarity column.
@@ -102,6 +104,12 @@ The web UI reads the report with the caller's identity, so it shows only what [W
 ### What the caller sees
 
 The report names only artifacts the caller can see. A semantic record with an artifact the caller cannot see is not reported and is not counted in an abbreviated peer list, so the report names only artifacts the caller can load. Two callers with different views therefore read different reports. Run the report as an identity whose view covers the layers under review.
+
+When several layers hold one artifact ID, each layer's versions of the ID are a separate copy. The registry computes semantic overlap per copy: each copy is computed at the current version of its own layer, and a copy is never reported as overlapping another copy of its own ID. The report reads, for each ID, the copy of the layer that serves the ID to the caller. A record of a copy that another of the caller's layers overrides is not reported, and `computed` and `total` count only the serving copies. The report never names or counts a copy that a layer the caller cannot see holds.
+
+A computation takes its `PODIUM_LINT_SEMANTIC_NEIGHBORS` nearest peers across the whole tenant, and visibility applies only when the report reads the stored records. A copy or an artifact in a layer the caller cannot see can therefore take one of those peer slots and leave a visible pair unrecorded, so with a small neighbour count the caller's report can miss overlap between artifacts the caller sees. This holds for hidden artifacts of any ID. Raise `PODIUM_LINT_SEMANTIC_NEIGHBORS` to reduce it.
+
+The `lint.semantic_overlap` diagnostic of a reingest response can name one ID once for each copy it overlaps, when the ingested layer and a layer whose visibility includes `public` or `organization` both hold a copy of that ID.
 
 [`podium overlap`](../reference/cli#podium-overlap) gives the command's exit codes, and [Catalog overlap report](../reference/http-api#catalog-overlap-report) gives every response field and error.
 

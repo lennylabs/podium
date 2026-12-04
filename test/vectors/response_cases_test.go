@@ -137,7 +137,7 @@ func manifestSpec(typ, name, doc, body string, withHash bool) loadSpec {
 func refusedResponseCases() []responseCase {
 	var cases []responseCase
 	for _, group := range [][]responseCase{
-		jsonRuleCases(), memberCases(), base64ResourceCases(), bodyCases(), compareCases(),
+		jsonRuleCases(), memberCases(), base64ResourceCases(), bodyCases(), compareCases(), refusedRecordVersionCases(),
 	} {
 		for _, c := range group {
 			c.refuse = true

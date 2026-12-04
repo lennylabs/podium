@@ -56,6 +56,9 @@ func (a *AttestationCycle) run(ctx context.Context, st store.Store, files fs.FS,
 	superseded, err := a.write(ctx, st, store.AttestationWrite{
 		Status: store.AttestationStatusOK, Dropped: len(v.drops),
 		Advance: true, Mark: res.time, Commit: res.commit, ReadMark: rec.Mark, ReadCommit: rec.Commit,
+		// Spec: §4.7.11 (Attestation mark) — the mark advances only while
+		// the layer stores the policy this cycle read at its claim.
+		ReadPolicy: store.PolicyOf(a.layer),
 		Visibility: a.recordVisibility(true),
 	}, onWrite)
 	if superseded || err != nil {
@@ -127,7 +130,7 @@ func (a *AttestationCycle) readStoredTypes(ctx context.Context, st store.Store) 
 	if len(a.layer.TrustRequireTypes) == 0 {
 		return nil
 	}
-	rows, err := listManifestRows(ctx, st, a.layer.TenantID)
+	rows, err := listLayerRows(ctx, st, a.layer.TenantID, a.layer.ID)
 	if err != nil {
 		return err
 	}

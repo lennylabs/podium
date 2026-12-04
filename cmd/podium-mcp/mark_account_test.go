@@ -211,7 +211,7 @@ func TestResolutionCache_UsesOrderEvictionByLastUse(t *testing.T) {
 		for name, r := range map[string]*resolutionCache{"index DB": newResolutionCache(t.TempDir()), "in memory": lockedCache(t)} {
 			t.Cleanup(func() { _ = r.Close() })
 			key := func(scope string) revmark.Key {
-				return revmark.Key{Scope: scope, Registry: "https://r", ArtifactID: "team/x"}
+				return revmark.Key{Scope: scope, Registry: "https://r", ArtifactID: "team/x", Layer: revmark.ReservedLayer}
 			}
 			r.PutLatestAdvancingIn("", key("a-alice"), "", "team/x", "1.0.0", "sha256:x", 100, secs(0))
 			for i := 1; i < revmark.MaxMarksPerArtifact; i++ {
@@ -264,7 +264,7 @@ func TestResolutionCache_UseRecordedAtMostOncePerInterval(t *testing.T) {
 	for name, r := range map[string]*resolutionCache{"index DB": newResolutionCache(t.TempDir()), "in memory": lockedCache(t)} {
 		t.Cleanup(func() { _ = r.Close() })
 		key := func(scope string) revmark.Key {
-			return revmark.Key{Scope: scope, Registry: "https://r", ArtifactID: "team/x"}
+			return revmark.Key{Scope: scope, Registry: "https://r", ArtifactID: "team/x", Layer: revmark.ReservedLayer}
 		}
 		alice := key("a-alice")
 		r.PutLatestAdvancingIn("", alice, "", "team/x", "1.0.0", "sha256:x", 100, secs(0))
@@ -301,7 +301,7 @@ func TestResolutionCache_RefreshLatestAndTouch(t *testing.T) {
 	t.Parallel()
 	r := newResolutionCache(t.TempDir())
 	t.Cleanup(func() { _ = r.Close() })
-	k := revmark.Key{Scope: "a-x", Registry: "https://r", ArtifactID: "team/x"}
+	k := revmark.Key{Scope: "a-x", Registry: "https://r", ArtifactID: "team/x", Layer: revmark.ReservedLayer}
 	r.PutLatestAdvancingIn("", k, "", "team/x", "1.0.0", "sha256:x", 100, secs(0))
 	r.refreshLatestAndTouch("", "team/x", k, secs(90))
 	if e, ok := r.getEntry(resolutionKey("", "team/x", "")); !ok || !e.FetchedAt.Equal(secs(90)) {
@@ -387,18 +387,18 @@ func TestFreshness_RevalidatedLoadsKeepAnActiveAccount(t *testing.T) {
 // alone the oldest write goes first.
 func TestEvictionVictim(t *testing.T) {
 	t.Parallel()
-	const prefix = "r\x00team/x\x00"
+	const prefix = "r\x00team/x\x00@\x00"
 	held := []heldMark{
 		{key: prefix + "a1", written: 1},
 		{key: prefix + "o1", written: 9},
 		{key: prefix + "o2", written: 5},
 		{key: prefix + "a2", written: 0},
 	}
-	if got := held[evictionVictim(held, prefix)].key; got != prefix+"o2" {
+	if got := held[evictionVictim(held)].key; got != prefix+"o2" {
 		t.Errorf("victim = %q, want the older opaque mark o2", got)
 	}
 	accounts := []heldMark{{key: prefix + "a1", written: 3}, {key: prefix + "a3", written: 2}, {key: prefix + "a2", written: 2}}
-	if got := accounts[evictionVictim(accounts, prefix)].key; got != prefix+"a2" {
+	if got := accounts[evictionVictim(accounts)].key; got != prefix+"a2" {
 		t.Errorf("victim = %q, want a2 (oldest write, lower key on a tie)", got)
 	}
 }
@@ -411,7 +411,7 @@ func TestResolutionCache_CapFailureRecordsNothing(t *testing.T) {
 	r := newResolutionCache(t.TempDir())
 	t.Cleanup(func() { _ = r.Close() })
 	key := func(scope string) revmark.Key {
-		return revmark.Key{Scope: scope, Registry: "https://r", ArtifactID: "team/x"}
+		return revmark.Key{Scope: scope, Registry: "https://r", ArtifactID: "team/x", Layer: revmark.ReservedLayer}
 	}
 	for i := range revmark.MaxMarksPerArtifact {
 		r.PutLatestAdvancingIn("", key(fmt.Sprint("a", i)), "", "team/x", "1.0.0", "sha256:x", 100, time.UnixMicro(int64(i)))
@@ -450,7 +450,7 @@ func TestParseMark(t *testing.T) {
 // markCount returns the persisted marks of team/x under registry.
 func markCount(t *testing.T, r *resolutionCache, registry string) int {
 	t.Helper()
-	prefix := string(revmark.Key{Registry: registry, ArtifactID: "team/x"}.ArtifactPrefix())
+	prefix := string(revmark.Key{Registry: registry, ArtifactID: "team/x", Layer: revmark.ReservedLayer}.ArtifactPrefix())
 	n := 0
 	if err := r.db.View(func(tx *bolt.Tx) error {
 		c := tx.Bucket(revmark.Bucket()).Cursor()
@@ -473,7 +473,9 @@ func TestResolutionCache_MarksCappedPerArtifact(t *testing.T) {
 	r := newResolutionCache(t.TempDir())
 	t.Cleanup(func() { _ = r.Close() })
 	const reg = "https://r"
-	key := func(scope, id string) revmark.Key { return revmark.Key{Scope: scope, Registry: reg, ArtifactID: id} }
+	key := func(scope, id string) revmark.Key {
+		return revmark.Key{Scope: scope, Registry: reg, ArtifactID: id, Layer: revmark.ReservedLayer}
+	}
 	legacy := []byte(reg + "\x00team/x")
 	if err := r.db.Update(func(tx *bolt.Tx) error { return tx.Bucket(revmark.Bucket()).Put(legacy, []byte("1")) }); err != nil {
 		t.Fatal(err)
@@ -516,7 +518,7 @@ func TestResolutionCache_InMemoryMarksCappedPerArtifact(t *testing.T) {
 	t.Parallel()
 	r := lockedCache(t)
 	key := func(scope string) revmark.Key {
-		return revmark.Key{Scope: scope, Registry: "https://r", ArtifactID: "team/x"}
+		return revmark.Key{Scope: scope, Registry: "https://r", ArtifactID: "team/x", Layer: revmark.ReservedLayer}
 	}
 	for i := range 70 {
 		r.PutLatestAdvancingIn("", key(fmt.Sprint("scope-", i)), "", "team/x", "1.0.0", "sha256:x", uint64(1000+i), time.Now())

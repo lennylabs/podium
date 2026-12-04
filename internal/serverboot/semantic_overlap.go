@@ -42,7 +42,7 @@ func buildSemanticOverlap(st store.Store, vec vector.Provider, emb embedding.Pro
 	return func(ctx context.Context, tenantID, layerID string, stored []ingest.IngestedArtifact) []lint.Diagnostic {
 		keys := make([]vector.RowKey, len(stored))
 		for i, a := range stored {
-			keys[i] = vector.RowKey{ArtifactID: a.ArtifactID, Version: a.Version}
+			keys[i] = vector.RowKey{Layer: layerID, ArtifactID: a.ArtifactID, Version: a.Version}
 		}
 		return reg.IngestSemanticOverlap(core.ContextWithTenant(ctx, tenantID), layerID, keys)
 	}

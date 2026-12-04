@@ -11,6 +11,9 @@
 //
 // `podium-server sign-stored-rows [--include-unsigned] [--dry-run | --plan-digest=<digest>]` runs the
 // §13.4 sign-stored-rows command and exits without binding a listener.
+//
+// `podium-server layer-keys migrate` runs the §13.4 key migrations and exits
+// without binding a listener.
 package main
 
 import (
@@ -27,6 +30,12 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "sign-stored-rows" {
 		err := serverboot.RunSignStoredRows(context.Background(), os.Args[2:])
 		os.Exit(serverboot.SignStoredRowsExitCode(os.Stderr, err))
+	}
+	// layer-keys is the §13.4 key migration command, which the chart's
+	// migrate Job runs in the layer-keys mode.
+	if len(os.Args) > 1 && os.Args[1] == "layer-keys" {
+		err := serverboot.RunLayerKeys(context.Background(), os.Args[2:])
+		os.Exit(serverboot.LayerKeysExitCode(os.Stderr, err))
 	}
 	if err := serverboot.Run(); err != nil {
 		log.Fatal(err)

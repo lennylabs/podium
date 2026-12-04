@@ -236,6 +236,34 @@ const emptyDomain = {
   notable: [],
 };
 
+/** listingOf is a §7.3.6 domain listing answer for `path` holding the
+ * artifacts given, as a direct set whose two counts are equal, which is what
+ * a domain without subdomains answers. Each artifact defaults to a skill at
+ * 1.0.0 with no description and no tags, in the domain `path`. */
+function listingOf(
+  path: string,
+  artifacts: Record<string, unknown>[] = [],
+  over: Record<string, unknown> = {},
+): Record<string, unknown> {
+  return {
+    path,
+    include_subdomains: false,
+    direct_count: artifacts.length,
+    subtree_count: artifacts.length,
+    matched: artifacts.length,
+    artifacts: artifacts.map((a) => ({
+      type: "skill",
+      version: "1.0.0",
+      description: "",
+      tags: [],
+      domain: path,
+      ...a,
+    })),
+    next_cursor: null,
+    ...over,
+  };
+}
+
 /** rootDomains is the registry root as the filter row reads it: the top-level
  * domains are what the scope dropdown offers. */
 const rootDomains = {
@@ -301,13 +329,14 @@ function openVersionPicker(): void {
 }
 
 /** pinVersion reads the open artifact at another version through the header
- * disclosure. */
+ * disclosure: the version is typed into the combobox and Enter opens it,
+ * which opens the typed text where the list holds no matching row. */
 function pinVersion(version: string): void {
   openVersionPicker();
   fireEvent.change(screen.getByLabelText("Version"), {
     target: { value: version },
   });
-  fireEvent.click(screen.getByRole("button", { name: "View" }));
+  fireEvent.keyDown(screen.getByLabelText("Version"), { key: "Enter" });
 }
 
 beforeEach(() => {
@@ -1965,15 +1994,8 @@ describe("the catalog-scope rule", () => {
   it("presents the whole catalog under public mode with no public-view framing", async () => {
     stubRegistry({
       "/v1/ui/session": { body: posture({ public_mode: true }) },
-      "/v1/load_domain": {
-        body: {
-          path: "",
-          subdomains: [],
-          notable: [
-            { id: "security/internal-review", type: "skill", version: "1.0.0" },
-          ],
-        },
-      },
+      "/v1/load_domain": { body: emptyDomain },
+      "/v1/domain_artifacts": { body: listingOf("", [{ id: "security/internal-review" }]) },
     });
     render(<App />);
     expect(await screen.findByText("security/internal-review")).toBeTruthy();
@@ -2060,68 +2082,6 @@ describe("the catalog-scope rule", () => {
 });
 
 describe("the domain browser", () => {
-  it("renders the subdomains, the direct artifacts, and the lifted ones apart", async () => {
-    stubRegistry({
-      "/v1/ui/session": {
-        body: posture({ public_mode: true, subject: "alice@acme.com" }),
-      },
-      "/v1/load_domain": {
-        body: {
-          path: "platform",
-          description: "Platform engineering.",
-          keywords: ["infra"],
-          subdomains: [
-            { path: "platform/ci", name: "ci", description: "Pipelines." },
-          ],
-          notable: [
-            {
-              id: "platform/deploy",
-              type: "skill",
-              version: "2.0.0",
-              source: "featured",
-            },
-            { id: "platform/ci/lint", type: "skill", folded_from: "ci" },
-          ],
-          note: "The listing was trimmed to fit the response budget.",
-        },
-      },
-    });
-    goTo("#/domain/platform");
-    render(<App />);
-    const browser = await screen.findByLabelText("Domain browser");
-    // The sidebar tree lists the same domain, so the browser's own listing is
-    // read off the surface rather than off the page.
-    expect(within(browser).getByText("ci")).toBeTruthy();
-    expect(screen.getByText("platform/deploy")).toBeTruthy();
-    expect(screen.getByText("\u2605 CURATED")).toBeTruthy();
-    // The lifted entries sit in their own group, whose head names the group
-    // and qualifies it on the same line, and whose container holds the rows.
-    // A label with a sentence under it and the listing beside them leaves the
-    // group looking like a second listing of the domain's own artifacts.
-    const lifted = screen.getByText("Lifted from sparse subdomains");
-    const head = lifted.parentElement;
-    expect(head?.className).toContain("folded-head");
-    expect(
-      within(head as HTMLElement).getByText("Not direct children"),
-    ).toBeTruthy();
-    const group = head?.parentElement;
-    expect(group?.className).toContain("folded");
-    expect(
-      within(group as HTMLElement).getByText("platform/ci/lint"),
-    ).toBeTruthy();
-    // The lifted row names the subdomain it was raised out of, and it names
-    // the relation rather than printing the subpath alone. The marker is drawn
-    // on the group's dashed edge so it does not read as one more tag pill.
-    const marker = within(group as HTMLElement).getByText("\u2191 FROM ci");
-    expect(marker.className).toContain("badge-folded");
-    // The note reaches the reader at the returned edge rather than above the
-    // description, beside the count and the control that continues past it.
-    const continuation = await screen.findByTestId("listing-continuation");
-    expect(continuation.textContent).toContain(
-      "The listing was trimmed to fit the response budget.",
-    );
-  });
-
   // Spec: §4.5.5 — the body below the DOMAIN.md frontmatter is long-form
   // markdown, returned for the requested domain only. Drawn as a text node it
   // printed its own syntax and collapsed every paragraph, list, and heading
@@ -2183,396 +2143,52 @@ describe("the domain browser", () => {
     );
   });
 
-  // A §4.5.5 sparse chain reaches the grid folded into one card whose title is
-  // the whole stretch of path it crosses. A slash carries no break opportunity
-  // of its own, so a card too narrow for the title broke it inside a segment
-  // and read as broken text. The title declares a break after each separator.
-  it("breaks a folded subdomain card title at its path separators", async () => {
-    stubRegistry({
-      "/v1/ui/session": { body: posture({ public_mode: true }) },
-      "/v1/load_domain": {
-        body: {
-          path: "finance",
-          subdomains: [
-            {
-              path: "finance/accounting/ledgers/reconciliation/quarterly",
-              name: "quarterly",
-              description: "Quarterly.",
-            },
-          ],
-          notable: [],
-        },
-      },
-    });
-    goTo("#/domain/finance");
-    render(<App />);
-    const browser = await screen.findByLabelText("Domain browser");
-    const title = browser.querySelector(".subdomain-name > span");
-    expect(title?.textContent).toBe(
-      "accounting/ledgers/reconciliation/quarterly",
-    );
-    // One opportunity per separator, each of them after the slash, so a broken
-    // line ends on the separator rather than inside the segment before it.
-    const breaks = [...(title?.querySelectorAll("wbr") ?? [])];
-    expect(breaks.length).toBe(3);
-    for (const opportunity of breaks) {
-      expect(opportunity.previousSibling?.textContent).toBe("/");
-    }
-  });
-
-  // A domain keyword covers the whole subtree and an artifact tag labels one
-  // row. Drawn with the same pill they read as one vocabulary, so the header
-  // keyword and the listing tag carry different treatments.
+  // A domain keyword covers the whole subtree, so it carries its own
+  // treatment rather than the tag pill a search result carries.
   it("draws a domain keyword apart from an artifact tag", async () => {
     stubRegistry({
       "/v1/ui/session": { body: posture({ public_mode: true }) },
       "/v1/load_domain": {
-        body: {
-          path: "platform",
-          keywords: ["infra"],
-          subdomains: [],
-          notable: [
-            {
-              id: "platform/deploy",
-              type: "skill",
-              version: "2.0.0",
-              tags: ["tracing"],
-            },
-          ],
-        },
+        body: { path: "platform", keywords: ["infra"], subdomains: [], notable: [] },
+      },
+      "/v1/domain_artifacts": {
+        body: listingOf("platform", [{ id: "platform/deploy", tags: ["tracing"] }]),
       },
     });
     goTo("#/domain/platform");
     render(<App />);
     const browser = await screen.findByLabelText("Domain browser");
-    const keyword = within(browser).getByText("infra");
-    const tag = within(browser).getByText("tracing");
-    expect(keyword.className).toBe("keyword");
-    expect(tag.className).toBe("tag");
+    expect(within(browser).getByText("infra").className).toBe("keyword");
+    // The table has no tags column, so the artifact's tag is not drawn as a
+    // second vocabulary beside the keyword.
+    await within(browser).findByRole("link", { name: "deploy" });
+    expect(within(browser).queryByText("tracing")).toBeNull();
   });
-
-  // A listing row is two columns. The reader scanning for a type or a
-  // version reads one column at the row's right edge rather than reading
-  // across the second line of every row.
-  it("puts a listing row type and version in a right-hand column beside the named artifact", async () => {
-    stubRegistry({
-      "/v1/ui/session": { body: posture({ public_mode: true }) },
-      "/v1/load_domain": {
-        body: {
-          path: "platform",
-          subdomains: [],
-          notable: [
-            {
-              id: "platform/deploy",
-              type: "skill",
-              version: "2.0.0",
-              source: "featured",
-            },
-          ],
-        },
-      },
-    });
-    goTo("#/domain/platform");
-    render(<App />);
-    const browser = await screen.findByLabelText("Domain browser");
-    const aside = within(browser).getByTestId("artifact-row-aside");
-    expect(aside.textContent).toBe("SKILLv2.0.0");
-    // The row names the artifact and states the full path beside it, and the
-    // right-hand column holds neither.
-    const link = within(browser).getByRole("link", { name: "deploy" });
-    expect(link.getAttribute("href")).toBe("#/artifact/platform%2Fdeploy");
-    const head = link.parentElement as HTMLElement;
-    expect(within(head).getByText("platform/deploy")).toBeTruthy();
-    expect(within(head).getByText("\u2605 CURATED")).toBeTruthy();
-    expect(within(head).queryByText("v2.0.0")).toBeNull();
-  });
-
-  // Spec: §13.10 — the domain browser is the primary navigation, so a card
-  // states how much stands behind it before the reader spends a click. The
-  // artifact figure comes from the one catalog read the page already issues,
-  // so a card for a domain holding artifacts and no subdomain still carries a
-  // count line.
-  it("states a subdomain card artifact count beside its subdomain count", async () => {
-    stubRegistry({
-      "/v1/ui/session": { body: posture({ public_mode: true }) },
-      "/v1/catalog": {
-        body: {
-          ids: [
-            "platform/ci/lint",
-            "platform/ci/rules/naming",
-            "platform/release/cut",
-          ],
-        },
-      },
-      "/v1/load_domain": {
-        body: {
-          path: "platform",
-          subdomains: [
-            {
-              path: "platform/ci",
-              name: "ci",
-              description: "Pipelines.",
-              subdomains: [{ path: "platform/ci/rules", name: "rules" }],
-            },
-            { path: "platform/release", name: "release" },
-            { path: "platform/idle", name: "idle" },
-          ],
-          notable: [],
-        },
-      },
-    });
-    goTo("#/domain/platform");
-    render(<App />);
-    const browser = await screen.findByLabelText("Domain browser");
-    const grid = within(browser).getByRole("list", { name: "Subdomains" });
-    const cards = within(grid).getAllByRole("listitem");
-    await waitFor(() => {
-      expect(cards[0].textContent).toContain("2 artifacts");
-    });
-    expect(cards[0].textContent).toContain("1 subdomain");
-    // A child holding one artifact and no subdomain carries a count line of
-    // its own rather than nothing at all.
-    expect(cards[1].textContent).toContain("1 artifact");
-    expect(cards[1].textContent).not.toContain("subdomain");
-    // A zero is what the catalog read returned under that child, so the card
-    // states it.
-    expect(cards[2].textContent).toContain("0 artifacts");
-  });
-
-  // Spec: §13.10 — the card is drawn as one target, so the description and
-  // the count line are aimable as well as the name. The card carries the
-  // overlay class the stylesheet stretches over the whole box
-  // (`index.css`, `.stretched-link`), which `layout.test.ts` pins.
-  it("makes the whole subdomain card follow its link", async () => {
-    stubRegistry({
-      "/v1/ui/session": { body: posture({ public_mode: true }) },
-      "/v1/catalog": { body: { ids: ["platform/ci/lint"] } },
-      "/v1/load_domain": {
-        body: {
-          path: "platform",
-          subdomains: [
-            { path: "platform/ci", name: "ci", description: "Pipelines." },
-          ],
-          notable: [],
-        },
-      },
-    });
-    goTo("#/domain/platform");
-    render(<App />);
-    const browser = await screen.findByLabelText("Domain browser");
-    const grid = within(browser).getByRole("list", { name: "Subdomains" });
-    const card = within(grid).getAllByRole("listitem")[0];
-    const link = within(card).getByRole("link");
-    expect(link.className).toContain("stretched-link");
-    expect(link.getAttribute("href")).toBe("#/domain/platform%2Fci");
-    // The overlay is measured against the card, so the card holds the link
-    // and the description the overlay has to cover.
-    expect(card.contains(link)).toBe(true);
-    expect(card.textContent).toContain("Pipelines.");
-  });
-
-  // A catalog read that failed establishes no artifact count, so the card
-  // states what the load_domain response reported below the child and claims
-  // nothing the page did not read.
-  it("falls back to the subdomain count alone when the catalog read is refused", async () => {
-    stubRegistry({
-      "/v1/ui/session": { body: posture({ public_mode: true }) },
-      "/v1/catalog": {
-        status: 403,
-        body: { error: { code: "auth.untrusted_token", message: "no" } },
-      },
-      "/v1/load_domain": {
-        body: {
-          path: "platform",
-          subdomains: [
-            {
-              path: "platform/ci",
-              name: "ci",
-              subdomains: [{ path: "platform/ci/rules", name: "rules" }],
-            },
-          ],
-          notable: [],
-        },
-      },
-    });
-    goTo("#/domain/platform");
-    render(<App />);
-    const browser = await screen.findByLabelText("Domain browser");
-    const grid = within(browser).getByRole("list", { name: "Subdomains" });
-    const card = within(grid).getAllByRole("listitem")[0];
-    expect(card.textContent).toContain("1 subdomain");
-    expect(card.textContent).not.toContain("artifact");
-  });
-
-  // Spec: §13.10 — the domain browser marks each entry. The type is a fixed
-  // vocabulary word and reads in caps, the version carries the v that names
-  // what the number measures, and the curated marker leads with a star so a
-  // reader scanning a listing finds the featured rows without reading the
-  // label on each badge.
-  it("marks a listing row with a capitalised type, a v-prefixed version, and a starred curated badge", async () => {
-    stubRegistry({
-      "/v1/ui/session": { body: posture({ public_mode: true }) },
-      "/v1/load_domain": {
-        body: {
-          path: "platform",
-          subdomains: [],
-          notable: [
-            {
-              id: "platform/deploy",
-              type: "rule",
-              version: "0.1.0",
-              source: "featured",
-            },
-          ],
-        },
-      },
-    });
-    goTo("#/domain/platform");
-    render(<App />);
-    const browser = await screen.findByLabelText("Domain browser");
-    const row = within(browser).getByRole("listitem");
-    expect(within(row).getByText("RULE")).toBeTruthy();
-    expect(within(row).queryByText("rule")).toBeNull();
-    expect(within(row).getByText("v0.1.0")).toBeTruthy();
-    expect(within(row).queryByText("0.1.0")).toBeNull();
-    const curated = within(row).getByText("\u2605 CURATED");
-    expect(curated.className).toContain("badge-accent");
-    expect(within(row).queryByText("curated")).toBeNull();
-  });
-
-  // Spec: \u00a74.5.5 \u2014 the notable list is selected from the domain's
-  // featured: entries and from the usage-ranked rest, and the listing names
-  // both halves. Marking the featured rows alone leaves the ranked rows
-  // stating nothing, which reads as the second source only to a reader who has
-  // already met a curated row somewhere else in the catalog.
-  it("marks a non-featured listing row as surfaced by usage", async () => {
-    stubRegistry({
-      "/v1/ui/session": { body: posture({ public_mode: true }) },
-      "/v1/load_domain": {
-        body: {
-          path: "platform",
-          subdomains: [],
-          notable: [
-            {
-              id: "platform/deploy",
-              type: "skill",
-              version: "2.0.0",
-              source: "signal",
-            },
-            {
-              id: "platform/build",
-              type: "skill",
-              version: "1.0.0",
-              source: "featured",
-            },
-          ],
-        },
-      },
-    });
-    goTo("#/domain/platform");
-    render(<App />);
-    const browser = await screen.findByLabelText("Domain browser");
-    const surfaced = within(browser).getAllByText("SURFACED BY USAGE");
-    expect(surfaced).toHaveLength(1);
-    // The quiet label sits under the curated badge in weight: the ranked half
-    // is the larger one, and an outlined pill on every row of it would leave
-    // the author's picks with nothing to stand out against.
-    expect(surfaced[0].className).toContain("quiet");
-    expect(surfaced[0].className).not.toContain("badge");
-    // The row carrying the label is the signal one, and the featured row keeps
-    // the badge alone.
-    const rows = within(browser).getAllByRole("listitem");
-    expect(within(rows[0]).getByText("SURFACED BY USAGE")).toBeTruthy();
-    expect(within(rows[1]).queryByText("SURFACED BY USAGE")).toBeNull();
-    expect(within(browser).getAllByText("\u2605 CURATED")).toHaveLength(1);
-  });
-
-  // Spec: §13.10 — a manifest carries no required description, and the row's
-  // right-hand column holds the row's height whether a description line is
-  // drawn or not. A row that omits the line therefore reads as a description
-  // that failed to render rather than as an artifact that carries none.
-  it("states the absent description on a listing row rather than leaving the line blank", async () => {
-    stubRegistry({
-      "/v1/ui/session": { body: posture({ public_mode: true }) },
-      "/v1/load_domain": {
-        body: {
-          path: "platform",
-          subdomains: [],
-          notable: [
-            {
-              id: "platform/deploy",
-              type: "rule",
-              description: "Deploy runbook.",
-            },
-            { id: "platform/nodesc", type: "rule" },
-          ],
-        },
-      },
-    });
-    goTo("#/domain/platform");
-    render(<App />);
-    const browser = await screen.findByLabelText("Domain browser");
-    const rows = within(browser).getAllByRole("listitem");
-    expect(within(rows[0]).getByText("Deploy runbook.")).toBeTruthy();
-    const absent = within(rows[1]).getByText("No description.");
-    // The placeholder reads in the meta tone, so it does not carry the weight
-    // of a description the artifact does not have.
-    expect(absent.className).toContain("quiet");
-  });
-
-  // Colour alone does not separate the placeholder from a description. Set
-  // upright at the size of the rows around it, "No description." reads as a
-  // description whose text happens to say that. The placeholder is therefore
-  // italic on every surface that draws one: the listing row, the subdomain
-  // card, and the compact table.
+  // Colour alone does not separate the placeholder from a description, so
+  // "No description." is italic in the domain table and on the list arm of
+  // the subdomain tiles.
   it("sets the absent-description placeholder in italic on every surface that draws one", async () => {
-    const wide = Array.from({ length: 21 }, (_, i) => ({
-      path: `platform/sub${String(i)}`,
-      name: `sub${String(i)}`,
-      subdomains: [],
-    }));
     stubRegistry({
       "/v1/ui/session": { body: posture({ public_mode: true }) },
       "/v1/load_domain": {
         body: {
           path: "platform",
           subdomains: [{ path: "platform/ci", name: "ci" }],
-          notable: [{ id: "platform/nodesc", type: "rule" }],
+          notable: [],
         },
       },
-    });
-    goTo("#/domain/platform");
-    const comfortable = render(<App />);
-    const browser = await screen.findByLabelText("Domain browser");
-    // One placeholder stands on the subdomain card and one on the artifact
-    // row, and both are asserted.
-    const placeholders = within(browser).getAllByText("No description.");
-    expect(placeholders.length).toBe(2);
-    for (const placeholder of placeholders) {
-      expect(window.getComputedStyle(placeholder).fontStyle).toBe("italic");
-    }
-    comfortable.unmount();
-
-    stubRegistry({
-      "/v1/ui/session": { body: posture({ public_mode: true }) },
-      "/v1/load_domain": {
-        body: {
-          path: "platform",
-          subdomains: wide,
-          notable: [{ id: "platform/nodesc", type: "rule" }],
-        },
-      },
+      "/v1/domain_artifacts": { body: listingOf("platform", [{ id: "platform/nodesc", type: "rule" }]) },
     });
     goTo("#/domain/platform");
     render(<App />);
     const table = await screen.findByRole("table", { name: "Artifacts" });
-    expect(
-      window.getComputedStyle(within(table).getByText("No description."))
-        .fontStyle,
-    ).toBe("italic");
+    const cell = await within(table).findByText("No description.");
+    expect(window.getComputedStyle(cell).fontStyle).toBe("italic");
+    fireEvent.click(screen.getByRole("button", { name: "List" }));
+    const tile = within(screen.getByRole("list", { name: "Subdomains" })).getByText("No description.");
+    expect(window.getComputedStyle(tile).fontStyle).toBe("italic");
   });
-
-  // The listings are divided by labels rather than by titles, so the page
+  // The sections are divided by labels rather than by titles, so the page
   // carries one heading at title weight and the two dividers stay quiet.
   it("divides the listings with section labels rather than with page-title-weight headings", async () => {
     stubRegistry({
@@ -2581,9 +2197,10 @@ describe("the domain browser", () => {
         body: {
           path: "platform",
           subdomains: [{ path: "platform/ci", name: "ci" }],
-          notable: [{ id: "platform/deploy", type: "skill" }],
+          notable: [],
         },
       },
+      "/v1/domain_artifacts": { body: listingOf("platform", [{ id: "platform/deploy" }]) },
     });
     goTo("#/domain/platform");
     render(<App />);
@@ -2593,94 +2210,9 @@ describe("the domain browser", () => {
       .map((heading) => [heading.textContent, heading.className]);
     expect(labels).toEqual([
       ["Subdomains", "label"],
-      ["Artifacts in this domain", "label"],
+      ["Artifacts", "label"],
     ]);
   });
-
-  // The subdomains are a card grid over the immediate children. Each card
-  // states what the response reported below that child, and the grandchildren
-  // the two-level read returned are counted rather than drawn, so the page
-  // stays one level deep however deep the tree runs.
-  it("lists the immediate subdomains as counted cards without nesting the level below", async () => {
-    stubRegistry({
-      "/v1/ui/session": { body: posture({ public_mode: true }) },
-      "/v1/load_domain": {
-        body: {
-          path: "",
-          subdomains: [
-            {
-              path: "platform",
-              name: "platform",
-              description: "Platform engineering.",
-              subdomains: [
-                { path: "platform/ci", name: "ci" },
-                { path: "platform/deploy", name: "deploy" },
-              ],
-            },
-            { path: "finance", name: "finance" },
-          ],
-          notable: [],
-        },
-      },
-    });
-    render(<App />);
-    const browser = await screen.findByLabelText("Domain browser");
-    const grid = within(browser).getByRole("list", { name: "Subdomains" });
-    const cards = within(grid).getAllByRole("listitem");
-    expect(
-      cards.map((card) => within(card).getByRole("link").textContent),
-    ).toEqual(["platform", "finance"]);
-    // The grandchildren are the count on their parent's card and appear
-    // nowhere on the page as cards of their own.
-    expect(within(cards[0]).getByText("2 subdomains")).toBeTruthy();
-    expect(within(grid).queryByText("ci")).toBeNull();
-    expect(within(grid).queryByText("deploy")).toBeNull();
-    // A child the response reported nothing under claims no count.
-    expect(within(cards[1]).queryByText(/subdomains?$/)).toBeNull();
-    expect(within(cards[1]).getByText("No description.")).toBeTruthy();
-  });
-
-  // The card reads name, then description, then the two figures. Set at the
-  // body size in the quiet tone, the description is the largest and the palest
-  // text in the card and reads as a second counts line, so it takes the
-  // secondary ink the artifact row's description takes and a size under the
-  // card title's, and only the counts stay quiet.
-  it("sets the subdomain card description under the title size in the secondary ink", async () => {
-    stubRegistry({
-      "/v1/ui/session": { body: posture({ public_mode: true }) },
-      "/v1/load_domain": {
-        body: {
-          path: "",
-          subdomains: [
-            {
-              path: "platform",
-              name: "platform",
-              description: "Platform engineering.",
-              subdomains: [{ path: "platform/ci", name: "ci" }],
-            },
-          ],
-          notable: [],
-        },
-      },
-    });
-    render(<App />);
-    const browser = await screen.findByLabelText("Domain browser");
-    const grid = within(browser).getByRole("list", { name: "Subdomains" });
-    const card = within(grid).getAllByRole("listitem")[0];
-    const title = within(card).getByRole("link");
-    const description = within(card).getByText("Platform engineering.");
-    const counts = within(card).getByText("1 subdomain");
-    expect(
-      parseFloat(window.getComputedStyle(description).fontSize),
-    ).toBeLessThan(parseFloat(window.getComputedStyle(title).fontSize));
-    expect(window.getComputedStyle(description).color).not.toBe(
-      window.getComputedStyle(counts.parentElement as HTMLElement).color,
-    );
-    // The placeholder that stands where a child carries no description keeps
-    // the quiet tone, because it is not a description the author wrote.
-    expect(description.classList.contains("quiet")).toBe(false);
-  });
-
   // A §4.5.5 sparse chain arrives collapsed into one entry whose path holds
   // every segment it crossed and whose name holds only the last one. A card
   // drawn from the name puts finance/ap on screen as ap under the root, which
@@ -2893,13 +2425,14 @@ describe("the domain browser", () => {
     ).toBeNull();
   });
 
-  // Every visible artifact sits under the root, so the entry screen's own
-  // count is the §4.5.2 catalog rather than the artifacts the empty path
-  // holds directly, of which a registry organized into domains has none.
+  // Spec: §13.10 — the header states the listing's two counts, the figures
+  // the table's switch states, rather than the catalog read's, which counts
+  // artifacts under unlisted folders and leaves imports out. The root holds
+  // few artifacts of its own, so its header reads "0 here · N in all".
   it("counts the whole catalog and the top-level domains in the root header", async () => {
     stubRegistry({
       "/v1/ui/session": { body: posture({ public_mode: true }) },
-      "/v1/catalog": { body: catalogOf(312) },
+      "/v1/catalog": { body: catalogOf(315) },
       "/v1/load_domain": {
         body: {
           path: "",
@@ -2910,25 +2443,21 @@ describe("the domain browser", () => {
           notable: [],
         },
       },
+      "/v1/domain_artifacts": {
+        body: listingOf("", [], { direct_count: 0, subtree_count: 312 }),
+      },
     });
     render(<App />);
     const browser = await screen.findByLabelText("Domain browser");
     const head = within(browser).getByRole("heading", {
       level: 1,
     }).parentElement;
-    // The artifact figure comes from the catalog read, which answers apart
-    // from the domain read that drew the browser.
     await waitFor(() => {
-      expect(head?.textContent).toBe("All domains312 ARTIFACTS2 DOMAINS");
+      expect(head?.textContent).toBe("All domains0 HERE · 312 IN ALL2 DOMAINS");
     });
-    // The catalog count heads the page without continuing the listing: those
-    // artifacts sit under the subdomains rather than past a trimmed edge.
-    expect(screen.queryByTestId("listing-continuation")).toBeNull();
   });
-
-  // A domain that carries its artifacts in its subdomains is counted by what
-  // stands under it rather than by the listing it returned, so the header
-  // agrees with the per-child counts the same screen prints below it.
+  // A domain that carries its artifacts in its subdomains states both of the
+  // listing's counts, which include an import the catalog read leaves out.
   it("counts the whole subtree in a domain header, not the direct listing", async () => {
     stubRegistry({
       "/v1/ui/session": { body: posture({ public_mode: true }) },
@@ -2951,8 +2480,11 @@ describe("the domain browser", () => {
             { path: "platform/networking", name: "networking" },
             { path: "platform/storage", name: "storage" },
           ],
-          notable: [{ id: "platform/top1", type: "skill" }],
+          notable: [],
         },
+      },
+      "/v1/domain_artifacts": {
+        body: listingOf("platform", [{ id: "platform/top1" }], { direct_count: 1, subtree_count: 6 }),
       },
     });
     goTo("#/domain/platform");
@@ -2962,15 +2494,15 @@ describe("the domain browser", () => {
       level: 1,
     }).parentElement;
     await waitFor(() => {
-      expect(head?.textContent).toBe("platform5 ARTIFACTS3 SUBDOMAINS");
+      expect(head?.textContent).toBe("platform1 HERE · 6 IN ALL3 SUBDOMAINS");
     });
-    // The subtree count heads the page without continuing the listing: the
-    // four artifacts it counts past the listing sit under the subdomain cards
-    // rather than past a trimmed edge.
-    expect(screen.queryByTestId("listing-continuation")).toBeNull();
-    expect(within(browser).getByText("2 artifacts")).toBeTruthy();
+    // The switch states the same two figures.
+    expect(
+      within(screen.getByRole("group", { name: "Artifacts listed" }))
+        .getAllByRole("button")
+        .map((b) => b.textContent),
+    ).toEqual(["This domain 1", "Including subdomains 6"]);
   });
-
   // The counts qualify the domain name, so they sit on the title's line in
   // the marker casing a badge carries, with what the domain holds read first.
   it("sets the counts beside the domain name in caps, artifacts first", async () => {
@@ -2980,11 +2512,11 @@ describe("the domain browser", () => {
         body: {
           path: "platform",
           subdomains: [{ path: "platform/ci", name: "ci" }],
-          notable: [
-            { id: "platform/deploy", type: "skill" },
-            { id: "platform/build", type: "skill" },
-          ],
+          notable: [],
         },
+      },
+      "/v1/domain_artifacts": {
+        body: listingOf("platform", [{ id: "platform/deploy" }, { id: "platform/build" }]),
       },
     });
     goTo("#/domain/platform");
@@ -2993,7 +2525,9 @@ describe("the domain browser", () => {
     const heading = within(browser).getByRole("heading", { level: 1 });
     const head = heading.parentElement;
     expect(head).not.toBeNull();
-    expect(head?.textContent).toBe("platform2 ARTIFACTS1 SUBDOMAIN");
+    await waitFor(() => {
+      expect(head?.textContent).toBe("platform2 ARTIFACTS1 SUBDOMAIN");
+    });
     // A count qualifies the name it sits beside, so it takes the badge's
     // soft tone. Drawn outlined it competes with the type badges the listing
     // below the heading is scanned by.
@@ -3031,168 +2565,40 @@ describe("the domain browser", () => {
     stubRegistry({
       "/v1/ui/session": { body: posture({ public_mode: true }) },
       "/v1/load_domain": { body: emptyDomain },
+      "/v1/domain_artifacts": { body: listingOf("") },
     });
     render(<App />);
     await screen.findByLabelText("Domain browser");
     expect(screen.getByText("The registry holds no domains.")).toBeTruthy();
-    expect(screen.getByText("No artifacts here")).toBeTruthy();
-    expect(
-      screen.getByText(
-        "Artifacts published directly to this domain appear here.",
-      ),
-    ).toBeTruthy();
+    // The table keeps its column labels and states the absence under them.
+    const table = await screen.findByRole("table", { name: "Artifacts" });
+    expect(await within(table).findByText("No artifacts here")).toBeTruthy();
+    expect(within(table).getByText("No artifact the registry lets you see is in this domain.")).toBeTruthy();
+    expect(screen.queryByRole("group", { name: "Artifacts listed" })).toBeNull();
   });
-
-  // Spec: §13.10 — the page-scope absence is the two-line state: a title in
-  // the surface's own ink over the sentence that says what would appear
-  // there. Drawn as the sentence alone, the card reads as a caption that lost
-  // its content rather than as the state the design draws.
-  it("draws a page-scope absence as a title over its sentence", async () => {
-    stubRegistry({
-      "/v1/ui/session": { body: posture({ public_mode: true }) },
-      "/v1/load_domain": { body: emptyDomain },
-    });
-    render(<App />);
-    await screen.findByLabelText("Domain browser");
-    const card = screen
-      .getByText("Artifacts published directly to this domain appear here.")
-      .closest(".empty") as HTMLElement;
-    expect(card.className.split(" ")).toContain("empty-page");
-    const lines = Array.from(card.children).map((line) => [
-      line.className,
-      line.textContent,
-    ]);
-    expect(lines).toEqual([
-      ["empty-title", "No artifacts here"],
-      [
-        "empty-body",
-        "Artifacts published directly to this domain appear here.",
-      ],
-    ]);
-    expect(window.getComputedStyle(card.children[0]).color).toBe("var(--ink)");
-  });
-
-  // Spec: §13.10 — a leaf domain's artifact listing is the whole of what the
-  // domain holds, and it stays on the first screen. The absent subdomain
-  // section drops its label along with the card the grid would have occupied,
-  // on the same reading as the artifact rail's frontmatter section, and
-  // leaves one quiet line in place of both.
+  // Spec: §13.10 — a leaf domain's table is the whole of what the domain
+  // holds, and it stays on the first screen. The absent subdomain section
+  // drops its label and leaves one quiet line in place of the tiles.
   it("drops the subdomains label and its card on a leaf domain", async () => {
     stubRegistry({
       "/v1/ui/session": { body: posture({ public_mode: true }) },
       "/v1/load_domain": {
-        body: {
-          path: "ops",
-          description: "Ops.",
-          subdomains: [],
-          notable: [{ id: "ops/runbook", type: "rule" }],
-        },
+        body: { path: "ops", description: "Ops.", subdomains: [], notable: [] },
       },
+      "/v1/domain_artifacts": { body: listingOf("ops", [{ id: "ops/runbook", type: "rule" }]) },
     });
     goTo("#/domain/ops");
     render(<App />);
     const browser = await screen.findByLabelText("Domain browser");
     expect(within(browser).queryByText("Subdomains")).toBeNull();
-    expect(within(browser).queryByText("No subdomains")).toBeNull();
     const line = within(browser).getByText(
       "No subdomains are nested under this one.",
     );
     expect(line.className.split(" ")).toContain("quiet");
     expect(line.closest(".empty")).toBeNull();
     // What the domain does hold is what the reader meets under the line.
-    expect(within(browser).getByText("Artifacts in this domain")).toBeTruthy();
-    expect(within(browser).getByText("ops/runbook")).toBeTruthy();
-  });
-
-  // §4.5.5 folding can leave a domain with an empty subdomain list and an
-  // empty direct listing while its whole content arrived lifted. The two
-  // empty panels would then contradict the header count and stand between it
-  // and the entries it counts.
-  it("states no absence on a domain whose every entry arrived folded", async () => {
-    stubRegistry({
-      "/v1/ui/session": { body: posture({ public_mode: true }) },
-      "/v1/load_domain": {
-        body: {
-          path: "finance",
-          description: "Finance.",
-          subdomains: [],
-          notable: [
-            { id: "finance/ap/pay-invoice", type: "skill", folded_from: "ap" },
-            { id: "finance/ar/send-invoice", type: "skill", folded_from: "ar" },
-          ],
-        },
-      },
-    });
-    goTo("#/domain/finance");
-    render(<App />);
-    const browser = await screen.findByLabelText("Domain browser");
-    expect(within(browser).queryByText("No subdomains")).toBeNull();
-    expect(within(browser).queryByText("No artifacts here")).toBeNull();
-    // The header count and the group it refers to are what the screen holds.
-    expect(within(browser).getByText("2 ARTIFACTS")).toBeTruthy();
-    expect(
-      within(browser).getByText("Lifted from sparse subdomains"),
-    ).toBeTruthy();
-    expect(within(browser).getByText("finance/ap/pay-invoice")).toBeTruthy();
-  });
-
-  // Spec: §13.10 — the header counts the subtree the §4.5.2 catalog read
-  // returned while the listing under it carries what the domain holds
-  // directly. A domain that carries everything one level down would draw a
-  // page-scope card saying no artifact is here directly under a badge
-  // counting one, and the two figures contradict each other. The subdomain
-  // cards already state where the counted entries sit, so the card stands
-  // down for a line naming that population.
-  it("states no artifact absence where the subdomains hold what the header counts", async () => {
-    stubRegistry({
-      "/v1/ui/session": { body: posture({ public_mode: true }) },
-      "/v1/load_domain": {
-        body: {
-          path: "a/b",
-          description: "B.",
-          subdomains: [{ path: "a/b/c/d/e", name: "e" }],
-          notable: [],
-        },
-      },
-      "/v1/catalog": { body: { ids: ["a/b/c/d/e/deep-artifact"] } },
-    });
-    goTo("#/domain/a%2Fb");
-    render(<App />);
-    const browser = await screen.findByLabelText("Domain browser");
-    await waitFor(() => {
-      expect(within(browser).getByText("1 ARTIFACT")).toBeTruthy();
-    });
-    expect(within(browser).queryByText("No artifacts here")).toBeNull();
-    expect(within(browser).queryByText("Artifacts in this domain")).toBeNull();
-    const line = within(browser).getByText(
-      "Every artifact under this domain sits inside the subdomains above.",
-    );
-    expect(line.className.split(" ")).toContain("quiet");
-    expect(line.closest(".empty")).toBeNull();
-    // What the header counts is still reachable from the card above the line.
-    expect(within(browser).getByText("c/d/e")).toBeTruthy();
-  });
-
-  // A domain whose subdomains hold nothing either is a different state: no
-  // count contradicts the card, and the card is what states the absence.
-  it("keeps the artifact absence where the subtree holds nothing", async () => {
-    stubRegistry({
-      "/v1/ui/session": { body: posture({ public_mode: true }) },
-      "/v1/load_domain": {
-        body: {
-          path: "a/b",
-          description: "B.",
-          subdomains: [{ path: "a/b/c", name: "c" }],
-          notable: [],
-        },
-      },
-      "/v1/catalog": { body: { ids: [] } },
-    });
-    goTo("#/domain/a%2Fb");
-    render(<App />);
-    const browser = await screen.findByLabelText("Domain browser");
-    expect(within(browser).getByText("Artifacts in this domain")).toBeTruthy();
-    expect(within(browser).getByText("No artifacts here")).toBeTruthy();
+    expect(within(browser).getByRole("heading", { name: "Artifacts" })).toBeTruthy();
+    expect(await within(browser).findByRole("link", { name: "runbook" })).toBeTruthy();
   });
 });
 
@@ -5538,9 +4944,9 @@ describe("the artifact viewer", () => {
     goTo("#/artifact/platform%2Freview");
     render(<App />);
     await screen.findByLabelText("Artifact viewer");
-    // Nothing stands open: no field, no View button, no VERSION label.
+    // Nothing stands open: no field, no combobox, no VERSION label.
     expect(screen.queryByLabelText("Version")).toBeNull();
-    expect(screen.queryByRole("button", { name: "View" })).toBeNull();
+    expect(screen.queryByRole("combobox")).toBeNull();
     // The badge that states the version is what opens the field, and it sits
     // in the title row beside the type badge.
     const trigger = screen.getByRole("button", { name: /^Version v2\.3\.0/ });
@@ -5549,7 +4955,7 @@ describe("the artifact viewer", () => {
     expect(trigger.closest(".page-title")).not.toBeNull();
     fireEvent.click(trigger);
     expect(screen.getByLabelText("Version")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "View" })).toBeTruthy();
+    expect(screen.getByRole("combobox", { name: "Version" })).toBeTruthy();
     expect(trigger.getAttribute("aria-expanded")).toBe("true");
     // Escape abandons the disclosure and leaves the header as it was.
     fireEvent.keyDown(screen.getByLabelText("Version"), { key: "Escape" });
@@ -5982,7 +5388,7 @@ describe("the artifact viewer", () => {
     });
     expect(popover.id).toBe(controls);
     within(popover).getByLabelText("Version");
-    within(popover).getByRole("button", { name: "View" });
+    within(popover).getByRole("combobox", { name: "Version" });
   });
 
   // Both of the picker's transient parts remove themselves: the disclosed
@@ -6100,7 +5506,10 @@ describe("the artifact viewer", () => {
     // The version already on screen, which writes the state it already holds
     // and so renders nothing of its own for the handover to follow.
     openVersionPicker();
-    fireEvent.click(screen.getByRole("button", { name: "View" }));
+    fireEvent.change(screen.getByLabelText("Version"), {
+      target: { value: "1.0.0" },
+    });
+    fireEvent.keyDown(screen.getByLabelText("Version"), { key: "Enter" });
     await waitFor(() => {
       expect(screen.queryByLabelText("Version")).toBeNull();
     });
@@ -6242,15 +5651,14 @@ describe("the artifact viewer", () => {
     ).toBe("false");
   });
 
-  // A pin the registry refused is still the string the field opens on, so
-  // reopening the picker on it with the caret at its end let the reader's
-  // correction be appended to the refused pin: 0.1.0 typed into a field
-  // holding 9.9.9 asks the registry for 9.9.90.1.0, which it refuses again.
-  // The field is mounted per opening and its text is selected on mount, so
-  // the correction replaces the refused pin and an abandoned edit is
+  // The combobox filters the list by the text it holds, so a field that
+  // reopened on the refused pin would list only the versions containing it
+  // and would append the reader's correction to it: 0.1.0 typed after 9.9.9
+  // asks the registry for 9.9.90.1.0. The field is mounted per opening and
+  // opens empty, so the correction is typed fresh and an abandoned edit is
   // discarded with the popover.
   // Spec: §13.10
-  it("selects the refused pin when the version picker reopens on it", async () => {
+  it("opens the version combobox empty after a refused pin", async () => {
     stubRegistry({
       "/v1/ui/session": { body: posture({ public_mode: true }) },
       "/v1/load_artifact": {
@@ -6284,18 +5692,14 @@ describe("the artifact viewer", () => {
 
     openVersionPicker();
     const reopened = screen.getByLabelText("Version") as HTMLInputElement;
-    expect(reopened.value).toBe("9.9.9");
-    // The whole string is selected, so the next keystroke replaces it.
-    expect(reopened.selectionStart).toBe(0);
-    expect(reopened.selectionEnd).toBe("9.9.9".length);
-
+    expect(reopened.value).toBe("");
     // An edit the reader abandons is discarded with the popover rather than
     // waiting in the field the next opening presents.
     fireEvent.change(reopened, { target: { value: "9.9" } });
     fireEvent.keyDown(document, { key: "Escape" });
     openVersionPicker();
     expect((screen.getByLabelText("Version") as HTMLInputElement).value).toBe(
-      "9.9.9",
+      "",
     );
   });
 
@@ -7463,25 +6867,6 @@ describe("the layer panel", () => {
     expect(headers[6].textContent).toBe("");
   });
 
-  // The table's columns are fixed proportions floored at the width they are
-  // drawn at, so a viewport too narrow to hold them scrolls the table
-  // sideways rather than squeezing a cell into one character to the line. The
-  // container is a focusable region so a keyboard reaches the scroll.
-  it("puts the table in a container that scrolls sideways", async () => {
-    stubRegistry({
-      "/v1/ui/session": { body: posture({ subject: "alice@acme.com" }) },
-      "/v1/layers": { body: { layers: [userLayer()] } },
-    });
-    goTo("#/layers");
-    render(<App />);
-    await screen.findByLabelText("Layer panel");
-    const table = document.querySelector("table.layer-table") as HTMLElement;
-    const container = table.parentElement as HTMLElement;
-    expect(container.classList.contains("table-scroll")).toBe(true);
-    expect(container.tabIndex).toBe(0);
-    expect(container.getAttribute("aria-label")).toBe("Layers");
-  });
-
   // Every row shares one grid and the actions column is fixed width, so the
   // row's controls stay on one line: one action plus an overflow control.
   // Rendering Edit, Reingest, and Unregister side by side stacked them and
@@ -8415,20 +7800,21 @@ describe("the layer panel", () => {
     goTo("#/layers");
     render(<App />);
     const panel = within(await screen.findByLabelText("Layer panel"));
-    // Spec: §4.6 ("Collisions"). The lead has to state that a same-ID
-    // collision is rejected at ingest and name the remedy: rename the
-    // artifact or remove the other copy first. Copy promising that the
-    // higher precedence simply wins describes shadowing the registry refuses.
+    // Spec: §4.6 (Same-ID copies). The lead states that a second layer
+    // stores its own copy of an ID and that each caller is served the copy
+    // of its highest-precedence visible layer, its own layers first. It no
+    // longer names the removed ingest.collision rejection.
     const lead = panel.getByText(
       /Sources the catalog is composed from/,
     ).textContent;
-    expect(lead).toContain(
-      "Two layers cannot both carry the same artifact ID: a same-ID artifact " +
-        "in a second layer is rejected at ingest with ingest.collision, so " +
-        "rename it or remove the other copy first. The order below sets " +
-        "precedence.",
+    expect(lead?.replace(/\s+/g, " ")).toContain(
+      "A layer that carries an artifact ID another layer also carries " +
+        "stores its own copy, and each caller is served the copy of the " +
+        "highest-precedence layer it can see that holds the ID, its own " +
+        "layers first. The order below sets precedence.",
     );
-    expect(lead).not.toContain("the higher precedence wins");
+    expect(lead).not.toContain("ingest.collision");
+    expect(lead).not.toContain("rename it");
     expect(lead).not.toContain("extends");
     // The qualifier sits on the label's own line rather than in a paragraph
     // below the label.
@@ -14383,11 +13769,16 @@ describe("the layer write flows", () => {
     expect(
       within(trail).getByRole("link", { name: "Layers" }).getAttribute("href"),
     ).toBe("#/layers");
-    // What a restore does closes the page, because the button alone names
-    // neither the precedence it returns to nor the refusal it can meet.
-    expect(surface.textContent).toContain(
-      "Restoring puts the layer back at its previous precedence.",
+    // Spec: §4.6 (Same-ID copies), §8.4. What a restore does closes the
+    // page, because the button alone names neither the precedence it returns
+    // to nor that its copies serve again beside other layers' copies. A
+    // restore is not refused for an ID another layer now holds.
+    expect(surface.textContent?.replace(/\s+/g, " ")).toContain(
+      "Restoring puts the layer back at its previous precedence. Its copies " +
+        "are served again beside the copies other layers stored meanwhile, " +
+        "by the same precedence.",
     );
+    expect(surface.textContent).not.toContain("the restore is refused and names it");
   });
 
   // The restore table and the layer table are one link apart, so this table's
@@ -16531,921 +15922,7 @@ describe("the shell’s identity cluster", () => {
   });
 });
 
-describe("the trimmed listing", () => {
-  const trimmed = {
-    path: "platform",
-    subdomains: [],
-    notable: [
-      { id: "platform/deploy", type: "skill" },
-      { id: "platform/lint", type: "skill" },
-    ],
-    note: "The listing was trimmed to fit the response budget.",
-  };
-
-  /** heldBy is the catalog a domain holding `count` artifacts answers with. */
-  function heldBy(path: string, count: number): string[] {
-    return Array.from(
-      { length: count },
-      (_, i) => `${path}/svc${String(i + 1)}`,
-    );
-  }
-
-  // The §4.5.5 notable_count cap trims the listing without a rendering note,
-  // because the note covers the budget and depth reductions alone. The page
-  // reads what the domain holds off the untruncated §4.5.2 catalog instead, so
-  // a listing the cap trimmed is not presented as the whole domain.
-  it("states the domain's own count where the cap trimmed the listing and the response carries no note", async () => {
-    const capped = {
-      path: "platform",
-      subdomains: [],
-      notable: heldBy("platform", 10).map((id) => ({ id, type: "skill" })),
-    };
-    stubRegistry({
-      "/v1/ui/session": { body: posture({ public_mode: true }) },
-      "/v1/load_domain": { body: capped },
-      "/v1/catalog": { body: { ids: heldBy("platform", 24) } },
-    });
-    goTo("#/domain/platform");
-    render(<App />);
-    await screen.findByLabelText("Domain browser");
-    expect(await screen.findByText("listing trimmed")).toBeTruthy();
-    expect(screen.getByText("24 ARTIFACTS")).toBeTruthy();
-    const line = await screen.findByTestId("listing-continuation");
-    expect(line.textContent).toContain("10 of 24 artifacts shown.");
-    expect(
-      within(line)
-        .getByRole("link", { name: "Search this domain" })
-        .getAttribute("href"),
-    ).toBe(searchHref("scope:platform"));
-  });
-
-  // A listing that carries everything the domain holds is not a trimmed one,
-  // and the catalog read that establishes it draws neither the pill nor the
-  // continuation line.
-  it("draws no trimmed treatment where the catalog counts what the listing carries", async () => {
-    const whole = {
-      path: "platform",
-      subdomains: [],
-      notable: heldBy("platform", 3).map((id) => ({ id, type: "skill" })),
-    };
-    stubRegistry({
-      "/v1/ui/session": { body: posture({ public_mode: true }) },
-      "/v1/load_domain": { body: whole },
-      "/v1/catalog": { body: { ids: heldBy("platform", 3) } },
-    });
-    goTo("#/domain/platform");
-    render(<App />);
-    await screen.findByLabelText("Domain browser");
-    expect(await screen.findByText("3 ARTIFACTS")).toBeTruthy();
-    await waitFor(() => {
-      expect(requests.some((r) => r.url.startsWith("/v1/catalog"))).toBe(true);
-    });
-    expect(screen.queryByText("listing trimmed")).toBeNull();
-    expect(screen.queryByTestId("listing-continuation")).toBeNull();
-  });
-
-  // The trimmed case is a pill among the header badges and a line at the end
-  // of the list stating what is on the page against the domain's own count,
-  // with a control that continues past the returned edge. The continuation is
-  // a scoped search, because load_domain offers no lever over the notable
-  // list.
-  it("states the shown count against the total and continues into the scoped search", async () => {
-    stubRegistry({
-      "/v1/ui/session": { body: posture({ public_mode: true }) },
-      "/v1/load_domain": { body: trimmed },
-      "/v1/catalog": { body: { ids: heldBy("platform", 21) } },
-      "/v1/search_artifacts": { body: { total_matched: 21 } },
-    });
-    goTo("#/domain/platform");
-    render(<App />);
-    await screen.findByLabelText("Domain browser");
-    // The marker reads as neither content nor error, so it takes the filled
-    // chip in the metadata tone the counts beside it take rather than the
-    // accent-outlined badge, which reads as a warning.
-    const pill = screen.getByText("listing trimmed");
-    expect(pill.className.split(" ")).toContain("badge-marker");
-    expect(pill.className).not.toContain("badge-accent");
-    const line = await screen.findByTestId("listing-continuation");
-    await waitFor(() => {
-      expect(line.textContent).toContain("2 of 21 artifacts shown.");
-    });
-    const cont = within(line).getByRole("link", { name: "Search this domain" });
-    expect(cont.getAttribute("href")).toBe(searchHref("scope:platform"));
-    goTo(searchHref("scope:platform"));
-    await screen.findByLabelText("Search");
-    await waitFor(() => {
-      expect(
-        requests.some(
-          (r) =>
-            r.url.startsWith("/v1/search_artifacts") &&
-            r.url.includes("scope=platform"),
-        ),
-      ).toBe(true);
-    });
-    // Raising the subtree depth is what the control must not do: the notable
-    // list is capped independently of it, so a deeper read returns no
-    // artifact the reader does not already hold.
-    expect(
-      requests.some(
-        (r) => r.url.startsWith("/v1/load_domain") && r.url.includes("depth=3"),
-      ),
-    ).toBe(false);
-  });
-
-  // The continuation hands the reader to the scoped search, which opens at
-  // its own cap and cannot ask §5 for a top_k above the ceiling. A domain
-  // holding more than that ceiling therefore has no listing that carries the
-  // withheld artifacts, so the control names the search it opens instead of
-  // promising a load that arrives with nothing more than the reader holds.
-  it("names the scoped search it hands off to rather than promising the withheld artifacts", async () => {
-    stubRegistry({
-      "/v1/ui/session": { body: posture({ public_mode: true }) },
-      "/v1/load_domain": {
-        body: {
-          path: "scale",
-          subdomains: [],
-          notable: heldBy("scale", 10).map((id) => ({ id, type: "skill" })),
-        },
-      },
-      "/v1/catalog": { body: { ids: heldBy("scale", 60) } },
-    });
-    goTo("#/domain/scale");
-    render(<App />);
-    await screen.findByLabelText("Domain browser");
-    const line = await screen.findByTestId("listing-continuation");
-    await waitFor(() => {
-      expect(line.textContent).toContain("10 of 60 artifacts shown.");
-    });
-    const cont = within(line).getByTestId("listing-continue");
-    expect(cont.textContent).toBe("Search this domain");
-    expect(cont.getAttribute("href")).toBe(searchHref("scope:scale"));
-    // No wording on the row offers to load, or to produce the rest, because
-    // the press loads no artifact and the rest is past what §5 serves.
-    expect(line.textContent).not.toMatch(/load/i);
-    expect(line.textContent).not.toMatch(/the rest/i);
-  });
-
-  // The registry root bounds nothing, so its continuation carries no scope
-  // filter and the label names the catalog-wide search it opens.
-  it("names the catalog-wide search at the registry root", async () => {
-    stubRegistry({
-      "/v1/ui/session": { body: posture({ public_mode: true }) },
-      "/v1/load_domain": {
-        body: {
-          path: "",
-          subdomains: [],
-          notable: heldBy("", 10).map((id) => ({
-            id: id.replace(/^\//, ""),
-            type: "skill",
-          })),
-          note: "The listing was trimmed to fit the response budget.",
-        },
-      },
-      "/v1/catalog": { body: { ids: heldBy("root", 60) } },
-    });
-    goTo("#/");
-    render(<App />);
-    await screen.findByLabelText("Domain browser");
-    const cont = await screen.findByTestId("listing-continue");
-    expect(cont.textContent).toBe("Search the catalog");
-    expect(cont.getAttribute("href")).toBe(searchHref(""));
-  });
-
-  // The continuation is the listing's own last row rather than a note under
-  // the page: it closes the same bordered card the artifacts are drawn in, so
-  // it reads as the edge of the listing.
-  it("closes the artifact list with the continuation as its final row", async () => {
-    stubRegistry({
-      "/v1/ui/session": { body: posture({ public_mode: true }) },
-      "/v1/load_domain": { body: trimmed },
-      "/v1/catalog": { body: { ids: heldBy("platform", 21) } },
-    });
-    goTo("#/domain/platform");
-    render(<App />);
-    await screen.findByLabelText("Domain browser");
-    const line = await screen.findByTestId("listing-continuation");
-    const list = line.closest("ul.artifact-list");
-    expect(list).not.toBeNull();
-    expect(list?.lastElementChild).toBe(line);
-    // The card the continuation closes is the one the artifacts are listed
-    // in, rather than a second card of its own below them.
-    expect(within(list as HTMLElement).getByText("platform/lint")).toBeTruthy();
-  });
-
-  // A domain with dozens of children is a map rather than a card grid, so the
-  // subdomains become count tiles under a filter and the artifacts a sortable
-  // table.
-  it("switches to tiles and a sortable table past the at-scale threshold", async () => {
-    stubRegistry({
-      "/v1/ui/session": { body: posture({ public_mode: true }) },
-      "/v1/load_domain": {
-        body: {
-          path: "platform",
-          subdomains: Array.from({ length: 24 }, (_, i) => ({
-            path: `platform/d${String(i)}`,
-            name: `d${String(i)}`,
-          })),
-          notable: [
-            {
-              id: "platform/deploy",
-              type: "skill",
-              version: "2.0.0",
-              source: "featured",
-            },
-            { id: "platform/lint", type: "rule", version: "1.0.0" },
-          ],
-        },
-      },
-    });
-    goTo("#/domain/platform");
-    render(<App />);
-    const browser = await screen.findByLabelText("Domain browser");
-    const showAll = within(browser).getByTestId("show-all-subdomains");
-    expect(showAll.textContent).toBe("Show all 24 subdomains");
-    // The disclosure over the tile grid is drawn quiet, so it does not read as
-    // the loudest control on the surface (§13.10).
-    expect(showAll.classList.contains("tile-more")).toBe(true);
-    fireEvent.change(within(browser).getByLabelText("Filter subdomains"), {
-      target: { value: "d1" },
-    });
-    expect(within(browser).queryByRole("link", { name: "d2" })).toBeNull();
-    // The author's own picks keep their own heading, and the table sorts on
-    // the column the sort control names.
-    expect(
-      within(browser).getByText("Curated by the domain author"),
-    ).toBeTruthy();
-    const picks = within(browser).getByRole("list", {
-      name: "Curated artifacts",
-    });
-    expect(within(picks).getByRole("link", { name: "deploy" })).toBeTruthy();
-  });
-
-  // A domain past the threshold that holds nothing directly keeps the table
-  // it would have drawn, and states the absence under the column labels. The
-  // labels are what say what the listing would have carried, so dropping the
-  // table for a card leaves the reader with no account of the list and takes
-  // the surface off the at-scale treatment the tiles above it belong to.
-  //
-  // Spec: §13.10
-  it("keeps the at-scale table over an empty direct listing", async () => {
-    stubRegistry({
-      "/v1/ui/session": { body: posture({ public_mode: true }) },
-      "/v1/load_domain": {
-        body: {
-          path: "support",
-          subdomains: Array.from({ length: 24 }, (_, i) => ({
-            path: `support/d${String(i)}`,
-            name: `d${String(i)}`,
-          })),
-          notable: [],
-        },
-      },
-    });
-    goTo("#/domain/support");
-    render(<App />);
-    const browser = await screen.findByLabelText("Domain browser");
-    const table = within(browser).getByLabelText("Artifacts");
-    expect(
-      [...table.querySelectorAll("th.column-label")].map(
-        (th) => th.textContent,
-      ),
-    ).toEqual(["Artifact", "Type", "Version", "Tags", "Description"]);
-    // The absence is stated inside the table body rather than in a card that
-    // replaced it.
-    const message = within(table).getByText("No artifacts in this domain");
-    expect(message.closest("td.table-empty")).not.toBeNull();
-    expect(
-      within(table).getByText(
-        "It exists to hold subdomains. Open one from the list above.",
-      ),
-    ).toBeTruthy();
-    // The controls act on rows, and there are none.
-    expect(
-      within(browser).queryByLabelText("Filter in this domain"),
-    ).toBeNull();
-    expect(within(browser).queryByLabelText("Sort artifacts")).toBeNull();
-  });
-
-  // The at-scale table states each identifier under the domain the page is
-  // on. The heading names that domain already, so a cell carrying the whole
-  // identifier spends the column on a prefix every row shares (§13.10).
-  it("states an at-scale artifact identifier under the current domain", async () => {
-    const scope = "finance/accounts-payable/invoicing";
-    stubRegistry({
-      "/v1/ui/session": { body: posture({ public_mode: true }) },
-      "/v1/load_domain": {
-        body: {
-          path: scope,
-          subdomains: Array.from({ length: 24 }, (_, i) => ({
-            path: `${scope}/d${String(i)}`,
-            name: `d${String(i)}`,
-          })),
-          notable: [
-            { id: `${scope}/pay-invoice`, type: "skill", version: "2.0.0" },
-            {
-              id: `${scope}/disputes/hold-payment`,
-              type: "rule",
-              version: "1.0.0",
-            },
-          ],
-        },
-      },
-    });
-    goTo(`#/domain/${encodeURIComponent(scope)}`);
-    render(<App />);
-    const browser = await screen.findByLabelText("Domain browser");
-    const table = within(browser).getByLabelText("Artifacts");
-
-    // A row directly under the domain states its own name, and a row from a
-    // subdomain states the levels between, which is what tells the two apart.
-    const leaf = within(table).getByRole("link", { name: "pay-invoice" });
-    const nested = within(table).getByRole("link", {
-      name: "disputes/hold-payment",
-    });
-    expect(table.textContent).not.toContain(scope);
-    // The link still addresses the whole identifier, and carries it for a
-    // reader who needs the row's absolute name.
-    expect(leaf.getAttribute("href")).toBe(
-      artifactHref(`${scope}/pay-invoice`),
-    );
-    expect(leaf.getAttribute("title")).toBe(`${scope}/pay-invoice`);
-    expect(nested.getAttribute("href")).toBe(
-      artifactHref(`${scope}/disputes/hold-payment`),
-    );
-
-    // The filter runs over what the column states, so a word from the shared
-    // prefix matches no row rather than every row.
-    const arthead = within(browser).getByRole("heading", {
-      name: "Artifacts",
-    }).parentElement as HTMLElement;
-    fireEvent.change(within(arthead).getByLabelText("Filter in this domain"), {
-      target: { value: "accounts-payable" },
-    });
-    expect(
-      within(browser).getByText("Clear the filter or pick another type."),
-    ).toBeTruthy();
-    fireEvent.change(within(arthead).getByLabelText("Filter in this domain"), {
-      target: { value: "disputes" },
-    });
-    expect(
-      within(browser).getByRole("link", { name: "disputes/hold-payment" }),
-    ).toBeTruthy();
-    expect(
-      within(browser).queryByRole("link", { name: "pay-invoice" }),
-    ).toBeNull();
-  });
-
-  // A filter that matches nothing on the at-scale surface states the outcome
-  // the way every other zero-result listing in the build does, and the section
-  // count reports the filtered listing rather than the unfiltered total.
-  it("states the outcome when an at-scale filter matches nothing", async () => {
-    stubRegistry({
-      "/v1/ui/session": { body: posture({ public_mode: true }) },
-      "/v1/load_domain": {
-        body: {
-          path: "platform",
-          subdomains: Array.from({ length: 24 }, (_, i) => ({
-            path: `platform/d${String(i)}`,
-            name: `d${String(i)}`,
-          })),
-          notable: [
-            { id: "platform/deploy", type: "skill", version: "2.0.0" },
-            { id: "platform/lint", type: "rule", version: "1.0.0" },
-          ],
-        },
-      },
-    });
-    goTo("#/domain/platform");
-    render(<App />);
-    const browser = await screen.findByLabelText("Domain browser");
-
-    const subhead = within(browser).getByRole("heading", {
-      name: "Subdomains",
-    }).parentElement as HTMLElement;
-    expect(subhead.textContent).toContain("24");
-    fireEvent.change(within(subhead).getByLabelText("Filter subdomains"), {
-      target: { value: "zzz" },
-    });
-    expect(
-      within(browser).getByText("Clear the filter to see every subdomain."),
-    ).toBeTruthy();
-    // The grid is gone, the caption that describes its ordering goes with it,
-    // and the section count reports the filtered listing.
-    expect(
-      within(browser).queryByRole("list", { name: "Subdomains" }),
-    ).toBeNull();
-    expect(within(browser).queryByText("Sorted by artifact count.")).toBeNull();
-    expect(subhead.textContent).not.toContain("24");
-    expect(subhead.textContent).toContain("0");
-
-    const arthead = within(browser).getByRole("heading", {
-      name: "Artifacts",
-    }).parentElement as HTMLElement;
-    fireEvent.change(within(arthead).getByLabelText("Filter in this domain"), {
-      target: { value: "qqq" },
-    });
-    expect(
-      within(browser).getByText("Clear the filter or pick another type."),
-    ).toBeTruthy();
-    expect(within(browser).queryByLabelText("Artifacts")).toBeNull();
-
-    // Clearing the filter restores the listing and the count.
-    fireEvent.change(within(subhead).getByLabelText("Filter subdomains"), {
-      target: { value: "" },
-    });
-    expect(
-      within(browser).getByRole("list", { name: "Subdomains" }),
-    ).toBeTruthy();
-    expect(subhead.textContent).toContain("24");
-  });
-
-  // Both at-scale filters rewrite a result set whose count is drawn in a
-  // heading and in the table body, where a reader who cannot see the page
-  // reads neither. Each states its new count in a polite live region, the way
-  // the search surface and the command palette state theirs.
-  it("announces the at-scale filter counts", async () => {
-    stubRegistry({
-      "/v1/ui/session": { body: posture({ public_mode: true }) },
-      "/v1/load_domain": {
-        body: {
-          path: "platform",
-          subdomains: Array.from({ length: 24 }, (_, i) => ({
-            path: `platform/d${String(i)}`,
-            name: `d${String(i)}`,
-          })),
-          notable: [
-            { id: "platform/deploy", type: "skill", version: "2.0.0" },
-            { id: "platform/lint", type: "rule", version: "1.0.0" },
-          ],
-        },
-      },
-    });
-    goTo("#/domain/platform");
-    render(<App />);
-    const browser = await screen.findByLabelText("Domain browser");
-
-    // Both regions are mounted before a filter is typed and say nothing, so
-    // the first announcement lands on a region already in the tree.
-    const subs = within(browser).getByTestId("subdomain-filter-announcement");
-    const arts = within(browser).getByTestId("artifact-filter-announcement");
-    for (const region of [subs, arts]) {
-      expect(region.getAttribute("role")).toBe("status");
-      expect(region.getAttribute("aria-live")).toBe("polite");
-      expect(region.textContent).toBe("");
-    }
-
-    const subhead = within(browser).getByRole("heading", {
-      name: "Subdomains",
-    }).parentElement as HTMLElement;
-    fireEvent.change(within(subhead).getByLabelText("Filter subdomains"), {
-      target: { value: "d1" },
-    });
-    // d1 and d10 through d19.
-    expect(subs.textContent).toBe("11 of 24 subdomains matched.");
-    fireEvent.change(within(subhead).getByLabelText("Filter subdomains"), {
-      target: { value: "zzz" },
-    });
-    expect(subs.textContent).toBe("No subdomain matched.");
-    fireEvent.change(within(subhead).getByLabelText("Filter subdomains"), {
-      target: { value: "" },
-    });
-    expect(subs.textContent).toBe("");
-
-    const arthead = within(browser).getByRole("heading", {
-      name: "Artifacts",
-    }).parentElement as HTMLElement;
-    fireEvent.change(within(arthead).getByLabelText("Filter in this domain"), {
-      target: { value: "lint" },
-    });
-    expect(arts.textContent).toBe("1 of 2 artifacts matched.");
-    // A type chip narrows the same listing, so it reports through the same
-    // region as the typed filter.
-    fireEvent.change(within(arthead).getByLabelText("Filter in this domain"), {
-      target: { value: "" },
-    });
-    expect(arts.textContent).toBe("");
-    fireEvent.click(within(arthead).getByRole("button", { name: "skill" }));
-    expect(arts.textContent).toBe("1 of 2 artifacts matched.");
-  });
-
-  // §4.5.5 caps the notable list, so the at-scale table filters a partial view
-  // of the domain. A filter that matches nothing among the returned rows has
-  // established nothing about the artifacts the response withheld, and
-  // clearing the filter or changing the type loads none of them, so the table
-  // states the reach of the filter and continues into the search bounded to
-  // this domain carrying the same words.
-  //
-  // Spec: §13.10
-  it("continues a filter over a trimmed at-scale listing into the scoped search", async () => {
-    stubRegistry({
-      "/v1/ui/session": { body: posture({ public_mode: true }) },
-      "/v1/load_domain": {
-        body: {
-          path: "platform",
-          subdomains: Array.from({ length: 24 }, (_, i) => ({
-            path: `platform/d${String(i)}`,
-            name: `d${String(i)}`,
-          })),
-          notable: Array.from({ length: 10 }, (_, i) => ({
-            id: `platform/direct-${String(i + 1)}`,
-            type: "skill",
-          })),
-        },
-      },
-      "/v1/catalog": {
-        body: {
-          ids: Array.from(
-            { length: 25 },
-            (_, i) => `platform/direct-${String(i + 1)}`,
-          ),
-        },
-      },
-    });
-    goTo("#/domain/platform");
-    render(<App />);
-    const browser = await screen.findByLabelText("Domain browser");
-    const arthead = within(browser).getByRole("heading", {
-      name: "Artifacts",
-    }).parentElement as HTMLElement;
-
-    // An artifact past the returned edge is not reported as absent, and the
-    // recovery offered is the one that reaches it.
-    fireEvent.change(within(arthead).getByLabelText("Filter in this domain"), {
-      target: { value: "direct-25" },
-    });
-    const reach = await within(browser).findByTestId("listing-reach");
-    expect(reach.textContent).toContain("Nothing on this page matched.");
-    expect(reach.textContent).toContain(
-      "The filter covers the 10 artifacts this page loaded.",
-    );
-    expect(reach.textContent).toContain(
-      "15 more artifacts stand under this domain.",
-    );
-    expect(
-      within(browser).queryByText("Clear the filter or pick another type."),
-    ).toBeNull();
-    expect(
-      within(reach)
-        .getByRole("link", { name: "Search the whole domain" })
-        .getAttribute("href"),
-    ).toBe(searchHref("scope:platform direct-25"));
-
-    // A match among the returned rows is still an answer about those rows
-    // alone, so the continuation stands beside the row it found and the type
-    // chip travels with it.
-    fireEvent.change(within(arthead).getByLabelText("Filter in this domain"), {
-      target: { value: "direct-3" },
-    });
-    fireEvent.click(within(arthead).getByRole("button", { name: "skill" }));
-    expect(
-      within(browser).getByRole("link", { name: "direct-3" }),
-    ).toBeTruthy();
-    const found = within(browser).getByTestId("listing-reach");
-    expect(found.textContent).not.toContain("Nothing on this page matched.");
-    expect(
-      within(found)
-        .getByRole("link", { name: "Search the whole domain" })
-        .getAttribute("href"),
-    ).toBe(searchHref("type:skill scope:platform direct-3"));
-
-    // An unfiltered listing states its edge in the continuation row under the
-    // table and carries no filter continuation of its own.
-    fireEvent.change(within(arthead).getByLabelText("Filter in this domain"), {
-      target: { value: "" },
-    });
-    fireEvent.click(within(arthead).getByRole("button", { name: "All" }));
-    expect(within(browser).queryByTestId("listing-reach")).toBeNull();
-    expect(within(browser).getByTestId("listing-continuation")).toBeTruthy();
-  });
-
-  // The continuation row counts the rows the response returned, and a filter
-  // narrows the table without loading any more of them. Left standing under a
-  // filtered table it reports a figure the reader cannot see, and under an
-  // empty one it asserts rows are on screen directly beneath the reach line
-  // saying nothing matched. Both rows carry role="status", so the reader who
-  // is read the page hears the contradiction as well.
-  //
-  // Spec: §13.10
-  it("drops the continuation row while a filter narrows the at-scale table", async () => {
-    stubRegistry({
-      "/v1/ui/session": { body: posture({ public_mode: true }) },
-      "/v1/load_domain": {
-        body: {
-          path: "platform",
-          subdomains: Array.from({ length: 24 }, (_, i) => ({
-            path: `platform/d${String(i)}`,
-            name: `d${String(i)}`,
-          })),
-          notable: Array.from({ length: 10 }, (_, i) => ({
-            id: `platform/direct-${String(i + 1)}`,
-            type: "skill",
-          })),
-        },
-      },
-      "/v1/catalog": {
-        body: {
-          ids: Array.from(
-            { length: 25 },
-            (_, i) => `platform/direct-${String(i + 1)}`,
-          ),
-        },
-      },
-    });
-    goTo("#/domain/platform");
-    render(<App />);
-    const browser = await screen.findByLabelText("Domain browser");
-    const arthead = within(browser).getByRole("heading", {
-      name: "Artifacts",
-    }).parentElement as HTMLElement;
-    const filter = within(arthead).getByLabelText("Filter in this domain");
-    await waitFor(() => {
-      expect(
-        within(browser).getByTestId("listing-continuation").textContent,
-      ).toContain("10 of 25 artifacts shown.");
-    });
-
-    // A filter that matches nothing leaves an empty table, and no row under it
-    // claims ten artifacts are shown.
-    fireEvent.change(filter, { target: { value: "zzzz" } });
-    expect(within(browser).queryAllByRole("row")).toHaveLength(0);
-    expect(within(browser).queryByTestId("listing-continuation")).toBeNull();
-    expect(within(browser).queryByText(/artifacts shown\./)).toBeNull();
-
-    // A filter that matches one row does not claim ten either.
-    fireEvent.change(filter, { target: { value: "direct-1" } });
-    expect(
-      within(browser).getByRole("link", { name: "direct-1" }),
-    ).toBeTruthy();
-    expect(within(browser).queryByTestId("listing-continuation")).toBeNull();
-
-    // A type chip narrows the same way a typed filter does.
-    fireEvent.change(filter, { target: { value: "" } });
-    fireEvent.click(within(arthead).getByRole("button", { name: "skill" }));
-    expect(within(browser).queryByTestId("listing-continuation")).toBeNull();
-
-    // Clearing both restores the row, because the table is drawing the rows it
-    // counts again.
-    fireEvent.click(within(arthead).getByRole("button", { name: "All" }));
-    expect(
-      within(browser).getByTestId("listing-continuation").textContent,
-    ).toContain("10 of 25 artifacts shown.");
-  });
-
-  // §4.5.5 caps the notable list, so a sort over the at-scale table ranks the
-  // returned rows rather than the domain. A version ranking whose top row is
-  // the highest version the page loaded reads as the domain's highest, so the
-  // table states the reach of the sort on the terms the filter already uses
-  // and continues into the search bounded to this domain.
-  //
-  // Spec: §13.10
-  it("states the reach of a sort over a trimmed at-scale listing", async () => {
-    stubRegistry({
-      "/v1/ui/session": { body: posture({ public_mode: true }) },
-      "/v1/load_domain": {
-        body: {
-          path: "platform",
-          subdomains: Array.from({ length: 24 }, (_, i) => ({
-            path: `platform/d${String(i)}`,
-            name: `d${String(i)}`,
-          })),
-          notable: Array.from({ length: 10 }, (_, i) => ({
-            id: `platform/direct-${String(i + 1)}`,
-            type: "skill",
-            version: "0.1.0",
-          })),
-        },
-      },
-      "/v1/catalog": {
-        body: {
-          ids: Array.from(
-            { length: 12 },
-            (_, i) => `platform/direct-${String(i + 1)}`,
-          ),
-        },
-      },
-    });
-    goTo("#/domain/platform");
-    render(<App />);
-    const browser = await screen.findByLabelText("Domain browser");
-    const arthead = within(browser).getByRole("heading", {
-      name: "Artifacts",
-    }).parentElement as HTMLElement;
-    await waitFor(() => {
-      expect(
-        within(browser).getByTestId("listing-continuation").textContent,
-      ).toContain("10 of 12 artifacts shown.");
-    });
-
-    // The listing's own ordering makes no claim past the rows it draws, so it
-    // stands under the continuation row alone.
-    expect(within(browser).queryByTestId("listing-reach")).toBeNull();
-
-    // Ranking by a column does, so the reach line states which rows were
-    // ranked and how many stand outside them.
-    fireEvent.change(within(arthead).getByLabelText("Sort artifacts"), {
-      target: { value: "version" },
-    });
-    const reach = within(browser).getByTestId("listing-reach");
-    expect(reach.textContent).toContain(
-      "The sort covers the 10 artifacts this page loaded.",
-    );
-    expect(reach.textContent).toContain(
-      "2 more artifacts stand under this domain.",
-    );
-    expect(reach.textContent).not.toContain("Nothing on this page matched.");
-    expect(
-      within(reach)
-        .getByRole("link", { name: "Search the whole domain" })
-        .getAttribute("href"),
-    ).toBe(searchHref("scope:platform"));
-    // The reach line reports the same edge the continuation row does, so the
-    // two do not stand together.
-    expect(within(browser).queryByTestId("listing-continuation")).toBeNull();
-
-    // Returning to the listing's own ordering returns the page to the row that
-    // states the edge without a control's reach to qualify.
-    fireEvent.change(within(arthead).getByLabelText("Sort artifacts"), {
-      target: { value: "id" },
-    });
-    expect(within(browser).queryByTestId("listing-reach")).toBeNull();
-    expect(
-      within(browser).getByTestId("listing-continuation").textContent,
-    ).toContain("10 of 12 artifacts shown.");
-  });
-
-  // The compact treatment is the one the design pass fixed for this count: the
-  // section label carries the count and the controls over the listing share
-  // its row, a tile states what the response reported below the child, and the
-  // table's column labels mark the columns while the control above them
-  // chooses the ordering.
-  it("carries the compact listing's controls on the section label's row", async () => {
-    stubRegistry({
-      "/v1/ui/session": { body: posture({ public_mode: true }) },
-      "/v1/load_domain": {
-        body: {
-          path: "platform",
-          subdomains: Array.from({ length: 24 }, (_, i) => ({
-            path: `platform/d${String(i)}`,
-            name: `d${String(i)}`,
-            // One child came back with a level under it and the rest came
-            // back empty, which is the pair of tiles the count line splits.
-            subdomains:
-              i === 0
-                ? [
-                    { path: "platform/d0/one", name: "one" },
-                    { path: "platform/d0/two", name: "two" },
-                  ]
-                : [],
-          })),
-          notable: [
-            {
-              id: "platform/deploy",
-              type: "skill",
-              version: "2.0.0",
-              tags: ["release"],
-              source: "featured",
-            },
-            { id: "platform/lint", type: "rule", version: "1.0.0" },
-            { id: "platform/notes", type: "agent", version: "1.2.0" },
-          ],
-        },
-      },
-    });
-    goTo("#/domain/platform");
-    render(<App />);
-    const browser = await screen.findByLabelText("Domain browser");
-
-    // The subdomain label states the count, and the filter and the view
-    // toggle stand on the label's own row rather than above the grid.
-    const subhead = within(browser).getByRole("heading", {
-      name: "Subdomains",
-    }).parentElement;
-    expect(subhead).not.toBeNull();
-    const subrow = within(subhead as HTMLElement);
-    expect(subrow.getByLabelText("Filter subdomains")).toBeTruthy();
-    // The switch is the segmented control the register form uses, so the
-    // chosen view is the segment raised onto the surface colour rather than
-    // the one filled with the track colour, and each segment is labelled in
-    // the sentence case every other segmented control in the build carries.
-    const viewSwitch = subrow.getByRole("group", { name: "Subdomain view" });
-    expect(viewSwitch.className.split(" ")).toContain("segmented");
-    expect(
-      within(viewSwitch)
-        .getAllByRole("button")
-        .map((segment) => segment.textContent),
-    ).toEqual(["Grid", "List"]);
-    expect(
-      within(viewSwitch).getByRole("button", { name: "Grid" }).className,
-    ).toBe("segment segment-on");
-    expect(
-      within(viewSwitch).getByRole("button", { name: "List" }).className,
-    ).toBe("segment");
-    expect((subhead as HTMLElement).textContent).toContain("24");
-    // The grid itself is not in that row.
-    expect(subrow.queryByLabelText("Subdomains")).toBeNull();
-
-    // A tile counts what the response reported below the child, and a child
-    // whose subtree came back empty carries no count line at all.
-    const tiles = within(browser).getByRole("list", { name: "Subdomains" });
-    const first = within(tiles).getAllByRole("listitem")[0];
-    expect(first.textContent).toBe("d02 subdomains");
-    expect(within(tiles).getAllByRole("listitem")[1].textContent).toBe("d1");
-    expect(tiles.textContent).not.toContain("below");
-
-    // The artifact label carries the same row: a filter over the domain's own
-    // listing, an All chip standing for the unfiltered set, one chip per
-    // returned type, and the sort control.
-    const arthead = within(browser).getByRole("heading", {
-      name: "Artifacts",
-    }).parentElement;
-    const artrow = within(arthead as HTMLElement);
-    expect(artrow.getByLabelText("Filter in this domain")).toBeTruthy();
-    expect(artrow.getByLabelText("Sort artifacts")).toBeTruthy();
-    const all = artrow.getByRole("button", { name: "All" });
-    expect(all.getAttribute("aria-pressed")).toBe("true");
-    expect(artrow.getByRole("button", { name: "rule" })).toBeTruthy();
-
-    // A type chip narrows the table to that type and takes the active state
-    // off the All chip.
-    fireEvent.click(artrow.getByRole("button", { name: "rule" }));
-    expect(all.getAttribute("aria-pressed")).toBe("false");
-    expect(within(browser).queryByRole("link", { name: "notes" })).toBeNull();
-    fireEvent.click(all);
-    expect(within(browser).getByRole("link", { name: "notes" })).toBeTruthy();
-
-    // The in-domain filter runs over the identifier the first column carries.
-    fireEvent.change(artrow.getByLabelText("Filter in this domain"), {
-      target: { value: "notes" },
-    });
-    expect(within(browser).queryByRole("link", { name: "lint" })).toBeNull();
-    fireEvent.change(artrow.getByLabelText("Filter in this domain"), {
-      target: { value: "" },
-    });
-
-    // The picks stand in their own block under a header carrying their count,
-    // and the rest of the listing carries no heading of its own.
-    const curated = within(browser).getByText(
-      "Curated by the domain author",
-    ).parentElement;
-    expect((curated as HTMLElement).textContent).toContain("1");
-    expect(within(browser).queryByText("Everything else")).toBeNull();
-
-    // The column labels mark the columns and carry no control: the ordering
-    // is chosen by the sort control above the table.
-    const rest = within(browser).getByLabelText("Artifacts");
-    const columns = within(rest).getAllByRole("columnheader");
-    expect(columns.map((column) => column.textContent)).toEqual([
-      "Artifact",
-      "Type",
-      "Version",
-      "Tags",
-      "Description",
-    ]);
-    expect(within(columns[0]).queryByRole("button")).toBeNull();
-
-    // The type and version cells carry the same two markers every other
-    // listing carries: the type as the shared badge in caps, and the version
-    // with the `v` prefix that names what the number measures.
-    const row = within(rest).getAllByRole("row")[1];
-    const cells = within(row).getAllByRole("cell");
-    const badge = within(cells[1]).getByText("RULE");
-    expect(badge.className.split(" ")).toContain("badge");
-    expect(cells[2].textContent).toBe("v1.0.0");
-  });
-
-  // Both at-scale filters draw the magnifier inside the field ahead of the
-  // placeholder, which is what marks the control as a filter rather than as a
-  // plain text field. A bare bordered input is the defect this pins.
-  it("draws the magnifier inside both at-scale filter fields", async () => {
-    stubRegistry({
-      "/v1/ui/session": { body: posture({ public_mode: true }) },
-      "/v1/load_domain": {
-        body: {
-          path: "platform",
-          subdomains: Array.from({ length: 24 }, (_, i) => ({
-            path: `platform/d${String(i)}`,
-            name: `d${String(i)}`,
-            subdomains: [],
-          })),
-          notable: [{ id: "platform/lint", type: "rule", version: "1.0.0" }],
-        },
-      },
-    });
-    goTo("#/domain/platform");
-    render(<App />);
-    const browser = await screen.findByLabelText("Domain browser");
-
-    for (const label of ["Filter subdomains", "Filter in this domain"]) {
-      const input = within(browser).getByLabelText(label);
-      const row = input.parentElement as HTMLElement;
-      expect(row.className.split(" ")).toContain("filter-field");
-      // The border belongs to the row, so the icon sits inside the field
-      // rather than beside it.
-      expect(row.querySelectorAll("svg.magnifier").length).toBe(1);
-      expect(input.className.split(" ")).toContain("filter-input");
-    }
-  });
-
+describe("the subdomain tiles", () => {
   // The list arm is a denser row rather than the grid tile stretched across the
   // container. A full-width tile carrying only a name and a count leaves most
   // of every row empty and costs a card of height per child, so the row states
@@ -17521,184 +15998,36 @@ describe("the trimmed listing", () => {
     expect(back.textContent).not.toContain("No description.");
   });
 
-  // The compact tile exists to state a count, and the count it states is the
-  // artifacts standing under the child. load_domain reports no such figure, so
-  // it comes from one catalog read over the domain rather than from a scoped
-  // search behind every tile.
-  it("counts the artifacts under each at-scale subdomain tile", async () => {
+  // Spec: §13.10 — the tiles are the subdomains the load_domain response
+  // lists, in its order. A tile carries no artifact count, because the
+  // response carries none and a count from another read disagrees with the
+  // counts the child's own page states, so the page issues no catalog read.
+  it("keeps the response order and draws no count on a tile", async () => {
     stubRegistry({
       "/v1/ui/session": { body: posture({ public_mode: true }) },
       "/v1/load_domain": {
         body: {
           path: "platform",
-          subdomains: Array.from({ length: 24 }, (_, i) => ({
-            path: `platform/d${String(i)}`,
-            name: `d${String(i)}`,
+          subdomains: ["zeta", "alpha", "mid"].map((name) => ({
+            path: `platform/${name}`,
+            name,
+            subdomains: name === "alpha" ? [{ path: "platform/alpha/one", name: "one" }] : [],
           })),
           notable: [],
         },
       },
-      "/v1/catalog": {
-        body: {
-          ids: [
-            // d1 holds its artifacts one level down, so a count taken from
-            // the direct children alone would read as zero.
-            "platform/d1/deep/one",
-            "platform/d1/deep/two",
-            "platform/d1/three",
-            "platform/d0/only",
-          ],
-        },
-      },
+      "/v1/catalog": { body: { ids: ["platform/alpha/x", "platform/alpha/y", "platform/mid/z"] } },
+      "/v1/domain_artifacts": { body: listingOf("platform", [], { direct_count: 0, subtree_count: 3 }) },
     });
     goTo("#/domain/platform");
     render(<App />);
     const browser = await screen.findByLabelText("Domain browser");
-    const tiles = await within(browser).findByRole("list", {
-      name: "Subdomains",
-    });
-    await waitFor(() => {
-      expect(within(tiles).getAllByRole("listitem")[0].textContent).toBe(
-        "d13 artifacts",
-      );
-    });
-    // The busiest child leads, the rest keep the order the response returned,
-    // and a child the catalog found nothing under states that.
-    const listed = within(tiles)
-      .getAllByRole("listitem")
-      .map((tile) => tile.textContent);
-    expect(listed[1]).toBe("d01 artifact");
-    expect(listed[2]).toBe("d20 artifacts");
-    // The caption states what ordered the grid.
-    expect(within(browser).getByText("Sorted by artifact count.")).toBeTruthy();
-    // The count is one read over the whole domain. The shell reads the
-    // unscoped catalog for its own footer, so the scoped reads are what this
-    // counts.
-    expect(
-      requests.filter((r) => r.url.startsWith("/v1/catalog?scope=")).length,
-    ).toBe(1);
-    expect(
-      requests.some((r) => r.url.includes(encodeURIComponent("platform/d"))),
-    ).toBe(false);
-  });
-
-  // A catalog read that fails leaves the grid as the domain response returned
-  // it, and the tile falls back to what that response reported below the child.
-  it("keeps the response order when the at-scale catalog read fails", async () => {
-    stubRegistry({
-      "/v1/ui/session": { body: posture({ public_mode: true }) },
-      "/v1/load_domain": {
-        body: {
-          path: "platform",
-          subdomains: Array.from({ length: 24 }, (_, i) => ({
-            path: `platform/d${String(i)}`,
-            name: `d${String(i)}`,
-            subdomains:
-              i === 0 ? [{ path: "platform/d0/one", name: "one" }] : [],
-          })),
-          notable: [],
-        },
-      },
-      "/v1/catalog": { rejects: true },
-    });
-    goTo("#/domain/platform");
-    render(<App />);
-    const browser = await screen.findByLabelText("Domain browser");
-    const tiles = await within(browser).findByRole("list", {
-      name: "Subdomains",
-    });
-    await waitFor(() => {
-      expect(within(tiles).getAllByRole("listitem")[0].textContent).toBe(
-        "d01 subdomain",
-      );
-    });
-    expect(within(tiles).getAllByRole("listitem")[1].textContent).toBe("d1");
+    const tiles = await within(browser).findByRole("list", { name: "Subdomains" });
+    await within(browser).findByRole("group", { name: "Artifacts listed" });
+    expect(within(tiles).getAllByRole("listitem").map((tile) => tile.textContent)).toEqual(["zeta", "alpha", "mid"]);
     expect(within(browser).queryByText("Sorted by artifact count.")).toBeNull();
-    // The failed count leaves the domain browser standing.
-    expect(within(browser).queryByTestId("domain-failed")).toBeNull();
+    expect(requests.some((r) => r.url.startsWith("/v1/catalog?scope=platform"))).toBe(false);
   });
-
-  // A descriptor that carries no version still fills the column, because a
-  // blank cell in a sortable table reads as a load that did not finish.
-  it("states an absent version in the at-scale table", async () => {
-    stubRegistry({
-      "/v1/ui/session": { body: posture({ public_mode: true }) },
-      "/v1/load_domain": {
-        body: {
-          path: "platform",
-          subdomains: Array.from({ length: 24 }, (_, i) => ({
-            path: `platform/d${String(i)}`,
-            name: `d${String(i)}`,
-          })),
-          notable: [{ id: "platform/lint", type: "rule" }],
-        },
-      },
-    });
-    goTo("#/domain/platform");
-    render(<App />);
-    const browser = await screen.findByLabelText("Domain browser");
-    const table = within(browser).getByLabelText("Artifacts");
-    const cells = within(within(table).getAllByRole("row")[1]).getAllByRole(
-      "cell",
-    );
-    expect(within(cells[1]).getByText("RULE")).toBeTruthy();
-    expect(cells[2].textContent).toBe("unversioned");
-  });
-
-  // Spec: §13.10 — the at-scale artifact table is a map of the domain, so a
-  // row reads as one band: one separator across every column, and the type
-  // badge, the version, and the tag chips on a common baseline. Clipping the
-  // description to one line needs a block display, and putting that on the
-  // cell takes it out of the row's cell layout, which lifted the description
-  // column's rule above the rule under the columns beside it. The clip
-  // therefore sits on an element inside the cell.
-  it("keeps the clipped description cell in the row's cell layout", async () => {
-    stubRegistry({
-      "/v1/ui/session": { body: posture({ public_mode: true }) },
-      "/v1/load_domain": {
-        body: {
-          path: "platform",
-          subdomains: Array.from({ length: 24 }, (_, i) => ({
-            path: `platform/d${String(i)}`,
-            name: `d${String(i)}`,
-          })),
-          notable: [
-            {
-              id: "platform/lint",
-              type: "rule",
-              description:
-                "A lint rule with a description far longer than the column it stands in.",
-            },
-          ],
-        },
-      },
-    });
-    goTo("#/domain/platform");
-    render(<App />);
-    const browser = await screen.findByLabelText("Domain browser");
-    const table = within(browser).getByLabelText("Artifacts");
-    const cells = within(within(table).getAllByRole("row")[1]).getAllByRole(
-      "cell",
-    );
-    for (const cell of cells) {
-      expect(window.getComputedStyle(cell).display).toBe("table-cell");
-    }
-    const description = cells[cells.length - 1];
-    const clip = description.querySelector(".clipped");
-    expect(clip).not.toBeNull();
-    expect(clip?.textContent).toBe(
-      "A lint rule with a description far longer than the column it stands in.",
-    );
-    const clipped = window.getComputedStyle(clip as Element);
-    expect(clipped.whiteSpace).toBe("nowrap");
-    expect(clipped.textOverflow).toBe("ellipsis");
-    // The tag chips stand in the band with the text beside them, so the tag
-    // list drops the block margin it carries under a card.
-    const tags = cells[3].querySelector(".tag-list");
-    expect(tags).not.toBeNull();
-    expect(window.getComputedStyle(tags as Element).marginTop).toBe("0px");
-  });
-
   // Spec: §13.10 — the table asks for more width than a narrow content column
   // holds, and nothing above it clipped what it asked for: at a 1024px
   // viewport it rendered past the right edge of the window and scrolled the
@@ -17709,23 +16038,9 @@ describe("the trimmed listing", () => {
   it("puts the table in a container that scrolls sideways", async () => {
     stubRegistry({
       "/v1/ui/session": { body: posture({ public_mode: true }) },
-      "/v1/load_domain": {
-        body: {
-          path: "platform",
-          subdomains: Array.from({ length: 24 }, (_, i) => ({
-            path: `platform/d${String(i)}`,
-            name: `d${String(i)}`,
-          })),
-          notable: [
-            {
-              id: "platform/deploy",
-              type: "skill",
-              version: "2.0.0",
-              source: "featured",
-            },
-            { id: "platform/lint", type: "rule", version: "1.0.0" },
-          ],
-        },
+      "/v1/load_domain": { body: { path: "platform", subdomains: [], notable: [] } },
+      "/v1/domain_artifacts": {
+        body: listingOf("platform", [{ id: "platform/deploy" }, { id: "platform/lint", type: "rule" }]),
       },
     });
     goTo("#/domain/platform");
@@ -17742,7 +16057,7 @@ describe("the trimmed listing", () => {
       scroller: true,
       overflow: "auto",
       focusable: 0,
-      name: "Artifacts in this domain",
+      name: "Artifacts of this domain",
     });
     // The floor is what keeps the columns at the widths the design draws them
     // at inside that container: below it an identifier such as
@@ -17751,127 +16066,6 @@ describe("the trimmed listing", () => {
     expect(floor).toBeGreaterThanOrEqual(860);
   });
 
-  // Spec: §13.10 — the listing carries one column header row. Drawn as a
-  // table of its own, the curated block brought a second identical header
-  // row into the same listing, separated from the first only by the picks,
-  // so the region read as a table that had broken in half. The picks are
-  // listing rows under the block's own head, and the header below them
-  // stands over the rest of the domain alone.
-  it("draws one column header row over the listing when the domain carries picks", async () => {
-    stubRegistry({
-      "/v1/ui/session": { body: posture({ public_mode: true }) },
-      "/v1/load_domain": {
-        body: {
-          path: "platform",
-          subdomains: Array.from({ length: 24 }, (_, i) => ({
-            path: `platform/d${String(i)}`,
-            name: `d${String(i)}`,
-          })),
-          notable: [
-            {
-              id: "platform/deploy",
-              type: "skill",
-              version: "2.0.0",
-              description: "Ship a release.",
-              source: "featured",
-            },
-            { id: "platform/lint", type: "rule", version: "1.0.0" },
-          ],
-        },
-      },
-    });
-    goTo("#/domain/platform");
-    render(<App />);
-    const browser = await screen.findByLabelText("Domain browser");
-
-    // One table, and one header row inside it, over the rows the picks do not
-    // carry.
-    const tables = within(browser).getAllByRole("table");
-    expect(tables).toHaveLength(1);
-    expect(within(tables[0]).getAllByRole("columnheader")).toHaveLength(5);
-    expect(within(tables[0]).getAllByRole("row")).toHaveLength(2);
-    expect(within(tables[0]).getByRole("link", { name: "lint" })).toBeTruthy();
-    expect(within(tables[0]).queryByRole("link", { name: "deploy" })).toBeNull();
-
-    // The picks are the row the domain browser and the search surface draw,
-    // under the block's own head.
-    const picks = within(browser).getByRole("list", {
-      name: "Curated artifacts",
-    });
-    const pick = within(picks).getAllByRole("listitem");
-    expect(pick).toHaveLength(1);
-    expect(pick[0].className.split(" ")).toContain("artifact-row");
-    expect(
-      within(pick[0]).getByRole("link", { name: "deploy" }).getAttribute("href"),
-    ).toBe("#/artifact/platform%2Fdeploy");
-    expect(pick[0].textContent).toContain("Ship a release.");
-    // The block's head is what names the picks, so the row carries no curated
-    // marker of its own: drawn there it states the head again on every row.
-    expect(within(pick[0]).queryByText("★ CURATED")).toBeNull();
-  });
-
-  // Spec: §13.10 — the picks and the rest of the listing are the same kind of
-  // entry on one screen, so they are drawn at one density. The table clips
-  // every description to one line and carries the tags in a column of its
-  // own; a pick that kept the listing treatment wrapped its description over
-  // three lines and stacked a row of tag pills under it, which drew the pick
-  // at roughly twice the height of the row for the same artifact below it and
-  // pushed the table down the page once per pick.
-  it("draws the picks at the density of the table beneath them", async () => {
-    stubRegistry({
-      "/v1/ui/session": { body: posture({ public_mode: true }) },
-      "/v1/load_domain": {
-        body: {
-          path: "platform",
-          subdomains: Array.from({ length: 24 }, (_, i) => ({
-            path: `platform/d${String(i)}`,
-            name: `d${String(i)}`,
-          })),
-          notable: [
-            {
-              id: "platform/deploy",
-              type: "skill",
-              version: "2.0.0",
-              description: "Ship a release.",
-              tags: ["scale", "direct"],
-              source: "featured",
-            },
-            {
-              id: "platform/lint",
-              type: "rule",
-              version: "1.0.0",
-              description: "Lint a manifest.",
-              tags: ["scale"],
-            },
-          ],
-        },
-      },
-    });
-    goTo("#/domain/platform");
-    render(<App />);
-    const browser = await screen.findByLabelText("Domain browser");
-
-    const picks = within(browser).getByRole("list", {
-      name: "Curated artifacts",
-    });
-    // The block's own rows, rather than every list item under it: a row that
-    // draws its tags draws them as list items of its own.
-    const pick = [...picks.children];
-    expect(pick).toHaveLength(1);
-
-    // The description holds one line, the way the description column of the
-    // table below does.
-    const line = within(pick[0] as HTMLElement).getByText("Ship a release.");
-    expect(window.getComputedStyle(line).webkitLineClamp).toBe("1");
-
-    // The tags stand in the table's own column. Repeated as pills under the
-    // description, they add a row to the pick that no row of the table
-    // carries.
-    expect(within(pick[0] as HTMLElement).queryByText("scale")).toBeNull();
-    expect(within(pick[0] as HTMLElement).queryByText("direct")).toBeNull();
-    const table = within(browser).getByRole("table");
-    expect(within(table).getByText("scale")).toBeTruthy();
-  });
 });
 
 describe("the anonymous framing", () => {
@@ -17887,13 +16081,8 @@ describe("the anonymous framing", () => {
         status: 503,
         body: { code: "registry.unavailable", message: "down" },
       },
-      "/v1/load_domain": {
-        body: {
-          path: "",
-          subdomains: [],
-          notable: [{ id: "platform/deploy", type: "skill" }],
-        },
-      },
+      "/v1/load_domain": { body: emptyDomain },
+      "/v1/domain_artifacts": { body: listingOf("", [{ id: "platform/deploy" }]) },
     });
     render(<App />);
     expect(await screen.findByText("platform/deploy")).toBeTruthy();
@@ -19389,12 +17578,9 @@ describe("keyboard semantics", () => {
     stubRegistry({
       "/v1/ui/session": { body: posture({ public_mode: true }) },
       "/v1/load_domain": {
-        body: {
-          path: "finance/ap",
-          subdomains: [],
-          notable: [{ id: "finance/ap/pay-invoice", type: "skill" }],
-        },
+        body: { path: "finance/ap", subdomains: [], notable: [] },
       },
+      "/v1/domain_artifacts": { body: listingOf("finance/ap", [{ id: "finance/ap/pay-invoice" }]) },
       "/v1/load_artifact": {
         body: {
           id: "finance/ap/pay-invoice",
@@ -19410,7 +17596,7 @@ describe("keyboard semantics", () => {
     goTo("#/domain/finance%2Fap");
     render(<App />);
     const browser = await screen.findByLabelText("Domain browser");
-    const row = within(browser).getByRole("link", {
+    const row = await within(browser).findByRole("link", {
       name: /pay-invoice/,
     });
     row.focus();
@@ -21482,6 +19668,8 @@ describe("usage", () => {
       search_hits: 0,
     }));
 
+    // Spec: §13.10 (Usage) — the rail's link to the usage page names the
+    // layer whose figures the rail shows.
     it("states the artifact's last 30 days with its daily bars and a link to the usage page", async () => {
       stubRegistry({
         "/v1/ui/session": { body: posture({ public_mode: true }) },
@@ -21497,7 +19685,11 @@ describe("usage", () => {
       expect(section.textContent).toContain("today");
       expect(section.textContent).toContain("3 days ago");
       expect(within(section).getByRole("img").children).toHaveLength(30);
-      expect(within(section).getByRole("link", { name: "Open in Usage →" }).getAttribute("href")).toBe(usageHref(traceReview));
+      // The rail counts the copy of the response's layer, and its link opens
+      // the Usage page on that copy.
+      expect(within(section).getByRole("link", { name: "Open in Usage →" }).getAttribute("href")).toBe(
+        `${usageHref(traceReview)}@layer:platform`,
+      );
     });
 
     it("states no activity for an artifact the report has no counts for", async () => {
@@ -21528,91 +19720,6 @@ describe("usage", () => {
         expect(screen.queryByTestId("rail-usage")).toBeNull();
       });
     });
-  });
-});
-
-describe("usage in the at-scale domain table", () => {
-  const atScale = {
-    path: "platform",
-    subdomains: Array.from({ length: 24 }, (_, i) => ({
-      path: `platform/d${String(i)}`,
-      name: `d${String(i)}`,
-    })),
-    notable: [
-      { id: "platform/deploy", type: "skill", version: "2.0.0", source: "featured" },
-      { id: "platform/lint", type: "rule", version: "1.0.0" },
-      { id: "platform/triage", type: "skill", version: "1.0.0" },
-    ],
-  };
-
-  function usageEntry(id: string, loads: number, syncs: number): Record<string, unknown> {
-    return {
-      artifact_id: id,
-      type: "skill",
-      layer: "platform",
-      loads,
-      syncs,
-      search_hits: 3,
-      by_client: {},
-      by_harness: {},
-      last_loaded: "2026-11-18",
-      last_synced: null,
-    };
-  }
-
-  const usageAnswer = {
-    days: 30,
-    from: "2026-10-20",
-    to: "2026-11-18",
-    granularity: "none",
-    totals: { loads: 0, syncs: 0, search_hits: 0, by_client: {}, by_harness: {} },
-    layers: [],
-    artifacts: [usageEntry("platform/deploy", 1163, 193), usageEntry("platform/lint", 12, 4), usageEntry("platform/triage", 480, 7)],
-    artifact_count: 3,
-    next_cursor: null,
-  };
-
-  // Spec: §13.10 — the dense table carries each row's last 30 days as
-  // On-demand loads and Preloads columns, the curated rows above it carry the usage line, and
-  // the sort control ranks the rows by loads.
-  it("adds On-demand loads and Preloads columns, the curated usage line, and a loads sort", async () => {
-    stubRegistry({
-      "/v1/ui/session": { body: posture({ public_mode: true }) },
-      "/v1/load_domain": { body: atScale },
-      "/v1/usage": { body: usageAnswer },
-    });
-    goTo("#/domain/platform");
-    render(<App />);
-    const browser = await screen.findByLabelText("Domain browser");
-    const table = within(browser).getByRole("table", { name: "Artifacts" });
-    await waitFor(() => {
-      expect(within(table).getByRole("columnheader", { name: "On-demand loads" })).toBeTruthy();
-      expect(within(table).getByRole("cell", { name: "480" })).toBeTruthy();
-    });
-    expect(within(table).getByRole("columnheader", { name: "Preloads" })).toBeTruthy();
-    const picks = within(browser).getByRole("list", { name: "Curated artifacts" });
-    expect(within(picks).getByTestId("usage-line").textContent).toContain("1,163on-demand loads");
-    fireEvent.change(within(browser).getByLabelText("Sort artifacts"), { target: { value: "loads" } });
-    const rows = within(table).getAllByRole("row").slice(1);
-    expect(rows.map((row) => within(row).getAllByRole("link")[0].textContent)).toEqual(["triage", "lint"]);
-  });
-
-  it("leaves the usage columns and the loads sort out when the usage read fails", async () => {
-    stubRegistry({
-      "/v1/ui/session": { body: posture({ public_mode: true }) },
-      "/v1/load_domain": { body: atScale },
-      "/v1/usage": { status: 500, body: { code: "registry.unavailable", message: "down" } },
-    });
-    goTo("#/domain/platform");
-    render(<App />);
-    const browser = await screen.findByLabelText("Domain browser");
-    await waitFor(() => {
-      expect(requests.some((r) => r.url === "/v1/usage")).toBe(true);
-      expect(within(browser).queryByRole("columnheader", { name: "On-demand loads" })).toBeNull();
-    });
-    const sort = within(browser).getByLabelText("Sort artifacts");
-    expect(within(sort).queryByRole("option", { name: "on-demand loads" })).toBeNull();
-    expect(within(browser).queryByTestId("usage-line")).toBeNull();
   });
 });
 

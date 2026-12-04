@@ -14,7 +14,6 @@ import type { LayerCoverage } from './api';
 import { invalidateDomainReads } from './api';
 import { criticalFailures, failedClause, percentLabel, riskOrder, verifiedShare } from './coverage';
 import { artifactHref, coverageHref, parseRoute, routeKey, routeTitle, searchHref } from './route';
-import { ArtifactTable } from './surfaces/DomainAtScale';
 import { DomainBrowser } from './surfaces/DomainBrowser';
 import { LayerPanel } from './surfaces/LayerPanel';
 import { SearchSurface } from './surfaces/SearchSurface';
@@ -582,45 +581,39 @@ describe('the outcome mark on a search result', () => {
 });
 
 describe('the outcome mark on a domain row', () => {
-  it('draws the badge on the notable rows of a domain listing', async () => {
+  // Spec: §13.10 (Domain browser). The Artifact cell of the domain table
+  // shows the outcome mark of the row's attestation_outcome as the search
+  // results show it, and the table gains no column for it.
+  it('draws the badge beside the identifier in the domain table', async () => {
     stubRegistry({
-      '/v1/load_domain': {
+      '/v1/load_domain': { body: { path: '', subdomains: [], notable: [] } },
+      '/v1/catalog': { body: { ids: results.map((r) => r.id) } },
+      '/v1/domain_artifacts': {
         body: {
-          path: 'finance',
-          subdomains: [],
-          notable: [
-            { ...results[0], source: 'featured' },
-            { ...results[1], source: 'signal' },
-            { ...results[2], source: 'signal' },
-          ],
+          path: '',
+          include_subdomains: false,
+          direct_count: 3,
+          subtree_count: 3,
+          matched: 3,
+          artifacts: results.map((r) => ({ ...r, description: '', tags: [], domain: '' })),
+          next_cursor: null,
         },
       },
-      '/v1/catalog': { body: { ids: results.map((r) => r.id) } },
+      '/v1/usage': { body: { artifacts: [] } },
     });
-    render(<DomainBrowser path="finance" onError={() => undefined} />);
-    await screen.findByRole('link', { name: 'pay-invoice' });
-    const row = (leaf: string) => screen.getByRole('link', { name: leaf }).closest('li') as HTMLElement;
-    // Spec: §13.10 (Domain browser). A domain row shows the outcome as the
-    // search results do, a curated row included.
-    expect(within(row('pay-invoice')).getByRole('button', { name: 'Verified at ingest' })).toBeTruthy();
-    expect(within(row('rotate-keys')).getByRole('button', { name: 'Attestation failed' }).textContent).toBe('Failed');
-    expect(within(row('match-po')).queryByTestId('row-outcome')).toBeNull();
-  });
-
-  it('draws the badge beside the identifier in the at-scale table', () => {
-    render(<ArtifactTable artifacts={results} scope="" trimmed={false} withheld={null} />);
+    render(<DomainBrowser path="" onError={() => undefined} />);
+    await screen.findByRole('link', { name: 'finance/ap/pay-invoice' });
     const cell = (id: string) => screen.getByRole('link', { name: id }).closest('td') as HTMLElement;
     expect(within(cell('finance/ap/pay-invoice')).getByRole('button', { name: 'Verified at ingest' })).toBeTruthy();
     expect(within(cell('ops/hooks/rotate-keys')).getByRole('button', { name: 'Attestation failed' }).textContent).toBe(
       'Failed',
     );
     expect(within(cell('finance/ap/match-po')).queryByTestId('row-outcome')).toBeNull();
-    // The table gains no column for it.
     expect(screen.getAllByRole('columnheader').map((th) => th.textContent)).toEqual([
-      'Artifact',
+      'Artifact ↑',
       'Type',
       'Version',
-      'Tags',
+      'Loads',
       'Description',
     ]);
   });

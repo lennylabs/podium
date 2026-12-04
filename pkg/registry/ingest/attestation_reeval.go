@@ -483,7 +483,7 @@ func (r *reevaluation) writes(ctx context.Context, links, selected []store.Attes
 		k := [2]string{l.ArtifactID, l.Version}
 		v, ok := byVersion[k]
 		if !ok {
-			v = &store.VersionAttestations{ArtifactID: l.ArtifactID, Version: l.Version}
+			v = &store.VersionAttestations{Layer: r.layer.ID, ArtifactID: l.ArtifactID, Version: l.Version}
 			byVersion[k] = v
 			order = append(order, k)
 		}
@@ -607,7 +607,7 @@ func (r *reevaluation) clearOutcomes(ctx context.Context, w *store.AttestationWr
 	rows := r.rows
 	if rows == nil {
 		var err error
-		if rows, err = r.st.ListManifestsIncludingDeleted(ctx, r.layer.TenantID); err != nil {
+		if rows, err = r.st.ListLayerManifests(ctx, r.layer.TenantID, r.layer.ID, true); err != nil {
 			return fmt.Errorf("ingest: read the versions of layer %s: %w", r.layer.ID, err)
 		}
 	}
@@ -625,7 +625,7 @@ func (r *reevaluation) clearOutcomes(ctx context.Context, w *store.AttestationWr
 			w.Versions[i].Outcome = o
 			continue
 		}
-		w.Versions = append(w.Versions, store.VersionAttestations{ArtifactID: row.ArtifactID, Version: row.Version, Outcome: o})
+		w.Versions = append(w.Versions, store.VersionAttestations{Layer: row.Layer, ArtifactID: row.ArtifactID, Version: row.Version, Outcome: o})
 	}
 	return nil
 }

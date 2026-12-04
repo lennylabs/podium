@@ -72,7 +72,7 @@ Run `podium verify` for any artifact from a consumer machine with the consumer's
 podium verify --registry https://podium.acme.com finance/close-books
 ```
 
-The command writes `verify ok` on standard error when the delivery signature verifies under the consumer's key set. A consumer that lacks the key the registry signs under fails with `materialize.signature_invalid`, and one with no key at all fails with `config.signature_provider_unavailable`. [Signing failures](#signing-failures) gives the fix for each.
+The command writes `verify ok` on standard error when the served record reproduces its delivery hash, the delivery signature verifies under the consumer's key set, and the request binding passes. A consumer that lacks the key the registry signs under fails with `materialize.signature_invalid`, and one with no key at all fails with `config.signature_provider_unavailable`. [Signing failures](#signing-failures) gives the fix for each.
 
 ---
 

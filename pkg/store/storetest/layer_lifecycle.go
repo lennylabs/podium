@@ -210,14 +210,12 @@ func registrationTombstonesEarlierRows(t *testing.T, s store.Store) {
 	edges := func(step string) {
 		deps, err := s.DependentsOf(ctx, "t", "target")
 		must(t, err)
-		deg, err := s.DependencyInDegree(ctx, "t")
-		must(t, err)
 		var from []string
 		for _, e := range deps {
 			from = append(from, e.From+"@"+e.Layer)
 		}
 		sort.Strings(from)
-		got = append(got, fmt.Sprintf("%s edges=%s in-degree=%d", step, strings.Join(from, ","), deg["target"]))
+		got = append(got, fmt.Sprintf("%s edges=%s in-degree=%d", step, strings.Join(from, ","), dependentCount(t, s, "t", "target")))
 	}
 	edges("claimed")
 	must(t, s.DeleteLayerConfig(ctx, "t", "live"))
@@ -270,7 +268,7 @@ func manifestPutsFollowTheClaim(t *testing.T, s store.Store) {
 	var got []string
 	put := func(note string, r store.ManifestRecord, claim string) {
 		err := s.PutManifestClaimed(ctx, r, claim)
-		_, gerr := s.GetManifest(ctx, "t", r.ArtifactID, r.Version)
+		_, gerr := s.GetManifest(ctx, "t", r.Layer, r.ArtifactID, r.Version)
 		got = append(got, fmt.Sprintf("%s superseded=%v served=%v", note, errors.Is(err, store.ErrIngestSuperseded), gerr == nil))
 	}
 	put("held", rec("a", "h1"), "c1")
@@ -286,7 +284,7 @@ func manifestPutsFollowTheClaim(t *testing.T, s store.Store) {
 	must(t, s.PutManifest(ctx, rec("d", "h4")))
 	listed, err := s.ListManifests(ctx, "t")
 	must(t, err)
-	_, gerr := s.GetManifest(ctx, "t", "d", "1.0.0")
+	_, gerr := s.GetManifest(ctx, "t", "L", "d", "1.0.0")
 	got = append(got, fmt.Sprintf("unregistered listed=%d got=%v", len(listed), gerr == nil))
 	n, err := PurgeExpired(ctx, s, time.Now().Add(time.Hour))
 	must(t, err)

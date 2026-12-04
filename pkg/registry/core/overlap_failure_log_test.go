@@ -37,7 +37,9 @@ func captureLog(t *testing.T) *bytes.Buffer {
 // query, or the scoring of the rows.
 func TestComputeOverlap_FailureLogNamesTheStep(t *testing.T) {
 	buf := captureLog(t)
-	key := func(id string) []vector.RowKey { return []vector.RowKey{{ArtifactID: id, Version: "1.0.0"}} }
+	key := func(id string) []vector.RowKey {
+		return []vector.RowKey{{Layer: "L", ArtifactID: id, Version: "1.0.0"}}
+	}
 
 	f := newOverlapFixture(t, []layer.Layer{publicLayer("L")})
 	f.put("a", "1.0.0", "L", "alpha", "", true)

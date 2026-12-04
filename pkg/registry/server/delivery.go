@@ -19,15 +19,20 @@ func WithDeliverySigner(p sign.Provider) Option {
 }
 
 // deliveryRecordOf builds the §4.7.10 delivery record of an admitted load
-// result. Every value is the one the response serves before the manifest-body
-// channel moves the document out of line, and each resource contributes the
-// content hash its ref carries rather than its body, so composing the record
-// reads nothing from object storage.
+// result in the record version the request selected. Every value is the one
+// the response serves before the manifest-body channel moves the document out
+// of line, and each resource contributes the content hash its ref carries
+// rather than its body. A version 3 record also frames the serving layer, the
+// content digest, and each resource content digest, which admission computed
+// from the bytes it read, so composing the record reads nothing from object
+// storage beyond the admission check.
 //
 // Spec: §4.7.10.
-func deliveryRecordOf(res *core.LoadArtifactResult) version.DeliveryRecord {
+func deliveryRecordOf(res *core.LoadArtifactResult, recordVersion int) version.DeliveryRecord {
 	rec := version.DeliveryRecord{
+		RecordVersion:    recordVersion,
 		ID:               res.ID,
+		Layer:            res.Layer,
 		Version:          res.Version,
 		Type:             res.Type,
 		ContentHash:      res.ContentHash,
@@ -41,16 +46,38 @@ func deliveryRecordOf(res *core.LoadArtifactResult) version.DeliveryRecord {
 	for _, ref := range res.Resources {
 		rec.Resources[ref.Path] = ref.ContentHash
 	}
+	if recordVersion == version.DeliveryRecordV3 {
+		rec.ContentDigest = res.ContentDigest
+		rec.ResourceDigests = make(map[string]string, len(res.Resources))
+		for _, ref := range res.Resources {
+			rec.ResourceDigests[ref.Path] = res.ResourceDigests[ref.Path]
+		}
+	}
 	return rec
 }
 
-// attestDelivery returns the delivery hash of res and, under a configured
-// signer, its signature. It runs only over a result core.LoadArtifact admitted,
-// so the registry countersigns only rows §13.4 stored-row admission passed.
+// servedDigests returns the content digest and the resource content digests a
+// response that carries a record of recordVersion serves beside the record:
+// the admitted values for a version 3 record and none for a version 2 record,
+// which carries content_digest neither at the top level nor in a link object
+// or reference.
+//
+// Spec: §7.2 (Record fields), §7.6.2 (Delivery record)
+func servedDigests(res *core.LoadArtifactResult, recordVersion int) (string, map[string]string) {
+	if recordVersion != version.DeliveryRecordV3 {
+		return "", nil
+	}
+	return res.ContentDigest, res.ResourceDigests
+}
+
+// attestDelivery returns the delivery hash of res in the record version the
+// request selected and, under a configured signer, its signature. It runs only
+// over a result core.LoadArtifact admitted, so the registry countersigns only
+// rows §13.4 stored-row admission passed.
 //
 // Spec: §4.7.10.
-func (s *Server) attestDelivery(ctx context.Context, res *core.LoadArtifactResult) (hash, signature string, err error) {
-	hash = version.DeliveryHash(deliveryRecordOf(res))
+func (s *Server) attestDelivery(ctx context.Context, res *core.LoadArtifactResult, recordVersion int) (hash, signature string, err error) {
+	hash = version.DeliveryHash(deliveryRecordOf(res, recordVersion))
 	if s.deliverySigner == nil {
 		return hash, "", nil
 	}

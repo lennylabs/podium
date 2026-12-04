@@ -116,3 +116,39 @@ func TestLayerWrites_ReapplyAfterARefChange(t *testing.T) {
 		t.Errorf("writes across a ref change:\n%s\nwant:\n%s\nbodies: %s | %s", got, want, body, body2)
 	}
 }
+
+// Spec: §7.3.1 (Patch semantics on the update body, Removed artifacts),
+// §4.7.11 (Mark reset) — an update that changes the ref of a git layer and
+// carries the mark reset stores the new ref, empties last_ingested_ref,
+// clears the ingest claim, and applies the reset in one write, with or
+// without a visibility member, and its response reports the emptied
+// reference. A cycle that held the claim before the update fails its claim
+// check afterwards.
+func TestLayerUpdate_RefChangeWithMarkReset(t *testing.T) {
+	t.Parallel()
+	for _, body := range []map[string]any{
+		{"ref": "release", "reset_attestation_mark": true},
+		{"ref": "release", "reset_attestation_mark": true, "organization": true},
+	} {
+		mem, serve := concurrentFixture(t)
+		ctx := context.Background()
+		seedRecord(t, mem, "team", "aaa")
+		recordIngest(t, mem, "team", "r1")
+		if _, _, err := mem.ClaimLayerIngest(ctx, "t", "team", "in-flight"); err != nil {
+			t.Fatal(err)
+		}
+		ts := serve(&interleavedStore{Store: mem})
+		code, resp := doAs(t, http.MethodPut, ts.URL+"/v1/layers/update?id=team", "admin", body)
+		cfg, err := mem.GetLayerConfig(ctx, "t", "team")
+		if err != nil {
+			t.Fatal(err)
+		}
+		recordErr := mem.RecordLayerIngest(ctx, "t", "team", "in-flight", "r2", &ingestedAt)
+		got := fmt.Sprintf("status=%d %s response_ref=%q mark=%v commit=%q in_flight_superseded=%v", code, ingestLine(t, mem, "team"),
+			responseIngestedRef(t, resp), cfg.Mark, cfg.Commit, recordErr != nil)
+		want := `status=200 team: ref=release ingested_ref="" ingested_at=true ord=10 response_ref="" mark=<nil> commit="" in_flight_superseded=true`
+		if got != want {
+			t.Errorf("body %v:\n%s\nwant:\n%s\nbody: %s", body, got, want, resp)
+		}
+	}
+}

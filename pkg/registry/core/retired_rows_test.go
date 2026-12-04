@@ -17,6 +17,7 @@ import (
 	"time"
 	"unicode/utf16"
 
+	"github.com/lennylabs/podium/internal/testharness"
 	"github.com/lennylabs/podium/pkg/layer"
 	"github.com/lennylabs/podium/pkg/objectstore"
 	"github.com/lennylabs/podium/pkg/registry/core"
@@ -24,6 +25,7 @@ import (
 	"github.com/lennylabs/podium/pkg/store"
 	"github.com/lennylabs/podium/pkg/store/storetest"
 	"github.com/lennylabs/podium/pkg/vector"
+	"github.com/lennylabs/podium/pkg/version"
 )
 
 // The retired-row fixtures. Each ID names the fixture it belongs to in the
@@ -408,9 +410,10 @@ func rtHTTP(t *testing.T, method, url, ifNoneMatch string, body []byte) (int, st
 	return resp.StatusCode, resp.Header.Get("ETag"), raw
 }
 
-// rtETag formats a stored row's content hash as its load_artifact ETag.
+// rtETag is the entity tag a version 2 load_artifact response that serves rec
+// carries (§7.2): the fixtures carry no attestation member.
 func rtETag(rec store.ManifestRecord) string {
-	return `"` + rec.ContentHash + `"`
+	return testharness.EntityTag(rec.ContentHash, rec.Layer, version.FormatArtifactRevision(rec.IngestedAt), version.DeliveryRecordV2)
 }
 
 // rtServer serves a registry over every fixture, retired by cause, through
@@ -578,7 +581,7 @@ func rtAssertMemoKeyedByContentHash(t *testing.T, cause string) {
 	if res, err := reg.LoadArtifact(ctx, publicID, toRetired, core.LoadArtifactOptions{}); err != nil || res.Version != "1.0.0" {
 		t.Fatalf("load of the plain row = %+v, %v; want 1.0.0", res, err)
 	}
-	if _, err := st.PurgeDeprecatedManifests(ctx, time.Now().Add(time.Hour)); err != nil {
+	if _, err := purgeDeprecated(ctx, st, time.Now().Add(time.Hour)); err != nil {
 		t.Fatalf("PurgeDeprecatedManifests: %v", err)
 	}
 	rtPut(t, st, rtRetired(cause, toRetired, "1.0.0", "base", 21, rtP, "", "Reused body.\n"))
@@ -591,7 +594,7 @@ func rtAssertMemoKeyedByContentHash(t *testing.T, cause string) {
 	rtPut(t, st, retired)
 	_, err = reg.LoadArtifact(ctx, publicID, toPlain, core.LoadArtifactOptions{})
 	rtWantNotFound(t, "the retired row before reuse", err)
-	if _, err := st.PurgeDeprecatedManifests(ctx, time.Now().Add(time.Hour)); err != nil {
+	if _, err := purgeDeprecated(ctx, st, time.Now().Add(time.Hour)); err != nil {
 		t.Fatalf("PurgeDeprecatedManifests: %v", err)
 	}
 	stored := rtPut(t, st, rtPlain(toPlain, "1.0.0", "base", 23))
@@ -614,7 +617,7 @@ func TestSearchArtifacts_RetiredRowVectorsDoNotSurface(t *testing.T) {
 	query := basis(dim, 0)
 	vec := vector.NewMemory(dim)
 	for _, row := range [][2]string{{rtC, "2.0.0"}, {rtX, "2.0.0"}, {rtG, "1.0.0"}} {
-		rec, err := st.GetManifest(ctx, rtTenant, row[0], row[1])
+		rec, err := rtServedRow(ctx, st, row[0], row[1])
 		if err != nil {
 			t.Fatalf("GetManifest %s@%s: %v", row[0], row[1], err)
 		}
@@ -674,7 +677,7 @@ func TestServableRows_ConcurrentListingsAndIngest(t *testing.T) {
 			rtPutConcurrent(t, st, rtRow(fmt.Sprintf("ops/new-retired-%d", i), "1.0.0", "team", 40+i,
 				rtDoc(fmt.Sprintf("type: agent\nversion: 1.0.0\nextends: %s\nnote: %d\n", rtP, i), "New retired.\n")))
 			if i == writes/2 {
-				if _, err := st.PurgeDeprecatedManifests(ctx, time.Now().Add(time.Hour)); err != nil {
+				if _, err := purgeDeprecated(ctx, st, time.Now().Add(time.Hour)); err != nil {
 					t.Errorf("PurgeDeprecatedManifests: %v", err)
 				}
 				rtPutConcurrent(t, st, rtRow(reused, "1.0.0", "base", 31,
@@ -760,4 +763,18 @@ func TestServableRows_ConcurrentListingsAndIngest(t *testing.T) {
 	}
 	_, err := reg.LoadArtifact(ctx, publicID, reused, core.LoadArtifactOptions{})
 	rtWantNotFound(t, "the retired row under the reused key", err)
+}
+
+// rtServedRow returns the live row of id@version in whichever layer holds it.
+func rtServedRow(ctx context.Context, st store.Store, id, version string) (store.ManifestRecord, error) {
+	rows, err := st.ListManifests(ctx, rtTenant)
+	if err != nil {
+		return store.ManifestRecord{}, err
+	}
+	for _, r := range rows {
+		if r.ArtifactID == id && r.Version == version {
+			return r, nil
+		}
+	}
+	return store.ManifestRecord{}, store.ErrNotFound
 }

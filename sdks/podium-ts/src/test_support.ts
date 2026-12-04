@@ -80,6 +80,12 @@ async function digest(body: Uint8Array): Promise<string> {
   return "sha256:" + createHash("sha256").update(body).digest("hex");
 }
 
+// digest384 is the §4.7.10 resource content digest of body.
+export async function digest384(body: Uint8Array | string): Promise<string> {
+  const { createHash } = await import("node:crypto");
+  return "sha384:" + createHash("sha384").update(body).digest("hex");
+}
+
 type Body = Record<string, unknown>;
 
 function recordOf(body: Body): DeliveryRecord {
@@ -87,26 +93,43 @@ function recordOf(body: Body): DeliveryRecord {
     RECORD_FIELDS.map((name) => [name, typeof body[name] === "string" ? body[name] : ""]),
   ) as unknown as DeliveryRecord;
   rec.resources = new Map();
+  rec.resource_digests = new Map();
+  // A body that carries delivery_record 3 is a version 3 record, which frames
+  // its layer member after the identity and its content_digest after the
+  // content hash.
+  if (body.delivery_record === 3) {
+    rec.record_version = 3;
+    rec.layer = typeof body.layer === "string" ? body.layer : "";
+    rec.content_digest = typeof body.content_digest === "string" ? body.content_digest : "";
+  }
   return rec;
 }
 
-async function fillLink(link: Body, fetched: Record<string, Uint8Array>): Promise<string> {
+// fillLink gives a link without a content_hash, and a version 3 link without a
+// content_digest, the digest of the bytes its URL serves.
+async function fillLink(link: Body, fetched: Record<string, Uint8Array>, v3 = false): Promise<string> {
   if (!("content_hash" in link)) link.content_hash = await digest(fetched[link.presigned_url as string]);
+  if (v3 && !("content_digest" in link)) link.content_digest = await digest384(fetched[link.presigned_url as string]);
   return link.content_hash as string;
 }
 
 async function loadRecord(out: Body, fetched: Record<string, Uint8Array>): Promise<DeliveryRecord> {
   const rec = recordOf(out);
+  const v3 = rec.record_version === 3;
+  const digests = rec.resource_digests as Map<string, string>;
   for (const [path, value] of Object.entries((out.resources ?? {}) as Record<string, string>)) {
-    rec.resources.set(path, await digest(out.resources_base64 ? unb64(value) : new TextEncoder().encode(value)));
+    const body = out.resources_base64 ? unb64(value) : new TextEncoder().encode(value);
+    rec.resources.set(path, await digest(body));
+    if (v3) digests.set(path, await digest384(body));
   }
   for (const [path, link] of Object.entries((out.large_resources ?? {}) as Record<string, Body>)) {
-    rec.resources.set(path, await fillLink(link, fetched));
+    rec.resources.set(path, await fillLink(link, fetched, v3));
+    if (v3) digests.set(path, (link.content_digest ?? "") as string);
   }
   const mbu = out.manifest_body_url as Body | undefined;
   if (mbu) {
     const doc = fetched[mbu.presigned_url as string];
-    await fillLink(mbu, fetched);
+    await fillLink(mbu, fetched, v3);
     rec[rec.type === "skill" ? "skill_raw" : "frontmatter"] = doc;
     rec.manifest_body = manifestBodyOf(doc);
   }
@@ -115,16 +138,18 @@ async function loadRecord(out: Body, fetched: Record<string, Uint8Array>): Promi
 
 async function entryRecord(out: Body, fetched: Record<string, Uint8Array>): Promise<DeliveryRecord> {
   const rec = recordOf(out);
+  const v3 = rec.record_version === 3;
+  const digests = rec.resource_digests as Map<string, string>;
   for (const ref of (out.resources ?? []) as Body[]) {
-    if (!("content_hash" in ref)) {
-      if (ref.presigned_url) {
-        ref.content_hash = await digest(fetched[ref.presigned_url as string]);
-      } else {
-        const inline = (ref.inline ?? "") as string;
-        ref.content_hash = await digest(ref.inline_base64 ? unb64(inline) : new TextEncoder().encode(inline));
-      }
-    }
+    const body = (): Uint8Array => {
+      if (ref.presigned_url) return fetched[ref.presigned_url as string];
+      const inline = (ref.inline ?? "") as string;
+      return ref.inline_base64 ? unb64(inline) : new TextEncoder().encode(inline);
+    };
+    if (!("content_hash" in ref)) ref.content_hash = await digest(body());
+    if (v3 && !("content_digest" in ref)) ref.content_digest = await digest384(body());
     rec.resources.set(ref.path as string, ref.content_hash as string);
+    if (v3) digests.set(ref.path as string, (ref.content_digest ?? "") as string);
   }
   return rec;
 }
@@ -132,7 +157,9 @@ async function entryRecord(out: Body, fetched: Record<string, Uint8Array>): Prom
 // served completes a stub response with its delivery hash and link hashes.
 // body is a load_artifact response, or a batch entry when it carries status. A
 // link or reference without a content_hash gets the digest of its body: the
-// bytes fetched serves at its URL, or its inline value. A manifest_body_url
+// bytes fetched serves at its URL, or its inline value; in a version 3 body,
+// one without a content_digest gets the SHA-384 digest of the same bytes. A
+// manifest_body_url
 // document is taken from fetched and framed as §4.7.10 frames it. signWith
 // signs the delivery hash with that key.
 export async function served(
@@ -203,6 +230,7 @@ export const VERIFY_VARIABLES = [
   "PODIUM_SIGNATURE_VERIFY_KEY",
   "PODIUM_SIGN_KEY_PATH",
   "PODIUM_VERIFY_SIGNATURES",
+  "PODIUM_REQUIRE_LAYER_VERIFICATION",
   "PODIUM_ATTESTATION_POLICY",
   "PODIUM_ATTESTATION_POLICY_FILE",
   "PODIUM_ATTESTATION_TRUSTED_ROOT_FILE",

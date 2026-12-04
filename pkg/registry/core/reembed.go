@@ -112,7 +112,7 @@ func (r *Registry) Reembed(ctx context.Context, opts ReembedOptions) (*ReembedRe
 	// The probe builds a query vector from the local embedder's dimension. A
 	// self-embedding backend has no local embedder, so the optimization is
 	// skipped and every artifact is re-embedded (the upsert is idempotent).
-	present := map[string]bool{}
+	present := map[vector.RowKey]bool{}
 	if opts.OnlyIfMissing && len(manifests) > 0 && r.embedder != nil {
 		probe := make([]float32, r.embedder.Dimensions())
 		probe[0] = 1
@@ -123,7 +123,9 @@ func (r *Registry) Reembed(ctx context.Context, opts ReembedOptions) (*ReembedRe
 			if IsDomainVectorVersion(m.Version) || m.Layer == "" {
 				continue
 			}
-			present[m.ArtifactID+"@"+m.Version] = true
+			// Spec: §4.7 (Vector keys) — a row's vector is keyed by its
+			// layer, so a vector of another layer leaves the row missing.
+			present[vector.RowKey{Layer: m.Layer, ArtifactID: m.ArtifactID, Version: m.Version}] = true
 		}
 	}
 
@@ -142,14 +144,10 @@ func (r *Registry) Reembed(ctx context.Context, opts ReembedOptions) (*ReembedRe
 	// long re-embed advance.
 	r.emitReembedProgress(ctx, 0, res.Total, modelID)
 	for i, m := range manifests {
-		if opts.OnlyIfMissing && present[m.ArtifactID+"@"+m.Version] {
+		if opts.OnlyIfMissing && present[vector.RowKey{Layer: m.Layer, ArtifactID: m.ArtifactID, Version: m.Version}] {
 			continue
 		}
-		err := r.embedAndUpsert(ctx, m)
-		if err == nil {
-			err = r.deleteLayerlessKey(ctx, m.TenantID, m.ArtifactID, m.Version, false)
-		}
-		if err != nil {
+		if err := r.embedAndUpsert(ctx, m); err != nil {
 			res.Failed = append(res.Failed, ReembedFailure{
 				ArtifactID: m.ArtifactID,
 				Version:    m.Version,
@@ -158,7 +156,7 @@ func (r *Registry) Reembed(ctx context.Context, opts ReembedOptions) (*ReembedRe
 			continue
 		}
 		res.Succeeded++
-		reembedded = append(reembedded, vector.RowKey{ArtifactID: m.ArtifactID, Version: m.Version})
+		reembedded = append(reembedded, vector.RowKey{Layer: m.Layer, ArtifactID: m.ArtifactID, Version: m.Version})
 		if (i+1)%50 == 0 {
 			r.emitReembedProgress(ctx, i+1, res.Total, modelID)
 		}
@@ -194,14 +192,6 @@ func (r *Registry) Reembed(ctx context.Context, opts ReembedOptions) (*ReembedRe
 		}
 	}
 	r.emitReembedProgress(ctx, res.Succeeded, res.Total, modelID)
-	// Spec: §4.7 — a full pass that wrote every vector without a failure
-	// clears the tenant's layerless-vector warning, and search stops
-	// reporting degraded.
-	if len(res.Failed) == 0 && !opts.OnlyIfMissing && opts.Since.IsZero() {
-		if err := r.store.SetVectorLayerMark(ctx, r.TenantFor(ctx), false); err != nil {
-			log.Printf("reembed: clear the layerless-vector mark of tenant %s: %v", r.TenantFor(ctx), err)
-		}
-	}
 	// Spec: §7.3.1 — a full pass computes the overlap records of every
 	// artifact it re-embedded, so records of a replaced model are recomputed
 	// as soon as the new vectors exist. A failed computation is logged and
@@ -231,16 +221,32 @@ func (r *Registry) emitReembedProgress(ctx context.Context, done, total int, mod
 }
 
 // ReembedOne re-embeds a single (artifact_id, version). Used by the
-// `podium admin reembed --artifact <id>` path.
+// `podium admin reembed --artifact <id>` path. The request names no layer, so
+// it re-embeds the live row of the version in every layer that holds a copy
+// of it, each under its own per-layer key (§4.6 Same-ID copies, §4.7 Vector
+// keys). It stops at the first copy whose embedding fails.
 func (r *Registry) ReembedOne(ctx context.Context, artifactID, version string) error {
 	if !r.vectorSearchActive() {
 		return ErrReembedUnavailable
 	}
-	m, err := r.store.GetManifest(ctx, r.TenantFor(ctx), artifactID, version)
+	rows, err := r.store.ListManifests(ctx, r.TenantFor(ctx))
 	if err != nil {
 		return fmt.Errorf("reembed: get manifest: %w", err)
 	}
-	return r.embedAndUpsert(ctx, m)
+	found := false
+	for _, m := range rows {
+		if m.ArtifactID != artifactID || m.Version != version {
+			continue
+		}
+		found = true
+		if err := r.embedAndUpsert(ctx, m); err != nil {
+			return err
+		}
+	}
+	if !found {
+		return fmt.Errorf("reembed: get manifest: %w", store.ErrNotFound)
+	}
+	return nil
 }
 
 // RewriteServedVectors writes again, in tenantID, the vector of each version
@@ -261,8 +267,8 @@ func (r *Registry) RewriteServedVectors(ctx context.Context, tenantID string, ro
 	}
 	var failed []ReembedFailure
 	for _, v := range rows.Versions {
-		m, err := r.store.GetManifest(ctx, tenantID, v.ArtifactID, v.Version)
-		if errors.Is(err, store.ErrNotFound) || (err == nil && m.Layer != v.Layer) {
+		m, err := r.store.GetManifest(ctx, tenantID, v.Layer, v.ArtifactID, v.Version)
+		if errors.Is(err, store.ErrNotFound) {
 			continue
 		}
 		if err == nil {

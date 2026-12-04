@@ -21,7 +21,8 @@ const manifestBodyRefreshKey = "\x00podium-manifest-body"
 // fetchManifestBody resolves a presigned manifest_body_url (§6.6 step 1)
 // back into the inline manifest fields. It downloads the canonical manifest
 // document with the same retry/refresh contract as a large resource,
-// verifies its content hash by the §4.7.10 step 6 check, restores the
+// verifies its content hash and, in a version 3 response, its content digest
+// by the §4.7.10 step 6 check, restores the
 // canonical-document field (Frontmatter, or SkillRaw for a skill), and derives
 // ManifestBody from it with manifest.ManifestBodyOf, the delimiter rule every
 // consumer applies, so the derived body is byte-identical to the inline value
@@ -40,7 +41,7 @@ func (s *mcpServer) fetchManifestBody(resp *loadArtifactResponse, refresh resour
 	if err != nil {
 		return fmt.Errorf("manifest body: %w", err)
 	}
-	if err := version.CheckLinked(body, link.ContentHash); err != nil {
+	if err := version.CheckLinked(body, link.ContentHash, link.ContentDigest); err != nil {
 		return fmt.Errorf("manifest body: %w", err)
 	}
 	derived, err := manifest.ManifestBodyOf(body)
@@ -66,7 +67,8 @@ type resourceRefresher func() (map[string]largeResourceLink, error)
 
 // fetchLargeResources resolves every large_resource link in resp via an
 // authenticated HTTP GET, checks each blob against the content hash of its
-// link by the §4.7.10 step 6 check, and merges the bytes into resp.Resources
+// link and, in a version 3 response, its content digest by the §4.7.10 step 6
+// check, and merges the bytes into resp.Resources
 // so the downstream adapter sees a single map. Per §6.6 step 1, a 403/expired response triggers
 // a retry with a fresh URL set (max 3 attempts, exponential backoff).
 func (s *mcpServer) fetchLargeResources(resp *loadArtifactResponse, refresh resourceRefresher) error {
@@ -88,7 +90,7 @@ func (s *mcpServer) fetchLargeResources(resp *loadArtifactResponse, refresh reso
 		if err != nil {
 			return fmt.Errorf("large resource %s: %w", path, err)
 		}
-		if err := version.CheckLinked(body, link.ContentHash); err != nil {
+		if err := version.CheckLinked(body, link.ContentHash, link.ContentDigest); err != nil {
 			return fmt.Errorf("large resource %s: %w", path, err)
 		}
 		resp.Resources[path] = string(body)

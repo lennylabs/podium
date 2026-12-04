@@ -68,6 +68,7 @@ func deliveryHashOf(resp loadArtifactResponse) string {
 // seal a record whose revision a registry would never write.
 func servedDeliveryHashOf(resp loadArtifactResponse) string {
 	rec := version.DeliveryRecord{
+		RecordVersion:    resp.RecordVersion,
 		ID:               resp.ID,
 		Version:          resp.Version,
 		Type:             resp.Type,
@@ -79,13 +80,36 @@ func servedDeliveryHashOf(resp loadArtifactResponse) string {
 		SkillRaw:         resp.SkillRaw,
 		Resources:        map[string]string{},
 	}
+	v3 := resp.RecordVersion == version.DeliveryRecordV3
+	if v3 {
+		rec.Layer, rec.ContentDigest = resp.Layer, resp.ContentDigest
+		rec.ResourceDigests = map[string]string{}
+	}
 	for path, body := range resp.Resources {
 		rec.Resources[path] = sha256Hex([]byte(body))
+		if v3 {
+			rec.ResourceDigests[path] = version.ResourceContentDigest([]byte(body))
+		}
 	}
 	for path, link := range resp.LargeResources {
 		rec.Resources[path] = link.ContentHash
+		if v3 {
+			rec.ResourceDigests[path] = link.ContentDigest
+		}
 	}
 	return version.DeliveryHash(rec)
+}
+
+// stubContentDigest returns the §4.7.10 content digest a registry serves in a
+// version 3 record of resp: the SHA-384 digest of the canonical serialization
+// of its frontmatter and inline resources, the package cachedRecord hashes.
+func stubContentDigest(resp loadArtifactResponse) string {
+	raw := make(map[string][]byte, len(resp.Resources))
+	for path, body := range resp.Resources {
+		raw[path] = []byte(body)
+	}
+	_, digest := version.CanonicalDigests([]byte(resp.Frontmatter), nil, raw)
+	return digest
 }
 
 // primeCachedRecord writes the sealed record cachedRecord builds for
@@ -205,4 +229,36 @@ func rawRegistry(t *testing.T, body string) string {
 	}))
 	t.Cleanup(ts.Close)
 	return ts.URL
+}
+
+// putCachedVersion records the bare pin (rec.ID, pin) as resolving to rec
+// under the lookup scope, with the members of rec on the entry, as a load
+// that fetched rec records them (§6.5 Resolution cache).
+func putCachedVersion(r *resolutionCache, rec loadArtifactResponse, pin string, now time.Time) {
+	scope, ok := r.currentScope()
+	if !ok {
+		panic("putCachedVersion: no lookup scope")
+	}
+	r.putVersionIn(scope, rec.ID, false, copyRefOf(rec), pin, rec.ContentHash, membersOf(rec), now)
+}
+
+// entryTag returns the entity tag the entry of the bare reference (id, pin)
+// stores under the lookup scope, empty when it stores none.
+func entryTag(r *resolutionCache, id, pin string) string {
+	c, ok := r.resolveCopy(id, pin, "", time.Now(), 0, true)
+	if !ok || c.members == nil {
+		return ""
+	}
+	return c.members.ETag
+}
+
+// putCachedLatest records the bare `latest` of rec.ID as resolving to rec
+// under the lookup scope, with the members of rec on the entry, as a load
+// that fetched rec records them.
+func putCachedLatest(r *resolutionCache, rec loadArtifactResponse, now time.Time) {
+	scope, ok := r.currentScope()
+	if !ok {
+		panic("putCachedLatest: no lookup scope")
+	}
+	r.putLatestIn(scope, false, testMarkKey(rec.ID), "", rec.ID, rec.Version, rec.ContentHash, membersOf(rec), 0, now)
 }

@@ -134,6 +134,18 @@ type Options struct {
 	// policy: the well-formed rule and the request binding still run, and
 	// every ID resolves to none.
 	Attestation AttestationFunc
+	// LayerVerification resolves the §4.7.10 layer verification setting
+	// of a server-source load. It is called once, beside Delivery, before
+	// the first request to a server source. A nil LayerVerification is the
+	// default setting, false.
+	LayerVerification LayerVerificationFunc
+	// recordFloor reports that the target's previous lock records the
+	// §7.5 record version floor. Run and Render set it from the lock.
+	recordFloor bool
+	// toggleLayers maps an ID to the layer its toggles.add entry names
+	// (§7.5.5). Run fills it from the prior lock when it preserves the
+	// toggles, so the server-source load fetches that layer's copy.
+	toggleLayers map[string]string
 }
 
 // materialRecord is a source-neutral artifact ready for the HarnessAdapter.
@@ -182,6 +194,13 @@ type materialRecord struct {
 	// neither is ever a served value.
 	PackageDigest string
 	Attestations  []LockAttestation
+	// Overrides are the overridden layers the sync manifest lists for the
+	// serving copy of the ID (§4.6 Same-ID copies), empty for a copy that a
+	// qualifier or a toggle named and for a filesystem source.
+	Overrides []string
+	// recordVersion is the version of the delivery record a server source
+	// served, 0 for a filesystem source and for an overlay record (§4.7.10).
+	recordVersion int
 }
 
 // Result describes what a Run actually did. Used by callers (CLI, tests)
@@ -199,15 +218,21 @@ type Result struct {
 	// rather than silently omitting it.
 	Skipped []string
 	// Dropped lists the artifacts a filesystem-source composition dropped
-	// under the §4.6 collision rule, the §4.1 unparseable-manifest rule, the
-	// §4.6 no-inheritance rule, or the §4.1 removed-type rule (§13.11.3),
-	// and the selected records of either source that the §4.7.11
+	// under the §4.1 unparseable-manifest rule, the §4.6 no-inheritance
+	// rule, or the §4.1 removed-type rule (§13.11.3), and the selected
+	// records of either source that the §4.7.11
 	// well-formed rule, request binding, or attestation check refused
 	// (§7.5), each with its code and details.constraint. Callers render each
 	// entry with its Code and Reason. An entry whose PreviousOutputKept is
 	// set is a drop whose previous files and lock entries the run kept (a
 	// DryRun run reports what a real run would keep).
 	Dropped []layer.Drop
+	// Shadowed lists the overridden copies of a filesystem-source
+	// composition: for each canonical ID that two layers hold, the copy of
+	// each layer below the highest-precedence one, which the run leaves out.
+	// Callers name each on standard error; an overridden copy does not
+	// change the exit status (§13.11.3).
+	Shadowed []filesystem.Shadow
 	// Offline is set when a §7.4 offline-first sync could not reach the
 	// server-source registry and left the existing materialized output in
 	// place. Callers surface it as the offline status hosts can present.
@@ -223,6 +248,10 @@ type Result struct {
 	// writes nothing and leaves Changed false.
 	// Spec: §7.5.2
 	Changed bool
+	// LayerChanges lists the IDs whose record the run took from another
+	// layer than the one the target's previous lock records for the ID. The
+	// CLI writes one line for each on standard error (§7.5).
+	LayerChanges []LayerChange
 	// Warnings are the §4.7.11 warning texts of the run: a failure of the
 	// attestation check under warn, an overlay artifact that is not
 	// applied, and an overlay package the well-formed rule skips. Callers
@@ -258,6 +287,12 @@ type ArtifactResult struct {
 	// lock entry of the artifact records (§7.5.3).
 	PackageDigest string
 	Attestations  []LockAttestation
+	// Overrides are the record's overridden layers, which the --dry-run
+	// --json envelope carries (§7.5).
+	Overrides []string
+	// recordVersion is the delivery record version the artifact was written
+	// from, which sets the lock's record version floor (§7.5.3).
+	recordVersion int
 }
 
 // listingEntry returns the §7.5.8 listing type and description of rec. A
@@ -284,8 +319,9 @@ func listingEntry(rec materialRecord) (listingType, description string) {
 // Run executes one sync. The registry source is dispatched per §7.5.2: an
 // http(s):// URL reads the caller's effective view over the §7.5 HTTP API; a
 // filesystem path reads the registry directly, applies layer composition
-// with CollisionPolicyDrop (§4.6, §13.11.3), recording each dropped artifact
-// on Result.Dropped and materializing the rest, and writes the adapter output
+// (§4.6, §13.11.3), recording each dropped artifact on Result.Dropped and
+// each overridden copy on Result.Shadowed and materializing the rest, and
+// writes the adapter output
 // to Target. Both paths run the configured HarnessAdapter and the §7.5
 // stale-file cleanup against the same lock file.
 //
@@ -299,6 +335,11 @@ func Run(opts Options) (*Result, error) {
 		return nil, ErrNoTarget
 	}
 	if err := opts.OnUnparseable.check(); err != nil {
+		return nil, err
+	}
+	// Spec: §7.5.1 — a qualified exclude and a malformed qualifier are
+	// refused before anything is requested.
+	if err := opts.Scope.Validate(); err != nil {
 		return nil, err
 	}
 	if opts.AdapterID == "" {
@@ -326,6 +367,15 @@ func Run(opts Options) (*Result, error) {
 	// §7.5.2 dispatch: a URL routes to the Podium server, every other value
 	// to the local filesystem registry. The full effective view is resolved
 	// first; scope and toggles narrow it below.
+	// Spec: §7.5.5 — a toggles.add entry that records a layer loads that
+	// layer's copy, so the server-source load reads the toggles first.
+	// Spec: §7.5 (Record version floor) — the floor the previous lock
+	// records decides the version 2 records of this materialization.
+	prior, _ := ReadLock(opts.Target)
+	opts.recordFloor = prior != nil && prior.DeliveryRecord == version.DeliveryRecordV3
+	if opts.PreserveToggles && prior != nil {
+		opts.toggleLayers = toggleLayersOf(prior.Toggles.Add)
+	}
 	view, err := resolveRecords(opts)
 	if err != nil {
 		var unreachable *serverUnreachableError
@@ -370,7 +420,7 @@ func Run(opts Options) (*Result, error) {
 
 	// §7.5.1 scope + §7.5.5 toggles select the records to materialize.
 	res := &Result{Adapter: a.ID(), Target: opts.Target, Profile: opts.Profile, Scope: opts.Scope,
-		Dropped: view.dropped, Warnings: view.warnings}
+		Dropped: view.dropped, Shadowed: view.shadowed, Warnings: view.warnings}
 	// Spec: §7.5 — the well-formed rule, the request binding, and the
 	// attestation check decide each selected record before anything is
 	// written. A refused record is skipped and its previous output kept.
@@ -438,6 +488,8 @@ func Run(opts Options) (*Result, error) {
 			UserInvoked:        rec.Artifact.UserInvoked(),
 			PackageDigest:      rec.PackageDigest,
 			Attestations:       rec.Attestations,
+			Overrides:          rec.Overrides,
+			recordVersion:      rec.recordVersion,
 		})
 		allFiles = append(allFiles, out...)
 	}
@@ -451,6 +503,9 @@ func Run(opts Options) (*Result, error) {
 	// known, because an artifact that now writes a kept path ends the keep, and
 	// before the dry-run return, so a dry run reports the drops a real run
 	// would keep.
+	// Spec: §7.5 — an ID whose record comes from another layer than the
+	// previous lock records is reported, and the run continues.
+	res.LayerChanges = layerChanges(res.Artifacts, priorLock)
 	kept := keepPreviousOutput(res.Dropped, priorLock, keepRun{
 		adapterID: a.ID(),
 		policy:    opts.OnUnparseable,
@@ -523,9 +578,10 @@ func Run(opts Options) (*Result, error) {
 			Exclude: opts.Scope.Exclude,
 			Type:    opts.Scope.Types,
 		},
-		LastSyncedAt: time.Now().UTC(),
-		LastSyncedBy: syncedBy,
-		Toggles:      toggles,
+		LastSyncedAt:   time.Now().UTC(),
+		LastSyncedBy:   syncedBy,
+		DeliveryRecord: recordFloor(opts.recordFloor, res.Artifacts),
+		Toggles:        toggles,
 	}
 	for _, art := range res.Artifacts {
 		for _, p := range art.Files {
@@ -697,11 +753,10 @@ func offlineFirstNoop(opts Options, adapterID string) *Result {
 // resolveRecords dispatches on the registry source (§7.5.2) and returns the
 // source-neutral records to materialize. A server URL reads the effective
 // view over HTTP; any other value reads the local filesystem registry. The
-// second return lists the artifacts a filesystem-source composition dropped
-// under the §4.6 collision rule, the §4.6 no-inheritance rule, or the §4.1
-// removed-type rule (§13.11.3). A
-// server source contributes none, because ingest already rejected the artifact
-// (§7.3.1).
+// view lists the artifacts a filesystem-source composition dropped under the
+// §4.1 and §4.6 refusals and the copies it overrode (§13.11.3). A server
+// source contributes neither, because ingest already rejected the artifact
+// (§7.3.1) and the registry serves one copy of each ID.
 func resolveRecords(opts Options) (resolvedView, error) {
 	var view resolvedView
 	var err error
@@ -715,17 +770,23 @@ func resolveRecords(opts Options) (resolvedView, error) {
 		if cerr != nil {
 			return view, cerr
 		}
+		// Spec: §4.7.10 (Layer verification setting) — resolved with the
+		// signature policy, before the first request to the server.
+		requireV3, lerr := layerVerification(opts.LayerVerification)
+		if lerr != nil {
+			return view, lerr
+		}
 		if view.att, err = resolveAttestation(opts.Attestation); err != nil {
 			return view, err
 		}
-		view.records, err = fetchServerRecords(context.Background(), opts, check, view.att)
+		view.records, err = fetchServerRecords(context.Background(), opts, check, requireV3, view.att)
 	} else {
 		// Spec: §7.5, §13.11.3 — a filesystem source resolves the policy
 		// before its first read of the layer directories.
 		if view.att, err = resolveAttestation(opts.Attestation); err != nil {
 			return view, err
 		}
-		view.records, view.dropped, err = filesystemRecords(opts, view.att)
+		view.records, view.dropped, view.shadowed, err = filesystemRecords(opts, view.att)
 	}
 	if err != nil {
 		return view, err
@@ -735,7 +796,7 @@ func resolveRecords(opts Options) (resolvedView, error) {
 	// the overlay client-side because the developer's overlay directory is
 	// local; a server source has no access to it.
 	if opts.OverlayPath != "" {
-		view.records, view.warnings, err = applyOverlay(view.records, opts.OverlayPath, view.att)
+		view.records, view.warnings, err = applyOverlay(view.records, opts.OverlayPath, view.att, newLayerPlan(opts.Scope, opts.toggleLayers).selectsNamedLayer)
 		if err != nil {
 			return view, err
 		}
@@ -744,11 +805,13 @@ func resolveRecords(opts Options) (resolvedView, error) {
 }
 
 // resolvedView is the effective view a load resolved: the records, the
-// artifacts a filesystem-source composition dropped, the warnings of the
-// workspace overlay, and the consumer trust policy the load resolved.
+// artifacts a filesystem-source composition dropped and the copies it
+// overrode, the warnings of the workspace overlay, and the consumer trust
+// policy the load resolved.
 type resolvedView struct {
 	records  []materialRecord
 	dropped  []layer.Drop
+	shadowed []filesystem.Shadow
 	warnings []string
 	att      *Attestation
 }
@@ -776,8 +839,11 @@ func withoutIDs(records []materialRecord, ids map[string]bool) []materialRecord 
 // Each overlay package meets the §4.7.11 well-formed rule, and an overlay
 // artifact applies only to the IDs att admits it for (§7.5 Author
 // attestation). A package that is skipped leaves the base record of its ID
-// in place and is returned as a warning.
-func applyOverlay(base []materialRecord, overlayPath string, att *Attestation) ([]materialRecord, []string, error) {
+// in place and is returned as a warning. An ID whose base record a
+// layer-qualified include or a toggles.add entry recording a layer selected,
+// which qualified reports, keeps the named layer's copy, and the overlay does
+// not apply to it (§6.4).
+func applyOverlay(base []materialRecord, overlayPath string, att *Attestation, qualified func(id, layerID string) bool) ([]materialRecord, []string, error) {
 	overlayRecords, oerr := overlay.Filesystem{Path: overlayPath}.Resolve(context.Background())
 	if oerr != nil && !errors.Is(oerr, overlay.ErrNoOverlay) {
 		return nil, nil, fmt.Errorf("overlay: %w", oerr)
@@ -785,10 +851,22 @@ func applyOverlay(base []materialRecord, overlayPath string, att *Attestation) (
 	if len(overlayRecords) == 0 {
 		return base, nil, nil
 	}
+	kept := map[string]bool{}
+	for _, rec := range base {
+		if qualified != nil && qualified(rec.ID, rec.LayerID) {
+			kept[rec.ID] = true
+		}
+	}
 	var warnings []string
 	var applied []materialRecord
 	replaced := map[string]bool{}
 	for _, rec := range overlayRecords {
+		// Spec: §6.4, §7.5 — the entry that a layer-qualified include or a
+		// toggles.add entry recording a layer selects is answered by that
+		// layer's copy.
+		if kept[rec.ID] {
+			continue
+		}
 		if err := wellFormedPackage(rec.ID, rec.Resources); err != nil {
 			warnings = append(warnings, fmt.Sprintf("overlay package %s skipped: %v", attest.ReportString(rec.ID), err))
 			continue
@@ -819,27 +897,35 @@ func applyOverlay(base []materialRecord, overlayPath string, att *Attestation) (
 
 // filesystemRecords reads the filesystem registry and converts the result to
 // source-neutral records. The §6.4 workspace overlay is merged by the caller
-// (resolveRecords) so both registry sources honor it identically. The
-// second return lists the artifacts dropped under the §4.6 collision rule,
-// the §4.6 no-inheritance rule, or the §4.1 removed-type rule (§13.11.3).
-func filesystemRecords(opts Options, att *Attestation) ([]materialRecord, []layer.Drop, error) {
+// (resolveRecords) so both registry sources honor it identically. The other
+// returns list the artifacts dropped under the §4.1 and §4.6 refusals and
+// the copies the composition overrode (§13.11.3).
+func filesystemRecords(opts Options, att *Attestation) ([]materialRecord, []layer.Drop, []filesystem.Shadow, error) {
 	reg, err := filesystem.Open(opts.RegistryPath)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	layers := map[string]*fsLayer{}
-	// spec: §13.11.3 — the filesystem source runs the same §4.6 collision
-	// rule as the server, so materialization produces equivalent output for
-	// the same artifact directory (the §13.11.6 migration equivalence). A
-	// cross-layer collision drops the higher-precedence artifact, which a
-	// server would have rejected at ingest, and the walk continues with the
-	// rest. Each artifact whose ARTIFACT.md declares extends: (§4.6) or a
-	// removed type (§4.1) is dropped before the collision rule, as a server
-	// never stores it.
+	// spec: §13.11.3 — the filesystem source keeps the copy of the
+	// highest-precedence layer that holds an ID, which is the copy a server
+	// started on the same directory serves, so materialization produces
+	// equivalent output for the same artifact directory (the §13.11.6
+	// migration equivalence). Each overridden copy is reported and is no
+	// failure. Each artifact whose ARTIFACT.md declares extends: (§4.6) or a
+	// removed type (§4.1) is dropped before the walk chooses among copies, as
+	// a server never stores it.
 	var dropped []layer.Drop
+	var shadowed []filesystem.Shadow
+	plan := newLayerPlan(opts.Scope, opts.toggleLayers)
 	records, err := reg.Walk(filesystem.WalkOptions{
-		CollisionPolicy: filesystem.CollisionPolicyDrop,
+		CollisionPolicy: filesystem.CollisionPolicyDefault,
 		OnDrop:          func(d layer.Drop) { dropped = append(dropped, d) },
+		OnShadow:        func(s filesystem.Shadow) { shadowed = append(shadowed, s) },
+		// Spec: §7.5.1, §13.11.3 — a qualified include and a toggles.add
+		// entry that records a layer select that layer's copy, including
+		// a copy the composition overrides, as a server-source sync loads
+		// it, so the two sources stay equivalent.
+		Choose: plan.chooseCopy,
 		// Spec: §13.11.3 — the layer digest lists the packages the walk
 		// read, so the digested bytes are the bytes the run writes.
 		OnLayer: func(l filesystem.Layer, all []filesystem.ArtifactRecord, fsys fs.FS) {
@@ -847,7 +933,7 @@ func filesystemRecords(opts Options, att *Attestation) ([]materialRecord, []laye
 		},
 	})
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 
 	checker := att.Checker(nil)
@@ -869,7 +955,7 @@ func filesystemRecords(opts Options, att *Attestation) ([]materialRecord, []laye
 		}
 		out = append(out, mr)
 	}
-	return out, dropped, nil
+	return out, dropped, shadowed, nil
 }
 
 // lockPriorPaths returns the materialized paths recorded in a lock, each
@@ -986,7 +1072,9 @@ func selectRecords(scope ScopeFilter, all []materialRecord, toggles LockToggles)
 		if included[t.ID] {
 			continue
 		}
-		if r, ok := byID[t.ID]; ok {
+		// Spec: §7.5.5 — a toggle that names a layer adds that layer's
+		// copy, and adds nothing when the run could not load it.
+		if r, ok := byID[t.ID]; ok && (t.Layer == "" || t.Layer == r.LayerID) {
 			included[t.ID] = true
 			out = append(out, r)
 		}
@@ -1008,7 +1096,7 @@ func selectRecords(scope ScopeFilter, all []materialRecord, toggles LockToggles)
 	// order (§7.5), which is the order both registry sources can produce and
 	// the order the merge fold, Result.Artifacts, and the lock all inherit.
 	//
-	// It selects no artifact: a canonical-ID collision is resolved by Walk
+	// It selects no artifact: two copies of a canonical ID are resolved by Walk
 	// before the records arrive (pkg/registry/filesystem/walk.go), and
 	// applyOverlay replaces in place. It does decide the fold order inside a
 	// shared merge target, and there the key is not the canonical ID: mcpName
@@ -1263,4 +1351,23 @@ func reconcileOrphanConfig(target, rel, merge string, keep func(id string) bool)
 	if err := materialize.RewriteStale(target, rel, strip); err != nil {
 		fmt.Fprintf(os.Stderr, "sync: config reconcile: skipping %q: %v\n", rel, err)
 	}
+}
+
+// recordFloor returns the top-level delivery_record value of the lock a run
+// writes: 3 when the previous lock records the floor or the run wrote an
+// artifact from a version 3 record, and 0, which the lock omits, otherwise.
+// A manual sync and a run that removes every artifact keep a floor the
+// previous lock records.
+//
+// Spec: §7.5.3 (Record version floor)
+func recordFloor(prior bool, written []ArtifactResult) int {
+	if prior {
+		return version.DeliveryRecordV3
+	}
+	for _, a := range written {
+		if a.recordVersion == version.DeliveryRecordV3 {
+			return version.DeliveryRecordV3
+		}
+	}
+	return 0
 }

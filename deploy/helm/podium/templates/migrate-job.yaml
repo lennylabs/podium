@@ -1,18 +1,21 @@
 {{- /*
-The §13.4 migrate Job. It runs `podium-server sign-stored-rows` as a
-post-install and post-upgrade hook while the Deployment is held at zero
-replicas, so the store-wide rewrite runs in a pod with no probe to kill it.
-With the completion record absent, the command performs the whole rewrite in
-place of the first start and records its completion, and the registry pods
-that start afterwards skip it. podium.validate refuses a render with serving
-replicas, without migration.previousImage or on that image, or a run without a
-plan digest. The command refuses a run whose plan differs from the reviewed
-dry run's.
+The §13.4 migrate Job. It runs as a post-install and post-upgrade hook while
+the Deployment is held at zero replicas, so the store-wide work runs in a pod
+with no probe to kill it. In the dry-run and run modes it runs
+`podium-server sign-stored-rows`: with the completion record absent, the
+command performs the whole rewrite in place of the first start and records its
+completion, and the registry pods that start afterwards skip it. In the
+layer-keys mode it runs `podium-server layer-keys migrate`, which runs every
+part of the key migrations that the store lacks, so the registry pods that
+start afterwards find every part recorded. podium.validate refuses a render
+with serving replicas, without migration.previousImage or on that image, or a
+run without a plan digest. The command refuses a run whose plan differs from
+the reviewed dry run's.
 
 Spec: §13.4
 */ -}}
 {{- $mode := toString .Values.migration.mode }}
-{{- if has $mode (list "dry-run" "run") }}
+{{- if has $mode (list "dry-run" "run" "layer-keys") }}
 {{- include "podium.validate" . }}
 {{- /* Each later source wins per key: podLabels, then migration.podLabels, then
 the migrate labels; podAnnotations, then migration.podAnnotations. A mesh reads
@@ -60,11 +63,17 @@ spec:
       securityContext:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
       containers:
-        - name: sign-stored-rows
+        - name: {{ ternary "layer-keys" "sign-stored-rows" (eq $mode "layer-keys") }}
           image: {{ include "podium.image" . | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           securityContext:
             {{- toYaml .Values.securityContext | nindent 12 }}
+          {{- if eq $mode "layer-keys" }}
+          # The key migration takes no plan digest and no unsigned-row policy.
+          args:
+            - layer-keys
+            - migrate
+          {{- else }}
           # The dry run and the run apply the same unsigned-row policy, so the
           # dry run lists with sign=true every unsigned row the run attests.
           args:
@@ -78,6 +87,7 @@ spec:
             {{- if eq $mode "run" }}
             - --plan-digest={{ .Values.migration.planDigest }}
             {{- end }}
+          {{- end }}
           {{- with include "podium.envFrom" . | trim }}{{ . | nindent 10 }}{{- end }}
           {{- with include "podium.env" . | trim }}{{ . | nindent 10 }}{{- end }}
           # The plan holds every row in memory, so the Job starts from the

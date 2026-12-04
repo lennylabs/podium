@@ -12,7 +12,9 @@ import (
 
 	"github.com/lennylabs/podium/internal/duration"
 	"github.com/lennylabs/podium/pkg/attest"
+	"github.com/lennylabs/podium/pkg/registry/server"
 	"github.com/lennylabs/podium/pkg/sign"
+	"github.com/lennylabs/podium/pkg/version"
 )
 
 // signCmd produces a signature envelope for an artifact's canonical
@@ -85,7 +87,7 @@ func verifyCmd(args []string) int {
 	setUsage(fs, "Verify an artifact's delivery signature (or an explicit content hash + signature).")
 	registry := fs.String("registry", os.Getenv("PODIUM_REGISTRY"), "registry URL (resolves the <artifact> form)")
 	contentHash := fs.String("content-hash", "", "sha256:<hex> content hash (lower-level alternative to <artifact>)")
-	signature := fs.String("signature", "", "signature envelope; with <artifact>, verified over its content hash in place of the delivery signature")
+	signature := fs.String("signature", "", "signature envelope; with <artifact>, verified over its content hash in addition to the delivery signature")
 	providerName := fs.String("provider", envDefault("PODIUM_SIGNATURE_PROVIDER", "registry-managed"), "noop|registry-managed|sigstore-keyless")
 	fs.SetOutput(os.Stderr)
 	artifact, _, err := parsePositional(fs, args)
@@ -95,9 +97,6 @@ func verifyCmd(args []string) int {
 
 	hash := *contentHash
 	sig := *signature
-	// attestCode is the exit status of the §4.7.11 part of the <artifact>
-	// form, which reports apart from the delivery signature result.
-	attestCode := 0
 	if artifact != "" {
 		if *contentHash != "" {
 			fmt.Fprintln(os.Stderr, "error: pass either <artifact> or --content-hash, not both")
@@ -115,18 +114,25 @@ func verifyCmd(args []string) int {
 			fmt.Fprintf(os.Stderr, "error: %v\n", err)
 			return 2
 		}
-		if err := attest.CheckRequestedID(artifact); err != nil {
+		// Spec: §4.7.10 (Layer verification setting) — resolved from the
+		// variable and defaults.require_layer_verification as podium sync
+		// resolves it; an invalid value exits 2 before the request.
+		requireV3, err := newSyncLayerVerification(workingDir())()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "error: %v\n", err)
+			return 2
+		}
+		request, err := verifyRequest(artifact)
+		if err != nil {
 			fmt.Fprintf(os.Stderr, "verify failed: %v\n", err)
 			return 1
 		}
-		served, body, code := resolveArtifactSignature(*registry, artifact)
+		request.RequireLayerVerification = requireV3
+		_, body, code := resolveCopySignature(*registry, request.ID, request.Layer)
 		if code != 0 {
 			return code
 		}
-		attestCode = verifyAttestation(os.Stdout, att, *registry, artifact, body)
-		if hash, sig, code = verifiedPair(artifact, served, sig); code != 0 {
-			return code
-		}
+		return verifyArtifact(os.Stdout, os.Stderr, att, *registry, request, body, *providerName, sig)
 	}
 	if hash == "" || sig == "" {
 		fmt.Fprintln(os.Stderr, "error: provide <artifact>, or --content-hash and --signature")
@@ -143,31 +149,7 @@ func verifyCmd(args []string) int {
 		return 1
 	}
 	fmt.Fprintln(os.Stderr, "verify ok")
-	return attestCode
-}
-
-// verifiedPair selects the (hash, signature) pair the <artifact> form of
-// verifyCmd checks. An explicit envelope is checked over the content hash,
-// which is what `podium sign <artifact>` signs; only the registry mints a
-// signature over a per-response delivery hash. Without one, the served
-// delivery pair is checked, and a response missing either half is refused
-// here rather than in resolveArtifactSignature, because `podium sign` reads
-// only the content hash.
-//
-// Spec: §4.7.9, §4.7.10.
-func verifiedPair(artifact string, served servedAttestation, explicitSig string) (hash, sig string, code int) {
-	if explicitSig != "" {
-		return served.ContentHash, explicitSig, 0
-	}
-	if served.DeliveryHash == "" {
-		fmt.Fprintf(os.Stderr, "verify failed: resolve %s: registry returned no delivery hash\n", artifact)
-		return "", "", 1
-	}
-	if served.DeliverySignature == "" {
-		fmt.Fprintf(os.Stderr, "verify failed: artifact %s has no delivery signature; the registry runs without a signing key\n", artifact)
-		return "", "", 1
-	}
-	return served.DeliveryHash, served.DeliverySignature, 0
+	return 0
 }
 
 // servedAttestation is the integrity material a load_artifact response
@@ -184,8 +166,49 @@ type servedAttestation struct {
 // operating on a raw hash. A non-zero code is the process exit to return; the
 // caller stops on a non-zero.
 func resolveArtifactSignature(registry, artifactID string) (servedAttestation, []byte, int) {
+	return resolveCopySignature(registry, artifactID, "")
+}
+
+// verifyRequest reads the <artifact> argument of `podium verify` as the
+// request it binds the served record to. The argument is an artifact ID, or
+// an ID with the §4.2 layer qualifier and no pin, which names the layer whose
+// copy the command reads; that layer is an explicit one, so the binding
+// requires a version 3 record that names it. An argument with a pin, or one
+// that does not follow the reference grammar, is checked whole against the
+// well-formed rule, which refuses the @ it holds as it did before the
+// qualified form, so a pin stays refused with materialize.request_mismatch.
+// The canonical ID meets the well-formed rule before the request is sent.
+//
+// Spec: §4.2 (Layer-qualified references), §4.7.9, §4.7.10 (Record version
+// negotiation), §4.7.11 (Well-formed requests and records)
+func verifyRequest(arg string) (attest.Request, error) {
+	ref, err := version.ParseReference(arg)
+	if err != nil || ref.Pin != "" {
+		if err := attest.CheckRequestedID(arg); err != nil {
+			return attest.Request{}, err
+		}
+		// The well-formed rule refuses every @, so an argument that reaches
+		// here holds none, and ParseReference does not refuse such text.
+		return attest.Request{}, fmt.Errorf("verify: %q is not an artifact ID", arg)
+	}
+	if err := attest.CheckRequestedID(ref.ID); err != nil {
+		return attest.Request{}, err
+	}
+	return attest.Request{ID: ref.ID, Layer: ref.Layer}, nil
+}
+
+// resolveCopySignature is resolveArtifactSignature for the copy of one
+// layer: a non-empty layer is sent raw in the load's layer parameter, so the
+// registry serves that layer's copy (§7.2 Load request), and the empty layer
+// sends none and reads the caller's serving copy.
+func resolveCopySignature(registry, artifactID, layer string) (servedAttestation, []byte, int) {
 	endpoint := registry + "/v1/load_artifact?id=" + url.QueryEscape(artifactID)
-	out, status := doJSON(endpoint, "GET", nil)
+	if layer != "" {
+		endpoint += "&layer=" + url.QueryEscape(layer)
+	}
+	// Spec: §4.7.10 (Record version negotiation) — the load asks for a
+	// version 3 delivery record, which a registry before 0.8.0 ignores.
+	out, status := doJSONHeaders(endpoint, "GET", nil, map[string]string{server.DeliveryRecordHeader: "3"})
 	if status >= 400 {
 		fmt.Fprintf(os.Stderr, "resolve %s failed: HTTP %d\n%s\n", artifactID, status, out)
 		return servedAttestation{}, nil, 1

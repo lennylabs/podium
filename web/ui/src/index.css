@@ -212,6 +212,8 @@ pre,
 .label,
 .badge,
 .version-notice-pin,
+.version-picker input.version-picker-input,
+.version-option-tag,
 .tag,
 .keyword,
 .tab-count,
@@ -1149,6 +1151,32 @@ button.version-notice-latest {
   text-underline-offset: 3px;
 }
 
+/* The copy banner is one row in the pinned-version notice's form: the layer
+   whose copy the page reads, the layer whose copy the reader is served, and
+   the way to that copy. The way there leaves the page for another address, so
+   it is a link, set at the notice's own size and pushed to the row's end. */
+.copy-notice {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  flex-wrap: wrap;
+}
+
+a.version-notice-latest {
+  margin: 0 0 0 auto;
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+/* The served-from line states the serving layer and the layers it overrides
+   under the title. It supports the title in the secondary ink the lead takes,
+   and each overridden layer is a link to that layer's copy. */
+.serving-line {
+  margin: 0 0 10px;
+  color: var(--sec);
+  font-size: 13px;
+}
+
 /* A whole-surface failure is a card the reader lands on rather than a strip
    pinned to the top of an otherwise empty column, so it is centered in the
    content area and drawn in the surface tone: the page did not go wrong, the
@@ -1214,7 +1242,6 @@ button.version-notice-latest {
 }
 
 .artifact-list,
-.subdomain-grid,
 .relation-list,
 /* A frontmatter value in the property table. A value with no spaces in it
    breaks inside the cell rather than widening the rail. The rail renders a
@@ -1268,7 +1295,6 @@ button.version-notice-latest {
    content column, and each listing draws its own left spacing from the row or
    card inside it. */
 .artifact-list,
-.subdomain-grid,
 .relation-list {
   padding: 0;
   list-style: none;
@@ -1280,19 +1306,9 @@ button.version-notice-latest {
   margin: 10px 0;
 }
 
-.subdomain {
-  position: relative;
-  padding: 12px 14px;
-  border: 1px solid var(--bd);
-  border-radius: 9px;
-  background: var(--surf);
-  cursor: pointer;
-}
-
 /* The card is the anchor's hit area, so it carries the focus ring the shell
    draws everywhere else on the anchor's behalf. Drawn around the name alone
    it would ring a fifth of what the keyboard is about to follow. */
-.subdomain:has(.stretched-link:focus-visible),
 .tile:has(.stretched-link:focus-visible) {
   border-color: var(--acc);
   box-shadow: 0 0 0 3px rgba(255, 164, 36, 0.16);
@@ -1308,53 +1324,6 @@ button.version-notice-latest {
   border-radius: 9px;
   overflow: hidden;
   background: var(--surf);
-}
-
-/* The lifted group holds entries a §4.5.5 sparse chain folded up into this
-   domain, which are not its children. The dashed container is what carries
-   that: drawn with the solid border the direct listing takes, the group reads
-   as a second listing of the same standing. The list inside gives its border
-   up to the container and keeps a hairline over the first row, so the group
-   reads as one box with a titled head rather than as a box inside a box. */
-.folded {
-  margin-top: 26px;
-  padding: 14px 16px;
-  border: 1px dashed var(--bd);
-  border-radius: 11px;
-  background: var(--surf2);
-}
-
-/* The caption shares the label's line. It qualifies the label rather than
-   standing on its own, and baseline alignment sits the two on one rule
-   despite the size between them. */
-.folded-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 10px;
-  margin-bottom: 10px;
-}
-
-.folded-head > .label {
-  margin: 0;
-}
-
-.folded-head > .quiet {
-  font-size: 12.5px;
-}
-
-.folded > .artifact-list {
-  border: 0;
-  border-top: 1px solid var(--b2);
-  border-radius: 0;
-  background: none;
-}
-
-/* The container already pads the group, so the rows keep their vertical
-   rhythm and give up the horizontal padding the bordered listing needs. */
-.folded > .artifact-list > .artifact-row {
-  padding-left: 0;
-  padding-right: 0;
 }
 
 /* A row is up to three columns: a ranked row's relevance indicator at the left
@@ -1439,107 +1408,18 @@ button.version-notice-latest {
 }
 
 .artifact-path,
-.artifact-version {
+.artifact-version,
+.artifact-layer {
   font-size: 12.5px;
-}
-
-/* The subdomains are a map of one level: a card per immediate child, laid out
-   across the content width so the reader takes the level in at a glance
-   instead of scrolling a column of full-width rows. */
-.subdomain-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 12px;
-}
-
-@media (max-width: 900px) {
-  .subdomain-grid {
-    grid-template-columns: 1fr;
-  }
 }
 
 /* A domain that nests nothing states it in one line where the label and the
    grid would have stood. The top margin matches the section label it replaces
    and collapses into the next section's own, so the line takes a section's
    gap rather than a section's height. */
-.subdomains-absent,
-.artifacts-absent {
+.subdomains-absent {
   margin: 26px 0;
   font-size: 12.5px;
-}
-
-.subdomain {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.subdomain > p {
-  margin: 0;
-  flex: 1;
-}
-
-/* The card carries three tiers: the name, what the domain holds, and the two
-   figures under it. The description is the tier the reader reads, so it takes
-   the secondary ink the artifact row's description takes and a size under the
-   card title's. Left at the body size in the quiet tone it is the largest and
-   the palest text in the card, and it reads as a second counts line. */
-.subdomain-description {
-  font-size: 13.5px;
-  line-height: 1.5;
-  color: var(--sec);
-  text-wrap: pretty;
-}
-
-/* The absent case, for the reason `.artifact-description.quiet` states: the
-   description colour is declared after `.quiet` and would otherwise win. */
-.subdomain-description.quiet {
-  color: var(--meta);
-}
-
-/* The card title is the card's name, set in the ink the card is drawn in.
-   Drawn in the link tone it reads as an inline link sitting inside the card
-   rather than as the card's own name, and the chevron at the right edge is
-   what states the card opens the domain. The compact tile states the same
-   thing the same way. */
-.subdomain-name {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--ink);
-}
-
-/* The pointer anywhere over the card is over the anchor, so the name answers
-   for the whole box rather than for the line the pointer happens to be on. */
-.subdomain:hover .subdomain-name > span {
-  text-decoration: underline;
-}
-
-/* A sparse chain arrives folded into one entry, so a card title can be a long
-   slash-separated path. A slash offers no break opportunity, and the `.mono`
-   break-word rule leaves the flex item's intrinsic minimum at its max-content
-   width, so without a zero minimum the title runs past the card, widens the
-   grid track, and scrolls the whole document sideways. The break value is
-   anywhere, which lowers that minimum, and the path wraps inside the card. */
-.subdomain-name > span {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
-.subdomain-name .chevron {
-  width: 9px;
-  height: 9px;
-  margin-left: auto;
-  flex: none;
-  color: var(--faint);
-}
-
-.subdomain-counts {
-  display: flex;
-  gap: 14px;
-  font-size: 11px;
 }
 
 /* The domain title and what the response counted sit on one line: the counts
@@ -1649,15 +1529,6 @@ button.version-notice-latest {
   -webkit-line-clamp: 3;
   line-clamp: 3;
   overflow: hidden;
-}
-
-/* The one-line clip a row drawn beside the at-scale artifact table reads at.
-   That table clips every description to one line, so a three-line description
-   above it draws the same kind of entry at a different density and moves the
-   table down the page by the difference. */
-.artifact-row-dense .artifact-description {
-  -webkit-line-clamp: 1;
-  line-clamp: 1;
 }
 
 .tag-list {
@@ -3156,7 +3027,6 @@ button.action-refused:hover:where(:not(:disabled)) {
    while its own fill stayed where it was, so a pointer resting between two
    entries said nothing about which one the click would land on. */
 .artifact-row:hover,
-.subdomain:hover,
 .tile:hover {
   background: var(--chip);
 }
@@ -3181,7 +3051,6 @@ button.action-refused:hover:where(:not(:disabled)) {
    for as long as the pointer was on its row. It takes the edge it already
    reserves, which puts the box back and moves nothing beside it. */
 .artifact-row:hover .badge-soft,
-.subdomain:hover .badge-soft,
 .tile:hover .badge-soft,
 .layer-table tbody > tr:not(.row-detail):hover .badge-soft,
 .restore-table tbody > tr:not(.row-detail):hover .badge-soft,
@@ -3417,7 +3286,6 @@ label:has(> input:disabled) {
   border: 1px solid var(--bd);
   border-radius: 9px;
 }
-
 
 /* A table has a min-content width of its own that no wrapping brings under
    the column width, so it scrolls sideways inside the container the rendering
@@ -4014,24 +3882,140 @@ label:has(> input:disabled) {
   z-index: 5;
   top: calc(100% + 6px);
   left: 0;
-  display: inline-flex;
-  align-items: center;
+  display: flex;
+  flex-direction: column;
   gap: 6px;
-  padding: 8px 10px;
+  box-sizing: border-box;
+  width: 320px;
+  max-width: calc(100vw - 32px);
+  padding: 10px 0 0;
   border: 1px solid var(--bd);
   border-radius: 9px;
   background: var(--surf);
+  box-shadow: var(--shadow-card);
 }
 
-.version-picker input {
-  width: 110px;
-  padding: 4px 8px;
+.version-picker-field > .label {
+  margin: 0;
+  padding: 0 12px;
+}
+
+.version-picker input.version-picker-input {
+  width: auto;
+  margin: 0 12px;
+  padding: 5px 8px;
   border: 1px solid var(--bd);
   border-radius: 6px;
   background: var(--surf);
   color: var(--ink);
   font: inherit;
+  font-family: var(--font-mono);
   font-size: 12.5px;
+}
+
+/* The list scrolls once it holds more than eight rows, and reaching its end
+   reads the next page. A row spans the panel so the active row's tint and
+   bar reach both edges, as the command palette's rows do. */
+.version-list {
+  max-height: 272px;
+  margin: 4px 0 0;
+  padding: 0;
+  overflow-y: auto;
+  border-top: 1px solid var(--bd);
+  list-style: none;
+}
+
+.version-list[hidden] {
+  display: none;
+}
+
+.version-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  padding: 0 12px 0 8px;
+  cursor: pointer;
+  font-size: 12.5px;
+}
+
+/* The active row is where the arrow keys stand: the wash tint and an accent
+   bar at the leading edge. The version on screen is marked apart from it by
+   a check in its own column and a heavier version, so a reader sees both
+   when the two rows differ and both marks on one row when they agree. */
+.version-option-active {
+  background: var(--wash);
+  box-shadow: inset 2px 0 var(--acc);
+}
+
+.version-option-mark {
+  flex: none;
+  width: 12px;
+  color: var(--ok);
+  font-size: 11px;
+  text-align: center;
+}
+
+.version-option-current .version-option-version {
+  font-weight: 600;
+}
+
+.version-option-version {
+  color: var(--ink);
+}
+
+.version-option-match {
+  font-weight: 700;
+  color: var(--link);
+}
+
+.version-option-tag {
+  padding: 0 6px;
+  border: 1px solid var(--bd);
+  border-radius: 4px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--meta);
+}
+
+.version-option-latest {
+  border-color: var(--cbd);
+  background: var(--wash);
+  color: var(--ink);
+}
+
+.version-option-age {
+  margin-left: auto;
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.version-list-state {
+  margin: 4px 0 0;
+  padding: 8px 12px;
+  border-top: 1px solid var(--bd);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.version-list-foot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  padding: 7px 12px;
+  border-top: 1px solid var(--bd);
+  font-size: 11.5px;
+  color: var(--meta);
+}
+
+.version-list-foot:empty {
+  display: none;
+}
+
+.version-list-hint {
+  margin-left: auto;
+  white-space: nowrap;
 }
 
 /* The handle column is 34px wide in the design, measured across the whole
@@ -5435,51 +5419,10 @@ a.info-link:focus-visible {
   border-top: 1px dashed var(--bd);
 }
 
-/* The domain listing's continuation is the list's own final row: it sits
-   inside the same card as the artifacts, on the quieter surface and behind an
-   accent mark, so it reads as the edge of the listing rather than as a note
-   about the page. */
-.listing-tail {
-  display: flex;
-  align-items: flex-start;
-  gap: 11px;
-  padding: 14px 18px;
-  background: var(--surf2);
-}
-
-.artifact-row + .listing-tail {
-  border-top: 1px solid var(--b2);
-}
-
-.listing-tail-mark {
-  flex: none;
-  width: 6px;
-  height: 6px;
-  margin-top: 7px;
-  border-radius: 50%;
-  background: var(--acc);
-}
-
-.listing-tail-body {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 8px;
-}
-
-.listing-tail-line {
-  margin: 0;
-  max-width: 640px;
-  color: var(--sec);
-  font-size: 13px;
-  line-height: 1.55;
-}
-
 /* The at-scale section header: the label and the count on the left, the
    controls over the listing pushed to the row's right edge. At this count the
-   listing needs a filter, and a filter under its own label above the grid
-   costs a row the compact treatment exists to save. */
+   listing needs a filter, and a filter under its own label above the table
+   costs a row of the first screen. */
 .section-head {
   display: flex;
   flex-wrap: wrap;
@@ -5492,15 +5435,18 @@ a.info-link:focus-visible {
   margin: 0;
 }
 
-.section-count {
+/* The count after a section label is set in the faint tone the boards draw,
+   one step quieter than the label it follows. */
+.section-head .section-count {
   font-size: 11px;
+  font-weight: 400;
+  color: var(--faint);
 }
 
 /* The controls that close the row sit on its right edge. The subdomain row
    closes with its filter and the view toggle beside it, and the artifact row
    closes with the sort control, because the chips it filters by belong beside
    the label they narrow. */
-.section-head .sort-control,
 .subdomain-tiles .section-head .filter-field {
   margin-left: auto;
 }
@@ -5546,32 +5492,6 @@ a.info-link:focus-visible {
   box-shadow: 0 0 0 3px rgba(255, 164, 36, 0.16);
 }
 
-.chip-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
-}
-
-.sort-control {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 10px;
-  border: 1px solid var(--bd);
-  border-radius: 8px;
-  background: var(--surf);
-  color: var(--meta);
-  font-size: 12.5px;
-}
-
-.sort-control select {
-  border: none;
-  background: none;
-  color: var(--ink);
-  font: inherit;
-  font-size: 12.5px;
-}
-
 /* A column label marks the column rather than acting on it: the ordering is
    chosen by the sort control above the table. */
 .data-table th.column-label {
@@ -5581,40 +5501,6 @@ a.info-link:focus-visible {
   letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--meta);
-}
-
-/* The author's own picks are a block of their own under an accent header, so
-   a curated row is distinguishable from a surfaced one without a badge on
-   every row. */
-.curated-block {
-  margin-bottom: 12px;
-}
-
-.curated-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 12px;
-  border: 1px solid var(--cbd);
-  border-bottom: none;
-  border-radius: 9px 9px 0 0;
-  background: var(--wash);
-  color: var(--link);
-}
-
-.curated-head .label {
-  color: inherit;
-}
-
-.curated-head .mono {
-  font-size: 10.5px;
-  opacity: 0.7;
-}
-
-/* The listing joins the head above it as one box: the head gives up its
-   bottom border and the rows give up their top corners. */
-.curated-block .artifact-list {
-  border-radius: 0 0 9px 9px;
 }
 
 /* The at-scale artifact table lays itself out from its content, and its
@@ -5663,6 +5549,16 @@ a.info-link:focus-visible {
   grid-template-columns: repeat(6, minmax(0, 1fr));
 }
 
+/* Six columns of a narrow content column leave a tile a few characters wide,
+   and its name breaks a letter or two to a line. Below the shell's narrow
+   breakpoint the grid fits as many tiles as hold a name at a readable width:
+   two at a phone's 375px, more on a tablet. */
+@media (max-width: 900px) {
+  .tile-grid {
+    grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  }
+}
+
 /* The list arm packs tighter than the grid, because a row that reads at grid
    spacing costs a screen per dozen children. */
 .tile-list {
@@ -5689,15 +5585,13 @@ a.info-link:focus-visible {
   font-size: 12.5px;
   color: var(--ink);
   text-decoration: none;
-  word-break: break-all;
+  /* A name breaks at its hyphens first, and inside a segment only where one
+     segment is wider than the tile. */
+  overflow-wrap: anywhere;
 }
 
 .tile:hover .tile-name {
   text-decoration: underline;
-}
-
-.tile-count {
-  font-size: 10.5px;
 }
 
 /* The list arm is the same tile at row density. The grid tile stretched to the
@@ -5723,11 +5617,6 @@ a.info-link:focus-visible {
   font-size: 12.5px;
 }
 
-.tile-row .tile-count {
-  flex: none;
-  margin-left: auto;
-}
-
 /* What closes the grid: the control that opens the rest of it, and the
    caption stating what ordered it. Both read as notes about the listing, so
    they share one row under it rather than stacking into two. */
@@ -5748,10 +5637,6 @@ a.info-link:focus-visible {
   background: none;
   color: var(--meta);
   font-size: 12.5px;
-}
-
-.tile-order {
-  font-size: 12px;
 }
 
 /* A one-line clip. It goes on an element inside a table cell rather than on
@@ -6522,21 +6407,6 @@ button.stat-open {
   color: var(--sec);
 }
 
-/* The at-scale table's continuation past the returned edge. It carries the
-   same accent mark and quiet surface as the listing's own end-of-list row,
-   because it reports the same fact about the same trimmed listing, and it
-   sits over the rows the table drew rather than replacing them. */
-.listing-reach {
-  display: flex;
-  align-items: flex-start;
-  gap: 11px;
-  margin-top: 12px;
-  padding: 14px 18px;
-  border: 1px solid var(--b2);
-  border-radius: 9px;
-  background: var(--surf2);
-}
-
 /* ---- Similarity (§13.10) ------------------------------------------------
 
    The similarity page, the artifact viewer's Similarity tab, and the rail's
@@ -6553,7 +6423,7 @@ button.stat-open {
   gap: 9px;
 }
 
-.section-count {
+.section-link .section-count {
   margin-left: auto;
   font-size: 10.5px;
   font-weight: 500;
@@ -7043,6 +6913,21 @@ a.overlap-id:hover {
 /* The tab's intro line and its threshold control share one wrapping row. */
 .similarity-tab {
   max-width: 860px;
+}
+
+/* The note on a page of an older version states which version the overlap
+   figures describe. It stands above the figures in the secondary ink, so it
+   qualifies them rather than competing with them. */
+.similarity-scope {
+  margin: 0 0 12px;
+  color: var(--sec);
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+
+.similarity-scope-rail {
+  margin: 6px 0 0;
+  font-size: 12.5px;
 }
 
 .similarity-intro {
@@ -8145,8 +8030,33 @@ button.cluster-row-selected:hover {
   border-top: 1px solid var(--b2);
 }
 
+/* The usage tables are grids whose numeric columns have fixed widths, so a
+   column narrower than those tracks left the first column no width at all: at
+   375px the identifier ran under the Layer column and the columns past it were
+   clipped. Each table keeps a minimum width that holds its fixed tracks and a
+   readable first column, and scrolls sideways inside its card, a focusable
+   region, as the domain table does. */
+.usage-table-scroll {
+  overflow-x: auto;
+}
+
+/* The global focus ring is a shadow drawn outside the element, which the card
+   around a scroll region clips, so a keyboard reader who tabs into a region
+   that scrolls would see no ring. The region draws its ring as an outline set
+   inside its own edge instead: an outline paints above the table's header and
+   row grounds, which an inset shadow would sit beneath, and the card cannot
+   clip what lies within the region's box. */
+.usage-table-scroll:focus-visible {
+  outline: 2px solid var(--link);
+  outline-offset: -2px;
+}
+
 .usage-artifact-table {
-  overflow: hidden;
+  min-width: 940px;
+}
+
+.usage-layer-table {
+  min-width: 760px;
 }
 
 .usage-artifact-table .usage-row {
@@ -8258,6 +8168,24 @@ button.cluster-row-selected:hover {
   font: inherit;
 }
 
+/* Opened from an artifact page that reads one layer's copy, the list counts
+   that copy alone, and the line under the filters says so beside the way back
+   to the count across every layer. */
+.usage-copy-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 12px;
+  color: var(--meta);
+  font-size: 12.5px;
+}
+
+.usage-copy-note .mono {
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
 .usage-count {
   margin-left: auto;
   color: var(--faint);
@@ -8325,7 +8253,14 @@ button.cluster-row-selected:hover {
   font-size: 11.5px;
 }
 
-.usage-artifact-table .empty {
+/* The card holds the scroll region and, under it, the empty state, so the
+   message spans the card's visible width; the card clips the scrolled header
+   to its rounded corners. */
+.usage-table-card {
+  overflow: hidden;
+}
+
+.usage-table-card > .empty {
   padding: 14px 18px;
   border-top: 1px solid var(--b2);
 }
@@ -8351,8 +8286,8 @@ button.cluster-row-selected:hover {
 
 /* The outcome mark of a row (§13.10): a 16px shield in the ok tone for a
    verified outcome, and a shield and the word "Failed" in the danger tone for
-   a failed one. It sits after the version on a search result and a domain
-   row, and beside the identifier in the compact table. The mark is a
+   a failed one. It sits after the version on a search result, and beside the
+   identifier in the Artifact cell of the domain table. The mark is a
    control, so it carries a focus ring and nothing else of a button. */
 .outcome-mark {
   display: inline-flex;
@@ -8764,4 +8699,135 @@ button.cluster-row-selected:hover {
   gap: 8px;
   justify-items: start;
   margin-top: 8px;
+}
+
+/* The domain table (§13.10). The section row carries the label, the scope
+   switch, and the filter, with the filter on the row's right edge. Each
+   column header is the control that orders the table by that column, so it
+   is a bare button in the column-label type rather than a label beside a
+   separate sort menu. */
+.domain-table .section-head .filter-field {
+  margin-left: auto;
+}
+
+.segment-count {
+  margin-left: 4px;
+  font-size: 11px;
+  opacity: 0.75;
+}
+
+.table-sort {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  cursor: pointer;
+}
+
+.table-sort-on {
+  color: var(--ink);
+}
+
+/* The artifact's name takes its own width up to 32 characters, so a name
+   such as close-calendar stays on one line rather than breaking at its hyphen
+   when the Domain column narrows the table, and a longer name breaks within
+   that bound, at a `/` or a hyphen where the line breaker allows one and
+   anywhere otherwise, so one long ID does not push the
+   Description column out of view for every row. The marks after the name,
+   such as `from <layer>`, still wrap below it. The Description column takes
+   the width the other columns leave and no more: a zero maximum keeps its
+   text from asking for width, and the clipped line truncates within what it
+   gets. Below the table's floor the table still scrolls inside its wrapper. */
+.domain-table .artifact-name {
+  display: inline-block;
+  width: max-content;
+  max-width: 32ch;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+
+/* The Artifact column holds a name at its 32-character cap with the cell's
+   padding around it. The Description column asks for the whole remaining
+   width, and without a floor the table layout shrank this column to its
+   longest unbreakable word, so the name broke at its hyphens and
+   `from <layer>` stood one word to a line. With the floor the name keeps its
+   line, and `from <layer>` follows it on the same line or the next. */
+.domain-table .artifact-rows td.artifact-cell {
+  min-width: 34ch;
+}
+
+/* The name and its marks wrap as one line with the gap between items alone,
+   so a mark that wraps to its own line starts at the name's left edge rather
+   than one gap in. The marks' own leading margins stand down here. */
+.domain-table .artifact-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 8px;
+  row-gap: 2px;
+}
+
+.domain-table .artifact-line > * {
+  margin-left: 0;
+}
+
+/* `from <layer>` moves as one unit: it sits beside the name where it fits and
+   below it where it does not, and it breaks inside itself only for a layer
+   ID too long for the column. */
+.domain-table .artifact-rows .artifact-layer {
+  display: inline-block;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.domain-table .artifact-rows td.description-cell {
+  width: 100%;
+  max-width: 0;
+}
+
+.domain-table .artifact-rows td.description-cell .clipped {
+  max-width: none;
+}
+
+/* The sentinel under the last row takes no space: the observer that watches
+   it reads the next page as it comes within a screen of the viewport. */
+.table-sentinel {
+  height: 1px;
+}
+
+/* What closes the table: how many of the matched artifacts it shows, and the
+   line that states a page read in flight or a failed one beside it. */
+.table-foot {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.table-count {
+  color: var(--faint);
+  font-size: 12.5px;
+}
+
+.table-count strong {
+  color: var(--ink);
+}
+
+/* A refused or failed listing read is a sentence in place of the table, with
+   the §6.10 code after it. The subdomain tiles above it stay on the page. */
+.table-failure {
+  margin: 10px 0;
+  padding: 14px 18px;
+  border: 1px solid var(--b2);
+  border-radius: 9px;
+  color: var(--meta);
+}
+
+.table-failure code {
+  color: var(--ink);
+  font-size: 12px;
 }

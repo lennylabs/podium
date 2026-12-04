@@ -170,7 +170,7 @@ func TestAttestMCP_CachedRecordThatFailsIsACacheMiss(t *testing.T) {
 	wantDelivered(t, s.loadArtifact(map[string]any{"id": "finance/pay", "version": "1.0.0"}), "finance/pay")
 	// A record cached before the cache kept the attestations member.
 	hash := mustHash(t, r, "finance/pay")
-	if err := os.Remove(filepath.Join(cacheDir, sanitizeHash(hash), "delivery", deliverySegment("finance/pay"), "attestations")); err != nil {
+	if err := os.Remove(filepath.Join(onlyDeliveryDir(t, cacheDir, hash), "attestations")); err != nil {
 		t.Fatal(err)
 	}
 	loads := r.loads.Load()
@@ -179,7 +179,7 @@ func TestAttestMCP_CachedRecordThatFailsIsACacheMiss(t *testing.T) {
 		t.Errorf("loads = %d, want one refetch after %d", r.loads.Load(), loads)
 	}
 	// The degraded-network fallback treats the same record as a miss.
-	if err := os.Remove(filepath.Join(cacheDir, sanitizeHash(hash), "delivery", deliverySegment("finance/pay"), "attestations")); err != nil {
+	if err := os.Remove(filepath.Join(onlyDeliveryDir(t, cacheDir, hash), "attestations")); err != nil {
 		t.Fatal(err)
 	}
 	r.down.Store(true)
@@ -407,4 +407,23 @@ func TestAttestMCP_ResourceReadErrorsCarryNotices(t *testing.T) {
 			t.Errorf("%s: result = %v", raw, m)
 		}
 	}
+}
+
+// onlyDeliveryDir returns the one delivery directory of the content bucket of
+// hash, the directory of the one copy the cache holds, whose name the layer
+// the registry served decides.
+func onlyDeliveryDir(t *testing.T, cacheDir, hash string) string {
+	t.Helper()
+	dir := filepath.Join(cacheDir, sanitizeHash(hash), "delivery")
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("delivery directories under %s = %v (%v), want one", dir, entries, err)
+	}
+	// The copy's directory holds one published record.
+	seg := filepath.Join(dir, entries[0].Name())
+	records, err := os.ReadDir(seg)
+	if err != nil || len(records) != 1 {
+		t.Fatalf("records under %s = %v (%v), want one", seg, records, err)
+	}
+	return filepath.Join(seg, records[0].Name())
 }

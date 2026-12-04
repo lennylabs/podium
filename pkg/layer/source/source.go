@@ -8,6 +8,7 @@ package source
 
 import (
 	"context"
+	"fmt"
 	"io/fs"
 	"time"
 
@@ -98,3 +99,22 @@ var (
 	// missing repo:).
 	ErrInvalidConfig = &spi.Error{Code: "registry.invalid_argument", Message: "source: invalid_config"}
 )
+
+// BuiltinProvider returns the built-in §4.6 source provider for a layer's
+// source type: git, a Git provider configured as git is, or local. An
+// unknown type is ErrInvalidConfig, which maps to registry.invalid_argument.
+// The registry reads a type's lineage declaration from the provider it
+// returns (AnswersLineage), so a mark reset decides whether to_commit
+// applies as the ingest cycle of the layer decides whether to query it.
+//
+// Spec: §4.6 (Source types), §4.7.11 (Mark reset)
+func BuiltinProvider(sourceType string, git Git) (Provider, error) {
+	switch sourceType {
+	case "git":
+		return git, nil
+	case "local":
+		return Local{}, nil
+	default:
+		return nil, fmt.Errorf("%w: unknown source type %q", ErrInvalidConfig, sourceType)
+	}
+}

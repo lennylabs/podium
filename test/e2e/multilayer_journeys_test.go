@@ -20,9 +20,9 @@ import (
 //
 // Two local-source layers contribute distinct artifacts: layer-base holds the
 // agent ctx/notes, and layer-overlay holds a standalone agent ctx/extra and
-// an mcp-server servers/warehouse that config-merges into .mcp.json. Two
-// layers cannot contribute the same ID, because §4.6 rejects every same-ID
-// collision between registry-side layers.
+// an mcp-server servers/warehouse that config-merges into .mcp.json. The
+// layers contribute no common ID, so removing one layer leaves no other copy
+// of its artifacts in view (§4.6 Same-ID copies).
 //
 // A first sync materializes all three. Removing the overlay layer takes
 // ctx/extra and servers/warehouse out of the caller's view. The re-sync must

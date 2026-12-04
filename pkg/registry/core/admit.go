@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -46,8 +47,8 @@ func (r *Registry) WithAdmission(signer sign.Provider, objects objectstore.Provi
 // (§4.6), so the served content comes from this one row.
 //
 // Spec: §13.4 — stored-row admission, checks (1) and (2).
-func (r *Registry) admit(ctx context.Context, rec store.ManifestRecord) (store.ManifestRecord, error) {
-	a, err := r.admitBytes(ctx, rec)
+func (r *Registry) admit(ctx context.Context, rec store.ManifestRecord) (store.ManifestRecord, admittedDigests, error) {
+	a, digests, err := r.admitBytes(ctx, rec)
 	if err == nil {
 		err = r.admitSignature(ctx, rec)
 	}
@@ -55,34 +56,52 @@ func (r *Registry) admit(ctx context.Context, rec store.ManifestRecord) (store.M
 		// Spec: §6.10 (Internal failures) — the error is quoted so a newline in
 		// it cannot forge a line, and the trace ID matches the response's.
 		log.Printf("admission: refused %s/%s@%s (trace_id=%s): %q", rec.TenantID, rec.ArtifactID, rec.Version, audit.TraceIDFromContext(ctx), err.Error())
-		return store.ManifestRecord{}, fmt.Errorf("%w: %s", sentinelOf(err), rec.ArtifactID)
+		return store.ManifestRecord{}, admittedDigests{}, fmt.Errorf("%w: %s", sentinelOf(err), rec.ArtifactID)
 	}
-	return withAdmittedFields(rec, a), nil
+	return withAdmittedFields(rec, a), digests, nil
+}
+
+// admittedDigests are the SHA-384 values a version 3 §4.7.10 delivery record
+// frames for an admitted row: the content digest of its §4.7.6 serialization
+// and each bundled resource's content digest, keyed by path. Admission
+// computes them from the bytes it read and compared, so composing a version 3
+// record reads nothing from object storage beyond the admission check, and the
+// registry stores neither value.
+//
+// Spec: §4.7.10, §13.4
+type admittedDigests struct {
+	content   string
+	resources map[string]string
 }
 
 // admitBytes runs the content check, (1), and returns the parsed manifest the
-// derived fields come from. A skill row yields the artifact §4.3.4 resolves
-// from its admitted manifest and SKILL.md, which for a plain-skill row is the
-// value the filesystem loader builds for a skill with no ARTIFACT.md. The
-// artifact is nil for any other row whose manifest is empty or does not parse.
-func (r *Registry) admitBytes(ctx context.Context, rec store.ManifestRecord) (*manifest.Artifact, error) {
+// derived fields come from and the digests of the admitted bytes. A skill row
+// yields the artifact §4.3.4 resolves from its admitted manifest and SKILL.md,
+// which for a plain-skill row is the value the filesystem loader builds for a
+// skill with no ARTIFACT.md. The artifact is nil for any other row whose
+// manifest is empty or does not parse.
+func (r *Registry) admitBytes(ctx context.Context, rec store.ManifestRecord) (*manifest.Artifact, admittedDigests, error) {
 	if err := distinctResourcePaths(rec.Resources); err != nil {
-		return nil, err
+		return nil, admittedDigests{}, err
 	}
 	bodies, err := r.admittedBodies(ctx, rec.Resources)
 	if err != nil {
-		return nil, err
+		return nil, admittedDigests{}, err
 	}
 	if rec.ContentHash == "" {
-		return nil, fmt.Errorf("%w: the stored content hash is empty", ErrContentHashMismatch)
+		return nil, admittedDigests{}, fmt.Errorf("%w: the stored content hash is empty", ErrContentHashMismatch)
 	}
-	if got := "sha256:" + version.CanonicalContentHash(rec.Frontmatter, rec.SkillRaw, bodies); got != rec.ContentHash {
-		return nil, fmt.Errorf("%w: the stored bytes hash to %s, the row stores %s", ErrContentHashMismatch, got, rec.ContentHash)
+	// Spec: §4.7.10 — one pass over the serialization yields the compared
+	// content hash and the content digest a version 3 record frames.
+	got, contentDigest := version.CanonicalDigests(rec.Frontmatter, rec.SkillRaw, bodies)
+	if got != rec.ContentHash {
+		return nil, admittedDigests{}, fmt.Errorf("%w: the stored bytes hash to %s, the row stores %s", ErrContentHashMismatch, got, rec.ContentHash)
 	}
-	if err := bindResourceRefs(rec.Resources, bodies); err != nil {
-		return nil, err
+	resourceDigests, err := bindResourceRefs(rec.Resources, bodies)
+	if err != nil {
+		return nil, admittedDigests{}, err
 	}
-	return admittedArtifact(rec), nil
+	return admittedArtifact(rec), admittedDigests{content: contentDigest, resources: resourceDigests}, nil
 }
 
 // admittedArtifact resolves the row's admitted manifest and SKILL.md with the
@@ -149,19 +168,25 @@ func (r *Registry) admittedBodies(ctx context.Context, refs []store.ResourceRef)
 }
 
 // bindResourceRefs binds each ref's stored content hash and size to its
-// assembled body. The serve paths state both columns to a consumer, and the
-// §4.7.6 digest covers neither, so this check is what binds them.
+// assembled body, and returns each body's §4.7.10 resource content digest
+// keyed by path. The serve paths state both columns to a consumer, and the
+// §4.7.6 digest covers neither, so this check is what binds them. The SHA-384
+// digest is computed beside the SHA-256 one from the same in-memory body, so
+// a version 3 record frames the bytes admission bound.
 //
-// Spec: §13.4 — stored-row admission, check (1).
-func bindResourceRefs(refs []store.ResourceRef, bodies map[string][]byte) error {
+// Spec: §13.4 — stored-row admission, check (1); §4.7.10.
+func bindResourceRefs(refs []store.ResourceRef, bodies map[string][]byte) (map[string]string, error) {
+	digests := make(map[string]string, len(refs))
 	for _, ref := range refs {
 		body := bodies[ref.Path]
 		sum := sha256.Sum256(body)
 		if "sha256:"+hex.EncodeToString(sum[:]) != ref.ContentHash || int64(len(body)) != ref.Size {
-			return fmt.Errorf("%w: resource %s does not match its stored content hash or size", ErrContentHashMismatch, ref.Path)
+			return nil, fmt.Errorf("%w: resource %s does not match its stored content hash or size", ErrContentHashMismatch, ref.Path)
 		}
+		sum384 := sha512.Sum384(body)
+		digests[ref.Path] = "sha384:" + hex.EncodeToString(sum384[:])
 	}
-	return nil
+	return digests, nil
 }
 
 // readObjectBody reads one object-held body within the admission deadline. A

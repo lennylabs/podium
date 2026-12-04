@@ -36,7 +36,26 @@ func attestationTableStmts(blob, ts string) []string {
 			stored_at ` + ts + ` NOT NULL,
 			PRIMARY KEY (tenant_id, digest)
 		)`,
-		`CREATE TABLE IF NOT EXISTS artifact_attestations (
+		artifactAttestationsTable("artifact_attestations", ts),
+		artifactAttestationsDigestIndexStmt,
+	}
+}
+
+// artifactAttestationsColumns lists the columns of a link, in the order the
+// key migration's rebuild copies them; layer_id is filled apart.
+const artifactAttestationsColumns = `tenant_id, artifact_id, version, predicate_type, instance,
+	signer_issuer, signer_identity, digest, verdict, verified_under, linked_at`
+
+// artifactAttestationsDigestIndexStmt indexes the links by bundle.
+const artifactAttestationsDigestIndexStmt = `CREATE INDEX IF NOT EXISTS idx_artifact_attestations_digest
+			ON artifact_attestations(tenant_id, digest)`
+
+// artifactAttestationsTable creates the §4.7.11 links table named name, keyed
+// by the layer of the linked row with its artifact and version.
+//
+// Spec: §4.7.11 (Attestation storage), §13.4 (Key migrations)
+func artifactAttestationsTable(name, ts string) string {
+	return `CREATE TABLE IF NOT EXISTS ` + name + ` (
 			tenant_id TEXT NOT NULL,
 			artifact_id TEXT NOT NULL,
 			version TEXT NOT NULL,
@@ -48,11 +67,9 @@ func attestationTableStmts(blob, ts string) []string {
 			verdict TEXT NOT NULL,
 			verified_under TEXT NOT NULL DEFAULT '',
 			linked_at ` + ts + ` NOT NULL,
-			PRIMARY KEY (tenant_id, artifact_id, version, predicate_type, instance, signer_issuer, signer_identity)
-		)`,
-		`CREATE INDEX IF NOT EXISTS idx_artifact_attestations_digest
-			ON artifact_attestations(tenant_id, digest)`,
-	}
+			layer_id TEXT NOT NULL DEFAULT '',
+			PRIMARY KEY (tenant_id, layer_id, artifact_id, version, predicate_type, instance, signer_issuer, signer_identity)
+		)`
 }
 
 // rootRecordTableStmt creates the §4.7.11 root records. An instance is
@@ -153,15 +170,10 @@ type sqlExec interface {
 // when the layer no longer holds the claim or that policy.
 func (d attSQL) writeAttestations(ctx context.Context, tx *sql.Tx, tenantID, layerID, claim string, w AttestationWrites) (AttestationWriteResult, error) {
 	versions := sortedVersionWrites(w.Versions)
-	// Spec: §8.4 — the claimed layer row before the IDs' locks, the order a
-	// §4.6 takeover takes them in, so the two never wait on each other.
 	if claim != "" {
 		if err := d.checkClaim(ctx, tx, tenantID, layerID, claim, w.Policy); err != nil {
 			return AttestationWriteResult{}, err
 		}
-	}
-	if err := d.serializeWithTakeover(ctx, tx, tenantID, claim, versions); err != nil {
-		return AttestationWriteResult{}, err
 	}
 	for _, b := range w.Bundles {
 		if err := d.insertBundle(ctx, tx, tenantID, normalizeStoredAttestation(b)); err != nil {
@@ -196,12 +208,9 @@ func (d attSQL) contributes(ctx context.Context, tx *sql.Tx, tenantID, layerID s
 	if layerID == "" {
 		return true, nil
 	}
-	// serializeWithTakeover holds the write's artifact IDs against a §4.6
-	// takeover, so a takeover cannot commit between this read and the link
-	// insert and leave this layer's link on the admin-defined layer's version.
 	var owner string
-	err := tx.QueryRowContext(ctx, d.q(`SELECT layer FROM manifests WHERE tenant_id = ? AND artifact_id = ? AND version = ?`),
-		tenantID, v.ArtifactID, v.Version).Scan(&owner)
+	err := tx.QueryRowContext(ctx, d.q(`SELECT layer FROM manifests WHERE tenant_id = ? AND layer = ? AND artifact_id = ? AND version = ?`),
+		tenantID, v.Layer, v.ArtifactID, v.Version).Scan(&owner)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return false, fmt.Errorf("store: read the layer of %s@%s: %w", v.ArtifactID, v.Version, err)
 	}
@@ -261,21 +270,21 @@ func (d attSQL) insertBundle(ctx context.Context, tx *sql.Tx, tenantID string, b
 func (d attSQL) writeVersion(ctx context.Context, tx *sql.Tx, tenantID string, v VersionAttestations) ([]AttestationLink, error) {
 	if v.ReplaceLinks {
 		if _, err := tx.ExecContext(ctx, d.q(`
-			DELETE FROM artifact_attestations WHERE tenant_id = ? AND artifact_id = ? AND version = ?`),
-			tenantID, v.ArtifactID, v.Version); err != nil {
+			DELETE FROM artifact_attestations WHERE tenant_id = ? AND layer_id = ? AND artifact_id = ? AND version = ?`),
+			tenantID, v.Layer, v.ArtifactID, v.Version); err != nil {
 			return nil, err
 		}
 	}
 	for _, l := range v.Links {
 		l = normalizeLink(l)
 		if _, err := tx.ExecContext(ctx, d.q(`
-			INSERT INTO artifact_attestations (tenant_id, artifact_id, version, predicate_type, instance,
+			INSERT INTO artifact_attestations (tenant_id, layer_id, artifact_id, version, predicate_type, instance,
 				signer_issuer, signer_identity, digest, verdict, verified_under, linked_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-			ON CONFLICT (tenant_id, artifact_id, version, predicate_type, instance, signer_issuer, signer_identity)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT (tenant_id, layer_id, artifact_id, version, predicate_type, instance, signer_issuer, signer_identity)
 			DO UPDATE SET digest = excluded.digest, verdict = excluded.verdict,
 				verified_under = excluded.verified_under, linked_at = excluded.linked_at`),
-			tenantID, v.ArtifactID, v.Version, l.PredicateType, l.Instance, l.SignerIssuer, l.SignerIdentity,
+			tenantID, v.Layer, v.ArtifactID, v.Version, l.PredicateType, l.Instance, l.SignerIssuer, l.SignerIdentity,
 			l.Digest, l.Verdict, l.VerifiedUnder, d.tm(l.LinkedAt)); err != nil {
 			return nil, err
 		}
@@ -283,13 +292,13 @@ func (d attSQL) writeVersion(ctx context.Context, tx *sql.Tx, tenantID string, v
 	var updated []AttestationLink
 	for _, u := range v.Updates {
 		l := normalizeLink(u.Link)
-		l.ArtifactID, l.Version = v.ArtifactID, v.Version
+		l.Layer, l.ArtifactID, l.Version = v.Layer, v.ArtifactID, v.Version
 		changed, err := rowsChanged(tx.ExecContext(ctx, d.q(`
 			UPDATE artifact_attestations SET verdict = ?, verified_under = ?, linked_at = ?
-			WHERE tenant_id = ? AND artifact_id = ? AND version = ? AND predicate_type = ? AND instance = ?
+			WHERE tenant_id = ? AND layer_id = ? AND artifact_id = ? AND version = ? AND predicate_type = ? AND instance = ?
 				AND signer_issuer = ? AND signer_identity = ? AND digest = ? AND verdict = ? AND verified_under = ?`),
 			l.Verdict, l.VerifiedUnder, d.tm(l.LinkedAt),
-			tenantID, v.ArtifactID, v.Version, l.PredicateType, l.Instance, l.SignerIssuer, l.SignerIdentity, l.Digest,
+			tenantID, v.Layer, v.ArtifactID, v.Version, l.PredicateType, l.Instance, l.SignerIssuer, l.SignerIdentity, l.Digest,
 			u.ReadVerdict, u.ReadVerifiedUnder))
 		if err != nil {
 			return nil, err
@@ -317,8 +326,8 @@ func (d attSQL) writeOutcome(ctx context.Context, tx *sql.Tx, tenantID string, v
 		evaluated = d.tm(*o.EvaluatedAt)
 	}
 	query := `UPDATE manifests SET attestation_outcome = ?, attestation_failure = ?, attestation_evaluated_at = ?
-		WHERE tenant_id = ? AND artifact_id = ? AND version = ?`
-	args := []any{o.Outcome, failure, evaluated, tenantID, v.ArtifactID, v.Version}
+		WHERE tenant_id = ? AND layer = ? AND artifact_id = ? AND version = ?`
+	args := []any{o.Outcome, failure, evaluated, tenantID, v.Layer, v.ArtifactID, v.Version}
 	if v.OutcomeIf != "" {
 		query += ` AND attestation_outcome = ?`
 		args = append(args, v.OutcomeIf)
@@ -382,7 +391,7 @@ func (d attSQL) listAttestations(ctx context.Context, ex sqlExec, tenantID strin
 
 // listLinks reads the tenant's links that f selects.
 func (d attSQL) listLinks(ctx context.Context, ex sqlExec, tenantID string, f LinkFilter) ([]AttestationLink, error) {
-	query := `SELECT l.artifact_id, l.version, l.predicate_type, l.instance, l.signer_issuer, l.signer_identity,
+	query := `SELECT l.layer_id, l.artifact_id, l.version, l.predicate_type, l.instance, l.signer_issuer, l.signer_identity,
 			l.digest, l.verdict, l.verified_under, l.linked_at, a.attested_at
 		FROM artifact_attestations l LEFT JOIN attestations a ON a.tenant_id = l.tenant_id AND a.digest = l.digest
 		WHERE l.tenant_id = ?`
@@ -393,9 +402,13 @@ func (d attSQL) listLinks(ctx context.Context, ex sqlExec, tenantID string, f Li
 			args = append(args, c.val)
 		}
 	}
+	// Spec: §4.7.11 (Link ownership) — a layer filter selects the links of
+	// the layer's own copy of each version, by the link's layer, while that
+	// copy's row is stored. Matching the row alone would select another
+	// layer's links of a version that both layers hold.
 	if f.LayerID != "" {
-		query += ` AND EXISTS (SELECT 1 FROM manifests m WHERE m.tenant_id = l.tenant_id
-			AND m.artifact_id = l.artifact_id AND m.version = l.version AND m.layer = ?)`
+		query += ` AND l.layer_id = ? AND EXISTS (SELECT 1 FROM manifests m WHERE m.tenant_id = l.tenant_id
+			AND m.layer = l.layer_id AND m.artifact_id = l.artifact_id AND m.version = l.version)`
 		args = append(args, f.LayerID)
 	}
 	rows, err := ex.QueryContext(ctx, d.q(query), args...)
@@ -407,7 +420,7 @@ func (d attSQL) listLinks(ctx context.Context, ex sqlExec, tenantID string, f Li
 	for rows.Next() {
 		var l AttestationLink
 		var linked, attested timeCol
-		if err := rows.Scan(&l.ArtifactID, &l.Version, &l.PredicateType, &l.Instance, &l.SignerIssuer, &l.SignerIdentity,
+		if err := rows.Scan(&l.Layer, &l.ArtifactID, &l.Version, &l.PredicateType, &l.Instance, &l.SignerIssuer, &l.SignerIdentity,
 			&l.Digest, &l.Verdict, &l.VerifiedUnder, &linked, &attested); err != nil {
 			return nil, err
 		}
@@ -460,8 +473,8 @@ func (d attSQL) replaceRoot(ctx context.Context, ex sqlExec, prev *RootRecord, n
 // Spec: §4.7.11 (Attestation storage), §8.4
 var sweepStmts = []string{
 	`DELETE FROM artifact_attestations WHERE NOT EXISTS (SELECT 1 FROM manifests m
-		WHERE m.tenant_id = artifact_attestations.tenant_id AND m.artifact_id = artifact_attestations.artifact_id
-			AND m.version = artifact_attestations.version)`,
+		WHERE m.tenant_id = artifact_attestations.tenant_id AND m.layer = artifact_attestations.layer_id
+			AND m.artifact_id = artifact_attestations.artifact_id AND m.version = artifact_attestations.version)`,
 	`DELETE FROM attestations WHERE NOT EXISTS (SELECT 1 FROM artifact_attestations l
 		WHERE l.tenant_id = attestations.tenant_id AND l.digest = attestations.digest)`,
 }
@@ -616,34 +629,6 @@ func pgSweepAttestations(ctx context.Context, tx sqlExec) error {
 		return nil
 	}
 	return runSweep(ctx, tx, pgSweepStmts)
-}
-
-// serializeWithTakeover makes a link write and a §4.6 takeover of the same
-// artifact ID run one after the other. On Postgres it takes the transaction
-// lock of each artifact ID the write covers, in ID order, which TakeArtifact
-// takes first as well; ordering the two by their row locks instead deadlocks
-// when the write covers two versions in the opposite order to the takeover's
-// deletion. On SQLite a write with no claim starts with a write statement, so
-// the transaction holds the write lock under the busy timeout from its start
-// rather than upgrading a read snapshot, which fails with SQLITE_BUSY once a
-// takeover committed; a write with a claim starts with the claim's update.
-//
-// Spec: §4.6 (Collisions), §4.7.11 (Link ownership)
-func (d attSQL) serializeWithTakeover(ctx context.Context, tx *sql.Tx, tenantID, claim string, versions []VersionAttestations) error {
-	if !d.pg {
-		if claim != "" {
-			return nil
-		}
-		_, err := tx.ExecContext(ctx, `DELETE FROM manifests WHERE 0`)
-		return err
-	}
-	var ids []string
-	for i, v := range versions {
-		if i == 0 || v.ArtifactID != versions[i-1].ArtifactID {
-			ids = append(ids, v.ArtifactID)
-		}
-	}
-	return lockArtifactIDs(ctx, tx, tenantID, ids...)
 }
 
 // sortedVersionWrites returns a copy of versions ordered by artifact ID and

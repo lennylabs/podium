@@ -151,7 +151,7 @@ func TestIngestCycles_OlderSnapshotRemovesNothingAcrossReplicas(t *testing.T) {
 			if !got.res.Superseded || len(got.res.Removed) != 0 {
 				t.Errorf("older cycle: Superseded=%v Removed=%v, want superseded with nothing removed", got.res.Superseded, got.res.Removed)
 			}
-			if _, err := stA.GetManifest(ctx, "t", "b", "1.0.0"); err != nil {
+			if _, err := stA.GetManifest(ctx, "t", "team", "b", "1.0.0"); err != nil {
 				t.Errorf("GetManifest(b) after the older cycle = %v, want the artifact the newer snapshot added still served", err)
 			}
 			layerCfg, err := stA.GetLayerConfig(ctx, "t", "team")
@@ -168,7 +168,7 @@ func TestIngestCycles_OlderSnapshotRemovesNothingAcrossReplicas(t *testing.T) {
 			if err != nil || res.Superseded || len(res.Removed) != 1 || res.Removed[0] != "a" {
 				t.Errorf("next cycle = %+v, %v; want a removed", res, err)
 			}
-			if _, err := stA.GetManifest(ctx, "t", "a", "1.0.0"); !errors.Is(err, store.ErrNotFound) {
+			if _, err := stA.GetManifest(ctx, "t", "team", "a", "1.0.0"); !errors.Is(err, store.ErrNotFound) {
 				t.Errorf("GetManifest(a) after its removal = %v, want ErrNotFound", err)
 			}
 		})

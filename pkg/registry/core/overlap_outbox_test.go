@@ -9,6 +9,7 @@ import (
 
 	"github.com/lennylabs/podium/pkg/layer"
 	"github.com/lennylabs/podium/pkg/store"
+	"github.com/lennylabs/podium/pkg/store/storetest"
 	"github.com/lennylabs/podium/pkg/vector"
 )
 
@@ -36,7 +37,7 @@ func TestComputeOverlapAtWrite(t *testing.T) {
 	f.reg.WithVectorSearch(idx, overlapEmbedder{table: overlapVectors, model: "m1"})
 	f.put("a", "1.0.0", "L", "alpha", "", false)
 	f.put("b", "1.0.0", "L", "bravo", "", true)
-	key := vector.RowKey{ArtifactID: "a", Version: "1.0.0"}
+	key := vector.RowKey{Layer: "L", ArtifactID: "a", Version: "1.0.0"}
 
 	res, err := f.reg.ComputeOverlapAtWrite(f.ctx, []OverlapWrite{{Key: key, Vector: overlapVectors["alpha"], Model: "m1"}})
 	if err != nil || res.Computed != 1 || res.Failed != 0 || len(res.Unreadable) != 0 || idx.reads != 0 {
@@ -130,10 +131,10 @@ func TestRefreshOverlap_SkipsUnwrittenVectors(t *testing.T) {
 		t.Errorf("RefreshOverlap with a failing outbox listing = %v, want the listing error", err)
 	}
 
-	if err := f.st.MarkVectorPendingDone(f.ctx, "t", "c", "1.0.0"); err != nil {
+	if err := storetest.MarkPendingDone(f.ctx, f.st, "t", "L", "c", "1.0.0"); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.reg.embedAndUpsert(f.ctx, store.ManifestRecord{TenantID: "t", ArtifactID: "c", Version: "1.0.0", Type: "agent", Description: "charlie"}); err != nil {
+	if err := f.reg.embedAndUpsert(f.ctx, store.ManifestRecord{TenantID: "t", Layer: "L", ArtifactID: "c", Version: "1.0.0", Type: "agent", Description: "charlie"}); err != nil {
 		t.Fatal(err)
 	}
 	if res, err := f.reg.RefreshOverlap(f.ctx); err != nil || res != (OverlapSweepResult{OverlapComputeResult: OverlapComputeResult{Computed: 1}}) {

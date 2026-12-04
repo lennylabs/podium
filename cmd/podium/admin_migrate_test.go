@@ -1072,7 +1072,7 @@ func TestAdminMigrateToStandard_SameIDTenantOnTarget(t *testing.T) {
 		if !got.ScopePreviewEnabled() || got.Quota.SearchQPS != 0 {
 			t.Errorf("default org = %+v, want the source record (scope preview on, SearchQPS 0)", got)
 		}
-		if _, err := dst.GetManifest(ctx, defaultID, "default/skill", "1.0.0"); err != nil {
+		if _, err := dst.GetManifest(ctx, defaultID, "team-shared", "default/skill", "1.0.0"); err != nil {
 			t.Errorf("source manifest on the target: %v", err)
 		}
 		gotUmbrella, err := dst.GetTenant(ctx, umbrellaID)
@@ -1083,7 +1083,7 @@ func TestAdminMigrateToStandard_SameIDTenantOnTarget(t *testing.T) {
 		if !reflect.DeepEqual(gotUmbrella, umbrella) {
 			t.Errorf("umbrella = %+v, want it unchanged at %+v", gotUmbrella, umbrella)
 		}
-		m, err := dst.GetManifest(ctx, umbrellaID, umbrellaManifest.ArtifactID, umbrellaManifest.Version)
+		m, err := dst.GetManifest(ctx, umbrellaID, "team-shared", umbrellaManifest.ArtifactID, umbrellaManifest.Version)
 		if err != nil || m.ContentHash != umbrellaManifest.ContentHash {
 			t.Errorf("umbrella manifest = %+v (err %v), want it unchanged", m, err)
 		}
@@ -1121,7 +1121,7 @@ func TestAdminMigrateToStandard_SameIDTenantOnTarget(t *testing.T) {
 			t.Fatalf("open dest: %v", err)
 		}
 		t.Cleanup(func() { _ = dst.Close() })
-		m, err := dst.GetManifest(ctx, globex.ID, "x", "1.0.0")
+		m, err := dst.GetManifest(ctx, globex.ID, "team-shared", "x", "1.0.0")
 		if err != nil || m.ContentHash != "sha256:aa" {
 			t.Errorf("target x@1.0.0 = %q (err %v), want sha256:aa", m.ContentHash, err)
 		}
@@ -1222,8 +1222,8 @@ func TestPumpStore_CopiesThePackageDigestAndClearsTheFillRecord(t *testing.T) {
 	if err := pumpStore(ctx, plan, target); err != nil {
 		t.Fatalf("pumpStore: %v", err)
 	}
-	alpha, errA := target.GetManifest(ctx, "default", "alpha", "1.0.0")
-	beta, errB := target.GetManifest(ctx, "default", "beta", "1.0.0")
+	alpha, errA := target.GetManifest(ctx, "default", "team", "alpha", "1.0.0")
+	beta, errB := target.GetManifest(ctx, "default", "team", "beta", "1.0.0")
 	applied, errM := target.DataMigrationApplied(ctx, store.DataMigrationPackageDigest)
 	if errA != nil || errB != nil || errM != nil || alpha.PackageDigest != "sha256:digest" || beta.PackageDigest != "" || applied {
 		t.Errorf("alpha %q (%v), beta %q (%v), fill recorded %v (%v); want the copied digest, none, and no record",

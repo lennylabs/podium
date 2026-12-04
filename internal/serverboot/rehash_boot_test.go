@@ -226,7 +226,7 @@ func downgradeRows(t *testing.T, st store.Store, keyPath string) []store.Manifes
 					t.Fatalf("re-sign: %v", err)
 				}
 			}
-			if err := st.RehashManifest(ctx, rec.TenantID, rec.ArtifactID, rec.Version, rec.ContentHash, rec.Signature, old, sig); err != nil {
+			if err := st.RehashManifest(ctx, rec.TenantID, rec.Layer, rec.ArtifactID, rec.Version, rec.ContentHash, rec.Signature, old, sig); err != nil {
 				t.Fatalf("downgrade %s: %v", rec.ArtifactID, err)
 			}
 			rec.ContentHash, rec.Signature = old, sig
@@ -280,7 +280,7 @@ func TestRun_RehashesStoredRowsBeforeTheBootstrapIngest(t *testing.T) {
 		t.Fatalf("load signing key: %v", serr)
 	}
 	for _, seeded := range rows {
-		rec, err := after.GetManifest(ctx, seeded.TenantID, seeded.ArtifactID, seeded.Version)
+		rec, err := after.GetManifest(ctx, seeded.TenantID, seeded.Layer, seeded.ArtifactID, seeded.Version)
 		if err != nil {
 			t.Fatalf("get manifest: %v", err)
 		}
@@ -337,7 +337,7 @@ func TestRun_RefusesToStrandAStoredSignature(t *testing.T) {
 	after := f.openStoreDirect(t)
 	ctx := context.Background()
 	for _, seeded := range rows {
-		rec, gerr := after.GetManifest(ctx, seeded.TenantID, seeded.ArtifactID, seeded.Version)
+		rec, gerr := after.GetManifest(ctx, seeded.TenantID, seeded.Layer, seeded.ArtifactID, seeded.Version)
 		if gerr != nil {
 			t.Fatalf("get manifest: %v", gerr)
 		}
@@ -415,7 +415,7 @@ func TestRun_AnchorKeyRefusalPrecedesTheRewrite(t *testing.T) {
 			after := f.openStoreDirect(t)
 			ctx := context.Background()
 			for _, seeded := range rows {
-				rec, gerr := after.GetManifest(ctx, seeded.TenantID, seeded.ArtifactID, seeded.Version)
+				rec, gerr := after.GetManifest(ctx, seeded.TenantID, seeded.Layer, seeded.ArtifactID, seeded.Version)
 				if gerr != nil {
 					t.Fatalf("get manifest: %v", gerr)
 				}
@@ -635,7 +635,7 @@ func TestRun_BindFailureDoesNotRewriteTheStore(t *testing.T) {
 	after := f.openStoreDirect(t)
 	ctx := context.Background()
 	for _, seeded := range rows {
-		rec, gerr := after.GetManifest(ctx, seeded.TenantID, seeded.ArtifactID, seeded.Version)
+		rec, gerr := after.GetManifest(ctx, seeded.TenantID, seeded.Layer, seeded.ArtifactID, seeded.Version)
 		if gerr != nil {
 			t.Fatalf("get manifest: %v", gerr)
 		}
@@ -679,7 +679,7 @@ func TestRun_BindFailureStillRefusesAGeneratedKey(t *testing.T) {
 		after := f.openStoreDirect(t)
 		ctx := context.Background()
 		for _, seeded := range rows {
-			rec, gerr := after.GetManifest(ctx, seeded.TenantID, seeded.ArtifactID, seeded.Version)
+			rec, gerr := after.GetManifest(ctx, seeded.TenantID, seeded.Layer, seeded.ArtifactID, seeded.Version)
 			if gerr != nil {
 				t.Fatalf("get manifest: %v", gerr)
 			}
@@ -745,7 +745,7 @@ func TestRun_DefaultSigningRefusesAGeneratedKey(t *testing.T) {
 	}
 	after := f.openStoreDirect(t)
 	for _, seeded := range rows {
-		rec, gerr := after.GetManifest(context.Background(), seeded.TenantID, seeded.ArtifactID, seeded.Version)
+		rec, gerr := after.GetManifest(context.Background(), seeded.TenantID, seeded.Layer, seeded.ArtifactID, seeded.Version)
 		if gerr != nil {
 			t.Fatalf("get manifest: %v", gerr)
 		}
@@ -787,7 +787,7 @@ func TestRun_WrongKeyPresentLeavesSignedRowsUnverified(t *testing.T) {
 	after := f.openStoreDirect(t)
 	ctx := context.Background()
 	for _, seeded := range rows {
-		rec, gerr := after.GetManifest(ctx, seeded.TenantID, seeded.ArtifactID, seeded.Version)
+		rec, gerr := after.GetManifest(ctx, seeded.TenantID, seeded.Layer, seeded.ArtifactID, seeded.Version)
 		if gerr != nil {
 			t.Fatalf("get manifest: %v", gerr)
 		}
@@ -896,7 +896,7 @@ func downgradeOneRow(t *testing.T, st store.Store, rec store.ManifestRecord) sto
 		resources[ref.Path] = ref.Inline
 	}
 	old := "sha256:" + preFramingContentHash(rec.Frontmatter, rec.SkillRaw, resources)
-	if err := st.RehashManifest(ctx, rec.TenantID, rec.ArtifactID, rec.Version, rec.ContentHash, rec.Signature, old, ""); err != nil {
+	if err := st.RehashManifest(ctx, rec.TenantID, rec.Layer, rec.ArtifactID, rec.Version, rec.ContentHash, rec.Signature, old, ""); err != nil {
 		t.Fatalf("downgrade %s: %v", rec.ArtifactID, err)
 	}
 	if err := st.SetDataMigrationApplied(ctx, store.DataMigrationContentHashFraming, false); err != nil {
@@ -960,7 +960,7 @@ func TestRun_SigningOffRewritesUnsignedRowsWithoutSigning(t *testing.T) {
 	after := f.openStoreDirect(t)
 	ctx := context.Background()
 	for _, seeded := range rows {
-		rec, gerr := after.GetManifest(ctx, seeded.TenantID, seeded.ArtifactID, seeded.Version)
+		rec, gerr := after.GetManifest(ctx, seeded.TenantID, seeded.Layer, seeded.ArtifactID, seeded.Version)
 		if gerr != nil {
 			t.Fatalf("get manifest: %v", gerr)
 		}
@@ -1050,7 +1050,7 @@ func clearSignatures(t *testing.T, st store.Store) {
 	t.Helper()
 	ctx := context.Background()
 	for _, rec := range allRows(t, st) {
-		if err := st.RehashManifest(ctx, rec.TenantID, rec.ArtifactID, rec.Version, rec.ContentHash, rec.Signature, rec.ContentHash, ""); err != nil {
+		if err := st.RehashManifest(ctx, rec.TenantID, rec.Layer, rec.ArtifactID, rec.Version, rec.ContentHash, rec.Signature, rec.ContentHash, ""); err != nil {
 			t.Fatalf("clear %s signature: %v", rec.ArtifactID, err)
 		}
 	}
@@ -1166,7 +1166,7 @@ func (f *bootFixture) assertStoreUnchanged(t *testing.T, want []store.ManifestRe
 	st := f.openStoreDirect(t)
 	ctx := context.Background()
 	for _, seeded := range want {
-		rec, err := st.GetManifest(ctx, seeded.TenantID, seeded.ArtifactID, seeded.Version)
+		rec, err := st.GetManifest(ctx, seeded.TenantID, seeded.Layer, seeded.ArtifactID, seeded.Version)
 		if err != nil {
 			t.Fatalf("get manifest: %v", err)
 		}
@@ -1277,7 +1277,7 @@ func TestRun_RefusesAnUnmigratedStoreOutsideTheKeyDirectory(t *testing.T) {
 			t.Fatalf("sign: %v", err)
 		}
 		st := f.openStoreDirect(t)
-		if err := st.RehashManifest(ctx, rec.TenantID, rec.ArtifactID, rec.Version, rec.ContentHash, "", rec.ContentHash, sig); err != nil {
+		if err := st.RehashManifest(ctx, rec.TenantID, rec.Layer, rec.ArtifactID, rec.Version, rec.ContentHash, "", rec.ContentHash, sig); err != nil {
 			t.Fatalf("re-sign the row: %v", err)
 		}
 		if err := st.Close(); err != nil {

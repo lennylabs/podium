@@ -277,14 +277,17 @@ def _apply_manifest_body_url(served: _delivery.Served, fetch: Callable[[str], by
     link with the inline manifest fields cleared. The document is fetched from
     the link's exact-name ``presigned_url``, so an unknown ``url`` member is
     ignored as the Go consumers ignore it, and the fetched bytes are checked
-    against the link's ``content_hash`` before the body is derived. The record
+    against the link's ``content_hash`` and, in a version 3 response, its
+    ``content_digest`` before the body is derived. The record
     keeps the fetched bytes rather than decoded text, because the registry
     frames the raw document and a document that is not valid UTF-8 would
     otherwise fail the delivery hash.
     """
     link = served.manifest_link
     doc = fetch(link["presigned_url"])
-    _delivery.check_linked(doc, link.get("content_hash") or "", "manifest_body_url document")
+    _delivery.check_linked(
+        doc, link.get("content_hash") or "", "manifest_body_url document", link.get("content_digest") or ""
+    )
     _delivery.place_manifest_document(served, doc, _delivery.manifest_body_of(doc))
 
 
@@ -306,8 +309,8 @@ class LoadedArtifact:
     ``materialize`` writes the artifact to disk in the canonical layout
     (spec §7.6, §2.2). ``resources`` are inline bytes returned in the
     response; ``large_resources`` are §7.2 link objects, each keyed
-    ``presigned_url`` and ``content_hash``, that materialize fetches on
-    demand.
+    ``presigned_url`` and ``content_hash``, and ``content_digest`` in a
+    version 3 response, that materialize fetches on demand.
     """
 
     id: str
@@ -340,6 +343,17 @@ class LoadedArtifact:
     # spec: §4.7.11 — the package digest that the bundle meeting the first
     # requirement lists, set when the attestation check ran and met one.
     package_digest: str = ""
+    # spec: §4.6 (Same-ID copies), §4.7.10, §7.2 — the serving layer and the
+    # delivery record version of the response. A version 3 record frames the
+    # layer, so the delivery check attests it; a version 2 record attests no
+    # layer, and the layer is then the unattested §7.2 member. Both are empty
+    # (and the version 0) for a §6.4 workspace-overlay load.
+    layer: str = ""
+    delivery_record: int = 0
+    # spec: §4.6 (Same-ID copies), §7.2 (Other response members) — the
+    # overridden layers, highest precedence first, outside the delivery
+    # record and so unattested. Empty when the response omits the member.
+    overrides: list[str] = field(default_factory=list)
     _owner: _Owner = field(default=_NO_OWNER, repr=False, compare=False)
 
     def materialize(
@@ -398,7 +412,8 @@ class BatchResult:
     skill_raw: str = ""
     # Each reference holds only the members §4.7.10 step 2 reads: a link
     # reference {path, presigned_url, content_hash}, and an inline reference
-    # {path, content_hash, inline, inline_base64} whose body passed step 6.
+    # {path, content_hash, inline, inline_base64} whose body passed step 6. A
+    # reference of a version 3 entry also holds content_digest.
     resources: list[dict[str, Any]] = field(default_factory=list)
     # spec: §4.7.10, §7.6.3 — the registry's delivery attestation. On every ok
     # batch entry the client recomputes delivery_hash from the served record,
@@ -418,6 +433,10 @@ class BatchResult:
     error: "RegistryError | None" = None
     # spec: §4.7.11 — as on LoadedArtifact.
     package_digest: str = ""
+    # spec: §4.6, §4.7.10, §7.6.2 — as on LoadedArtifact.
+    layer: str = ""
+    delivery_record: int = 0
+    overrides: list[str] = field(default_factory=list)
     _owner: _Owner = field(default=_NO_OWNER, repr=False, compare=False)
 
     def materialize(
@@ -450,6 +469,7 @@ class BatchResult:
                 large[r["path"]] = {
                     "presigned_url": r["presigned_url"],
                     "content_hash": r.get("content_hash", ""),
+                    "content_digest": r.get("content_digest", ""),
                 }
             else:
                 value = r.get("inline", "")
@@ -545,7 +565,8 @@ def _materialize_canonical(
     Spec: §4.7.10, §6.6.1, §6.6.2, §7.6.3
 
     Every large resource is fetched and checked against its link's
-    ``content_hash`` before the first file is written, so a mismatch raises
+    ``content_hash`` and, in a version 3 response, its ``content_digest``
+    before the first file is written, so a mismatch raises
     ``materialize.content_hash_mismatch`` and leaves no file of the artifact
     on disk. Destination paths are resolved first too, so a path that escapes
     the root raises before any fetch. The write then follows the output
@@ -569,7 +590,9 @@ def _materialize_canonical(
     ]
     for path, rel, link in links:
         body = fetch(link["presigned_url"])
-        _delivery.check_linked(body, link.get("content_hash") or "", f"large resource {rel!r}")
+        _delivery.check_linked(
+            body, link.get("content_hash") or "", f"large resource {rel!r}", link.get("content_digest") or ""
+        )
         files.append((path, body))
     base = os.path.realpath(to)
     owned = []
@@ -578,6 +601,31 @@ def _materialize_canonical(
         owned.append((os.path.relpath(real, base).replace(os.sep, "/"), real, data))
     _outputs.guarded_write(base, artifact_id, owned, owner.policy, owner.stale_after, _write_file)
     return [path for path, _ in files]
+
+
+def _check_pin_keys(
+    ids: list[str],
+    layer_pins: dict[str, str] | None,
+    version_pins: dict[str, str] | None,
+) -> None:
+    """Refuse a pin key that names no requested ID.
+
+    Spec: §7.6.2 (Wire format)
+
+    The check runs against the IDs of the whole call, so a key whose ID falls
+    in another 50-ID chunk is valid. ``layer_pins`` is checked first, and the
+    keys of each member in sorted order, as the registry checks them. A
+    mistyped key would otherwise load another copy or version than the caller
+    meant, because each chunk's body carries only the pins of its own IDs.
+    """
+    requested = set(ids)
+    for member, pins in (("layer_pins", layer_pins), ("version_pins", version_pins)):
+        stray = sorted(k for k in (pins or {}) if k not in requested)
+        if stray:
+            raise RegistryError(
+                "registry.invalid_argument",
+                f"{member} key {json.dumps(stray[0])} names no ID that ids lists",
+            )
 
 
 def _batch_result_from(
@@ -625,8 +673,46 @@ def _batch_result_from(
         deprecated=entry.served.deprecated,
         replaced_by=entry.served.replaced_by,
         deprecation_warning=entry.served.deprecation_warning,
+        layer=served_layer(entry.served),
+        delivery_record=rec["record_version"],
+        overrides=served_overrides(entry.served),
     )
 
+
+def served_layer(served: _delivery.Served) -> str:
+    """Return the serving layer of a verified response or entry.
+
+    A version 3 record frames the layer. A version 2 record attests none, so
+    the layer is the §7.2 ``layer`` member, returned unattested, and empty
+    when the member is absent or not a string.
+
+    Spec: §4.7.10, §7.2 (Other response members)
+    """
+    if served.record.get("record_version") == _delivery.RECORD_V3:
+        return served.record.get("layer") or ""
+    member = served.members.get("layer")
+    return member if isinstance(member, str) else ""
+
+
+def served_overrides(served: _delivery.Served) -> list[str]:
+    """Return the §7.2 ``overrides`` member of a verified response or entry.
+
+    The member lies outside the delivery record, so it is returned
+    unattested. An absent member, and a member that is not an array of
+    strings, read as an empty list, as a ``layer`` member that is not a string
+    reads as empty.
+
+    Spec: §4.6 (Same-ID copies), §7.2 (Other response members)
+    """
+    member = served.members.get("overrides")
+    if isinstance(member, list) and all(isinstance(v, str) for v in member):
+        return list(member)
+    return []
+
+
+# spec: §7.2 (Delivery record version) — the request header that asks for a
+# version 3 delivery record.
+_RECORD_HEADER = "X-Podium-Delivery-Record"
 
 # spec: §6.5 / §6.2 — the recognized PODIUM_CACHE_MODE values.
 _CACHE_MODES = ("always-revalidate", "offline-first", "offline-only")
@@ -841,6 +927,14 @@ class Client:
     value raises ``ValueError``; ``always`` with no usable key, or without the
     ``podium-sdk[verify]`` extra, raises ``RegistryError`` with
     ``config.signature_provider_unavailable``.
+
+    ``require_layer_verification`` (a ``bool``) is the §4.7.10 layer
+    verification setting. It resolves before the delivery policy from the
+    argument, ``PODIUM_REQUIRE_LAYER_VERIFICATION``, and
+    ``defaults.require_layer_verification``, in that order, and defaults to
+    ``False``. An invalid value from any source raises ``ValueError``. When
+    it is true, every load refuses a response that carries no version 3
+    delivery record with ``materialize.request_mismatch``.
     """
 
     def __init__(
@@ -857,6 +951,7 @@ class Client:
         harness: str = "",
         attestation_policy_file: str | list[str] | None = None,
         attestation_policy: str | None = None,
+        require_layer_verification: bool | None = None,
     ) -> None:
         self.registry = registry.rstrip("/")
         # spec: §7.2.2, §8.7 — the client name and harness the program reports
@@ -890,6 +985,15 @@ class Client:
                 f"cache_mode must be one of {_CACHE_MODES}, got {cache_mode!r}"
             )
         self.cache_mode = cache_mode
+        # spec: §4.7.10 (Layer verification setting), §7.6.3 — the argument,
+        # PODIUM_REQUIRE_LAYER_VERIFICATION, defaults.require_layer_verification,
+        # then false. An invalid value from any source refuses construction.
+        self.require_layer_verification = _delivery.resolve_layer_verification(
+            require_layer_verification,
+            os.environ,
+            os.getcwd(),
+            os.path.expanduser("~"),
+        )
         # spec: §4.7.9 / §7.6.3 — the argument, PODIUM_VERIFY_SIGNATURES,
         # defaults.verify_signatures, then the SDK default, which is always
         # when a verification key is configured and never otherwise.
@@ -1077,12 +1181,18 @@ class Client:
         if skipped:
             index.drop(skipped)
 
-    def _attest(self, requested_id: str, pin: str, served: _delivery.Served) -> _attest_check.Result:
+    def _attest(
+        self, requested_id: str, pin: str, served: _delivery.Served, layer: str = ""
+    ) -> _attest_check.Result:
         """Run the §4.7.11 procedure on a verified record and raise its warnings.
+
+        ``layer`` is the layer the request named, empty when it named none.
 
         Spec: §4.7.11 (Request binding, Attestation check)
         """
-        res = self._checker.verify(requested_id, pin, served.record, served.members)
+        res = self._checker.verify(
+            requested_id, pin, served.record, served.members, layer, self.require_layer_verification
+        )
         for w in res.warnings:
             warnings.warn(w.warning_text(requested_id), AttestationWarning, stacklevel=3)
         return res
@@ -1649,16 +1759,29 @@ class Client:
         *,
         version: str = "",
         session_id: str = "",
+        layer: str = "",
         fetch: Callable[[str], bytes] | None = None,
     ) -> LoadedArtifact:
+        """Load one artifact and verify the record before returning it.
+
+        ``layer`` names the layer of the copy to load (§4.6 Same-ID copies);
+        an empty value loads the copy of the caller's serving layer. A load
+        that names a layer requires a version 3 delivery record that frames
+        that layer, and refuses any other record with
+        ``materialize.request_mismatch``.
+
+        Spec: §4.7.10, §4.7.11 (Request binding), §7.2, §7.6
+        """
         # spec: §4.7.11 — a requested ID that breaks the well-formed rule is
         # refused before any request, under every attestation mode.
         _wellformed.check_requested_id(artifact_id)
         # spec §6.4 — the overlay is the highest-precedence layer, so an
         # in-progress overlay artifact resolves ahead of the registry. A
         # pinned --version still goes to the registry: the overlay carries a
-        # single working copy, not a version history.
-        if not version:
+        # single working copy, not a version history. A load that names a
+        # registry layer is answered by that layer's copy, and the overlay
+        # does not answer it.
+        if not version and not layer:
             index = self._overlay_index(session_id)
             if index is not None:
                 art = index.get(artifact_id)
@@ -1681,12 +1804,20 @@ class Client:
         # consistent latest resolution within a session (§4.7.6).
         if session_id:
             params["session_id"] = session_id
+        # spec: §7.2 (Load request) — the raw layer ID in ordinary query
+        # encoding; an empty layer is absent.
+        if layer:
+            params["layer"] = layer
         # spec: §4.7.10 / §7.6.3 — the body is decoded by the verification
         # procedure from its raw bytes, the manifest document is fetched and
         # checked, and the record is verified before anything is returned. The
         # default follower sends the client's token to a URL that is not SigV4
         # presigned (§13.12); a caller-supplied fetch owns its transport.
-        served = _delivery.parse_load_response(self._get_raw("/v1/load_artifact", params))
+        # spec: §4.7.10 (Record version negotiation), §7.2 — every load asks
+        # for version 3; a registry before 0.8.0 ignores the header.
+        served = _delivery.parse_load_response(
+            self._get_raw("/v1/load_artifact", params, {_RECORD_HEADER: str(_delivery.RECORD_V3)})
+        )
         if served.manifest_link is not None:
             _apply_manifest_body_url(
                 served,
@@ -1696,7 +1827,7 @@ class Client:
         # spec: §4.7.11 — the well-formed rule, the request binding, and the
         # attestation check run after §4.7.10 step 7 and before anything of
         # the record is returned.
-        checked = self._attest(artifact_id, version, served)
+        checked = self._attest(artifact_id, version, served, layer)
         rec = served.record
         return LoadedArtifact(
             id=rec["id"],
@@ -1717,6 +1848,9 @@ class Client:
             replaced_by=served.replaced_by,
             deprecation_warning=served.deprecation_warning,
             package_digest=checked.package_digest,
+            layer=served_layer(served),
+            delivery_record=rec["record_version"],
+            overrides=served_overrides(served),
             _owner=self._owner,
         )
 
@@ -1726,6 +1860,7 @@ class Client:
         *,
         session_id: str = "",
         version_pins: dict[str, str] | None = None,
+        layer_pins: dict[str, str] | None = None,
     ) -> list[BatchResult]:
         """Bulk-fetch artifacts via §7.6.2 POST /v1/artifacts:batchLoad.
 
@@ -1742,7 +1877,19 @@ class Client:
         the §4.7.10 JSON rule raises ``RegistryError`` with
         ``materialize.content_hash_mismatch``, and the call returns no
         entries, including none from a chunk that already succeeded.
+
+        ``layer_pins`` maps an ID to the layer of its copy (§4.6 Same-ID
+        copies); an ID it does not name loads the copy of the caller's serving
+        layer. An entry whose ID it names requires a version 3 delivery record
+        that frames that layer.
+
+        A ``layer_pins`` or ``version_pins`` key that ``ids`` does not list
+        raises ``RegistryError`` with ``registry.invalid_argument`` naming the
+        key, before any request is sent.
         """
+        # spec: §7.6.2 — a pin key that names no requested ID is refused
+        # before the empty-call return, so a call with no IDs refuses every pin.
+        _check_pin_keys(ids, layer_pins, version_pins)
         if not ids:
             return []
         # spec: §4.7.11 — every requested ID meets the well-formed rule
@@ -1760,36 +1907,53 @@ class Client:
                 body["session_id"] = session_id
             if version_pins:
                 body["version_pins"] = {k: v for k, v in version_pins.items() if k in chunk}
+            # spec: §7.6.2 — the layer of each named ID's copy, and version 3
+            # records for every entry (§4.7.10 Record version negotiation).
+            named = {k: v for k, v in (layer_pins or {}).items() if k in chunk and v}
+            if named:
+                body["layer_pins"] = named
+            body["delivery_record"] = _delivery.RECORD_V3
             raw = self._post_raw("/v1/artifacts:batchLoad", body)
             chunks.append((chunk, _delivery.parse_batch_response(raw)))
         results: list[BatchResult] = []
         for chunk, entries in chunks:
-            results.extend(self._bind_batch(chunk, version_pins or {}, entries))
+            results.extend(self._bind_batch(chunk, version_pins or {}, entries, layer_pins or {}))
         return results
 
     def _bind_batch(
-        self, chunk: list[str], pins: dict[str, str], entries: list[_delivery.BatchEntry]
+        self,
+        chunk: list[str],
+        pins: dict[str, str],
+        entries: list[_delivery.BatchEntry],
+        layer_pins: dict[str, str] | None = None,
     ) -> list[BatchResult]:
         """Verify, bind, and check the entries of one batch response.
 
         Spec: §4.7.10, §4.7.11 (Batch entries, Attestation check), §7.6.2
 
         Each ok entry passes the delivery check, then the batch rule binds it
-        to a requested ID and its pin, and the attestation check runs under
+        to a requested ID, its pin, and its layer, and the attestation check runs under
         that ID's policy. An entry that fails any of them becomes an error
         result, and the other entries load.
         """
         results = [_batch_result_from(e, self._verification) for e in entries]
         ok = [r.status == "ok" and e.served is not None for r, e in zip(results, entries)]
+        layers = layer_pins or {}
         bound = _wellformed.bind_batch(
-            chunk, pins, [(k, e.served.record if k else None) for k, e in zip(ok, entries)]
+            chunk,
+            pins,
+            [(k, e.served.record if k else None) for k, e in zip(ok, entries)],
+            layers,
+            self.require_layer_verification,
         )
         for i, (entry, failure) in enumerate(zip(entries, bound)):
             if not ok[i]:
                 continue
             if failure is None:
                 try:
-                    checked = self._attest(results[i].id, pins.get(results[i].id, ""), entry.served)
+                    checked = self._attest(
+                        results[i].id, pins.get(results[i].id, ""), entry.served, layers.get(results[i].id, "")
+                    )
                 except RegistryError as exc:
                     failure = exc
                 else:
@@ -1890,14 +2054,17 @@ class Client:
     def _get(self, path: str, params: dict[str, Any]) -> dict[str, Any]:
         return json.loads(self._get_raw(path, params))
 
-    def _get_raw(self, path: str, params: dict[str, Any]) -> bytes:
-        """GET ``path`` and return the raw response body."""
+    def _get_raw(self, path: str, params: dict[str, Any], extra: dict[str, str] | None = None) -> bytes:
+        """GET ``path`` and return the raw response body.
+
+        ``extra`` holds request headers beside the control-plane headers.
+        """
         # §7.4 offline-only short-circuit before any network request.
         self._guard_offline()
         url = self.registry + path
         if params:
             url = url + "?" + urllib.parse.urlencode(params)
-        req = urllib.request.Request(url, headers=self._api_headers())
+        req = urllib.request.Request(url, headers=self._api_headers(extra))
         try:
             with urllib.request.urlopen(req) as resp:
                 body = resp.read()

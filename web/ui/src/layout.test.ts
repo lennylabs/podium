@@ -206,16 +206,6 @@ describe("shell layout", () => {
     expect(descendantStyle("domain-head", "h1").marginTop).toBe("0px");
   });
 
-  // A folded sparse chain gives a subdomain card a long slash-separated title,
-  // and a slash offers no break opportunity. Without a zero minimum on the
-  // title the card's grid track takes that string's width and the whole
-  // document scrolls sideways.
-  it("breaks a subdomain title the card is too narrow to hold", () => {
-    const name = descendantStyle("subdomain-name", "span");
-    expect(name.minWidth).toBe("0");
-    expect(name.overflowWrap).toBe("anywhere");
-  });
-
   it("gives the artifact viewer's prose column a zero minimum", () => {
     expect(styled("artifact-viewer").gridTemplateColumns).toBe(
       "minmax(0, 1fr) 316px",
@@ -809,15 +799,6 @@ describe("artifact listing", () => {
     expect(idSize).toBe(13.5);
     expect(idSize).toBeGreaterThanOrEqual(descriptionSize);
     expect(window.getComputedStyle(id).fontWeight).toBe("600");
-    // The subdomain card description sits directly above the listing in the
-    // same page, so the two descriptions read at one size.
-    const subdomain = document.createElement("p");
-    subdomain.className = "subdomain-description";
-    document.body.appendChild(subdomain);
-    mounted.push(subdomain);
-    expect(Number.parseFloat(window.getComputedStyle(subdomain).fontSize)).toBe(
-      descriptionSize,
-    );
   });
 });
 
@@ -835,7 +816,7 @@ describe("listing indent", () => {
     return list;
   }
 
-  for (const className of ["artifact-list", "subdomain-grid", "relation-list"]) {
+  for (const className of ["artifact-list", "relation-list"]) {
     it(`drops the user-agent list indent and marker on .${className}`, () => {
       const list = listing(className);
       expect(window.getComputedStyle(list).paddingLeft).toBe("0px");
@@ -1898,21 +1879,16 @@ describe("subdomain click target", () => {
   });
 
   it("positions the card and the tile the overlay is measured against", () => {
-    expect(styled("subdomain").position).toBe("relative");
     expect(styled("tile").position).toBe("relative");
   });
 
   it("aims the pointer at the whole card and the whole tile", () => {
-    expect(styled("subdomain").cursor).toBe("pointer");
     expect(styled("tile").cursor).toBe("pointer");
   });
 
   // The pointer anywhere over the box is over the anchor, so the name answers
   // for the box rather than for the line the pointer is on.
   it("underlines the name from a hover anywhere over the box", () => {
-    expect(ruleText(".subdomain:hover .subdomain-name > span")).toContain(
-      "underline",
-    );
     expect(ruleText(".tile:hover .tile-name")).toContain("underline");
   });
 
@@ -1920,7 +1896,7 @@ describe("subdomain click target", () => {
   // name alone it rings a fraction of what the keyboard is about to follow.
   it("rings the whole box while the link holds focus", () => {
     const ring = ruleText(
-      '.subdomain:has(.stretched-link:focus-visible), .tile:has(.stretched-link:focus-visible)',
+      '.tile:has(.stretched-link:focus-visible)',
     );
     expect(ring).toContain("box-shadow");
     // The shell's own ring on the anchor is dropped, so the box carries one
@@ -2032,40 +2008,104 @@ describe("attention row", () => {
 // the solid border and the fill the direct listing takes, the group is
 // indistinguishable from the domain's own artifacts. jsdom performs no layout,
 // so the cases pin the declarations that reach the elements.
-describe("lifted artifact group", () => {
-  it("draws the group as a dashed container", () => {
-    // The border is declared as a shorthand naming a token, which jsdom does
-    // not expand into a computed longhand, so the case reads the rule.
-    expect(ruleText(".folded")).toContain("border: 1px dashed var(--bd)");
-    const group = styled("folded");
-    expect(group.borderRadius).toBe("11px");
-    expect(group.padding).toBe("14px 16px");
+describe("domain table columns", () => {
+  // Spec: §13.10 — the Artifact column keeps a name of up to 32 characters
+  // on one line with `from <layer>` beside it or on the line below. The
+  // Description column takes the rest, so without a floor the table layout
+  // shrank the Artifact column to its longest word and broke `from <layer>`
+  // one word to a line.
+  it("floors the Artifact column at the name cap and moves the layer mark as one unit", () => {
+    const wrap = document.createElement("div");
+    wrap.className = "domain-table";
+    wrap.innerHTML =
+      '<table class="data-table artifact-rows"><tbody><tr><td class="mono artifact-cell"><a class="artifact-name">pay-invoice</a><span class="mono quiet artifact-layer">from <bdi>team-finance</bdi></span></td><td class="quiet description-cell"><span class="clipped">x</span></td></tr></tbody></table>';
+    document.body.appendChild(wrap);
+    mounted.push(wrap);
+    const cell = wrap.querySelector("td.artifact-cell") as HTMLElement;
+    const mark = wrap.querySelector(".artifact-layer") as HTMLElement;
+    expect(window.getComputedStyle(cell).minWidth).toBe("34ch");
+    expect(window.getComputedStyle(mark).display).toBe("inline-block");
+    expect(window.getComputedStyle(mark).maxWidth).toBe("100%");
+    // The name keeps its own 32-character cap, which the floor holds.
+    expect(window.getComputedStyle(wrap.querySelector(".artifact-name") as HTMLElement).maxWidth).toBe("32ch");
   });
 
-  it("sits the group caption on the label's own line", () => {
-    const head = styled("folded-head");
-    expect(head.display).toBe("flex");
-    expect(head.alignItems).toBe("baseline");
+  // Spec: §13.10 — a mark that wraps to its own line, such as
+  // `from <layer>`, the curated mark, or the folded mark, starts at the
+  // name's left edge. The marks' leading margins put it one gap in, so the
+  // name and its marks wrap as a flex line whose gap falls between items.
+  it("starts a wrapped mark at the name's left edge", () => {
+    const wrap = document.createElement("div");
+    wrap.className = "domain-table";
+    wrap.innerHTML =
+      '<table class="data-table artifact-rows"><tbody><tr><td class="mono artifact-cell"><div class="artifact-line"><a class="artifact-name">pay</a><span class="tooltip-anchor"></span><span class="mono quiet artifact-layer">from <bdi>team</bdi></span><span class="badge badge-folded">FROM x</span></div></td></tr></tbody></table>';
+    document.body.appendChild(wrap);
+    mounted.push(wrap);
+    const line = window.getComputedStyle(wrap.querySelector(".artifact-line") as HTMLElement);
+    expect(line.display).toBe("flex");
+    expect(line.flexWrap).toBe("wrap");
+    expect(line.columnGap).toBe("8px");
+    for (const selector of [".tooltip-anchor", ".artifact-layer", ".badge-folded"]) {
+      expect(window.getComputedStyle(wrap.querySelector(selector) as HTMLElement).marginLeft).toBe("0px");
+    }
+  });
+});
+
+describe("subdomain tiles", () => {
+  // Spec: §13.10 — the subdomain count follows its label, as the Artifacts
+  // heading's controls follow theirs. The sidebar's count rule pushed it to
+  // the far edge with an automatic margin of its own, which split the row's
+  // free space with the filter's and stranded the figure midway. The sidebar
+  // keeps the far-edge figure on its own rows.
+  it("sets the subdomain count right after its label", () => {
+    const head = document.createElement("div");
+    head.className = "subdomain-tiles";
+    head.innerHTML =
+      '<div class="section-head"><h2 class="label">Subdomains</h2><span class="mono quiet section-count">6</span><div class="filter-field"></div></div>';
+    document.body.appendChild(head);
+    mounted.push(head);
+    const count = head.querySelector(".section-count") as HTMLElement;
+    const filter = head.querySelector(".filter-field") as HTMLElement;
+    expect(window.getComputedStyle(count).marginLeft).not.toBe("auto");
+    // The boards draw the count at 11px, regular weight, in the faint tone,
+    // over the quiet class's darker one.
+    expect(window.getComputedStyle(count).fontSize).toBe("11px");
+    expect(window.getComputedStyle(count).fontWeight).toBe("400");
+    expect(window.getComputedStyle(count).color).toBe("var(--faint)");
+    expect(window.getComputedStyle(filter).marginLeft).toBe("auto");
+
+    const link = document.createElement("a");
+    link.className = "section-link";
+    link.innerHTML = '<span class="mono section-count">3</span>';
+    document.body.appendChild(link);
+    mounted.push(link);
+    expect(window.getComputedStyle(link.firstElementChild as HTMLElement).marginLeft).toBe("auto");
   });
 
-  // The marker on a lifted row states provenance, and the tag pills two lines
-  // below it state topics. Drawn as another filled chip the marker reads as one
-  // more tag, so it takes the dashed edge the group's own container carries and
-  // drops the fill.
-  it("draws the lifted marker on a dashed edge with no fill", () => {
+  // Spec: §13.10 — every domain page draws its subdomains as tiles. Six
+  // columns of a phone's content column leave a tile a few characters wide,
+  // so below the narrow breakpoint the grid fits tiles of at least 140px,
+  // which is two across at 375px.
+  it("fits the tile grid to a narrow content column", () => {
+    expect(ruleText(".tile-grid")).toContain("repeat(6, minmax(0, 1fr))");
+    expect(mediaRule("(max-width: 900px)", ".tile-grid")).toContain(
+      "repeat(auto-fill, minmax(140px, 1fr))",
+    );
+    // A name breaks at its hyphens before it breaks inside a word.
+    expect(ruleText(".tile-name")).toContain("overflow-wrap: anywhere");
+    expect(ruleText(".tile-name")).not.toContain("break-all");
+  });
+});
+
+describe("folded-from mark", () => {
+  // The mark on a folded row of the domain table states provenance, while the
+  // tag pills elsewhere state topics. Drawn as another filled chip it reads as
+  // one more tag, so it takes a dashed edge and drops the fill.
+  it("draws the folded-from marker on a dashed edge with no fill", () => {
     const marker = styled("badge badge-folded");
     expect(marker.borderStyle).toBe("dashed");
     expect(ruleText(".badge-folded")).toContain("background: none");
     expect(styled("tag").borderStyle).not.toBe("dashed");
-  });
-
-  // The container is the group's border, so the listing inside gives its own
-  // up and keeps a hairline over the first row as the head's divider.
-  it("gives the listing inside the group up to the container", () => {
-    const inner = ruleText(".folded > .artifact-list");
-    expect(inner).toContain("border: 0");
-    expect(inner).toContain("border-top: 1px solid var(--b2)");
-    expect(inner).toContain("border-radius: 0");
   });
 });
 
@@ -2584,5 +2624,56 @@ describe("the attestation tab, the rail section, and the row marks", () => {
     const line = ruleText(".rail-signer-line");
     expect(line).toContain("text-overflow: ellipsis");
     expect(line).toContain("white-space: nowrap");
+  });
+});
+
+// The usage tables are grids whose numeric columns have fixed widths. A table
+// narrower than those tracks left its first column no width: at 375px the
+// artifact identifier ran under the Layer column, and the columns past it were
+// clipped. Each table holds a minimum width of its fixed tracks, its gaps, its
+// padding, and a readable first column, and scrolls sideways inside its
+// region rather than clipping.
+//
+// Spec: §13.10 (Usage)
+describe("usage tables", () => {
+  /** trackSum returns the sum of the fixed pixel tracks of a grid template,
+   * which leaves out the flexible first column. */
+  function trackSum(template: string): number {
+    return [...template.matchAll(/(?:^|\s)(\d+)px/g)].reduce((sum, m) => sum + Number(m[1]), 0);
+  }
+
+  // The card around a region clips the global ring, which is a shadow drawn
+  // outside the element, so the region draws an outline inside its own edge
+  // in the link tone, which paints above the table it scrolls.
+  it("draws the focus ring of a scroll region inside its edge", () => {
+    const rule = ruleText(".usage-table-scroll:focus-visible");
+    expect(rule).toContain("outline: 2px solid var(--link)");
+    expect(rule).toContain("outline-offset: -2px");
+  });
+
+  it.each([
+    ["usage-artifact-table", 6],
+    ["usage-layer-table", 5],
+  ])("keeps %s's first column readable and scrolls it sideways", (table, columns) => {
+    const region = document.createElement("div");
+    region.className = "usage-table-scroll";
+    const grid = document.createElement("div");
+    grid.className = `usage-table ${table}`;
+    const row = document.createElement("div");
+    row.className = "usage-row";
+    grid.appendChild(row);
+    region.appendChild(grid);
+    document.body.appendChild(region);
+    mounted.push(region);
+
+    expect(window.getComputedStyle(region).overflowX).toBe("auto");
+    expect(window.getComputedStyle(grid).overflow).not.toBe("hidden");
+    const rowStyle = window.getComputedStyle(row);
+    const fixed = trackSum(rowStyle.gridTemplateColumns);
+    const gaps = (columns - 1) * parseFloat(rowStyle.gap);
+    const padding = parseFloat(rowStyle.paddingLeft) + parseFloat(rowStyle.paddingRight);
+    const minWidth = parseFloat(window.getComputedStyle(grid).minWidth);
+    expect(fixed).toBeGreaterThan(0);
+    expect(minWidth - fixed - gaps - padding).toBeGreaterThanOrEqual(120);
   });
 });

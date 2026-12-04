@@ -312,7 +312,7 @@ func TestAttestServing_InvalidPolicyServesFailed(t *testing.T) {
 		o.Failure.Constraint != "unknown_instance" || o.Failure.Scope != "layer" || o.Failure.Requirement != nil {
 		t.Fatalf("outcome %+v failure %+v", o, o.Failure)
 	}
-	if rec, _ := f.st.GetManifest(ctx, "default", "finance/pay", "1.0.0"); rec.AttestationOutcome != store.OutcomeVerified {
+	if rec, _ := f.st.GetManifest(ctx, "default", "team", "finance/pay", "1.0.0"); rec.AttestationOutcome != store.OutcomeVerified {
 		t.Errorf("stored outcome %s", rec.AttestationOutcome)
 	}
 	if err := f.st.PutLayerConfig(ctx, valid); err != nil {
@@ -361,7 +361,7 @@ func TestAttestServing_RevalidationCoversTheMembers(t *testing.T) {
 	ctx := context.Background()
 	f := newServingFixture(t, store.NewMemory())
 	status, etag, first := f.revalidate(t, http.MethodGet, "")
-	rec, err := f.st.GetManifest(ctx, "default", "finance/pay", "1.0.0")
+	rec, err := f.st.GetManifest(ctx, "default", "team", "finance/pay", "1.0.0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -422,7 +422,7 @@ func TestAttestServing_RevalidationCoversTheMembers(t *testing.T) {
 	at := time.Date(2026, 11, 27, 10, 0, 0, 0, time.UTC)
 	if _, err := f.st.WriteAttestations(ctx, "default", "", "", store.AttestationWrites{
 		Bundles: []store.StoredAttestation{{Digest: "sha256:" + strings.Repeat("e", 64), Bundle: []byte("x"), AttestedAt: at, StoredAt: at}},
-		Versions: []store.VersionAttestations{{ArtifactID: "finance/pay", Version: "1.0.0", Links: []store.AttestationLink{{
+		Versions: []store.VersionAttestations{{Layer: "team", ArtifactID: "finance/pay", Version: "1.0.0", Links: []store.AttestationLink{{
 			PredicateType: "https://example.com/scan/v1", Instance: "github", SignerIssuer: sh.DefaultIssuer, SignerIdentity: "scanner@acme.com",
 			Digest: "sha256:" + strings.Repeat("e", 64), Verdict: store.VerdictUnverified, LinkedAt: at}}}},
 	}); err != nil {

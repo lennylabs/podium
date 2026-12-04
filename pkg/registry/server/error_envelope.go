@@ -106,6 +106,12 @@ var errorCodeRegistry = map[string]errorCodeMeta{
 		retryable:       true,
 		suggestedAction: "Check the registry's access to the Sigstore TUF repository, or set PODIUM_ATTESTATION_TRUSTED_ROOT_FILE.",
 	},
+	// spec §7.3.3, §13.4: a tenant creation that must run key-migration parts
+	// that change the store is refused, and a retry is refused the same way
+	// until an operator runs the key migration.
+	"config.layer_keys_migration_required": {
+		suggestedAction: "Back up the store, run podium-server layer-keys migrate or podium admin layer-keys migrate, and send the request again.",
+	},
 	// Hard caps: retrying without operator action does not succeed.
 	"quota.layer_count_exceeded": {
 		suggestedAction: "Remove an existing user-defined layer or raise the tenant's layer quota.",

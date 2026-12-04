@@ -59,6 +59,12 @@ type Defaults struct {
 	// §7.5.2 scopes like every other defaults key; PODIUM_VERIFY_SIGNATURES
 	// overrides it, and the §6.2 default when no scope sets it is always.
 	VerifySignatures string `yaml:"verify_signatures,omitempty"`
+	// RequireLayerVerification is the §4.7.10 layer verification setting
+	// (true | false), held undecoded so a value of another YAML type fails
+	// the setting's resolution rather than the decode of the whole file,
+	// and so a YAML boolean and a quoted string read alike.
+	// LayerVerificationSetting decodes it.
+	RequireLayerVerification yaml.Node `yaml:"require_layer_verification,omitempty"`
 	// OnUnparseable is what a filesystem-source sync does with the previous
 	// output of an artifact whose manifest does not parse (keep | remove,
 	// §13.11.3). The --on-unparseable flag and PODIUM_SYNC_ON_UNPARSEABLE

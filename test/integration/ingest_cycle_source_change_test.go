@@ -93,7 +93,7 @@ func TestIngestCycles_SourceChangeSupersedesTheCycleInFlight(t *testing.T) {
 				if out.err != nil || !out.res.Superseded || out.res.Accepted != 0 {
 					t.Errorf("cycle in flight = %+v, %v; want superseded with nothing stored", out.res, out.err)
 				}
-				if _, err := stA.GetManifest(ctx, "t", "b", "1.0.0"); !errors.Is(err, store.ErrNotFound) {
+				if _, err := stA.GetManifest(ctx, "t", "team", "b", "1.0.0"); !errors.Is(err, store.ErrNotFound) {
 					t.Errorf("GetManifest(b) = %v, want not found: the superseded cycle stores nothing", err)
 				}
 				if lc, err := stA.GetLayerConfig(ctx, "t", "team"); err != nil || lc.LastIngestedRef != "" {

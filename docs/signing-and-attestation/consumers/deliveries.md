@@ -44,7 +44,7 @@ gives the full sequence.
 podium verify --registry https://podium.acme.com finance/close-books
 ```
 
-`podium verify` resolves the key set as `podium sync` does and writes `verify ok` on standard error when the delivery signature verifies. For `podium-mcp`, a load that passes returns the artifact, and a start that resolves no usable key refuses with `config.signature_provider_unavailable`.
+`podium verify` resolves the key set as `podium sync` does and writes `verify ok` on standard error when the served record reproduces its delivery hash, the delivery signature verifies, and the request binding passes. For `podium-mcp`, a load that passes returns the artifact, and a start that resolves no usable key refuses with `config.signature_provider_unavailable`.
 
 ---
 
@@ -58,10 +58,13 @@ or returned to the agent.
    received and compares it with the value the registry served. A response with
    no `delivery_hash`, or with a value that differs, fails with
    `materialize.content_hash_mismatch`. Before that comparison, each resource
-   body and manifest document fetched from a URL is checked against the content
-   hash its link carries, and a body that does not match fails the load with the
-   same code. This check runs under every signature policy and for every
-   artifact type.
+   body and manifest document fetched from a URL is checked against the SHA-256
+   content hash its link carries and, in a version 3 record, against the SHA-384
+   content digest the link also carries. A body that does not match either
+   value fails the load with the same code. A version 3 record is hashed with
+   SHA-384 and a version 2 record with SHA-256, so a `delivery_hash` whose
+   algorithm does not match the record version fails with the same code too.
+   This check runs under every signature policy and for every artifact type.
 2. **Signature.** The MCP server applies its
    [signature policy](#signature-policy) to `delivery_signature`. Under
    `always`, a response with no signature fails with
@@ -165,8 +168,11 @@ a valid signature.
 
 - Each response carries `artifact_revision`, the time the registry stored the
   served version.
-- The MCP server keeps a mark per account and artifact ID: the highest
-  `artifact_revision` of a `latest` load it accepted for that account. The
+- The MCP server keeps a mark per account, artifact ID, and layer: the highest
+  `artifact_revision` of a `latest` load it accepted for that account from that
+  layer's copy. The layer of a load is the layer its version 3 delivery record
+  frames. A version 2 record, which a registry before 0.8.0 serves, frames no
+  layer, so its mark is kept under a reserved key that no layer ID produces. The
   account is named by the registry, the `PODIUM_TENANT_ID` value, and the
   credential the registry call sent. For a JWT, the credential part is the
   token's claims without these, which describe one token, one sign-in, or one
@@ -187,6 +193,17 @@ a valid signature.
   load or appears in its error.
 - A later `latest` load whose `artifact_revision` is lower than the reference
   fails with `materialize.stale_resolution`. An equal value is accepted.
+- A version 3 load is compared with the reference of its own layer, so a move to
+  an older copy in a lower layer, such as after the caller removes a personal
+  copy of the artifact, is accepted. A version 2 load names no layer, so it is
+  compared with the greatest reference of every layer, the reserved key
+  included.
+- When the serving layer of an accepted version 3 `latest` load differs from the
+  layer of the previous one for the same artifact and account, the MCP server
+  writes a line such as
+  `podium-mcp: finance/ap/pay-invoice: served from layer "team-finance" (was "alice-personal")`
+  on standard error. The comparison covers the loads since the MCP server
+  process started, so the first load after a restart writes no line.
 - Within one session, the reference is the first `latest` load of the artifact
   that the MCP server accepted in that session, including one served from the
   cache after the registry confirmed it. When the session has no reference for
@@ -202,6 +219,40 @@ a valid signature.
 - The first `latest` load of an artifact under an account with no mark is
   accepted. A load that a later gate refuses leaves the mark unchanged.
 
+### Cache entries per copy
+
+An artifact ID can exist in several layers, and two copies can share a content
+hash while their delivery records differ. The MCP server keeps each copy apart:
+
+- The resolution cache records the layer each bare reference resolved to. A
+  bare `latest` and a bare pinned version expire after the resolution TTL, 30
+  seconds by default, because the serving layer of a bare reference can change.
+  A load that names a layer and an exact version, or a content hash, maps to a
+  content hash that does not expire, and a named `latest` or range expires after
+  the TTL. In `always-revalidate`, a live entry is revalidated with a `HEAD`,
+  and an expired one is resolved again with a conditional `GET` that carries
+  the stored entity tag, so an unchanged copy is answered with `304` and no
+  body. The `offline-first` and `offline-only` modes and the degraded-network
+  fallback serve a present entry whatever its age, because they cannot refresh
+  it.
+- Each copy keeps its delivery record in its own delivery directory of the
+  content-cache entry, keyed by its layer and its ID. A version 2 record is kept
+  under the reserved key. The MCP server writes each record into a temporary
+  directory and publishes it with one rename, so MCP servers that share a cache
+  directory never leave or read a record that mixes two writes. A record that
+  lacks any of its files, such as one being removed, is a cache miss. When the
+  cache cannot store a record, the MCP server delivers the verified answer and
+  logs the cache error.
+- A `HEAD` revalidation keeps a cached record only when the full entity tag of
+  the `HEAD` equals the tag that the resolution entry of the reference stores
+  under the identity of the load. The tag covers the content hash, the serving
+  layer, the ingest time, the overridden layers, the record version, and the
+  attestation members, so a move between two copies with one content hash is
+  answered with a full fetch.
+- Cache entries, delivery directories, and marks that a release before 0.8.0
+  wrote are not read, so the first load of each artifact after the upgrade
+  fetches it again and starts its marks afresh.
+
 ### Limits
 
 - When the MCP server cannot open the index database, for example because
@@ -213,8 +264,18 @@ a valid signature.
   such as its groups or read scope. After such a change, a party between the
   MCP server and the registry can serve an older, validly signed record for the
   first `latest` load of each artifact. Use a JWT where this matters.
-- The MCP server keeps at most 64 marks per registry and artifact ID. Recording
-  a mark for a new account beyond that deletes the least recently used mark of
+- A `latest` load that names no layer is not bound to a layer, so a party
+  between the MCP server and the registry can answer it with an older, validly
+  signed version 3 record of another layer's copy that has no mark under the
+  account. A load that names a layer is bound to it. Behind an intermediary that
+  removes the record-version request header, every answer is version 2, so the
+  account keeps one mark per artifact and a legitimate move to an older copy in
+  a lower layer is refused until `podium cache reset-revisions`. The
+  [layer verification setting](../../reference/configuration#layer-verification-setting)
+  refuses such answers instead.
+- The MCP server keeps at most 64 marks per registry and artifact ID across
+  every account and layer. Recording a mark for a new account or layer beyond
+  that deletes the least recently used mark of
   an opaque token first, and a JWT account's mark only when no opaque token's
   mark remains. A mark is used when the MCP server accepts a `latest` load
   under its account, from a full response or from a cached record after a
@@ -246,7 +307,8 @@ the marks after any of them:
 
 To reset, stop every MCP server that uses the cache directory, then run
 `podium cache reset-revisions`, optionally followed by the artifact IDs to
-reset. The command fails while any MCP server holds the index database.
+reset. The command deletes the marks of every account and layer of each
+artifact, and the marks of an earlier release. The command fails while any MCP server holds the index database.
 [`podium cache reset-revisions`](../../reference/cli#podium-cache-reset-revisions)
 lists its options and exit codes.
 
@@ -295,7 +357,10 @@ lists the codes.
 
 The registry then builds the delivery record, computes `delivery_hash` over it,
 and, with signing on, signs that hash per response with its registry-managed key
-as `delivery_signature`. The consumer checks that record.
+as `delivery_signature`. The consumer checks that record. For a version 3
+record, the registry computes the SHA-384 content digest of the artifact and of
+each bundled resource from the bytes the first check read, so composing the
+record reads nothing more from object storage, and it stores neither digest.
 
 ### Signature settings
 

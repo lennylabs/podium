@@ -37,7 +37,6 @@ import (
 	"github.com/lennylabs/podium/internal/duration"
 	"github.com/lennylabs/podium/internal/repourl"
 	"github.com/lennylabs/podium/pkg/audit"
-	"github.com/lennylabs/podium/pkg/clientfloor"
 	"github.com/lennylabs/podium/pkg/embedding"
 	"github.com/lennylabs/podium/pkg/identity"
 	"github.com/lennylabs/podium/pkg/layer"
@@ -575,7 +574,6 @@ func bootstrapLayerPath(st store.Store, tenantID, layerPath string, vis layer.Vi
 			Embedder:           collocatedVec.Embedder,
 			VectorPut:          collocatedVec.VectorPut,
 			DomainVectorPut:    collocatedVec.DomainVectorPut,
-			VectorDelete:       collocatedVec.VectorDelete,
 			DomainVectorDelete: collocatedVec.DomainVectorDelete,
 			// §7.3.1: no SemanticOverlap. The startup ingest computes no
 			// overlap, so readiness never waits on it; the startup pass
@@ -775,7 +773,6 @@ func bootstrapDeclaredLayers(st store.Store, tenantID string, cfg *Config, resou
 				Embedder:           collocatedVec.Embedder,
 				VectorPut:          collocatedVec.VectorPut,
 				DomainVectorPut:    collocatedVec.DomainVectorPut,
-				VectorDelete:       collocatedVec.VectorDelete,
 				DomainVectorDelete: collocatedVec.DomainVectorDelete,
 				// §7.3.1: no SemanticOverlap. The startup ingest computes no
 				// overlap; the startup pass computes these artifacts.
@@ -1010,6 +1007,13 @@ func Run() error {
 // reads. run and sign-stored-rows both call it, so the one-shot command opens
 // the store, object storage, and signing key the serving process would.
 func loadBootConfig() (*Config, error) {
+	return loadConfigWith(nil)
+}
+
+// loadConfigWith is loadBootConfig with adjust applied to the resolved
+// configuration before it is validated, so a one-shot command that does not
+// use a backend can drop it before its required settings are checked.
+func loadConfigWith(adjust func(*Config)) (*Config, error) {
 	// §13.10: an explicitly named --config / PODIUM_CONFIG_FILE that
 	// does not exist is a hard error — the operator named a config, so a missing
 	// one is not a cue to invent standalone defaults.
@@ -1022,6 +1026,9 @@ func loadBootConfig() (*Config, error) {
 		}
 	}
 	cfg := LoadConfig()
+	if adjust != nil {
+		adjust(cfg)
+	}
 	if err := cfg.validate(); err != nil {
 		return nil, err
 	}
@@ -1098,6 +1105,44 @@ func run(ctx context.Context, stop func()) error {
 	// in-memory store is not an io.Closer and needs no release.
 	if closer, ok := st.(io.Closer); ok {
 		defer func() { _ = closer.Close() }()
+	}
+
+	// §4.7: open the vector backend and embedder before the key migrations,
+	// whose vector-keys-1 parts change a collocated backend's rows, and before
+	// the bootstrap ingest, so a collocated backend (pgvector, sqlite-vec)
+	// computes and writes each artifact's embedding in the same ingest that
+	// commits its manifest, rather than leaving the catalogue BM25-only until
+	// an explicit reembed. The provider handles are reused for the registry
+	// search wiring and the §4.7.2 outbox drain worker below. An open failure
+	// degrades to BM25 with a warning and leaves the closures nil so ingest
+	// writes no vector inline.
+	var vecProvider vector.Provider
+	var embedProvider embedding.Provider
+	// vectorOpenFailed records a configured vector backend that did not open;
+	// the §8.4 layer purge defers rather than leave that backend's vectors.
+	vectorOpenFailed := false
+	v, e, vecErr := openVectorAndEmbedder(cfg)
+	if vecErr != nil {
+		log.Printf("warning: vector search disabled: %v", vecErr)
+		vectorOpenFailed = true
+	} else {
+		vecProvider, embedProvider = v, e
+	}
+	// A graceful shutdown returns from run, so release a DB-backed vector backend
+	// (sqlite-vec, pgvector) and its connection-pool goroutine. The memory and
+	// managed backends close to a no-op.
+	if closer, ok := vecProvider.(io.Closer); ok {
+		defer func() { _ = closer.Close() }()
+	}
+
+	// §13.4 Key migrations: refuse a store from a newer release, and run the
+	// parts a start may run, before anything else reads or writes the store,
+	// so a refused start writes nothing.
+	target, closeTarget := vectorKeyTarget(cfg, vecProvider)
+	err = keyMigrationsAtStart(ctx, st, cfg, target, bindErr, configuredBind)
+	closeTarget()
+	if err != nil {
+		return err
 	}
 
 	// §13.10 Identity provider removed between starts: refuse a start without
@@ -1314,31 +1359,7 @@ func run(ctx context.Context, stop func()) error {
 		}
 	}
 
-	// §4.7: open the vector backend and embedder before the bootstrap ingest so
-	// a collocated backend (pgvector, sqlite-vec) computes and writes each
-	// artifact's embedding in the same ingest that commits its manifest, rather
-	// than leaving the catalogue BM25-only until an explicit reembed. The
-	// provider handles are reused for the registry search wiring and the §4.7.2
-	// outbox drain worker below. An open failure degrades to BM25 with a warning
-	// and leaves the closures nil so ingest writes no vector inline.
-	var vecProvider vector.Provider
-	var embedProvider embedding.Provider
-	// vectorOpenFailed records a configured vector backend that did not open;
-	// the §8.4 layer purge defers rather than leave that backend's vectors.
-	vectorOpenFailed := false
-	if v, e, verr := openVectorAndEmbedder(cfg); verr != nil {
-		log.Printf("warning: vector search disabled: %v", verr)
-		vectorOpenFailed = true
-	} else {
-		vecProvider, embedProvider = v, e
-	}
-	// A graceful shutdown returns from run, so release a DB-backed vector backend
-	// (sqlite-vec, pgvector) and its connection-pool goroutine. The memory and
-	// managed backends close to a no-op.
-	if closer, ok := vecProvider.(io.Closer); ok {
-		defer func() { _ = closer.Close() }()
-	}
-	// The store retention sweep and the legacy vector repair write the store
+	// The store retention sweep and the vector outbox drain write the store
 	// and the vector backend in the background. run returns only after they
 	// have, and before the deferred closes above run, so no write of theirs
 	// outlives run on a closed handle or holds a SQLite write lock that the
@@ -1359,16 +1380,13 @@ func run(ctx context.Context, stop func()) error {
 	// value (managed/outbox backend, self-embedding backend, or no vector
 	// backend) writes no vector inline; the outbox or self-embed path handles
 	// those.
-	collocatedVec := buildCollocatedVectorIngest(vecProvider, embedProvider, useVectorOutbox)
+	collocatedVec := buildCollocatedVectorIngest(vecProvider, embedProvider, useVectorOutbox, st)
 	// §7.3.1: with PODIUM_LINT_SEMANTIC_OVERLAP on, every reingest path
 	// computes and reports semantic overlap after its writes on a collocated
 	// backend; a managed backend computes when the outbox writes the vector.
 	// The bootstrap ingests below do not run the hook (startup computes no
 	// overlap), and the startup pass computes their artifacts.
 	collocatedVec.SemanticOverlap = buildSemanticOverlap(st, vecProvider, embedProvider, cfg.semanticOverlap, isManagedVectorBackend(cfg.vectorBackend))
-	// §4.6: a takeover deletes the vectors of the user-defined versions it
-	// deleted, on every vector backend.
-	collocatedVec.VectorDelete = buildVectorDelete(vecProvider)
 	// §4.7: a cycle that embeds no DOMAIN.md deletes the stale embedding of
 	// each DOMAIN.md it stores new, changed, or revived.
 	collocatedVec.DomainVectorDelete = buildDomainVectorDelete(vecProvider)
@@ -1503,17 +1521,9 @@ func run(ctx context.Context, stop func()) error {
 			// separate embedding provider is wired.
 			log.Printf("hybrid search: vector=%s self-embedding=%s", vecProvider.ID(), cfg.vectorInferenceModel)
 		}
-		// Spec: §4.7 — prepare the backend's schema, then repair or report
-		// the vectors that record no layer in the background, so startup is
-		// not held per tenant. The tenant's mark in the metadata store keeps
-		// its searches degraded until the repair or the check finishes.
+		// Spec: §13.12 — prepare the backend's schema before the registry
+		// serves.
 		prepareVectorBackend(ctx, vecProvider)
-		repair := legacyRepair{
-			st: st, vec: vecProvider, reg: registry, staticLayers: layerIDs(bootLayers),
-			retry:   time.Duration(cfg.vectorLayerCheckInterval) * time.Second,
-			writers: writers,
-		}
-		writers.Go("vector layer repair", func() { repairLegacyVectors(writersCtx, repair) })
 	} else {
 		// §13.10 / §13.12: no vector backend is wired, so the registry serves
 		// BM25-only keyword search. This is the --no-embeddings / empty
@@ -2159,7 +2169,7 @@ func run(ctx context.Context, stop func()) error {
 	// The drain writes the store and the vector backend, so it runs as a
 	// background writer the shutdown waits for (§13.12).
 	if useVectorOutbox {
-		startVectorOutboxWorker(writersCtx, cfg, st, vecProvider, embedProvider, mreg, auditSink, tenantID, overlapOutboxHook(registry), writers)
+		startVectorOutboxWorker(writersCtx, cfg, st, vecProvider, embedProvider, mreg, auditSink, tenantID, overlapOutboxHook(registry), rekeyDrain(registry, cfg.vectorOutboxBatch, time.Duration(cfg.vectorRekeyTimeout)*time.Second), writers)
 	}
 	// §7.3.1: the startup pass computes the artifacts the startup ingest
 	// stored, in the background and at once, and the periodic sweep then
@@ -2571,16 +2581,17 @@ type Config struct {
 	// openaiBaseURL / openaiOrg mirror §13.12 PODIUM_OPENAI_BASE_URL /
 	// PODIUM_OPENAI_ORG. Sourced from env or registry.yaml's
 	// embedding_provider.base_url / org and passed to the openai embedder.
-	openaiBaseURL string
-	openaiOrg     string
-	voyageAPIKey  string
-	cohereAPIKey  string
-	ollamaURL     string
-	pgvectorDSN   string
-	pineconeKey   string
-	pineconeHost  string
-	pineconeIndex string
-	pineconeNS    string
+	openaiBaseURL        string
+	openaiOrg            string
+	voyageAPIKey         string
+	cohereAPIKey         string
+	ollamaURL            string
+	pgvectorDSN          string
+	pgvectorSetupTimeout int // seconds the pgvector schema setup may take at open (default 60)
+	pineconeKey          string
+	pineconeHost         string
+	pineconeIndex        string
+	pineconeNS           string
 	// pineconeControlPlane overrides the Pinecone control-plane base URL used
 	// to auto-resolve PODIUM_PINECONE_HOST from the index name (§13.12). Empty uses the real control plane (https://api.pinecone.io);
 	// it exists for tests and private Pinecone deployments. Sourced from
@@ -2718,13 +2729,10 @@ type Config struct {
 	vectorOutboxBatch    int // rows drained per pass (default 50)
 	vectorOutboxLagDepth int // depth that trips vector.outbox_lagging (default 100)
 	vectorOutboxLagAge   int // oldest-row age seconds that trips it (default 300)
+	vectorRekeyTimeout   int // seconds one re-key drain entry may take (default 30)
 	// §4.7 / §13.12 PODIUM_VECTOR_SEARCH_MAX_ROWS: the most vector rows one
 	// search reads while it widens its window (default 1000).
 	vectorSearchMaxRows int
-	// §4.7 / §13.12 PODIUM_VECTOR_LAYER_CHECK_INTERVAL_SECONDS: the interval
-	// at which a layerless-vector check that could not answer runs again
-	// (default 300).
-	vectorLayerCheckInterval int
 	// §13.10 standalone bootstrap layer path. When non-empty,
 	// Run() opens the filesystem registry at the path, ingests
 	// every resolved layer, and persists a store.LayerConfig per
@@ -3086,19 +3094,20 @@ func LoadConfig() *Config {
 		s3SecretKey:      envValue("PODIUM_S3_SECRET_ACCESS_KEY"),
 		s3ForcePathStyle: isTrue(envValue("PODIUM_S3_FORCE_PATH_STYLE")),
 		// §4.7 vector + embedding.
-		vectorBackend:     envValue("PODIUM_VECTOR_BACKEND"),
-		embeddingProvider: envValue("PODIUM_EMBEDDING_PROVIDER"),
-		embeddingModel:    envValue("PODIUM_EMBEDDING_MODEL"),
-		openaiAPIKey:      envValue("OPENAI_API_KEY"),
-		openaiBaseURL:     envValue("PODIUM_OPENAI_BASE_URL"),
-		openaiOrg:         envValue("PODIUM_OPENAI_ORG"),
-		voyageAPIKey:      envValue("VOYAGE_API_KEY"),
-		cohereAPIKey:      envValue("COHERE_API_KEY"),
-		ollamaURL:         envDefault("PODIUM_OLLAMA_URL", "http://localhost:11434"),
-		pgvectorDSN:       envFirst("PODIUM_PGVECTOR_DSN", "PODIUM_POSTGRES_DSN"),
-		pineconeKey:       envValue("PODIUM_PINECONE_API_KEY"),
-		pineconeHost:      envValue("PODIUM_PINECONE_HOST"),
-		pineconeIndex:     envValue("PODIUM_PINECONE_INDEX"),
+		vectorBackend:        envValue("PODIUM_VECTOR_BACKEND"),
+		embeddingProvider:    envValue("PODIUM_EMBEDDING_PROVIDER"),
+		embeddingModel:       envValue("PODIUM_EMBEDDING_MODEL"),
+		openaiAPIKey:         envValue("OPENAI_API_KEY"),
+		openaiBaseURL:        envValue("PODIUM_OPENAI_BASE_URL"),
+		openaiOrg:            envValue("PODIUM_OPENAI_ORG"),
+		voyageAPIKey:         envValue("VOYAGE_API_KEY"),
+		cohereAPIKey:         envValue("COHERE_API_KEY"),
+		ollamaURL:            envDefault("PODIUM_OLLAMA_URL", "http://localhost:11434"),
+		pgvectorDSN:          envFirst("PODIUM_PGVECTOR_DSN", "PODIUM_POSTGRES_DSN"),
+		pgvectorSetupTimeout: envInt("PODIUM_PGVECTOR_SETUP_TIMEOUT_SECONDS", 60),
+		pineconeKey:          envValue("PODIUM_PINECONE_API_KEY"),
+		pineconeHost:         envValue("PODIUM_PINECONE_HOST"),
+		pineconeIndex:        envValue("PODIUM_PINECONE_INDEX"),
 		// §13.12 Pinecone control-plane override (test/private use).
 		pineconeControlPlane: envValue("PODIUM_PINECONE_CONTROL_PLANE"),
 		// Read raw here; the §13.12 "default" namespace fallback
@@ -3169,9 +3178,8 @@ func LoadConfig() *Config {
 		vectorOutboxBatch:    envInt("PODIUM_VECTOR_OUTBOX_BATCH", 50),
 		vectorOutboxLagDepth: envInt("PODIUM_VECTOR_OUTBOX_LAG_DEPTH", 100),
 		vectorOutboxLagAge:   envInt("PODIUM_VECTOR_OUTBOX_LAG_AGE_SECONDS", 300),
+		vectorRekeyTimeout:   envInt("PODIUM_VECTOR_REKEY_TIMEOUT_SECONDS", 30),
 		vectorSearchMaxRows:  envInt("PODIUM_VECTOR_SEARCH_MAX_ROWS", core.DefaultVectorSearchMaxRows),
-
-		vectorLayerCheckInterval: envInt("PODIUM_VECTOR_LAYER_CHECK_INTERVAL_SECONDS", defaultVectorLayerCheckSeconds),
 
 		// §13.10 standalone bootstrap layer path.
 		layerPath: envValue("PODIUM_LAYER_PATH"),
@@ -3202,7 +3210,7 @@ func LoadConfig() *Config {
 			fileClientUpgradeMessage = y.ClientUpgradeMessage
 		}
 	}
-	c.clientFloor = resolveClientFloor(envValue, fileClientMinVersions, fileClientUpgradeMessage, clientfloor.BuiltinMinimums())
+	c.clientFloor = resolveClientFloor(envValue, fileClientMinVersions, fileClientUpgradeMessage, builtinClientMinimums())
 	c.gitFetch = resolveGitFetchTimeout(envValue(source.FetchTimeoutSetting), fileGitFetchTimeout)
 	c.layerTrust = resolveLayerTrustDefault(envValue(layerTrustDefaultEnv))
 	c.gitFetchDepth = resolveGitFetchDepth(envValue(source.FetchDepthSetting), fileGitFetchDepth)
@@ -3968,6 +3976,7 @@ func openVectorBackend(c *Config, dim int) (vector.Provider, error) {
 func (c *Config) backendConfig() vector.BackendConfig {
 	return vector.BackendConfig{
 		PgVectorDSN:          c.pgvectorDSN,
+		PgVectorSetupTimeout: time.Duration(c.pgvectorSetupTimeout) * time.Second,
 		SQLitePath:           c.sqlitePath,
 		PineconeKey:          c.pineconeKey,
 		PineconeHost:         c.pineconeHost,

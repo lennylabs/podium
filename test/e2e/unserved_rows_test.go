@@ -47,6 +47,12 @@ func TestUnservedRows_EarlierReleaseStoreAtStart(t *testing.T) {
 		"PODIUM_SIGN=none",
 		"PODIUM_INGEST_OFFLINE=true",
 	}
+	// Spec: §13.4 (Key migrations) — the store sits outside the directory of
+	// the signing key file, so the per-layer key migration runs before the
+	// start.
+	if res := runPodium(t, "", env, "admin", "layer-keys", "migrate"); res.Exit != 0 {
+		t.Fatalf("layer-keys migrate exit=%d\n%s%s", res.Exit, res.Stdout, res.Stderr)
+	}
 	srv := startServerArgs(t, env, "serve", "--standalone")
 	load := func(id string) int {
 		st, _ := getRaw(t, srv.BaseURL+"/v1/load_artifact?id="+id)

@@ -12,9 +12,10 @@ import (
 // Memory is an in-memory Store implementation used by tests and
 // standalone bootstrapping. Production code uses SQLite or Postgres.
 type Memory struct {
-	mu        sync.Mutex
-	tenants   map[string]Tenant
-	manifests map[string]ManifestRecord
+	mu      sync.Mutex
+	tenants map[string]Tenant
+	// manifests is keyed by the per-layer key of a row (manifestKey).
+	manifests map[manifestKey]ManifestRecord
 	deps      map[string][]storedEdge
 	admins    map[string]AdminGrant // key: userID + "/" + orgID
 	// operators holds instance-level operator grants (§4.7.1 Operator
@@ -23,14 +24,13 @@ type Memory struct {
 	layers    map[string]LayerConfig // key: tenantID + "/" + id
 	domains   map[domainKey]storedDomain
 	// vectorPending is the §4.7.2 transactional vector outbox, keyed like
-	// manifests (tenant/artifact@version).
-	vectorPending map[string]VectorPending
-	// vectorLayerMarks names the tenants marked as possibly holding vectors
-	// without a layer (§4.7).
-	vectorLayerMarks map[string]bool
-	// vectorLayerRepaired names the tenants whose layerless repair completed
-	// (§4.7).
-	vectorLayerRepaired map[string]bool
+	// manifests.
+	vectorPending map[manifestKey]VectorPending
+	// vectorRekey is the §13.4 re-key work list of the managed vector
+	// backends, keyed by tenant and row.
+	vectorRekey map[vectorRekeyKey]VectorRekeyEntry
+	// vectorRekeyMarked holds the entries a writer marked.
+	vectorRekeyMarked map[vectorRekeyKey]bool
 	// domainEmbeddingsPending names the DOMAIN.md embeddings whose deletion
 	// is pending (§4.7).
 	domainEmbeddingsPending map[domainKey]bool
@@ -39,10 +39,10 @@ type Memory struct {
 	// other map here.
 	migrations map[string]bool
 	// overlaps holds the §7.3.1 semantic overlap records per tenant, keyed by
-	// (owner, peer), and overlapRuns the computation entries per tenant,
-	// keyed by artifact.
-	overlaps    map[string]map[[2]string]OverlapRecord
-	overlapRuns map[string]map[string]OverlapComputation
+	// the owner's copy and the peer's copy, and overlapRuns the computation
+	// entries per tenant, keyed by copy.
+	overlaps    map[string]map[overlapKey]OverlapRecord
+	overlapRuns map[string]map[OverlapCopy]OverlapComputation
 	// usage holds the §8.7 daily usage rows per tenant.
 	usage map[string]map[usageKey]UsageCount
 	// ingestClaims holds each layer's §7.3.1 ingest claim, keyed like layers.
@@ -60,24 +60,39 @@ type Memory struct {
 func NewMemory() *Memory {
 	return &Memory{
 		tenants:       map[string]Tenant{},
-		manifests:     map[string]ManifestRecord{},
+		manifests:     map[manifestKey]ManifestRecord{},
 		deps:          map[string][]storedEdge{},
 		admins:        map[string]AdminGrant{},
 		operators:     map[string]bool{},
 		layers:        map[string]LayerConfig{},
 		domains:       map[domainKey]storedDomain{},
-		vectorPending: map[string]VectorPending{},
+		vectorPending: map[manifestKey]VectorPending{},
 		migrations:    map[string]bool{},
-		overlaps:      map[string]map[[2]string]OverlapRecord{},
-		overlapRuns:   map[string]map[string]OverlapComputation{},
+		overlaps:      map[string]map[overlapKey]OverlapRecord{},
+		overlapRuns:   map[string]map[OverlapCopy]OverlapComputation{},
 		usage:         map[string]map[usageKey]UsageCount{},
 		ingestClaims:  map[string]string{},
 		scim:          memSCIM{dirs: map[string]*memSCIMDir{}},
 	}
 }
 
-func mkey(tenantID, artifactID, version string) string {
-	return tenantID + "/" + artifactID + "@" + version
+// manifestKey is the per-layer key of a manifest row and of its outbox row:
+// the tenant, the layer, the artifact, and the version. Two layers' copies of
+// one artifact version are two keys.
+//
+// Spec: §4.6 (Same-ID copies), §13.4 (Key migrations)
+type manifestKey struct {
+	tenant, layer, artifact, version string
+}
+
+// mkey returns the per-layer key of a row.
+func mkey(tenantID, layerID, artifactID, version string) manifestKey {
+	return manifestKey{tenant: tenantID, layer: layerID, artifact: artifactID, version: version}
+}
+
+// rowKey returns the per-layer key of rec.
+func rowKey(rec ManifestRecord) manifestKey {
+	return mkey(rec.TenantID, rec.Layer, rec.ArtifactID, rec.Version)
 }
 
 // CreateTenant inserts a new tenant. It is idempotent: creating an
@@ -207,8 +222,8 @@ func (s *Memory) PutManifestClaimed(_ context.Context, rec ManifestRecord, claim
 	return s.placeManifestLocked(rec, nil)
 }
 
-// placeManifestLocked is the put PutManifest, PutManifestWithVectorPending,
-// and TakeArtifact share, under the store lock. It stores rec, restores a
+// placeManifestLocked is the put PutManifest and PutManifestWithVectorPending
+// share, under the store lock. It stores rec, restores a
 // tombstoned row of rec's layer with rec's hash, or classifies the row that
 // holds the key. With pending set, it writes the outbox row when it stored or
 // restored the manifest, and not on an idempotent put.
@@ -227,11 +242,11 @@ func (s *Memory) placeManifestLocked(rec ManifestRecord, pending *VectorPending)
 // again on a live row, an idempotent no-op whose outbox row stands. A
 // refused put returns the classification's error.
 func (s *Memory) putDecisionLocked(rec ManifestRecord) (write bool, err error) {
-	existing, ok := s.manifests[mkey(rec.TenantID, rec.ArtifactID, rec.Version)]
+	existing, ok := s.manifests[rowKey(rec)]
 	if !ok {
 		return true, nil
 	}
-	if err := classifyExistingManifest(rec, existing.ContentHash, existing.Layer); err != nil {
+	if err := classifyExistingManifest(rec, existing.ContentHash); err != nil {
 		return false, err
 	}
 	// Spec: §7.3.1 (Removed artifacts) — the same bytes put again by the
@@ -243,12 +258,13 @@ func (s *Memory) putDecisionLocked(rec ManifestRecord) (write bool, err error) {
 // writeManifestLocked stores rec, and pending when it is set, under rec's key.
 func (s *Memory) writeManifestLocked(rec ManifestRecord, pending *VectorPending) {
 	stampDeprecation(&rec)
-	key := mkey(rec.TenantID, rec.ArtifactID, rec.Version)
+	key := rowKey(rec)
 	s.manifests[key] = rec
 	if pending != nil {
 		p := *pending
 		p.Layer = rec.Layer
 		p.Held = false
+		p.EnqueueID = newEnqueueID()
 		s.vectorPending[key] = p
 	}
 }
@@ -290,26 +306,37 @@ func (s *Memory) ListVectorPendingKeys(_ context.Context, tenantID string) ([]Ve
 	var out []VectorPendingKey
 	for _, p := range s.vectorPending {
 		if p.TenantID == tenantID {
-			out = append(out, VectorPendingKey{ArtifactID: p.ArtifactID, Version: p.Version})
+			out = append(out, VectorPendingKey{Layer: p.Layer, ArtifactID: p.ArtifactID, Version: p.Version})
 		}
 	}
 	return out, nil
 }
 
+// pendingLocked returns the outbox row of the per-layer key. The caller holds
+// s.mu.
+//
+// Spec: §13.4 (Key migrations)
+func (s *Memory) pendingLocked(tenantID, layerID, artifactID, version string) (VectorPending, bool) {
+	p, ok := s.vectorPending[mkey(tenantID, layerID, artifactID, version)]
+	return p, ok
+}
+
 // MarkVectorPendingDone removes a drained outbox row.
-func (s *Memory) MarkVectorPendingDone(_ context.Context, tenantID, artifactID, version string) error {
+func (s *Memory) MarkVectorPendingDone(_ context.Context, tenantID, layerID, artifactID, version, enqueueID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	delete(s.vectorPending, mkey(tenantID, artifactID, version))
+	if p, ok := s.pendingLocked(tenantID, layerID, artifactID, version); ok && p.EnqueueID == enqueueID {
+		delete(s.vectorPending, mkey(tenantID, layerID, artifactID, version))
+	}
 	return nil
 }
 
 // MarkVectorPendingRetry records a failed drain attempt with backoff.
-func (s *Memory) MarkVectorPendingRetry(_ context.Context, tenantID, artifactID, version string, nextRetryAt time.Time, errMsg string) error {
+func (s *Memory) MarkVectorPendingRetry(_ context.Context, tenantID, layerID, artifactID, version string, nextRetryAt time.Time, errMsg string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	key := mkey(tenantID, artifactID, version)
-	p, ok := s.vectorPending[key]
+	key := mkey(tenantID, layerID, artifactID, version)
+	p, ok := s.pendingLocked(tenantID, layerID, artifactID, version)
 	if !ok {
 		return nil
 	}
@@ -325,11 +352,11 @@ func (s *Memory) MarkVectorPendingRetry(_ context.Context, tenantID, artifactID,
 // unregistered layer.
 //
 // Spec: §4.7
-func (s *Memory) MarkVectorPendingHeld(_ context.Context, tenantID, artifactID, version string, nextRetryAt time.Time, reason string) error {
+func (s *Memory) MarkVectorPendingHeld(_ context.Context, tenantID, layerID, artifactID, version string, nextRetryAt time.Time, reason string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	key := mkey(tenantID, artifactID, version)
-	p, ok := s.vectorPending[key]
+	key := mkey(tenantID, layerID, artifactID, version)
+	p, ok := s.pendingLocked(tenantID, layerID, artifactID, version)
 	if !ok {
 		return nil
 	}
@@ -360,11 +387,13 @@ func (s *Memory) VectorOutboxStats(_ context.Context) (int, time.Time, error) {
 	return depth, oldest, nil
 }
 
-// GetManifest returns the manifest or ErrNotFound.
-func (s *Memory) GetManifest(_ context.Context, tenantID, artifactID, version string) (ManifestRecord, error) {
+// GetManifest returns the layer's copy of the version or ErrNotFound.
+//
+// Spec: §13.4 (Key migrations)
+func (s *Memory) GetManifest(_ context.Context, tenantID, layerID, artifactID, version string) (ManifestRecord, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	rec, ok := s.manifests[mkey(tenantID, artifactID, version)]
+	rec, ok := s.manifests[mkey(tenantID, layerID, artifactID, version)]
 	if !ok || rec.DeletedAt != nil || s.layerUnregisteredLocked(tenantID, rec.Layer) {
 		// A soft-deleted manifest, and one of an unregistered layer, is
 		// hidden from normal reads (§8.4).
@@ -387,10 +416,11 @@ func (s *Memory) layerUnregisteredLocked(tenantID, layerID string) bool {
 // compare-and-swap the Store interface documents. It reaches a soft-deleted
 // row, because the §13.4 migration rewrites the rows a restore would bring
 // back.
-func (s *Memory) RehashManifest(_ context.Context, tenantID, artifactID, version, oldHash, oldSignature, newHash, signature string) error {
+func (s *Memory) RehashManifest(_ context.Context, tenantID, layerID, artifactID, version, oldHash, oldSignature, newHash, signature string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	rec, ok := s.manifests[mkey(tenantID, artifactID, version)]
+	key := mkey(tenantID, layerID, artifactID, version)
+	rec, ok := s.manifests[key]
 	if !ok {
 		return ErrNotFound
 	}
@@ -399,17 +429,17 @@ func (s *Memory) RehashManifest(_ context.Context, tenantID, artifactID, version
 	}
 	rec.ContentHash = newHash
 	rec.Signature = signature
-	s.manifests[mkey(tenantID, artifactID, version)] = rec
+	s.manifests[key] = rec
 	return nil
 }
 
 // SetPackageDigest stores one row's package digest under the content-hash
 // condition the Store interface documents. It reaches a soft-deleted row,
 // because the §13.4 fill covers the rows a restore would bring back.
-func (s *Memory) SetPackageDigest(_ context.Context, tenantID, artifactID, version, contentHash, digest string) error {
+func (s *Memory) SetPackageDigest(_ context.Context, tenantID, layerID, artifactID, version, contentHash, digest string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	key := mkey(tenantID, artifactID, version)
+	key := mkey(tenantID, layerID, artifactID, version)
 	rec, ok := s.manifests[key]
 	if !ok {
 		return ErrNotFound
@@ -456,11 +486,17 @@ func (s *Memory) SetDataMigrationApplied(_ context.Context, name string, applied
 }
 
 func (s *Memory) listManifests(tenantID string, includeDeleted bool) ([]ManifestRecord, error) {
+	return s.selectManifests(tenantID, includeDeleted, func(ManifestRecord) bool { return true }), nil
+}
+
+// selectManifests returns the tenant's rows that keep admits, live rows only
+// unless includeDeleted, ordered by artifact ID, version, and layer.
+func (s *Memory) selectManifests(tenantID string, includeDeleted bool, keep func(ManifestRecord) bool) []ManifestRecord {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var out []ManifestRecord
 	for _, rec := range s.manifests {
-		if rec.TenantID == tenantID && (includeDeleted || (rec.DeletedAt == nil && !s.layerUnregisteredLocked(tenantID, rec.Layer))) {
+		if rec.TenantID == tenantID && keep(rec) && (includeDeleted || (rec.DeletedAt == nil && !s.layerUnregisteredLocked(tenantID, rec.Layer))) {
 			out = append(out, rec)
 		}
 	}
@@ -468,25 +504,12 @@ func (s *Memory) listManifests(tenantID string, includeDeleted bool) ([]Manifest
 		if out[i].ArtifactID != out[j].ArtifactID {
 			return out[i].ArtifactID < out[j].ArtifactID
 		}
-		return out[i].Version < out[j].Version
-	})
-	return out, nil
-}
-
-// PurgeDeprecatedManifests removes deprecated versions whose
-// DeprecatedAt predates `before` (§8.4 90-day window).
-func (s *Memory) PurgeDeprecatedManifests(_ context.Context, before time.Time) (int, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	n := 0
-	for key, rec := range s.manifests {
-		if rec.Deprecated && rec.DeprecatedAt != nil && rec.DeprecatedAt.Before(before) {
-			delete(s.manifests, key)
-			n++
+		if out[i].Version != out[j].Version {
+			return out[i].Version < out[j].Version
 		}
-	}
-	s.sweepAttestationsLocked()
-	return n, nil
+		return out[i].Layer < out[j].Layer
+	})
+	return out
 }
 
 // domainKey identifies one DOMAIN.md record. It is a struct, so a layer ID
@@ -596,29 +619,27 @@ func (s *Memory) DependentsOf(_ context.Context, tenantID, artifactID string) ([
 	return out, nil
 }
 
-// DependencyInDegree counts distinct dependents per target artifact (§4.7.3).
-func (s *Memory) DependencyInDegree(_ context.Context, tenantID string) (map[string]int, error) {
+// DependencySources returns each distinct (target, source, layer) of the
+// tenant's served §4.7.3 edges that end at one of targets (§4.7.3). An edge
+// of a kind §4.7.3 does not define is not read.
+func (s *Memory) DependencySources(_ context.Context, tenantID string, targets []string) ([]DependencySource, error) {
+	want := make(map[string]bool, len(targets))
+	for _, id := range targets {
+		want[id] = true
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	// Collect the distinct source set per target, then count, so an artifact
-	// that both delegates to a target and names it under mcpServers counts
-	// once. An edge of a kind §4.7.3 does not define is not read.
-	sources := map[string]map[string]struct{}{}
+	seen := map[DependencySource]bool{}
+	var out []DependencySource
 	for _, e := range s.servedEdgesLocked(tenantID) {
-		if e.To == "" || e.From == "" || !isIndexedEdgeKind(e.Kind) {
+		src := DependencySource{Target: e.To, From: e.From, Layer: e.Layer}
+		if !want[e.To] || !isIndexedEdgeKind(e.Kind) || seen[src] {
 			continue
 		}
-		set := sources[e.To]
-		if set == nil {
-			set = map[string]struct{}{}
-			sources[e.To] = set
-		}
-		set[e.From] = struct{}{}
+		seen[src] = true
+		out = append(out, src)
 	}
-	out := make(map[string]int, len(sources))
-	for to, set := range sources {
-		out[to] = len(set)
-	}
+	sortDependencySources(out)
 	return out, nil
 }
 
@@ -1103,11 +1124,11 @@ func (s *Memory) deleteLayerUsageLocked(tenantID, layerID string) {
 	}
 }
 
-// ReplaceOverlapRecords removes the records the computed artifact owns,
-// stores recs, and records the computation, under the store lock so the swap
-// is atomic and concurrent calls for one artifact store one call's records.
-// It returns ErrOverlapSuperseded, changing nothing, when the stored entry
-// supersedes comp.
+// ReplaceOverlapRecords removes the records the computed copy owns, stores
+// recs, and records the computation, under the store lock so the swap is
+// atomic and concurrent calls for one copy store one call's records. It
+// returns ErrOverlapSuperseded, changing nothing, when the copy's stored
+// entry supersedes comp.
 func (s *Memory) ReplaceOverlapRecords(_ context.Context, tenantID string, comp OverlapComputation, recs []OverlapRecord) error {
 	comp, norm, err := normalizeOverlapComputation(tenantID, comp, recs)
 	if err != nil {
@@ -1115,38 +1136,39 @@ func (s *Memory) ReplaceOverlapRecords(_ context.Context, tenantID string, comp 
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if prev, ok := s.overlapRuns[tenantID][comp.ArtifactID]; ok && supersededBy(prev, comp) {
+	if prev, ok := s.overlapRuns[tenantID][comp.Copy()]; ok && supersededBy(prev, comp) {
 		return ErrOverlapSuperseded
 	}
 	bucket := s.overlaps[tenantID]
 	if bucket == nil {
-		bucket = map[[2]string]OverlapRecord{}
+		bucket = map[overlapKey]OverlapRecord{}
 		s.overlaps[tenantID] = bucket
 	}
-	s.deleteOwnedLocked(tenantID, comp.ArtifactID)
+	s.deleteOwnedLocked(tenantID, func(owner OverlapCopy) bool { return owner == comp.Copy() })
 	for _, r := range norm {
-		bucket[[2]string{r.Owner, r.Peer}] = r
+		bucket[r.key()] = r
 	}
 	runs := s.overlapRuns[tenantID]
 	if runs == nil {
-		runs = map[string]OverlapComputation{}
+		runs = map[OverlapCopy]OverlapComputation{}
 		s.overlapRuns[tenantID] = runs
 	}
-	runs[comp.ArtifactID] = comp
+	runs[comp.Copy()] = comp
 	return nil
 }
 
-// deleteOwnedLocked removes the records artifactID owns in the tenant. The
-// caller holds s.mu.
-func (s *Memory) deleteOwnedLocked(tenantID, artifactID string) {
+// deleteOwnedLocked removes the records of the tenant whose owner copy owned
+// reports. The caller holds s.mu.
+func (s *Memory) deleteOwnedLocked(tenantID string, owned func(OverlapCopy) bool) {
 	for k := range s.overlaps[tenantID] {
-		if k[0] == artifactID {
+		if owned(k.owner) {
 			delete(s.overlaps[tenantID], k)
 		}
 	}
 }
 
-// ListOverlapRecords returns the tenant's records ordered by owner and peer.
+// ListOverlapRecords returns the tenant's records ordered by owner, peer, and
+// their layers.
 func (s *Memory) ListOverlapRecords(_ context.Context, tenantID string) ([]OverlapRecord, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1159,7 +1181,7 @@ func (s *Memory) ListOverlapRecords(_ context.Context, tenantID string) ([]Overl
 }
 
 // ListOverlapComputations returns the tenant's computation entries ordered by
-// artifact.
+// artifact and layer.
 func (s *Memory) ListOverlapComputations(_ context.Context, tenantID string) ([]OverlapComputation, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1172,13 +1194,13 @@ func (s *Memory) ListOverlapComputations(_ context.Context, tenantID string) ([]
 }
 
 // DeleteOverlapArtifacts removes the records owned by and the computation
-// entries of each named artifact, under the store lock.
-func (s *Memory) DeleteOverlapArtifacts(_ context.Context, tenantID string, artifactIDs []string) error {
+// entries of each named copy, under the store lock.
+func (s *Memory) DeleteOverlapArtifacts(_ context.Context, tenantID string, copies []OverlapCopy) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, id := range artifactIDs {
-		s.deleteOwnedLocked(tenantID, id)
-		delete(s.overlapRuns[tenantID], id)
+	for _, c := range copies {
+		s.deleteOwnedLocked(tenantID, func(owner OverlapCopy) bool { return owner == c })
+		delete(s.overlapRuns[tenantID], c)
 	}
 	return nil
 }

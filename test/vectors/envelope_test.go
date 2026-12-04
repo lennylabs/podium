@@ -108,6 +108,10 @@ func envelopeVectors(t *testing.T) []envelopeVector {
 		out = append(out, c.vector(t, hash))
 		names = append(names, c.name)
 	}
+	for _, c := range taggedEnvelopes(t, hash) {
+		out = append(out, c.vector(t, c.hash))
+		names = append(names, c.name)
+	}
 	checkUniqueNames(t, "envelope", names)
 	return sortByName(out, func(v envelopeVector) string { return v.Name })
 }

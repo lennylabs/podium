@@ -21,6 +21,8 @@ export const C = {
   id: "id",
   version: "version",
   contentHash: "content_hash",
+  deliveryRecord: "delivery_record",
+  layer: "layer",
   batchEntry: "batch_entry",
   idForm: "id_form",
   resourcePath: "resource_path",
@@ -54,8 +56,10 @@ export const C = {
 export class AttestationFailure extends RegistryError {
   readonly constraint: string;
 
-  constructor(code: string, constraint: string, detail: string) {
-    super(code, constraint ? `(${constraint}) ${detail}` : detail, false, constraint ? { constraint } : {});
+  // extra holds the details members the failure carries beside constraint,
+  // such as served and required of the delivery_record constraint.
+  constructor(code: string, constraint: string, detail: string, extra: Record<string, unknown> = {}) {
+    super(code, constraint ? `(${constraint}) ${detail}` : detail, false, constraint ? { constraint, ...extra } : { ...extra });
     this.name = "AttestationFailure";
     this.constraint = constraint;
   }
@@ -73,8 +77,13 @@ export class AttestationFailure extends RegistryError {
   }
 }
 
-export function fail(code: string, constraint: string, detail: string): AttestationFailure {
-  return new AttestationFailure(code, constraint, detail);
+export function fail(
+  code: string,
+  constraint: string,
+  detail: string,
+  extra: Record<string, unknown> = {},
+): AttestationFailure {
+  return new AttestationFailure(code, constraint, detail, extra);
 }
 
 // emitAttestationWarning raises a §4.7.11 warning through Node's warning

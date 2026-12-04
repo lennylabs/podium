@@ -149,7 +149,7 @@ func linksView(links []store.AttestationLink) string {
 
 // outcomeView renders the attestation outcome of a stored version.
 func outcomeView(s store.Store, tenant, id, version string) string {
-	rec, err := s.GetManifest(context.Background(), tenant, id, version)
+	rec, err := s.GetManifest(context.Background(), tenant, "L", id, version)
 	if err != nil {
 		return err.Error()
 	}
@@ -218,21 +218,21 @@ func attestationStorage(t *testing.T, s store.Store) {
 		Bundles: []store.StoredAttestation{bundle("d1", "L", &idx)}}))
 	note("write")(s.WriteAttestations(ctx, "t", "L", "c1", store.AttestationWrites{Policy: &store.TrustPolicy{},
 		Bundles: []store.StoredAttestation{bundle("d1", "L", &idx), bundle("d2", "L", nil)},
-		Versions: []store.VersionAttestations{{ArtifactID: "a", Version: "1.0.0", Outcome: &verified,
+		Versions: []store.VersionAttestations{{Layer: "L", ArtifactID: "a", Version: "1.0.0", Outcome: &verified,
 			Links: []store.AttestationLink{link("public-good", "d1", "verified", "k1"), link("github", "d2", "unverified", "dropped")}}},
 	}))
 	note("again")(s.WriteAttestations(ctx, "u", "", "", store.AttestationWrites{Bundles: []store.StoredAttestation{bundle("d1", "U", nil)}}))
 	note("upsert")(s.WriteAttestations(ctx, "t", "", "", store.AttestationWrites{
 		Bundles: []store.StoredAttestation{bundle("d1", "M", nil)},
 		Versions: []store.VersionAttestations{
-			{ArtifactID: "a", Version: "1.0.0", Links: []store.AttestationLink{link("public-good", "d2", "verified", "k2")},
+			{Layer: "L", ArtifactID: "a", Version: "1.0.0", Links: []store.AttestationLink{link("public-good", "d2", "verified", "k2")},
 				Updates: []store.LinkUpdate{{Link: link("github", "d1", "verified", "x"), ReadVerdict: "unverified"},
 					{Link: link("github", "d2", "verified", "y"), ReadVerdict: "verified"},
 					{Link: link("github", "d2", "verified", "k3"), ReadVerdict: "unverified"}},
 				Outcome: &store.VersionOutcome{Outcome: store.OutcomeNotEvaluated}, OutcomeIf: store.OutcomeFailed},
-			{ArtifactID: "b", Version: "1.0.0", ReplaceLinks: true, Links: []store.AttestationLink{link("public-good", "d1", "verified", "k1")},
+			{Layer: "L", ArtifactID: "b", Version: "1.0.0", ReplaceLinks: true, Links: []store.AttestationLink{link("public-good", "d1", "verified", "k1")},
 				Outcome: &store.VersionOutcome{Outcome: store.OutcomeVerified, EvaluatedAt: &at}, OutcomeIf: store.OutcomeFailed},
-			{ArtifactID: "absent", Version: "1.0.0", Outcome: &verified},
+			{Layer: "L", ArtifactID: "absent", Version: "1.0.0", Outcome: &verified},
 		},
 	}))
 	got = append(got, outcomeView(s, "t", "a", "1.0.0"), outcomeView(s, "t", "b", "1.0.0"), outcomeView(s, "u", "a", "1.0.0"))
@@ -322,7 +322,7 @@ func attestationLinksBoundToLayerRows(t *testing.T, s store.Store) {
 	write := func(layerID, claim string, ids ...string) {
 		w := store.AttestationWrites{Bundles: []store.StoredAttestation{{Digest: "d", Bundle: []byte("b"), LayerID: "B", StoredAt: at}}}
 		for _, id := range ids {
-			w.Versions = append(w.Versions, store.VersionAttestations{ArtifactID: id, Version: "1.0.0", ReplaceLinks: true,
+			w.Versions = append(w.Versions, store.VersionAttestations{Layer: strings.TrimPrefix(id, "own-"), ArtifactID: id, Version: "1.0.0", ReplaceLinks: true,
 				Links: []store.AttestationLink{link}, Outcome: &verified})
 		}
 		_, err := s.WriteAttestations(ctx, "t", layerID, claim, w)
@@ -331,9 +331,9 @@ func attestationLinksBoundToLayerRows(t *testing.T, s store.Store) {
 	write("B", "cb", "own-A", "own-B")
 	links, err := s.ListAttestationLinks(ctx, "t", store.LinkFilter{})
 	must(t, err)
-	a, err := s.GetManifest(ctx, "t", "own-A", "1.0.0")
+	a, err := s.GetManifest(ctx, "t", "A", "own-A", "1.0.0")
 	must(t, err)
-	b, err := s.GetManifest(ctx, "t", "own-B", "1.0.0")
+	b, err := s.GetManifest(ctx, "t", "B", "own-B", "1.0.0")
 	must(t, err)
 	write("", "", "own-A")
 	migrated, err := s.ListAttestationLinks(ctx, "t", store.LinkFilter{ArtifactID: "own-A", Version: "1.0.0"})

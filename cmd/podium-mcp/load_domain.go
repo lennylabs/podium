@@ -39,13 +39,15 @@ type ldSubdomain struct {
 	Subdomains  []ldSubdomain `json:"subdomains,omitempty"`
 }
 
-// ldArtifact mirrors a load_domain notable entry ({id, type, summary, source,
-// folded_from}, §7.6.1). Overlay marks an entry surfaced from the workspace
-// overlay, mirroring the search_artifacts overlay annotation; the registry
-// never sets it.
+// ldArtifact mirrors a load_domain notable entry ({id, type, layer, summary,
+// source, folded_from}, §7.6.1). Layer is the serving layer the registry
+// names (§5), which a workspace overlay entry does not carry. Overlay marks
+// an entry surfaced from the workspace overlay, mirroring the
+// search_artifacts overlay annotation; the registry never sets it.
 type ldArtifact struct {
 	ID         string `json:"id"`
 	Type       string `json:"type,omitempty"`
+	Layer      string `json:"layer,omitempty"`
 	Version    string `json:"version,omitempty"`
 	Summary    string `json:"summary,omitempty"`
 	Source     string `json:"source,omitempty"`

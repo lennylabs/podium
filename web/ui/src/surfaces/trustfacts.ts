@@ -136,7 +136,7 @@ export function commitHref(layer: LayerRecord, commit: string): string {
 
 /** attestationDrops are the rejections of a completed cycle that the
  * §4.7.11 artifact step made: the artifacts dropped for an attestation code
- * rather than for lint, a collision, or another rule. */
+ * rather than for lint or another rule. */
 export function attestationDrops(rejected: IngestRejection[]): IngestRejection[] {
   return rejected.filter((rejection) => isAttestationCode(rejection.code));
 }

@@ -52,12 +52,20 @@ package_digest: sha256:9f8e…
 requirement 1: bundle sha256:5a6b… signer instance="public-good" issuer="https://token.actions.githubusercontent.com" identity="https://github.com/acme/finance-skills/.github/workflows/podium-attest.yml@refs/heads/main" attested_time=2026-11-20T10:00:00Z
 ```
 
-The Attestations tab of the web UI's artifact viewer shows this command with a copy control. [In the web UI](../registry/ingest#in-the-web-ui) describes the tab.
+An argument of the form `<id>@layer:<layer-ref>` checks that layer's copy and requires a version 3 record of that layer; [`podium verify`](../../reference/cli#podium-verify) lists the refusals. The Attestations tab of the web UI's artifact viewer shows this command with a copy control. On a page whose address names a layer, the tab's command carries that layer. [In the web UI](../registry/ingest#in-the-web-ui) describes the tab.
 
 It loads the policy that `podium sync` loads before anything
 else, so a policy that does not load exits with status 2. It exits with status
-1 when the response does not decode, the binding or the delivery signature
-fails, or the check refuses the record under `require`. Under `none` it reports
+1 when the response does not decode, the record does not reproduce its
+delivery hash, the binding or the delivery signature fails, or the check
+refuses the record under `require`. A record that does not reproduce its
+delivery hash fails with `materialize.content_hash_mismatch`, and a delivery
+signature that does not verify fails with `materialize.signature_invalid`, both
+before the binding runs, and standard output reports that the binding did not
+run. With `--signature`, a response that carries no delivery signature leaves
+the record unauthenticated, so the command runs neither the binding nor the
+attestation check and exits with status 1. Standard error
+carries `verify ok` only when the command exits with status 0. Under `none` it reports
 that the attestation check did not run, after a binding that passed.
 
 ---

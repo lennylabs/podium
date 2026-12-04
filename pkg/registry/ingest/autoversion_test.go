@@ -52,26 +52,27 @@ func avRow(layerID, v, hash string, at time.Time) store.ManifestRecord {
 	}
 }
 
-// interveningStore wraps a store and runs a hook before each GetManifest,
-// PutManifestClaimed, and ListManifestsIncludingDeleted, so a test can place a
-// competing row between the ingest's listing and its write deterministically,
-// as a concurrent ingest would. Ingest calls the store from one goroutine, so
-// the counters need no lock.
+// interveningStore wraps a store and runs a hook before each read of the
+// pre-check (GetManifest), PutManifestClaimed, and the layer's listing
+// (ListLayerManifests), so a test can place a competing row between the
+// ingest's listing and its write deterministically, as a concurrent ingest
+// would. Ingest calls the store from one goroutine, so the counters
+// need no lock.
 type interveningStore struct {
 	store.Store
-	beforeGet  func(ctx context.Context, id, v string)
+	beforeGet  func(ctx context.Context, id string)
 	beforePut  func(ctx context.Context, mr store.ManifestRecord) error
 	beforeList func(call int) error
 	gets, puts int
 	lists      int
 }
 
-func (s *interveningStore) GetManifest(ctx context.Context, tenantID, id, v string) (store.ManifestRecord, error) {
+func (s *interveningStore) GetManifest(ctx context.Context, tenantID, layerID, id, version string) (store.ManifestRecord, error) {
 	s.gets++
 	if s.beforeGet != nil {
-		s.beforeGet(ctx, id, v)
+		s.beforeGet(ctx, id)
 	}
-	return s.Store.GetManifest(ctx, tenantID, id, v)
+	return s.Store.GetManifest(ctx, tenantID, layerID, id, version)
 }
 
 func (s *interveningStore) PutManifest(ctx context.Context, mr store.ManifestRecord) error {
@@ -89,14 +90,14 @@ func (s *interveningStore) PutManifestClaimed(ctx context.Context, mr store.Mani
 	return s.Store.PutManifestClaimed(ctx, mr, claim)
 }
 
-func (s *interveningStore) ListManifestsIncludingDeleted(ctx context.Context, tenantID string) ([]store.ManifestRecord, error) {
+func (s *interveningStore) ListLayerManifests(ctx context.Context, tenantID, layerID string, includeDeleted bool) ([]store.ManifestRecord, error) {
 	s.lists++
 	if s.beforeList != nil {
 		if err := s.beforeList(s.lists); err != nil {
 			return nil, err
 		}
 	}
-	return s.Store.ListManifestsIncludingDeleted(ctx, tenantID)
+	return s.Store.ListLayerManifests(ctx, tenantID, layerID, includeDeleted)
 }
 
 // seed stores mr in the wrapped store, bypassing the hooks.
@@ -121,7 +122,7 @@ func avIngest(t *testing.T, st store.Store, layerID string, files fstest.MapFS) 
 // assertStoredHash fails unless x@v is stored with hash.
 func assertStoredHash(t *testing.T, st store.Store, v, hash string) {
 	t.Helper()
-	got, err := st.GetManifest(context.Background(), avTenant, "x", v)
+	got, err := st.GetManifest(context.Background(), avTenant, "L", "x", v)
 	if err != nil {
 		t.Fatalf("GetManifest x@%s: %v", v, err)
 	}
@@ -166,7 +167,7 @@ func TestIngest_AutoVersionLifecycle(t *testing.T) {
 		t.Fatalf("changed ingest = %+v, want x@0.0.0-auto.1 accepted", res)
 	}
 	assertDuplicateRejection(t, avIngest(t, st, "L", avPlainFS(first)))
-	if _, err := st.GetManifest(context.Background(), avTenant, "x", "0.0.0-auto.2"); !errors.Is(err, store.ErrNotFound) {
+	if _, err := st.GetManifest(context.Background(), avTenant, "L", "x", "0.0.0-auto.2"); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("revert stored x@0.0.0-auto.2 (err=%v), want no row", err)
 	}
 }
@@ -179,9 +180,9 @@ func TestIngest_AutoVersionPreCheckConflictRederives(t *testing.T) {
 	t.Parallel()
 	skill := avSkill("mine")
 	st := &interveningStore{Store: avStore(t)}
-	st.beforeGet = func(_ context.Context, id, v string) {
-		if st.gets == 1 && id == "x" && v == "0.0.0-auto.0" {
-			st.seed(t, avRow("L", v, "sha256:competing", time.Now()))
+	st.beforeGet = func(_ context.Context, id string) {
+		if st.gets == 1 && id == "x" {
+			st.seed(t, avRow("L", "0.0.0-auto.0", "sha256:competing", time.Now()))
 		}
 	}
 
@@ -235,7 +236,7 @@ func TestIngest_AutoVersionCommitConflictRederives(t *testing.T) {
 	if st.puts != 2 || signs != 1 || uploads != 2 {
 		t.Errorf("puts=%d signs=%d uploads=%d, want 2 commits, 1 signature, and 2 resource uploads", st.puts, signs, uploads)
 	}
-	got, err := st.GetManifest(context.Background(), avTenant, "x", "0.0.0-auto.1")
+	got, err := st.GetManifest(context.Background(), avTenant, "L", "x", "0.0.0-auto.1")
 	if err != nil || got.Signature != "envelope" {
 		t.Errorf("x@0.0.0-auto.1 = %+v (err=%v), want the signed row", got, err)
 	}
@@ -278,14 +279,14 @@ func TestIngest_AutoVersionExhaustedAttemptsReportConflict(t *testing.T) {
 		t.Errorf("puts=%d lists=%d, want %d commits and %d listings",
 			st.puts, st.lists, autoVersionAttempts, autoVersionAttempts)
 	}
-	if _, err := st.GetManifest(context.Background(), avTenant, "x", "0.0.0-auto.0"); !errors.Is(err, store.ErrNotFound) {
+	if _, err := st.GetManifest(context.Background(), avTenant, "L", "x", "0.0.0-auto.0"); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("x@0.0.0-auto.0 stored (err=%v), want no row", err)
 	}
 }
 
-// (d) A failed listing aborts the call, both the initial read and the
-// re-read after a conflict, because neither the §4.6 collision check nor the
-// version assignment can be evaluated without it.
+// (d) A failed listing of the layer's rows aborts the call, both the initial
+// read and the re-read after a conflict, because neither the placement nor
+// the version assignment can be evaluated without it.
 // Spec: §7.3.1, §4.6
 func TestIngest_AutoVersionListingErrorAborts(t *testing.T) {
 	t.Parallel()
@@ -309,30 +310,31 @@ func TestIngest_AutoVersionListingErrorAborts(t *testing.T) {
 				return nil
 			}
 			if tc.compete {
-				st.beforeGet = func(_ context.Context, id, v string) {
+				st.beforeGet = func(_ context.Context, id string) {
 					if st.gets == 1 {
-						st.seed(t, avRow("L", v, "sha256:competing", time.Now()))
+						st.seed(t, avRow("L", "0.0.0-auto.0", "sha256:competing", time.Now()))
 					}
 				}
 			}
 			_, err := Ingest(context.Background(), st, Request{TenantID: avTenant, LayerID: "L", Files: avPlainFS(avSkill("mine"))})
-			if err == nil || !strings.HasPrefix(err.Error(), "ingest: list manifests:") || !errors.Is(err, boom) {
-				t.Fatalf("err = %v, want an ingest: list manifests: error wrapping the store failure", err)
+			if err == nil || !strings.HasPrefix(err.Error(), "ingest: list the layer's manifests:") || !errors.Is(err, boom) {
+				t.Fatalf("err = %v, want an ingest: list the layer's manifests: error wrapping the store failure", err)
 			}
 		})
 	}
 }
 
-// (f) Another layer's row that carries the incoming bytes, which only the
-// re-read listing shows, is no duplicate: the skill is stored under a fresh
-// registry-assigned version above the competing rows, so the answer confirms
-// nothing about another layer's bytes.
-// Spec: §7.3.1, §4.7.6
-func TestIngest_AutoVersionDuplicateRevealedByReread(t *testing.T) {
+// (f) Rows of another layer that land while the cycle runs, one of them
+// carrying the incoming bytes at a higher N, take no part in the answer: the
+// skill is stored under the first registry-assigned version of its own
+// layer's rows, with no conflict and no re-read, so the answer confirms
+// nothing about another layer's bytes or versions.
+// Spec: §7.3.1, §4.7.6, §4.6 (Same-ID copies)
+func TestIngest_AutoVersionIgnoresAnotherLayersRows(t *testing.T) {
 	t.Parallel()
 	skill := avSkill("mine")
 	st := &interveningStore{Store: avStore(t)}
-	st.beforeGet = func(_ context.Context, id, v string) {
+	st.beforeGet = func(_ context.Context, id string) {
 		if st.gets == 1 {
 			now := time.Now()
 			st.seed(t, avRow("M", "0.0.0-auto.0", "sha256:competing", now))
@@ -341,16 +343,16 @@ func TestIngest_AutoVersionDuplicateRevealedByReread(t *testing.T) {
 	}
 
 	res := avIngest(t, st, "L", avPlainFS(skill))
-	if res.Accepted != 1 || len(res.Rejected) != 0 || res.Ingested[0].Version != "0.0.0-auto.2" {
-		t.Fatalf("result = %+v, want x@0.0.0-auto.2 accepted", res)
+	if res.Accepted != 1 || len(res.Rejected) != 0 || len(res.Conflicts) != 0 || res.Ingested[0].Version != "0.0.0-auto.0" || st.lists != 1 {
+		t.Fatalf("result = %+v lists=%d, want x@0.0.0-auto.0 accepted after one listing", res, st.lists)
 	}
-	rows, err := st.Store.ListManifestsIncludingDeleted(context.Background(), avTenant)
+	rows, err := st.ListManifestsIncludingDeleted(context.Background(), avTenant)
 	if err != nil {
 		t.Fatalf("ListManifestsIncludingDeleted: %v", err)
 	}
 	for _, r := range rows {
-		if r.Layer == "L" && r.Version != "0.0.0-auto.2" {
-			t.Errorf("row %s@%s stored for L, want only 0.0.0-auto.2", r.ArtifactID, r.Version)
+		if r.Layer == "L" && r.Version != "0.0.0-auto.0" {
+			t.Errorf("row %s@%s stored for L, want only 0.0.0-auto.0", r.ArtifactID, r.Version)
 		}
 	}
 }
@@ -412,24 +414,26 @@ func TestAssignVersion(t *testing.T) {
 			layerID: "L", hash: h1, duplicate: true,
 		},
 		{
-			// Spec: §7.3.1 (Ingest cases) — another layer's row is no match.
+			// Spec: §7.3.1 (Ingest cases), §4.6 (Same-ID copies) — another
+			// layer's row is no match and takes no part in N.
 			name:    "soft-deleted row of another layer carries the hash",
 			rows:    []store.ManifestRecord{tomb(avRow("M", "0.0.0-auto.0", h1, t0))},
-			layerID: "L", hash: h1, want: "0.0.0-auto.1",
+			layerID: "L", hash: h1, want: "0.0.0-auto.0",
 		},
 		{
 			name:    "soft-deleted row of another layer holds the maximum N",
 			rows:    []store.ManifestRecord{avRow("L", "0.0.0-auto.0", h1, t0), tomb(avRow("M", "0.0.0-auto.5", h2, t0))},
-			layerID: "L", hash: h3, want: "0.0.0-auto.6",
+			layerID: "L", hash: h3, want: "0.0.0-auto.1",
 		},
 		{
 			name:    "non-deleted row of another layer carries the hash",
 			rows:    []store.ManifestRecord{avRow("M", "0.0.0-auto.0", h1, t0)},
-			layerID: "L", hash: h1, want: "0.0.0-auto.1",
+			layerID: "L", hash: h1, want: "0.0.0-auto.0",
 		},
 		{name: "two layers, base reuses", rows: twoLayers, layerID: "base", hash: h1, want: "0.0.0-auto.0"},
 		{name: "two layers, team reuses", rows: twoLayers, layerID: "team", hash: h2, want: "0.0.0-auto.1"},
-		{name: "two layers, base changes", rows: twoLayers, layerID: "base", hash: h3, want: "0.0.0-auto.2"},
+		{name: "two layers, base changes", rows: twoLayers, layerID: "base", hash: h3, want: "0.0.0-auto.1"},
+		{name: "two layers, team changes", rows: twoLayers, layerID: "team", hash: h3, want: "0.0.0-auto.2"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

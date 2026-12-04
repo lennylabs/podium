@@ -45,11 +45,11 @@ func TestIngest_DependencyEdgesFollowTheLayer(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				deg, err := st.DependencyInDegree(ctx, "t")
+				sources, err := st.DependencySources(ctx, "t", []string{"finance/target"})
 				if err != nil {
 					t.Fatal(err)
 				}
-				got = append(got, fmt.Sprintf("%s=%d/%d", step, len(deps), deg["finance/target"]))
+				got = append(got, fmt.Sprintf("%s=%d/%d", step, len(deps), len(sources)))
 			}
 			edges("ingested")
 			if code, body := lifecycleCall(t, http.MethodDelete, base+"/v1/layers?id=notes", "alice", false, nil); code != http.StatusOK {

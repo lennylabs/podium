@@ -79,9 +79,9 @@ func TestBackgroundWriters_WaitIsBoundedAndNamesTheRunning(t *testing.T) {
 	release := make(chan struct{})
 	defer close(release)
 	w.Go("store retention sweep", func() { <-release })
-	w.Go("vector layer repair retry", func() { <-release })
-	w.Go("vector layer repair retry", func() { <-release })
-	w.Go("vector layer repair", func() {})
+	w.Go("webhook delivery", func() { <-release })
+	w.Go("webhook delivery", func() { <-release })
+	w.Go("usage flush", func() {})
 
 	start := time.Now()
 	if w.wait() {
@@ -90,7 +90,7 @@ func TestBackgroundWriters_WaitIsBoundedAndNamesTheRunning(t *testing.T) {
 	if took := time.Since(start); took > 5*time.Second {
 		t.Errorf("wait took %s, want about the 50ms deadline", took)
 	}
-	want := "shutdown: stopped waiting at the PODIUM_SHUTDOWN_TIMEOUT deadline for background store writers still running: store retention sweep, vector layer repair retry (2)"
+	want := "shutdown: stopped waiting at the PODIUM_SHUTDOWN_TIMEOUT deadline for background store writers still running: store retention sweep, webhook delivery (2)"
 	if !strings.Contains(logs.String(), want) {
 		t.Errorf("log does not name the running writers:\n%s\nwant %q", logs.String(), want)
 	}

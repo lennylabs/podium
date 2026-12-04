@@ -61,34 +61,61 @@ func Bucket() []byte {
 }
 
 // MaxMarksPerArtifact is the most revision marks podium-mcp keeps for one
-// registry and artifact ID across every scope.
+// registry and artifact ID across every scope and layer.
 //
 // Spec: §6.5 (Revision marks)
 const MaxMarksPerArtifact = 64
 
+// ReservedLayer is the layer component of the key under which podium-mcp
+// records a version 2 answer, which attests no layer. The §4.2 canonical
+// encoding writes @ as %40 and the empty layer ID as the empty string, so no
+// layer reference equals it.
+//
+// Spec: §6.5 (Revision marks)
+const ReservedLayer = "@"
+
 // Key identifies one revision mark: a normalized registry URL, an artifact
-// ID, and the credential scope of the answers it records. The scope names the
-// registry, the tenant header, and the account of the credential a registry
-// call sent, so one end user's accepted `latest` never decides another's load
-// over a shared cache directory, and a rotation of the same end user's JWT
-// keeps the mark.
+// ID, the layer of the answers it records, and the credential scope of those
+// answers. The scope names the registry, the tenant header, and the account
+// of the credential a registry call sent, so one end user's accepted `latest`
+// never decides another's load over a shared cache directory, and a rotation
+// of the same end user's JWT keeps the mark. Layer is the §4.2 layer
+// reference of the layer a version 3 record frames, or ReservedLayer for a
+// version 2 answer, so a move to an older copy of another layer is compared
+// with that layer's mark.
 //
 // Spec: §6.5 (Revision marks)
 type Key struct {
 	Scope      string
 	Registry   string
 	ArtifactID string
+	Layer      string
 }
 
-// Encode returns the stored form of k: the registry, the artifact ID, and the
-// scope joined by NUL. No component contains NUL, so the split is
-// unambiguous, and the marks of one registry and artifact share the prefix
-// ArtifactPrefix returns. A mark a release before scoped marks stored is the
-// registry and the artifact ID joined by one NUL; it lacks the trailing NUL
-// of that prefix, so no scoped lookup or prefix scan reads it, and Reset
-// still matches it by its artifact ID.
+// Encode returns the stored form of k: the registry, the artifact ID, the
+// layer, and the scope joined by NUL. No component contains NUL, because a
+// layer reference writes a NUL byte as %00, so the split is unambiguous, and
+// the marks of one registry and artifact share the prefix ArtifactPrefix
+// returns. A mark that an earlier release stored holds fewer NULs: the
+// registry and the artifact ID joined by one NUL, or those two and the scope
+// joined by NUL. DecodeKey refuses both forms, so no lookup reads them and
+// the cap does not count them, and Reset still matches them by their
+// artifact ID.
 func (k Key) Encode() []byte {
-	return append(k.ArtifactPrefix(), k.Scope...)
+	out := append(k.ArtifactPrefix(), k.Layer...)
+	out = append(out, 0)
+	return append(out, k.Scope...)
+}
+
+// DecodeKey splits an encoded key of the current form into its components.
+// It reports false for a key in an earlier form, which holds fewer than
+// three NULs.
+func DecodeKey(encoded []byte) (Key, bool) {
+	parts := bytes.SplitN(encoded, []byte{0}, 4)
+	if len(parts) != 4 || bytes.IndexByte(parts[3], 0) >= 0 {
+		return Key{}, false
+	}
+	return Key{Registry: string(parts[0]), ArtifactID: string(parts[1]), Layer: string(parts[2]), Scope: string(parts[3])}, true
 }
 
 // ArtifactPrefix returns the prefix every scoped mark of k's registry and

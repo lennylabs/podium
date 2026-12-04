@@ -35,6 +35,7 @@ import (
 	overlaypkg "github.com/lennylabs/podium/pkg/overlay"
 	"github.com/lennylabs/podium/pkg/registry/filesystem"
 	"github.com/lennylabs/podium/pkg/sync"
+	"github.com/lennylabs/podium/pkg/version"
 )
 
 func main() {
@@ -463,8 +464,9 @@ func syncCmd(args []string) int {
 		Delivery:       newSyncDeliveryCheck(ws),
 		// The setting has no effect on a server source, which reports no
 		// drop (§13.11.3).
-		OnUnparseable: onUnparseablePolicy,
-		Attestation:   newSyncAttestation(ws),
+		OnUnparseable:     onUnparseablePolicy,
+		Attestation:       newSyncAttestation(ws),
+		LayerVerification: newSyncLayerVerification(ws),
 	}
 	if *watch {
 		return runWatchLoop(syncOpts, overlayPath, budget, *asJSON)
@@ -486,12 +488,14 @@ func syncCmd(args []string) int {
 	} else {
 		printHuman(res, *dryRun)
 	}
+	reportLayerChanges(os.Stderr, res.LayerChanges)
 	// Spec: §13.11.3, §7.5.8 — a drop and a listing report are written on
 	// standard error, so the --json envelope on standard output stays valid. A
 	// drop fails the sync, and so does a listing report under `check: error`.
 	// Spec: §7.5, §7.5.3 — a record a §4.7.11 check refused is a drop, and a
 	// warning and a signer change are written on standard error too.
 	reportAttestationNotes(os.Stderr, res.Warnings, res.SignerChanges)
+	reportShadowed(os.Stderr, res.Shadowed)
 	dropped := reportDropped(os.Stderr, res.Dropped, *dryRun)
 	overBudget := reportListing(os.Stderr, listing)
 	if dropped || overBudget {
@@ -550,11 +554,13 @@ func runWatchLoop(opts sync.Options, overlay string, budget sync.EffectiveListin
 		} else {
 			printHuman(ev.Result, opts.DryRun)
 		}
+		reportLayerChanges(os.Stderr, ev.Result.LayerChanges)
 		// Spec: §13.11.4, §7.5.8 — each reported cycle that dropped an artifact
 		// or failed its listing under `check: error` counts toward the exit
 		// status on interrupt. A cycle whose event the watcher discarded on
 		// cancellation is reported by the next podium sync.
 		reportAttestationNotes(os.Stderr, ev.Result.Warnings, ev.Result.SignerChanges)
+		reportShadowed(os.Stderr, ev.Result.Shadowed)
 		if reportDropped(os.Stderr, ev.Result.Dropped, opts.DryRun) {
 			failures++
 		}
@@ -654,6 +660,8 @@ func runMultiTargetSync(configPath, registryOverride, onUnparseableFlag string, 
 	// Spec: §7.5.2 — the delivery-check policy is discovered from the config
 	// file's workspace, the same workspace PlanMultiTarget receives.
 	delivery := newSyncDeliveryCheck(workspace)
+	// Spec: §4.7.10 — and the layer verification setting.
+	layers := newSyncLayerVerification(workspace)
 	// Spec: §7.5 (Author attestation) — so is the consumer trust policy,
 	// which --check loads as a sync start does.
 	attestation := newSyncAttestation(workspace)
@@ -669,9 +677,9 @@ func runMultiTargetSync(configPath, registryOverride, onUnparseableFlag string, 
 		var rerr error
 		switch p.Kind {
 		case sync.KindMarketplace:
-			rerr = runMarketplaceTarget(ctx, p, delivery, attestation, dryRun, check, asJSON)
+			rerr = runMarketplaceTarget(ctx, p, targetChecks{delivery, attestation, layers}, dryRun, check, asJSON)
 		default:
-			rerr = runWorkspaceTarget(ctx, p, targetChecks{delivery, attestation}, budgets[i], cacheMode, onUnparseable, dryRun, check, asJSON)
+			rerr = runWorkspaceTarget(ctx, p, targetChecks{delivery, attestation, layers}, budgets[i], cacheMode, onUnparseable, dryRun, check, asJSON)
 		}
 		// Spec: §7.5 — a resolution refusal is the same for every later
 		// target, so the run stops at the refused target and exits 2.
@@ -724,17 +732,18 @@ func runWorkspaceTarget(ctx context.Context, p sync.MultiTargetPlan, checks targ
 		}
 	}
 	res, err := sync.Run(sync.Options{
-		LockStaleAfter: syncLockStaleAfter,
-		RegistryPath:   p.Registry,
-		Target:         abs,
-		AdapterID:      p.Harness,
-		DryRun:         dryRun || check,
-		Profile:        p.Profile,
-		Scope:          p.Scope,
-		CacheMode:      cacheMode,
-		Delivery:       checks.delivery,
-		OnUnparseable:  onUnparseable,
-		Attestation:    checks.attestation,
+		LockStaleAfter:    syncLockStaleAfter,
+		RegistryPath:      p.Registry,
+		Target:            abs,
+		AdapterID:         p.Harness,
+		DryRun:            dryRun || check,
+		Profile:           p.Profile,
+		Scope:             p.Scope,
+		CacheMode:         cacheMode,
+		Delivery:          checks.delivery,
+		OnUnparseable:     onUnparseable,
+		Attestation:       checks.attestation,
+		LayerVerification: checks.layers,
 	})
 	if err != nil {
 		return err
@@ -744,6 +753,7 @@ func runWorkspaceTarget(ctx context.Context, p sync.MultiTargetPlan, checks targ
 	// composes the layers and estimates its listing too.
 	listing := sync.Listing(res, budget)
 	reportAttestationNotes(os.Stderr, res.Warnings, res.SignerChanges)
+	reportShadowed(os.Stderr, res.Shadowed)
 	dropped := reportDropped(os.Stderr, res.Dropped, dryRun || check)
 	overBudget := reportListing(os.Stderr, listing)
 	if check {
@@ -756,6 +766,7 @@ func runWorkspaceTarget(ctx context.Context, p sync.MultiTargetPlan, checks targ
 	} else {
 		printHuman(res, dryRun)
 	}
+	reportLayerChanges(os.Stderr, res.LayerChanges)
 	if runWorkflow {
 		// Spec: §7.5.2 — $PODIUM_CHANGED reports whether the sync altered the bytes
 		// on disk of a compared path (a materialized path or a prior-lock
@@ -813,7 +824,7 @@ func droppedErr(dropped bool) error {
 // server source renders the anonymous public view. Under check the runner
 // validates the resolved output and returns before the prepare clone or the
 // render, so no tree is written.
-func runMarketplaceTarget(ctx context.Context, p sync.MultiTargetPlan, delivery sync.DeliveryCheckFunc, attestation sync.AttestationFunc, dryRun, check, asJSON bool) error {
+func runMarketplaceTarget(ctx context.Context, p sync.MultiTargetPlan, checks targetChecks, dryRun, check, asJSON bool) error {
 	out := sync.ResolvedOutput{
 		ID:            p.ID,
 		Registry:      p.Registry,
@@ -841,15 +852,16 @@ func runMarketplaceTarget(ctx context.Context, p sync.MultiTargetPlan, delivery 
 		token = readPublishToken(out.Registry)
 	}
 	res, err := sync.RunMarketplace(ctx, sync.RunOptions{
-		Output:      out,
-		Token:       token,
-		Workdir:     workdir,
-		DryRun:      dryRun,
-		Check:       check,
-		Stdout:      marketplaceStdout(asJSON),
-		Stderr:      os.Stderr,
-		Delivery:    delivery,
-		Attestation: attestation,
+		Output:            out,
+		Token:             token,
+		Workdir:           workdir,
+		DryRun:            dryRun,
+		Check:             check,
+		Stdout:            marketplaceStdout(asJSON),
+		Stderr:            os.Stderr,
+		Delivery:          checks.delivery,
+		Attestation:       checks.attestation,
+		LayerVerification: checks.layers,
 	})
 	if err != nil {
 		return err
@@ -868,6 +880,7 @@ func runMarketplaceTarget(ctx context.Context, p sync.MultiTargetPlan, delivery 
 	if res.Render == nil {
 		return nil
 	}
+	reportShadowed(os.Stderr, res.Render.Shadowed)
 	return droppedErr(reportDropped(os.Stderr, res.Render.Dropped, dryRun))
 }
 
@@ -970,8 +983,8 @@ func syncOverrideCmd(args []string) int {
 	registry := fs.String("registry", "", "registry URL or filesystem path (default: sync.yaml)")
 	harness := fs.String("harness", "", "harness adapter (default: PODIUM_HARNESS, lock, sync.yaml, then none)")
 	var add, remove stringSliceFlag
-	fs.Var(&add, "add", "artifact id to materialize on top of the profile (repeatable)")
-	fs.Var(&remove, "remove", "artifact id to drop from the profile (repeatable)")
+	fs.Var(&add, "add", "artifact id, or <id>@layer:<layer-ref> for one layer's copy, to materialize on top of the profile (repeatable)")
+	fs.Var(&remove, "remove", "bare artifact id to drop from the profile (repeatable)")
 	reset := fs.Bool("reset", false, "clear all toggles")
 	dryRun := fs.Bool("dry-run", false, "resolve and report; write nothing")
 	onUnparseableFlag := fs.String("on-unparseable", "", onUnparseableUsage)
@@ -1021,11 +1034,13 @@ func syncOverrideCmd(args []string) int {
 		Target:         abs,
 		Add:            []string(add), Remove: []string(remove),
 		Reset: *reset, DryRun: *dryRun,
-		RegistryPath:  registryPath,
-		AdapterID:     harnessID,
-		Delivery:      newSyncDeliveryCheck(workingDir()),
-		OnUnparseable: onUnparseable,
-		Attestation:   newSyncAttestation(workingDir()),
+		RegistryPath:      registryPath,
+		AdapterID:         harnessID,
+		Delivery:          newSyncDeliveryCheck(workingDir()),
+		OnUnparseable:     onUnparseable,
+		Attestation:       newSyncAttestation(workingDir()),
+		LayerVerification: newSyncLayerVerification(workingDir()),
+		Token:             overrideToken(registryPath, *dryRun),
 	})
 	if err != nil {
 		// Spec: §7.5 — the resolution refusal arrives wrapped as
@@ -1256,7 +1271,9 @@ func formatToggles(toggles []sync.LockToggle) string {
 	}
 	out := []string{}
 	for _, t := range toggles {
-		out = append(out, t.ID)
+		// Spec: §7.5.5 — a toggle that records a layer prints its
+		// qualified reference.
+		out = append(out, version.Reference{ID: t.ID, Layer: t.Layer}.String())
 	}
 	return strings.Join(out, ", ")
 }
@@ -1325,20 +1342,21 @@ func runLint(ctx context.Context, stdout, stderr io.Writer, registry string, off
 		_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
 		return 1
 	}
-	// spec: §4.6 — lint validates the registry, so it fails on a
-	// same-canonical-ID cross-layer collision ("silent shadowing is never
-	// permitted"): the default policy fails the walk on one. OnDrop collects
-	// every ARTIFACT.md that declares extends: (§4.6) or a removed type
-	// (§4.1), each is reported as a refused artifact, and the remaining
-	// artifacts are linted, as ingest does (§4.1, §4.6, §7.3.1), so lint
-	// names every refused artifact and every
-	// diagnostic of the rest. sync uses CollisionPolicyDrop, which drops and
-	// reports both (§13.11.3). The walk calls OnDrop synchronously, so drops
-	// needs no lock.
+	// spec: §4.6 (Same-ID copies), §7.3.1 — two layers that contribute one
+	// canonical ID do not fail the walk: lint keeps the copy a
+	// filesystem-source sync keeps and reports each overridden copy as the
+	// warning lint.shadowed_artifact. OnDrop collects every artifact a
+	// pre-lint rule refuses (§4.1, §4.6), each is reported as a refused
+	// artifact, and the remaining artifacts are linted, as ingest does, so
+	// lint names every refused artifact and every diagnostic of the rest. The
+	// walk calls OnDrop and OnShadow synchronously, so neither slice needs a
+	// lock.
 	var drops []layer.Drop
+	var shadows []filesystem.Shadow
 	records, err := reg.Walk(filesystem.WalkOptions{
 		CollisionPolicy: filesystem.CollisionPolicyDefault,
 		OnDrop:          func(d layer.Drop) { drops = append(drops, d) },
+		OnShadow:        func(s filesystem.Shadow) { shadows = append(shadows, s) },
 	})
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
@@ -1355,6 +1373,8 @@ func runLint(ctx context.Context, stdout, stderr io.Writer, registry string, off
 		_, _ = fmt.Fprintln(stderr, "error: lint interrupted")
 		return 1
 	}
+	diags = append(diags, lint.ShadowedArtifacts(shadows)...)
+	lint.SortDiagnostics(diags)
 	exit := lintExitCode(diags, len(drops) > 0, failOn)
 	if asJSON {
 		if err := writeLintEnvelope(stdout, registry, diags, drops); err != nil {
@@ -1581,6 +1601,8 @@ func artifactShow(args []string) int {
 	// spec: §7.6.1 — podium artifact show flags --version and --session-id.
 	version := fs.String("version", "", "specific version (default: latest)")
 	sessionID := fs.String("session-id", "", "session id for consistent latest resolution")
+	// Spec: §7.6.1, §4.6 — --layer loads that layer's copy of the ID.
+	layerID := fs.String("layer", "", "layer ID whose copy to load (default: the highest-precedence layer you can see that holds the ID)")
 	// spec: §7.6.1 — --json emits the structured {id, version, content_hash,
 	// frontmatter, body} envelope; the default prints the markdown body with
 	// frontmatter at the top.
@@ -1605,6 +1627,9 @@ func artifactShow(args []string) int {
 	if *sessionID != "" {
 		params["session_id"] = *sessionID
 	}
+	if *layerID != "" {
+		params["layer"] = *layerID
+	}
 	body := mustGetJSON(*registry, "/v1/load_artifact", params)
 	// §6.6: a manifest document above the inline cutoff arrives by URL, so
 	// resolve the channel once before either printer reads the inline fields.
@@ -1627,6 +1652,7 @@ func artifactShow(args []string) int {
 	// spec: §7.6.1, §7.2 — in the default output the registry-asserted
 	// package digest goes to standard error, so standard output stays the
 	// manifest document.
+	printLayer(os.Stderr, body)
 	printPackageDigest(os.Stderr, body)
 	printAttestations(os.Stderr, body)
 	printArtifactHuman(body)
@@ -2106,12 +2132,15 @@ func printDomainSearchHuman(body []byte) {
 // before the lock file is committed (spec: §7.5, §14.11). The envelope also
 // carries `listing`, the §7.5.8 listing report, which is null when rep is nil.
 func printJSON(res *sync.Result, rep *sync.ListingReport) {
+	// Spec: §7.5 — overrides is the entry's overridden layers in the form
+	// of the §7.2 member, absent when the entry overrides no layer.
 	type artOut struct {
-		ID          string `json:"id"`
-		Version     string `json:"version"`
-		ContentHash string `json:"content_hash"`
-		Type        string `json:"type"`
-		Layer       string `json:"layer"`
+		ID          string   `json:"id"`
+		Version     string   `json:"version"`
+		ContentHash string   `json:"content_hash"`
+		Type        string   `json:"type"`
+		Layer       string   `json:"layer"`
+		Overrides   []string `json:"overrides,omitempty"`
 	}
 	type scopeOut struct {
 		Include []string `json:"include"`
@@ -2138,7 +2167,7 @@ func printJSON(res *sync.Result, rep *sync.ListingReport) {
 		Listing:   listingOut(rep),
 	}
 	for _, a := range res.Artifacts {
-		env.Artifacts = append(env.Artifacts, artOut{ID: a.ID, Version: a.Version, ContentHash: a.ContentHash, Type: a.Type, Layer: a.Layer})
+		env.Artifacts = append(env.Artifacts, artOut{ID: a.ID, Version: a.Version, ContentHash: a.ContentHash, Type: a.Type, Layer: a.Layer, Overrides: a.Overrides})
 	}
 	b, err := json.MarshalIndent(env, "", "  ")
 	if err != nil {

@@ -7,16 +7,18 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lennylabs/podium/internal/testharness"
 	"github.com/lennylabs/podium/pkg/layer"
 	"github.com/lennylabs/podium/pkg/registry/core"
 	"github.com/lennylabs/podium/pkg/registry/server"
 	"github.com/lennylabs/podium/pkg/store"
+	"github.com/lennylabs/podium/pkg/version"
 )
 
 // spec: §12 — "ETag caching of immutable artifact versions" among the registry
-// latency mitigations. GET /v1/load_artifact publishes the content hash as the
-// ETag and honors a matching If-None-Match with 304 Not Modified and no body,
-// so the MCP client serves its content-addressed cache instead of
+// latency mitigations. GET /v1/load_artifact publishes the §7.2 entity tag
+// and honors a matching If-None-Match with 304 Not Modified and no body, so
+// the MCP client serves its content-addressed cache instead of
 // re-downloading.
 
 func newETagServer(t *testing.T) (*httptest.Server, string) {
@@ -25,13 +27,15 @@ func newETagServer(t *testing.T) (*httptest.Server, string) {
 	if err := st.CreateTenant(context.Background(), store.Tenant{ID: "default"}); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
-	hash := putVersion(t, st, "team/a", "1.0.0", time.Now().UTC())
+	at := time.Now().UTC()
+	hash := putVersion(t, st, "team/a", "1.0.0", at)
 	reg := core.New(st, "default", []layer.Layer{
 		{ID: "L", Precedence: 1, Visibility: layer.Visibility{Public: true}},
 	})
 	ts := httptest.NewServer(server.New(reg).Handler())
 	t.Cleanup(ts.Close)
-	return ts, `"` + hash + `"`
+	// Spec: §7.2 (Response caching) — the tag of a version 2 response.
+	return ts, testharness.EntityTag(hash, "L", version.FormatArtifactRevision(at), version.DeliveryRecordV2)
 }
 
 func TestLoadArtifact_GETSetsETag(t *testing.T) {

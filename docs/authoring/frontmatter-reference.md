@@ -422,14 +422,14 @@ Adapters propagate provenance markers to harnesses that recognize trust regions,
 
 This section describes how a registry numbers the versions it assigns to skills that declare none, for operators who reason about stored rows, deletes, and restores. [Skill versions](#skill-versions) covers what an author needs.
 
-The registry derives `<N>` in `0.0.0-auto.<N>` at ingest from the rows it stores for the artifact:
+The registry derives `<N>` in `0.0.0-auto.<N>` at ingest from the rows that the ingesting layer stores for the artifact. Rows of other layers take no part, so two layers can each hold `0.0.0-auto.3` of one skill with different bytes:
 
 | Ingested bytes | Result |
 |:--|:--|
 | Match the layer's most recently ingested non-deleted row of the artifact, other than a row the [no-inheritance rule](../deployment/content/layers#inheritance) or the [removed-type rule](../deployment/content/layers#removed-types) retires | The ingest reuses that row's version and is a no-op. |
 | Match a soft-deleted row the layer contributed, other than a retired row, while the layer serves no version of the artifact | The ingest reuses that row's version and restores the row as served, as [Remove an artifact](../managing/lifecycle#remove-an-artifact) describes. |
-| Match no stored or soft-deleted row of the artifact | `<N>` is one more than the highest `<N>` any such row carries, or `0` when none carries one. |
-| Match another stored or soft-deleted row of the artifact in the same layer under a different version | Rejected with `ingest.invalid_artifact` and `details.constraint: "auto_version_duplicate_content"`. A row of another layer is no match, and the skill receives a new version. |
+| Match no stored or soft-deleted row of the artifact in the layer | `<N>` is one more than the highest `<N>` a row of the layer carries, or `0` when none carries one. |
+| Match another stored or soft-deleted row of the artifact in the same layer under a different version | Rejected with `ingest.invalid_artifact` and `details.constraint: "auto_version_duplicate_content"`. A row of another layer is no match. |
 
 The last case rejects a revert to earlier bytes, including a revert across an interval in which the skill declared a version. `latest` keeps serving the newer row. To publish such a skill, set `metadata.version` in `SKILL.md` or change the content.
 

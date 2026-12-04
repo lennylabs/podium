@@ -112,7 +112,7 @@ func TestSQLite_AdditiveMigration_BackfillsManifestColumns(t *testing.T) {
 
 	// The soft-delete read path (deleted_at IS NULL) that the finding names
 	// now runs against the migrated row instead of erroring.
-	got, err := s.GetManifest(ctx, "t", "a/x", "1.0.0")
+	got, err := s.GetManifest(ctx, "t", "", "a/x", "1.0.0")
 	if err != nil {
 		t.Fatalf("GetManifest on migrated legacy row: %v", err)
 	}
@@ -128,10 +128,10 @@ func TestSQLite_AdditiveMigration_BackfillsManifestColumns(t *testing.T) {
 		t.Fatalf("ListManifests returned %d rows, want 1", len(list))
 	}
 
-	// The retention read (PurgeDeprecatedManifests references deprecated_at)
+	// The retention purge (PurgeDeprecatedVersions references deprecated_at)
 	// must also run without a missing-column error.
-	if _, err := s.PurgeDeprecatedManifests(ctx, time.Now()); err != nil {
-		t.Fatalf("PurgeDeprecatedManifests on migrated database: %v", err)
+	if _, err := s.PurgeDeprecatedVersions(ctx, "default", list, time.Now()); err != nil {
+		t.Fatalf("PurgeDeprecatedVersions on migrated database: %v", err)
 	}
 }
 

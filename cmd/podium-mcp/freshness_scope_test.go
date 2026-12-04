@@ -72,9 +72,11 @@ func (f *subjectStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// resolves to, as the registry's HEAD does.
 		f.heads++
 		w.Header().Set("X-Podium-Content-Hash", rec.ContentHash)
+		w.Header().Set("ETag", stubETag(rec.ContentHash))
 		w.WriteHeader(http.StatusOK)
 		return
 	}
+	w.Header().Set("ETag", stubETag(rec.ContentHash))
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(rec)
 }

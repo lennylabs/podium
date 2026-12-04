@@ -129,6 +129,44 @@ agent then has these options:
 - Fall back to `search_artifacts(scope=<path>)` for more notable artifacts than
   fit.
 
+### The domain page in the web UI
+
+The web UI's domain page shows the header, the description, and the keywords
+that `load_domain` returns, the subdomains as tiles in the order `load_domain`
+lists them, and one table of the domain's artifacts. A tile names its
+subdomain and carries no artifact count. The header states the listing's two
+counts, as in "3 here · 22 in all", or one count where the two are equal. The table reads the [domain listing](../reference/http-api#domain-listing)
+with the reader's identity, 25 rows at a time. When the reader scrolls to
+within one screen of the last row, the table reads the next page and adds its
+rows, so it grows as the reader scrolls. It reads one page at a time, and a line
+under the last row states that a page is loading. A next page that fails to
+load is stated under the rows, which stay, with **Try again**. When a page adds
+rows or the filter changes, a screen reader is told how many artifacts the
+table shows and how many match, as in "Showing 0 of 0 artifacts." The page lists
+artifacts nowhere else, so the capped notable list does not appear.
+
+- A segmented control above the table chooses **This domain**, the artifacts of
+  the domain's own direct set, or **Including subdomains**, every artifact of
+  the listed domains below it. Each segment shows its count. The page address
+  carries the choice as `?subdomains`, as in `#/domain/finance%2Fap?subdomains`,
+  and an address without it opens on **This domain**. Where the two counts are
+  equal, which holds on every domain without subdomains, the page draws no
+  control and lists the domain's own artifacts.
+- The table has Artifact, Type, Version, Loads, and Description columns, and
+  under **Including subdomains** a Domain column that names each row's domain
+  relative to the page and leaves the page's own domain blank. The Artifact
+  cell carries the attestation outcome mark, `from <layer>`, a **Curated** mark
+  where the row's domain features the artifact, and the subdomain a folded
+  artifact came from.
+- Each column header orders the table in either direction, and the filter above
+  it matches the ID, the name, and the tags. A change of the choice, the order,
+  or the filter reads the table from its first page, and the line under the
+  table states how many of the matching artifacts it shows.
+- Each row links to the artifact's address with no layer and no version, which
+  opens the copy and the version the reader is served.
+- A refused or failed listing read is stated in place of the table, with its
+  error code, and the subdomain tiles stay on the page.
+
 The [Domains page](../authoring/domains) covers the `DOMAIN.md` schema for
 authors: descriptions, keywords, featured artifacts, and discovery rendering
 settings.
@@ -226,6 +264,12 @@ serving replica flushes the load. A replica flushes once per
 at most once per interval, on a search, so the delay on another replica is at
 most two intervals while searches arrive.
 
+Results that rank close together are also reordered by how many artifacts
+depend on each one through `delegates_to:` or `mcpServers:`. A dependent counts
+only when the layer that recorded the reference serves the depending artifact to
+the caller, so a dependent in a layer the caller cannot see, or in a copy that
+another of the caller's layers overrides, does not raise the rank.
+
 When `query` is omitted, the tool returns artifacts matching the filters in
 default order. This is how an agent lists everything in a domain, when the
 domain's notable list and description do not tell it enough.
@@ -260,6 +304,7 @@ artifact.
 ```
 load_artifact("finance/close-reporting/run-variance-analysis")
 load_artifact("finance/ap/pay-invoice", version="1.2.0")
+load_artifact("finance/ap/pay-invoice", layer="team-finance")
 ```
 
 The tool result carries the manifest body inline and the paths of the
@@ -274,16 +319,56 @@ on-disk layout matches what the harness expects.
 | Arg | Use |
 |:--|:--|
 | `id` | Required. The artifact ID. |
-| `version` | Optional. Default is `latest`, resolved to the most recently ingested non-deprecated version visible to the caller. |
-| `session_id` | Optional, at most 256 bytes; a longer one is refused with `registry.invalid_argument`. The first `latest` lookup within a session is recorded and reused for all subsequent same-id lookups, so the host sees a consistent snapshot across the session. A session belongs to one tenant and one caller, so another caller that sends the same `session_id` does not reuse the recorded version. |
+| `layer` | Optional. The tool describes it to the model as "Layer ID to load from. Default: the highest-precedence layer you can see that holds the ID." It names the layer whose copy to load, as the raw layer ID, and the version resolves within that layer's copy. A layer that holds no copy the caller can see answers `registry.not_found`. A load that names a layer neither reuses nor records the session's copy. |
+| `version` | Optional. Default is `latest`, resolved to the most recently ingested non-deprecated version of the caller's serving layer. A pinned version resolves within the same layer, so a version that only another layer holds is not found. |
+| `session_id` | Optional, at most 256 bytes; a longer one is refused with `registry.invalid_argument`. The first `latest` lookup within a session records the serving layer and the version, and later lookups of the same ID in the session reuse that copy while its layer stays visible to the caller, so the host sees a consistent snapshot across the session. A session belongs to one tenant and one caller, so another caller that sends the same `session_id` does not reuse the recorded copy. |
 | `harness` | Optional. Per-call adapter override. Pass `none` to get the canonical layout regardless of the server's default `PODIUM_HARNESS`. |
 | `destination` | Optional. Materialization root for this call, overriding the server's `PODIUM_MATERIALIZE_ROOT`. |
+
+The result carries `layer`, the layer whose copy was served, and `overrides`, the
+visible layers below it that hold a copy of the ID, highest precedence first.
+`overrides` is absent when no layer is overridden and on a load that names a
+layer. The MCP server asks the registry for a version 3 delivery record, which
+frames the layer, and binds a load that names a layer to a record of that layer.
+[Copies in several layers](#copies-in-several-layers) describes the rules.
 
 Manifest fields beyond the prose body determine what the consumer does with the
 artifact next. These fields include hints, the sandbox profile, runtime
 requirements, MCP server registrations, and dependency edges.
 [Handling artifact responses](handling-artifact-responses) covers the
 consumer-side action for each field.
+
+### Copies in several layers
+
+An artifact ID can exist in several registry layers, and a load that names no
+layer serves the copy of the caller's serving layer: the caller's own personal
+layers come first, then the admin-defined layers. The version resolves within
+that copy, so `load_artifact("finance/ap/pay-invoice", version="1.2.0")` is
+answered with `registry.not_found` when the serving layer does not hold 1.2.0,
+even when another layer the caller sees does.
+[Copies of one ID in several layers](../deployment/content/layers#copies-of-one-id-in-several-layers)
+gives the full order. The MCP server applies these rules to the copies it
+receives:
+
+- A load that names a layer explicitly refuses a version 2 delivery record, which a registry
+  before 0.8.0 serves, with `materialize.request_mismatch`, the constraint
+  `delivery_record`, `served: 2`, and `required: 3`. It refuses a version 3
+  record of another layer with the constraint `layer`.
+- A load that names no layer accepts a version 2 record, unless the
+  [layer verification setting](../reference/configuration#layer-verification-setting)
+  is `true`.
+- The MCP server keeps its cache entries and revision marks per layer, so a move
+  to an older copy in a lower layer, such as after the caller removes a personal
+  copy, is served rather than refused. [Revision marks](../signing-and-attestation/consumers/deliveries)
+  covers the comparison.
+- When the serving layer of a `latest` answer differs from the layer of the
+  previous one for the same artifact and credential since the MCP server
+  process started, the MCP server writes a line
+  such as `podium-mcp: finance/ap/pay-invoice: served from layer "team-finance" (was "alice-personal")`
+  on standard error.
+
+The read-only [resource mirror](#resource-mirror) reads one layer's copy
+through a layer-qualified URI.
 
 ### Resource transport
 
@@ -305,11 +390,23 @@ a registration discovered mid-session would only add planning noise.
 ### Resource mirror
 
 The MCP server also exposes artifact bodies through the MCP resource methods,
-as a read-only mirror of `load_artifact`: `resources/list` lists
-`podium://artifact/<id>` for each artifact in the caller's view, and
-`resources/read` returns the manifest of one. A request that fails is answered
-with a JSON-RPC error whose `data` is the Podium error envelope, as
-[Error codes](../reference/error-codes#error-envelope) describes.
+as a read-only mirror of `load_artifact`. `resources/list` lists
+`podium://artifact/<id>` for the serving copy of each artifact in the caller's
+view and lists no overridden copy. `resources/read` returns the manifest of one
+copy:
+
+- `podium://artifact/<id>` reads the serving copy.
+- `podium://artifact/<id>@layer:<layer-ref>` reads one layer's copy, where
+  `<layer-ref>` is the layer ID in the canonical encoding that
+  [layer-qualified includes](../reference/cli#layer-qualified-includes)
+  describe.
+
+A request that fails is answered with a JSON-RPC error whose `data` is the
+Podium error envelope, as [Error codes](../reference/error-codes#error-envelope)
+describes. A layer-qualified read of a layer that does not exist, that the
+caller cannot see, or that holds no copy of the ID receives the error of a
+missing artifact, code `-32002` with `registry.not_found`. A URI in neither
+form is refused with code `-32602` and `registry.invalid_argument`.
 
 ---
 

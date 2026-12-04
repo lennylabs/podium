@@ -94,8 +94,10 @@ func metaToolDescriptors() []map[string]any {
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"id":          map[string]any{"type": "string", "description": "Artifact ID to load."},
-					"version":     map[string]any{"type": "string", "description": "Semver or \"latest\" (default)."},
+					"id":      map[string]any{"type": "string", "description": "Artifact ID to load."},
+					"version": map[string]any{"type": "string", "description": "Semver or \"latest\" (default)."},
+					// Spec: §5 (Layer in load_artifact).
+					"layer":       map[string]any{"type": "string", "description": "Layer ID to load from. Default: the highest-precedence layer you can see that holds the ID."},
 					"harness":     map[string]any{"type": "string", "description": "Harness adapter override for this call."},
 					"session_id":  sessionID,
 					"destination": map[string]any{"type": "string", "description": "Materialization root for this call (overrides PODIUM_MATERIALIZE_ROOT)."},

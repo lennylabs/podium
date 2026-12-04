@@ -88,7 +88,9 @@ export function UsageSummary({ id, usage }: { id: string; usage: RailUsage | und
             <UsageRow label="last loaded on demand" value={relativeDay(usage.lastLoaded, usage.today)} />
             <UsageRow label="last preloaded" value={relativeDay(usage.lastSynced, usage.today)} />
           </dl>
-          <a className="usage-summary-link" href={usageHref(id)}>
+          {/* The link opens the Usage page on the copy these figures count,
+              so the figure the reader followed is the one the page lists. */}
+          <a className="usage-summary-link" href={usageHref(id, usage.copyLayer)}>
             Open in Usage →
           </a>
         </>

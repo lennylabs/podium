@@ -88,7 +88,6 @@ func buildReingestRunner(
 			Embedder:           collocatedVec.Embedder,
 			VectorPut:          collocatedVec.VectorPut,
 			DomainVectorPut:    collocatedVec.DomainVectorPut,
-			VectorDelete:       collocatedVec.VectorDelete,
 			DomainVectorDelete: collocatedVec.DomainVectorDelete,
 			// §7.3.1 semantic overlap, computed after the cycle's writes on a
 			// collocated backend. Nil when the check is off or the backend is
@@ -103,7 +102,7 @@ func buildReingestRunner(
 			// the layer as its claim finds it, which a start on another
 			// replica may have changed since lc was read.
 			ProviderFor: func(sourceType string) (source.Provider, error) {
-				return sourceProviderFor(sourceType, gitSource)
+				return source.BuiltinProvider(sourceType, gitSource)
 			},
 		}
 		if auditSink != nil {
@@ -149,22 +148,6 @@ func countIngest(mreg *metrics.Registry, err error) {
 		return
 	}
 	mreg.IncIngestSuccess()
-}
-
-// sourceProviderFor returns the built-in §4.6 source provider for a layer's
-// source type. An unknown type is an invalid config (the runner maps it to
-// registry.invalid_argument). gitSource is the Git provider configured with
-// the §13.12 PODIUM_GIT_FETCH_TIMEOUT deadline and PODIUM_GIT_FETCH_DEPTH
-// starting depth of each call (§7.3.1 Git fetch).
-func sourceProviderFor(sourceType string, gitSource source.Git) (source.Provider, error) {
-	switch sourceType {
-	case "git":
-		return gitSource, nil
-	case "local":
-		return source.Local{}, nil
-	default:
-		return nil, fmt.Errorf("%w: unknown source type %q", source.ErrInvalidConfig, sourceType)
-	}
 }
 
 // applyBreakGlass returns a copy of the configured freeze windows with the

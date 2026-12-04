@@ -118,7 +118,7 @@ func TestVectorOutbox_EnqueueListDone(t *testing.T) {
 				t.Errorf("oldest = %v, want %v", oldest, now)
 			}
 
-			if err := ob.MarkVectorPendingDone(ctx, "default", "a/x", "1.0.0"); err != nil {
+			if err := markPendingDone(ctx, ob, "default", "", "a/x", "1.0.0"); err != nil {
 				t.Fatalf("done: %v", err)
 			}
 			depth, _, _ = ob.VectorOutboxStats(ctx)
@@ -139,7 +139,7 @@ func TestVectorOutbox_IdempotentReingestDoesNotRequeue(t *testing.T) {
 				t.Fatalf("put: %v", err)
 			}
 			// Drain it.
-			if err := ob.MarkVectorPendingDone(ctx, "default", "a/x", "1.0.0"); err != nil {
+			if err := markPendingDone(ctx, ob, "default", "", "a/x", "1.0.0"); err != nil {
 				t.Fatalf("done: %v", err)
 			}
 			// Re-ingest the same content hash: must not re-queue.
@@ -163,7 +163,7 @@ func TestVectorOutbox_ImmutableViolationRollsBack(t *testing.T) {
 			if err := ob.PutManifestWithVectorPending(ctx, mr("a/x", "1.0.0", "sha256:1"), p, ""); err != nil {
 				t.Fatalf("put: %v", err)
 			}
-			_ = ob.MarkVectorPendingDone(ctx, "default", "a/x", "1.0.0")
+			_ = markPendingDone(ctx, ob, "default", "", "a/x", "1.0.0")
 			// Same version, different hash -> immutability violation, no new row.
 			err := ob.PutManifestWithVectorPending(ctx, mr("a/x", "1.0.0", "sha256:2"), p, "")
 			if !errors.Is(err, ErrImmutableViolation) {
@@ -190,9 +190,9 @@ func checkPendingKeys(t *testing.T, ob VectorOutbox, a, b string) {
 		if err := ob.PutManifestWithVectorPending(ctx, rec, p, ""); err != nil {
 			t.Fatalf("put %s/%s: %v", k.tenant, k.id, err)
 		}
-		t.Cleanup(func() { _ = ob.MarkVectorPendingDone(context.Background(), k.tenant, k.id, "1.0.0") })
+		t.Cleanup(func() { _ = markPendingDone(context.Background(), ob, k.tenant, "", k.id, "1.0.0") })
 	}
-	if err := ob.MarkVectorPendingRetry(ctx, a, "a/y", "1.0.0", now.Add(time.Hour), "backend down"); err != nil {
+	if err := ob.MarkVectorPendingRetry(ctx, a, "", "a/y", "1.0.0", now.Add(time.Hour), "backend down"); err != nil {
 		t.Fatalf("retry: %v", err)
 	}
 	keys, err := ob.ListVectorPendingKeys(ctx, a)
@@ -200,16 +200,16 @@ func checkPendingKeys(t *testing.T, ob VectorOutbox, a, b string) {
 	for _, k := range keys {
 		got[k] = true
 	}
-	if err != nil || len(keys) != 2 || !got[VectorPendingKey{"a/x", "1.0.0"}] || !got[VectorPendingKey{"a/y", "1.0.0"}] {
+	if err != nil || len(keys) != 2 || !got[VectorPendingKey{"", "a/x", "1.0.0"}] || !got[VectorPendingKey{"", "a/y", "1.0.0"}] {
 		t.Errorf("keys of %s = %+v, %v; want a/x and a/y, the backed-off row included", a, keys, err)
 	}
-	if keys, err := ob.ListVectorPendingKeys(ctx, b); err != nil || len(keys) != 1 || keys[0] != (VectorPendingKey{"b/z", "1.0.0"}) {
+	if keys, err := ob.ListVectorPendingKeys(ctx, b); err != nil || len(keys) != 1 || keys[0] != (VectorPendingKey{"", "b/z", "1.0.0"}) {
 		t.Errorf("keys of %s = %+v, %v; want b/z alone", b, keys, err)
 	}
-	if err := ob.MarkVectorPendingDone(ctx, a, "a/x", "1.0.0"); err != nil {
+	if err := markPendingDone(ctx, ob, a, "", "a/x", "1.0.0"); err != nil {
 		t.Fatalf("done: %v", err)
 	}
-	if keys, err := ob.ListVectorPendingKeys(ctx, a); err != nil || len(keys) != 1 || keys[0] != (VectorPendingKey{"a/y", "1.0.0"}) {
+	if keys, err := ob.ListVectorPendingKeys(ctx, a); err != nil || len(keys) != 1 || keys[0] != (VectorPendingKey{"", "a/y", "1.0.0"}) {
 		t.Errorf("keys of %s after a/x drained = %+v, %v; want a/y alone", a, keys, err)
 	}
 }
@@ -246,7 +246,7 @@ func TestVectorOutbox_RetryBackoffHidesRow(t *testing.T) {
 				t.Fatalf("put: %v", err)
 			}
 			next := now.Add(5 * time.Minute)
-			if err := ob.MarkVectorPendingRetry(ctx, "default", "a/x", "1.0.0", next, "backend down"); err != nil {
+			if err := ob.MarkVectorPendingRetry(ctx, "default", "", "a/x", "1.0.0", next, "backend down"); err != nil {
 				t.Fatalf("retry: %v", err)
 			}
 			// Not eligible before next_retry_at.
@@ -262,11 +262,12 @@ func TestVectorOutbox_RetryBackoffHidesRow(t *testing.T) {
 	}
 }
 
-// Spec: §7.3.1 (Removed artifacts), §4.7.2 — on Postgres, a write with a
-// vector outbox row over an existing version is idempotent for the same
-// content, an immutability violation for other content, and an immutability
-// violation when another layer writes the same content over a version a
-// layer's removal tombstoned; a refused write leaves no outbox row.
+// Spec: §7.3.1 (Removed artifacts), §4.7.2, §4.6 (Same-ID copies) — on
+// Postgres, a write with a vector outbox row over an existing version is
+// idempotent for the same content and an immutability violation for other
+// content, and a refused write leaves no outbox row. Another layer that
+// writes the same content at a version a layer's removal tombstoned stores
+// its own copy with its own outbox row and leaves the tombstone.
 func TestVectorOutbox_ExistingVersionPostgres(t *testing.T) {
 	tenant := "outbox-exist-" + strconv.FormatInt(time.Now().UnixNano(), 36)
 	p, _ := openPostgresOrg(t, tenant)
@@ -281,7 +282,7 @@ func TestVectorOutbox_ExistingVersionPostgres(t *testing.T) {
 	if err := p.PutManifestWithVectorPending(ctx, rec("team", "sha256:1"), pending, ""); err != nil {
 		t.Fatalf("put: %v", err)
 	}
-	if err := p.MarkVectorPendingDone(ctx, tenant, "a/x", "1.0.0"); err != nil {
+	if err := markPendingDone(ctx, p, tenant, "team", "a/x", "1.0.0"); err != nil {
 		t.Fatalf("done: %v", err)
 	}
 	same := p.PutManifestWithVectorPending(ctx, rec("team", "sha256:1"), pending, "")
@@ -294,8 +295,10 @@ func TestVectorOutbox_ExistingVersionPostgres(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if same != nil || !errors.Is(other, ErrImmutableViolation) || !errors.Is(foreign, ErrImmutableViolation) || len(keys) != 0 {
-		t.Errorf("same content: %v; other content: %v; other layer over a tombstone: %v; outbox rows %v; want nil, two immutability violations, and none",
-			same, other, foreign, keys)
+	_, teamErr := p.GetManifest(ctx, tenant, "team", "a/x", "1.0.0")
+	if same != nil || !errors.Is(other, ErrImmutableViolation) || foreign != nil || len(keys) != 1 || keys[0].Layer != "org" ||
+		!errors.Is(teamErr, ErrNotFound) {
+		t.Errorf("same content: %v; other content: %v; other layer over a tombstone: %v; outbox rows %v; team's row %v; "+
+			"want nil, an immutability violation, nil, org's row alone, and the tombstone kept", same, other, foreign, keys, teamErr)
 	}
 }

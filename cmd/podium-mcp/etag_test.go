@@ -49,7 +49,7 @@ func TestLoadArtifact_SendsIfNoneMatchAndServes304FromCache(t *testing.T) {
 	cache, _ := newContentCache(dir)
 	resolutions := newResolutionCache(dir)
 	t.Cleanup(func() { _ = resolutions.Close() })
-	resolutions.PutVersion("team/x", "1.0.0", hash, time.Now())
+	putCachedVersion(resolutions, cached, "1.0.0", time.Now())
 
 	srv := &mcpServer{
 		cfg:         &config{cacheDir: dir, cacheMode: "always-revalidate", registry: ts.URL, harness: "none", verifyPolicy: sign.PolicyNever},
@@ -100,6 +100,7 @@ func TestLoadArtifact_ConditionalGET200ServesFreshBody(t *testing.T) {
 			// HEAD reports a changed hash so the §6.5 path does not serve the
 			// stale cache and falls through to the conditional GET.
 			w.Header().Set("X-Podium-Content-Hash", freshHash)
+			w.Header().Set("ETag", stubETag(freshHash))
 			w.WriteHeader(http.StatusOK)
 		case http.MethodGet:
 			w.Header().Set("ETag", `"`+freshHash+`+0123456789abcdef0123456789abcdef"`)
@@ -137,7 +138,7 @@ func TestLoadArtifact_ConditionalGET200ServesFreshBody(t *testing.T) {
 		t.Errorf("manifest_body = %v, want fresh-body: %v", m["manifest_body"], m)
 	}
 	// Spec: §7.2 — the fresh record keeps the entity tag of its response.
-	if got := cache.validator(freshHash, "team/x"); got != `"`+freshHash+`+0123456789abcdef0123456789abcdef"` {
+	if got := entryTag(resolutions, "team/x", "1.0.0"); got != `"`+freshHash+`+0123456789abcdef0123456789abcdef"` {
 		t.Errorf("stored tag = %q", got)
 	}
 }
@@ -164,6 +165,7 @@ func (r *rotationStub) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	case req.Method == http.MethodHead:
 		r.heads.Add(1)
 		w.Header().Set("X-Podium-Content-Hash", r.hash)
+		w.Header().Set("ETag", stubETag(r.hash))
 		w.WriteHeader(r.headStatus)
 	case r.abortGET:
 		panic(http.ErrAbortHandler)
@@ -173,9 +175,11 @@ func (r *rotationStub) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		_, _ = w.Write([]byte(`{"code":"auth.untrusted_runtime","message":"runtime not trusted"}`))
 	case req.Header.Get("If-None-Match") != "":
 		r.condGets.Add(1)
+		w.Header().Set("ETag", stubETag(r.hash))
 		w.WriteHeader(http.StatusNotModified)
 	default:
 		r.uncondGets.Add(1)
+		w.Header().Set("ETag", stubETag(r.fresh.ContentHash))
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(r.fresh)
 	}
@@ -224,7 +228,7 @@ func newRotationFixture(t *testing.T, registry, mode string) *rotationFixture {
 	if err := f.srv.cacheVerifiedRecord(f.cached); err != nil {
 		t.Fatalf("cacheVerifiedRecord: %v", err)
 	}
-	f.srv.resolutions.PutVersion("team/x", "1.0.0", rec.ContentHash, time.Now())
+	putCachedVersion(f.srv.resolutions, f.cached, "1.0.0", time.Now())
 	return f
 }
 
@@ -302,7 +306,6 @@ func TestLoadArtifact_SendsTheStoredEntityTag(t *testing.T) {
 	cache, _ := newContentCache(dir)
 	resolutions := newResolutionCache(dir)
 	t.Cleanup(func() { _ = resolutions.Close() })
-	resolutions.PutVersion("team/x", "1.0.0", hash, time.Now())
 	srv := &mcpServer{
 		cfg:         &config{cacheDir: dir, cacheMode: "always-revalidate", registry: ts.URL, harness: "none", verifyPolicy: sign.PolicyNever},
 		cache:       cache,
@@ -310,16 +313,14 @@ func TestLoadArtifact_SendsTheStoredEntityTag(t *testing.T) {
 		adapters:    adapter.DefaultRegistry(),
 		http:        &http.Client{},
 	}
-	if err := srv.cacheVerifiedRecord(cached); err != nil {
-		t.Fatal(err)
-	}
-	if got := cache.validator(hash, "team/x"); got != `"`+hash+`"` {
-		t.Errorf("a record cached without a tag sends %q", got)
+	if got := validatorFor(hash, ""); got != `"`+hash+`"` {
+		t.Errorf("an entry that stores no tag sends %q", got)
 	}
 	cached.ETag = stored
 	if err := srv.cacheVerifiedRecord(cached); err != nil {
 		t.Fatal(err)
 	}
+	putCachedVersion(resolutions, cached, "1.0.0", time.Now())
 	out, ok := srv.loadArtifact(map[string]any{"id": "team/x", "version": "1.0.0"}).(map[string]any)
 	if !ok || out["manifest_body"] != "cached-body" {
 		t.Fatalf("load: %v", out)
@@ -328,7 +329,7 @@ func TestLoadArtifact_SendsTheStoredEntityTag(t *testing.T) {
 		t.Errorf("If-None-Match = %q, want the stored tag %q", got, stored)
 	}
 	// The 304 served the cached record again, which keeps its tag.
-	if got := cache.validator(hash, "team/x"); got != stored {
+	if got := entryTag(resolutions, "team/x", "1.0.0"); got != stored {
 		t.Errorf("tag after the 304 = %q", got)
 	}
 }

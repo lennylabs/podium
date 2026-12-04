@@ -8,10 +8,11 @@ import (
 // memoryAttestations holds the §4.7.11 attestation tables of the memory
 // store. The store lock guards it.
 type memoryAttestations struct {
-	// bundles is keyed by tenant and digest, links by tenant and version
-	// (mkey) and then by link key, and roots by instance.
+	// bundles is keyed by tenant and digest, links by the per-layer key of
+	// their version (manifestKey) and then by link key, and roots by
+	// instance.
 	bundles map[[2]string]StoredAttestation
-	links   map[string]map[LinkKey]AttestationLink
+	links   map[manifestKey]map[LinkKey]AttestationLink
 	roots   map[string]RootRecord
 }
 
@@ -21,7 +22,7 @@ func (s *Memory) attestationTables() *memoryAttestations {
 	if s.att == nil {
 		s.att = &memoryAttestations{
 			bundles: map[[2]string]StoredAttestation{},
-			links:   map[string]map[LinkKey]AttestationLink{},
+			links:   map[manifestKey]map[LinkKey]AttestationLink{},
 			roots:   map[string]RootRecord{},
 		}
 	}
@@ -88,28 +89,28 @@ func (s *Memory) contributesLocked(tenantID, layerID string, v VersionAttestatio
 	if layerID == "" {
 		return true
 	}
-	rec, ok := s.manifests[mkey(tenantID, v.ArtifactID, v.Version)]
-	return ok && rec.Layer == layerID
+	_, ok := s.manifests[mkey(tenantID, v.Layer, v.ArtifactID, v.Version)]
+	return ok && v.Layer == layerID
 }
 
 // writeVersionLocked applies the write of one version and returns the link
 // updates that applied.
 func (s *Memory) writeVersionLocked(tenantID string, v VersionAttestations) []AttestationLink {
 	t := s.attestationTables()
-	vk := mkey(tenantID, v.ArtifactID, v.Version)
+	vk := mkey(tenantID, v.Layer, v.ArtifactID, v.Version)
 	links := t.links[vk]
 	if links == nil || v.ReplaceLinks {
 		links = map[LinkKey]AttestationLink{}
 	}
 	for _, l := range v.Links {
-		l.ArtifactID, l.Version = v.ArtifactID, v.Version
+		l.Layer, l.ArtifactID, l.Version = v.Layer, v.ArtifactID, v.Version
 		links[l.Key()] = normalizeLink(l)
 	}
 	var updated []AttestationLink
 	for _, u := range v.Updates {
 		l := u.Link
 		if cur, ok := links[l.Key()]; ok && u.applies(cur) {
-			l.ArtifactID, l.Version = v.ArtifactID, v.Version
+			l.Layer, l.ArtifactID, l.Version = v.Layer, v.ArtifactID, v.Version
 			links[l.Key()] = normalizeLink(l)
 			updated = append(updated, links[l.Key()])
 		}
@@ -164,7 +165,7 @@ func (s *Memory) ListAttestationLinks(_ context.Context, tenantID string, f Link
 	var out []AttestationLink
 	for vk, links := range s.attestationTables().links {
 		for _, l := range links {
-			if mkey(tenantID, l.ArtifactID, l.Version) != vk || !s.linkMatchesLocked(tenantID, l, f) {
+			if vk.tenant != tenantID || !s.linkMatchesLocked(vk, l, f) {
 				continue
 			}
 			l.AttestedAt = s.attestationTables().bundles[[2]string{tenantID, l.Digest}].AttestedAt
@@ -175,8 +176,12 @@ func (s *Memory) ListAttestationLinks(_ context.Context, tenantID string, f Link
 	return out, nil
 }
 
-// linkMatchesLocked applies f to a link of tenantID.
-func (s *Memory) linkMatchesLocked(tenantID string, l AttestationLink, f LinkFilter) bool {
+// linkMatchesLocked applies f to a link stored under the version key vk. A
+// layer filter matches the links that the layer's own copy of the version
+// holds.
+//
+// Spec: §4.7.11 (Link ownership)
+func (s *Memory) linkMatchesLocked(vk manifestKey, l AttestationLink, f LinkFilter) bool {
 	switch {
 	case f.ArtifactID != "" && l.ArtifactID != f.ArtifactID,
 		f.Version != "" && l.Version != f.Version,
@@ -185,8 +190,8 @@ func (s *Memory) linkMatchesLocked(tenantID string, l AttestationLink, f LinkFil
 	case f.LayerID == "":
 		return true
 	}
-	rec, ok := s.manifests[mkey(tenantID, l.ArtifactID, l.Version)]
-	return ok && rec.Layer == f.LayerID
+	_, ok := s.manifests[vk]
+	return ok && vk.layer == f.LayerID
 }
 
 // ListRootRecords returns every root record by instance.
@@ -242,7 +247,7 @@ func (s *Memory) sweepAttestationsLocked() {
 			continue
 		}
 		for _, l := range links {
-			linked[[2]string{s.manifests[vk].TenantID, l.Digest}] = true
+			linked[[2]string{vk.tenant, l.Digest}] = true
 		}
 	}
 	for k := range t.bundles {

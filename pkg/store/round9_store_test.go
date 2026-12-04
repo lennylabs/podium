@@ -48,8 +48,9 @@ func TestSQLite_SubSecondTimeComparisons(t *testing.T) {
 		t.Fatal(err)
 	}
 	exec(`UPDATE manifests SET deprecated = 1, deprecated_at = ? WHERE artifact_id = 'a'`, after.Format(time.RFC3339Nano))
-	if n, err := s.PurgeDeprecatedManifests(ctx, cutoff); n != 0 || err != nil {
-		t.Errorf("PurgeDeprecatedManifests = %d, %v; want the version deprecated after the cutoff kept", n, err)
+	versions := []ManifestRecord{{TenantID: "t", ArtifactID: "a", Version: "1.0.0", Layer: "live"}}
+	if n, err := s.PurgeDeprecatedVersions(ctx, "t", versions, cutoff); n != 0 || err != nil {
+		t.Errorf("PurgeDeprecatedVersions = %d, %v; want the version deprecated after the cutoff kept", n, err)
 	}
 
 	// A dependency edge tombstoned 1 ns after the cutoff.
@@ -115,7 +116,7 @@ func TestRegisterLayerConfigUnlessLive(t *testing.T) {
 			if got, err := s.GetLayerConfig(ctx, tenant, "L"); err != nil || got.LocalPath != "/y" {
 				t.Errorf("registration over the soft-deleted row = %+v, %v", got, err)
 			}
-			if _, err := s.GetManifest(ctx, tenant, "L/a", "1.0.0"); !errors.Is(err, ErrNotFound) {
+			if _, err := s.GetManifest(ctx, tenant, "L", "L/a", "1.0.0"); !errors.Is(err, ErrNotFound) {
 				t.Errorf("the earlier registration's version is served after the registration: %v", err)
 			}
 		})

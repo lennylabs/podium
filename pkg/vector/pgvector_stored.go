@@ -9,15 +9,15 @@ import (
 	"strings"
 )
 
-// StoredVector reads the embedding of the (tenant, id, version) row and the
-// model it is tagged with.
-func (p *PgVector) StoredVector(ctx context.Context, tenantID, _, artifactID, version string) ([]float32, string, error) {
+// StoredVector reads the embedding of the (tenant, layer, id, version) row and
+// the model it is tagged with.
+func (p *PgVector) StoredVector(ctx context.Context, tenantID, layerID, artifactID, version string) ([]float32, string, error) {
 	var literal, model string
 	err := p.db.QueryRowContext(ctx, `
 		SELECT embedding::text, model_id
 		FROM vec_artifacts
-		WHERE tenant_id = $1 AND artifact_id = $2 AND version = $3`,
-		tenantID, artifactID, version).Scan(&literal, &model)
+		WHERE tenant_id = $1 AND layer = $2 AND artifact_id = $3 AND version = $4`,
+		tenantID, layerID, artifactID, version).Scan(&literal, &model)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, "", ErrNotFound
 	}
@@ -45,8 +45,8 @@ func (p *PgVector) CosineSimilarities(ctx context.Context, tenantID string, vec 
 		err := p.db.QueryRowContext(ctx, `
 			SELECT embedding <=> $1::vector
 			FROM vec_artifacts
-			WHERE tenant_id = $2 AND artifact_id = $3 AND version = $4`,
-			literal, tenantID, k.ArtifactID, k.Version).Scan(&dist)
+			WHERE tenant_id = $2 AND layer = $3 AND artifact_id = $4 AND version = $5`,
+			literal, tenantID, k.Layer, k.ArtifactID, k.Version).Scan(&dist)
 		if errors.Is(err, sql.ErrNoRows) {
 			continue
 		}

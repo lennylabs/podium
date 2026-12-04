@@ -163,6 +163,10 @@ type StoredAttestation struct {
 //
 // Spec: §4.7.11 (Attestation storage)
 type AttestationLink struct {
+	// Layer is the layer of the stored row the link references, which keys
+	// the link with ArtifactID and Version. A read fills it; a write takes
+	// the layer of its VersionAttestations.
+	Layer          string
 	ArtifactID     string
 	Version        string
 	PredicateType  string
@@ -196,8 +200,9 @@ func (l AttestationLink) Key() LinkKey {
 }
 
 // LinkFilter selects the links ListAttestationLinks returns. An empty member
-// matches every value. LayerID matches the links of versions whose stored
-// row, live or soft-deleted, records that layer.
+// matches every value. LayerID matches the links that record that layer and
+// whose layer's copy of the version is stored, live or soft-deleted, so it
+// never selects the links of another layer's copy of the same version.
 type LinkFilter struct {
 	LayerID    string
 	ArtifactID string
@@ -205,8 +210,12 @@ type LinkFilter struct {
 	Digest     string
 }
 
-// VersionAttestations is the attestation write of one version.
+// VersionAttestations is the attestation write of one version. Layer is the
+// layer whose row holds the version: a link is keyed by the layer with the
+// artifact and version (§13.4 Key migrations), and the write applies only to
+// that layer's row.
 type VersionAttestations struct {
+	Layer      string
 	ArtifactID string
 	Version    string
 	// ReplaceLinks replaces every stored link of the version with Links.

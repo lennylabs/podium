@@ -19,8 +19,7 @@ import (
 const autoVersionDuplicateConstraint = "auto_version_duplicate_content"
 
 // autoVersionDuplicateReason is the reason of that rejection. It names no
-// version and no layer, because the matching row can belong to another layer
-// or be soft-deleted.
+// version, because the matching row can be soft-deleted.
 //
 // Spec: §7.3.1
 const autoVersionDuplicateReason = "content matches an earlier stored version of this skill, " +
@@ -34,14 +33,16 @@ const autoVersionDuplicateReason = "content matches an earlier stored version of
 // reports the §7.3.1 conflict, and a later ingest assigns the version.
 const autoVersionAttempts = 3
 
-// listManifestRows reads every manifest row of the tenant, soft-deleted rows
-// included, and groups the rows by artifact ID.
+// listLayerRows reads every manifest row the layer contributed, soft-deleted
+// and retired rows included, and groups the rows by artifact ID. A cycle reads
+// no row of another layer at any step that decides its answer, so this is the
+// only listing ingest reads.
 //
-// Spec: §7.3.1
-func listManifestRows(ctx context.Context, st store.Store, tenantID string) (map[string][]store.ManifestRecord, error) {
-	all, err := st.ListManifestsIncludingDeleted(ctx, tenantID)
+// Spec: §4.6 (Same-ID copies), §7.3.1 (Rows of other layers)
+func listLayerRows(ctx context.Context, st store.Store, tenantID, layerID string) (map[string][]store.ManifestRecord, error) {
+	all, err := st.ListLayerManifests(ctx, tenantID, layerID, true)
 	if err != nil {
-		return nil, fmt.Errorf("ingest: list manifests: %w", err)
+		return nil, fmt.Errorf("ingest: list the layer's manifests: %w", err)
 	}
 	byID := map[string][]store.ManifestRecord{}
 	for _, m := range all {
@@ -57,29 +58,11 @@ func listManifestRows(ctx context.Context, st store.Store, tenantID string) (map
 // Spec: §4.1, §4.6, §7.3.1
 func retired(m store.ManifestRecord) bool { return manifest.RetiredRow(m.Frontmatter, m.Type) }
 
-// crossLayerRows returns the non-deleted, non-retired rows of rowsByID that a
-// layer other than layerID and outside exempt contributed, grouped by artifact
-// ID. A soft-deleted row and a row the §4.6 no-inheritance rule retires are
-// served by no read path, so neither is a §4.6 collision. A row of an exempt
-// layer is no collision either: exempt holds the user-defined layers when
-// layerID is admin-defined (collisionExempt).
-//
-// Spec: §4.6
-func crossLayerRows(rowsByID map[string][]store.ManifestRecord, layerID string, exempt map[string]bool) map[string][]store.ManifestRecord {
-	out := map[string][]store.ManifestRecord{}
-	for id, rows := range rowsByID {
-		for _, m := range rows {
-			if m.Layer != layerID && !exempt[m.Layer] && m.DeletedAt == nil && !retired(m) {
-				out[id] = append(out[id], m)
-			}
-		}
-	}
-	return out
-}
-
 // assignVersion picks the registry-assigned version for a skill that declares
-// none, from rows (every stored row of the skill's artifact ID, soft-deleted
-// rows included), the ingesting layer, and the incoming content hash:
+// none, from rows (the ingesting layer's stored rows of the skill's artifact
+// ID, soft-deleted rows included), the ingesting layer, and the incoming
+// content hash. A row of another layer in rows is ignored, so no step of the
+// answer depends on another layer's rows:
 //
 //  1. When the layer's own row, the most recently ingested non-deleted,
 //     non-retired row the layer contributed at any version (ordered as `latest` orders
@@ -95,7 +78,9 @@ func crossLayerRows(rowsByID map[string][]store.ManifestRecord, layerID string, 
 //     hash under different versions. A row of another layer is no match, so
 //     the answer confirms nothing about another layer's bytes (§7.3.1).
 //  4. Otherwise the version is 0.0.0-auto.<N> with N one more than the highest
-//     N any row carries, or 0 when no row carries the form.
+//     N a row of the layer carries, or 0 when none carries the form. Two
+//     layers can therefore each hold 0.0.0-auto.<N> of one artifact with
+//     different bytes.
 //
 // Soft-deleted rows join the duplicate set and the N derivation, because
 // restoring their layer (§8.4) serves them again and their keys still block
@@ -114,20 +99,23 @@ func crossLayerRows(rowsByID map[string][]store.ManifestRecord, layerID string, 
 //
 // assignVersion reads no store and no clock.
 //
-// Spec: §7.3.1, §4.7.6
+// Spec: §7.3.1, §4.7.6, §4.6 (Same-ID copies)
 func assignVersion(rows []store.ManifestRecord, layerID, hash string) (v string, duplicate bool) {
 	var own, removed []version.Candidate
 	ownHash := map[string]string{}
 	maxN := -1
 	for _, r := range rows {
-		if r.Layer == layerID && r.DeletedAt == nil && !retired(r) {
+		if r.Layer != layerID {
+			continue
+		}
+		if r.DeletedAt == nil && !retired(r) {
 			own = append(own, version.Candidate{Version: r.Version, IngestedAt: r.IngestedAt})
 			ownHash[r.Version] = r.ContentHash
 		}
-		if r.Layer == layerID && r.DeletedAt != nil && !retired(r) && r.ContentHash == hash {
+		if r.DeletedAt != nil && !retired(r) && r.ContentHash == hash {
 			removed = append(removed, version.Candidate{Version: r.Version, IngestedAt: r.IngestedAt})
 		}
-		if r.Layer == layerID && r.ContentHash == hash {
+		if r.ContentHash == hash {
 			duplicate = true
 		}
 		if n, ok := manifest.IsAutoVersion(r.Version); ok && n > maxN {

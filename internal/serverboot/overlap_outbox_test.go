@@ -186,13 +186,13 @@ func TestOverlapOutboxHook_NewerVersionReplacesRetry(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	_, _, hook, _ := laggingOutbox(t)
-	hook.retries[overlapRetryKey{tenant: "default", artifactID: "fin-invoices"}] = overlapRetry{version: "0.9.0", passesLeft: 2}
-	hook.retries[overlapRetryKey{tenant: "default", artifactID: "fin-ledger"}] = overlapRetry{version: "0.5.0", passesLeft: 2}
-	hook.afterPass(ctx, []outboxWrite{{row: store.VectorPending{TenantID: "default", ArtifactID: "fin-invoices", Version: "1.0.0"}}})
+	hook.retries[overlapRetryKey{tenant: "default", layer: "team", artifactID: "fin-invoices"}] = overlapRetry{version: "0.9.0", passesLeft: 2}
+	hook.retries[overlapRetryKey{tenant: "default", layer: "team", artifactID: "fin-ledger"}] = overlapRetry{version: "0.5.0", passesLeft: 2}
+	hook.afterPass(ctx, []outboxWrite{{row: store.VectorPending{TenantID: "default", Layer: "team", ArtifactID: "fin-invoices", Version: "1.0.0"}}})
 	want := map[overlapRetryKey]overlapRetry{
-		{tenant: "default", artifactID: "fin-invoices"}: {version: "1.0.0", passesLeft: overlapReadRetryPasses},
+		{tenant: "default", layer: "team", artifactID: "fin-invoices"}: {version: "1.0.0", passesLeft: overlapReadRetryPasses},
 	}
-	if len(hook.retries) != len(want) || hook.retries[overlapRetryKey{tenant: "default", artifactID: "fin-invoices"}] != want[overlapRetryKey{tenant: "default", artifactID: "fin-invoices"}] {
+	if len(hook.retries) != len(want) || hook.retries[overlapRetryKey{tenant: "default", layer: "team", artifactID: "fin-invoices"}] != want[overlapRetryKey{tenant: "default", layer: "team", artifactID: "fin-invoices"}] {
 		t.Errorf("retries = %+v, want only fin-invoices@1.0.0 with %d passes", hook.retries, overlapReadRetryPasses)
 	}
 }
@@ -204,8 +204,8 @@ func TestOverlapOutboxHook_ConcurrentPasses(t *testing.T) {
 	ctx := context.Background()
 	_, _, hook, _ := laggingOutbox(t)
 	written := []outboxWrite{
-		{row: store.VectorPending{TenantID: "default", ArtifactID: "fin-invoices", Version: "1.0.0"}},
-		{row: store.VectorPending{TenantID: "default", ArtifactID: "fin-payables", Version: "1.0.0"}},
+		{row: store.VectorPending{TenantID: "default", Layer: "team", ArtifactID: "fin-invoices", Version: "1.0.0"}},
+		{row: store.VectorPending{TenantID: "default", Layer: "team", ArtifactID: "fin-payables", Version: "1.0.0"}},
 	}
 	var wg sync.WaitGroup
 	for i := 0; i < 8; i++ {

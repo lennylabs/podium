@@ -11,6 +11,7 @@ import (
 	"github.com/lennylabs/podium/pkg/registry/core"
 	"github.com/lennylabs/podium/pkg/store"
 	"github.com/lennylabs/podium/pkg/vector"
+	"github.com/lennylabs/podium/pkg/vector/vectortest"
 )
 
 // outboxStore is a store with the vector outbox, as memory and SQLite are.
@@ -203,7 +204,7 @@ func TestStoreRetention_RemovalsDeferredWhenAVectorDeleteFails(t *testing.T) {
 	if rows, _ := st.ListManifestsIncludingDeleted(ctx, "t"); len(rows) != 1 {
 		t.Errorf("rows while the backend did not open = %+v, want the removed version kept", rows)
 	}
-	storeRetention{st: st, vec: layerlessManaged{vector.NewMemory(8)}, layerWindow: time.Minute}.runOnce(ctx)
+	storeRetention{st: st, vec: vectortest.NewManaged(8), layerWindow: time.Minute}.runOnce(ctx)
 	if rows, _ := st.ListManifestsIncludingDeleted(ctx, "t"); len(rows) != 0 {
 		t.Errorf("rows after a sweep whose deletions succeed = %+v, want none", rows)
 	}

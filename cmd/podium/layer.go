@@ -16,6 +16,7 @@ import (
 
 	"github.com/lennylabs/podium/pkg/audit"
 	"github.com/lennylabs/podium/pkg/layer"
+	"github.com/lennylabs/podium/pkg/registry/filesystem"
 	"github.com/lennylabs/podium/pkg/registry/server"
 	"github.com/lennylabs/podium/pkg/sync"
 )
@@ -38,7 +39,8 @@ var sleepFor = func(d time.Duration) { time.Sleep(d) }
 //
 //	podium layer register --id <id> --repo <git-url> --ref <ref> [--root <subpath>] [--repo-username <name>] [--repo-token-file <path|->] [--clear-repo-credential] [<trust flags>]
 //	podium layer register --id <id> --local <path> [<trust flags>]
-//	podium layer update --id <id> [<trust flags>] [--clear-trust-requirements] [--clear-trust-require-types]
+//	podium layer update --id <id> [<trust flags>] [--clear-trust-requirements] [--clear-trust-require-types] [--reset-attestation-mark [--to-commit <sha>]]
+//	podium layer update --id <id> --restore-trust-from <file>
 //	podium layer list
 //	podium layer show <id>
 //	podium layer reorder <id> [<id> ...]
@@ -95,7 +97,8 @@ func layerCmd(args []string) int {
 // --user flags cannot express. --repo-username, --repo-token-file, and
 // --clear-repo-credential set, rotate, or remove the git layer's repository
 // credential, and the token is read from a file or standard input so it never
-// appears on the command line.
+// appears on the command line. --reset-attestation-mark, --to-commit, and
+// --restore-trust-from send the §4.7.11 mark reset with the update.
 func layerUpdate(args []string) int {
 	fs := flag.NewFlagSet("layer update", flag.ContinueOnError)
 	setUsage(fs, "Patch a registered layer's mutable fields.")
@@ -113,6 +116,7 @@ func layerUpdate(args []string) int {
 	clearUsers := fs.Bool("clear-users", false, "empty the layer's user visibility list")
 	cred := addRepoCredentialFlags(fs)
 	trust := addTrustFlags(fs, true)
+	reset := addResetFlags(fs)
 	var groups, users stringSliceFlag
 	fs.Var(&groups, "group", "OIDC group with visibility (repeatable)")
 	fs.Var(&users, "user", "OIDC subject or email with visibility (repeatable)")
@@ -133,6 +137,13 @@ func layerUpdate(args []string) int {
 		fmt.Fprintln(os.Stderr, "error: --group cannot be combined with --clear-groups, and --user cannot be combined with --clear-users")
 		return 2
 	}
+	// Spec: §7.3.1 (Layer CLI) — a misuse of the reset flags exits 2 before
+	// any flag reads a file, so a conflicting flag whose file is missing
+	// still reports the conflict.
+	if err := reset.usage(set); err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		return 2
+	}
 	body, err := cred.members(set)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error: %v\n", err)
@@ -146,6 +157,17 @@ func layerUpdate(args []string) int {
 		return trustBodyExit(err)
 	}
 	for k, v := range trustBody {
+		body[k] = v
+	}
+	// Spec: §7.3.1 (Layer CLI), §4.7.11 (Mark reset) — the reset travels in
+	// the update's body, so the registry stores it in the update's one write
+	// with the policy.
+	resetBody, err := reset.body(set, *id)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		return trustBodyExit(err)
+	}
+	for k, v := range resetBody {
 		body[k] = v
 	}
 	if set["ref"] {
@@ -647,9 +669,6 @@ type ingestConflict struct {
 	ArtifactID string `json:"artifact_id"`
 	Version    string `json:"version"`
 	Code       string `json:"code"`
-	// Concurrent marks a conflict another layer's concurrent ingest caused,
-	// which the layer's next ingest resolves (§7.3.1).
-	Concurrent bool `json:"concurrent"`
 }
 
 // ingestRejection is one artifact the cycle rejected rather than storing.
@@ -691,9 +710,10 @@ type ingestReport struct {
 	EmbeddingFailures []ingestEmbeddingFailure `json:"embedding_failures"`
 	// Removed names the artifacts the cycle soft-deleted (§7.3.1).
 	Removed []string `json:"removed"`
-	// Superseded reports that a later cycle of the layer, or a write that
-	// changed the layer, took the cycle's claim and this cycle stopped at a
-	// check (§7.3.1).
+	// Superseded reports that a later claim, an unregister, a change of the
+	// attestation record or trust policy, or an update, a start, or a
+	// registration that changed the layer and cleared the cycle's claim
+	// stopped this cycle at a check (§7.3.1).
 	Superseded bool `json:"superseded"`
 }
 
@@ -739,15 +759,11 @@ func writeIngestReport(stdout, stderr io.Writer, layerID string, body []byte) (d
 	// so the author sees which artifact must have its version bumped. A snapshot
 	// with only conflicts surfaces as a 409 through the transport arm.
 	for _, c := range report.Conflicts {
-		remedy := "bump the version"
-		if c.Concurrent {
-			remedy = "another layer's ingest stored this version while the cycle ran, and the layer's next ingest stores the artifact"
-		}
-		_, _ = fmt.Fprintf(stderr, "conflict: %s@%s rejected (%s); %s\n", c.ArtifactID, c.Version, c.Code, remedy)
+		_, _ = fmt.Fprintf(stderr, "conflict: %s@%s rejected (%s); bump the version\n", c.ArtifactID, c.Version, c.Code)
 	}
 	// §13.10 / §4.6 / §4.7.8: an artifact dropped for a non-conflict reason
-	// (sensitivity floor, cross-layer collision, a declared extends:, quota,
-	// or a data-plane resource-store failure).
+	// (sensitivity floor, a declared extends:, quota, or a data-plane
+	// resource-store failure).
 	for _, rj := range report.Rejected {
 		printRejected(stderr, rj.ArtifactID, rj.Code, rj.Reason)
 	}
@@ -757,10 +773,13 @@ func writeIngestReport(stdout, stderr io.Writer, layerID string, body []byte) (d
 	// §7.3.1 (Removed artifacts): supersession is reported without changing
 	// the exit status. A later cycle ingests the source, so this one is not a
 	// failure, but an empty report would read as a source with nothing new.
-	// The cause is a later cycle, or an update, a start, or a registration
-	// that changed the layer and cleared the cycle's claim.
+	// Spec: §7.3.1 (Removed artifacts) — a later claim, an unregister, a
+	// change of the attestation record or the trust policy, and an update, a
+	// start, or a registration that changed the layer and cleared the cycle's
+	// claim each supersede a cycle, and the response does not say which one
+	// did.
 	if report.Superseded {
-		_, _ = fmt.Fprintf(stderr, "superseded: a later cycle or a change to layer %s superseded this cycle before it finished; this cycle stopped there and recorded no reference\n", layer)
+		_, _ = fmt.Fprintf(stderr, "superseded: a later ingest cycle of layer %s, an unregister of the layer, a change of its attestation record or trust policy, or a write that changed the layer and cleared the claim stopped this cycle before it finished; this cycle stopped there and recorded no reference\n", layer)
 	}
 	// §4.7: the artifact is stored and served, so a failed embedding call is
 	// reported without changing the exit status.
@@ -803,6 +822,19 @@ func reportDropped(w io.Writer, dropped []layer.Drop, dryRun bool) bool {
 		printRejected(w, d.ArtifactID, d.Code, reason)
 	}
 	return len(dropped) > 0
+}
+
+// reportShadowed names on w each copy a filesystem-source composition
+// overrode: the identifier, the layer of the overridden copy, and the
+// higher-precedence layer whose copy the run keeps. An overridden copy is no
+// failure, so the line does not change the exit status of the sync, the
+// override, or the render.
+//
+// Spec: §4.6 (Same-ID copies), §13.11.3
+func reportShadowed(w io.Writer, shadows []filesystem.Shadow) {
+	for _, s := range shadows {
+		_, _ = fmt.Fprintf(w, "overridden: %s in layer %q; the copy of layer %q is kept\n", s.ArtifactID, s.Overridden, s.Layer)
+	}
 }
 
 // keptOutputNote is the suffix of the rejected line of an artifact whose
@@ -934,6 +966,12 @@ func effectivePort(u *neturl.URL) string {
 // doJSON makes an HTTP request with optional JSON body and returns
 // the response bytes + status code.
 func doJSON(url, method string, body any) ([]byte, int) {
+	return doJSONHeaders(url, method, body, nil)
+}
+
+// doJSONHeaders is doJSON with further request headers, such as the §7.2
+// delivery record version a load asks for.
+func doJSONHeaders(url, method string, body any, headers map[string]string) ([]byte, int) {
 	var buf io.Reader
 	if body != nil {
 		b, _ := json.Marshal(body)
@@ -961,6 +999,9 @@ func doJSON(url, method string, body any) ([]byte, int) {
 	// Every other request goes without it.
 	if tok := os.Getenv("PODIUM_OPERATOR_TOKEN"); tok != "" && sendsOperatorToken(url) {
 		req.Header.Set(server.OperatorTokenHeader, tok)
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
 	}
 	resp, err := doJSONClient.Do(req)
 	if err != nil {

@@ -104,7 +104,7 @@ func TestDomainVectors_HiddenLayerDOMAINmdNeitherReplacesNorRanks(t *testing.T) 
 				t.Fatal(err)
 			}
 			emb := topicEmbedder{}
-			civ := buildCollocatedVectorIngest(vec, emb, false)
+			civ := buildCollocatedVectorIngest(vec, emb, false, nil)
 			ingestLayer := func(layerID string, files fstest.MapFS) {
 				t.Helper()
 				if _, err := ingest.Ingest(ctx, st, ingest.Request{

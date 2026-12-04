@@ -152,7 +152,7 @@ func TestComputeOverlap_StoresEveryServedNeighbour(t *testing.T) {
 	f.put("b", "1.0.0", "L", "bravo", "", true)
 	f.put("b", "2.0.0", "L", "bravo", "", true)
 	f.put("c", "1.0.0", "L", "charlie", "", true)
-	res, err := f.reg.ComputeOverlap(f.ctx, []vector.RowKey{{ArtifactID: "a", Version: "1.0.0"}, {ArtifactID: "b", Version: "1.0.0"}})
+	res, err := f.reg.ComputeOverlap(f.ctx, []vector.RowKey{{Layer: "L", ArtifactID: "a", Version: "1.0.0"}, {Layer: "L", ArtifactID: "b", Version: "1.0.0"}})
 	if err != nil || res != (OverlapComputeResult{Computed: 1}) {
 		t.Fatalf("ComputeOverlap = %+v, %v; want a computed and b@1.0.0 skipped as not served", res, err)
 	}
@@ -181,7 +181,7 @@ func TestComputeOverlap_NeighborCountIsRecordsStored(t *testing.T) {
 	f.put("a", "1.0.0", "L", "alpha", "", true)
 	f.put("b", "1.0.0", "L", "bravo", "", true)
 	f.put("c", "1.0.0", "L", "charlie", "", true)
-	res, err := f.reg.ComputeOverlap(f.ctx, []vector.RowKey{{ArtifactID: "a", Version: "1.0.0"}})
+	res, err := f.reg.ComputeOverlap(f.ctx, []vector.RowKey{{Layer: "L", ArtifactID: "a", Version: "1.0.0"}})
 	if err != nil || res != (OverlapComputeResult{Computed: 1}) {
 		t.Fatalf("ComputeOverlap = %+v, %v", res, err)
 	}
@@ -199,7 +199,7 @@ func TestComputeOverlap_FailureKeepsRecords(t *testing.T) {
 	f.put("a", "1.0.0", "L", "alpha", "", true)
 	f.put("b", "1.0.0", "L", "bravo", "", true)
 	f.put("n", "1.0.0", "L", "novector", "", false)
-	key := []vector.RowKey{{ArtifactID: "a", Version: "1.0.0"}}
+	key := []vector.RowKey{{Layer: "L", ArtifactID: "a", Version: "1.0.0"}}
 	if _, err := f.reg.ComputeOverlap(f.ctx, key); err != nil {
 		t.Fatalf("ComputeOverlap: %v", err)
 	}
@@ -207,7 +207,7 @@ func TestComputeOverlap_FailureKeepsRecords(t *testing.T) {
 	f.idx.fail = true
 	res, _ := f.reg.ComputeOverlap(f.ctx, key)
 	f.idx.fail = false
-	noVec, _ := f.reg.ComputeOverlap(f.ctx, []vector.RowKey{{ArtifactID: "n", Version: "1.0.0"}})
+	noVec, _ := f.reg.ComputeOverlap(f.ctx, []vector.RowKey{{Layer: "L", ArtifactID: "n", Version: "1.0.0"}})
 	if err := f.idx.PutModel(f.ctx, "t", "L", "a", "1.0.0", overlapVectors["alpha"], "m0"); err != nil {
 		t.Fatalf("PutModel: %v", err)
 	}
@@ -278,7 +278,7 @@ func (h *hostedIndex) QueryText(_ context.Context, _, text string, k int, _ vect
 // with the projection text and stamps records with its hosted model.
 func TestComputeOverlap_ManagedAndSelfEmbedding(t *testing.T) {
 	t.Parallel()
-	matches := []vector.Match{{ArtifactID: "a", Version: "1.0.0", Distance: 0}, {ArtifactID: "b", Version: "1.0.0", Distance: 0.12}}
+	matches := []vector.Match{{Layer: "L", ArtifactID: "a", Version: "1.0.0", Distance: 0}, {Layer: "L", ArtifactID: "b", Version: "1.0.0", Distance: 0.12}}
 	for name, tc := range map[string]struct {
 		idx   vector.Provider
 		emb   bool
@@ -297,7 +297,7 @@ func TestComputeOverlap_ManagedAndSelfEmbedding(t *testing.T) {
 		} else {
 			f.reg.WithVectorSearch(tc.idx, nil)
 		}
-		if _, err := f.reg.ComputeOverlap(f.ctx, []vector.RowKey{{ArtifactID: "a", Version: "1.0.0"}}); err != nil {
+		if _, err := f.reg.ComputeOverlap(f.ctx, []vector.RowKey{{Layer: "L", ArtifactID: "a", Version: "1.0.0"}}); err != nil {
 			t.Fatalf("%s: ComputeOverlap: %v", name, err)
 		}
 		recs := f.records()
@@ -312,12 +312,21 @@ func TestComputeOverlap_ManagedAndSelfEmbedding(t *testing.T) {
 
 // joinedKeys renders a set's members in order, so a case compares a whole set
 // at once.
-func joinedKeys(set map[string]bool) string {
+func joinedKeys(set map[store.OverlapCopy]bool) string {
 	out := make([]string, 0, len(set))
 	for k := range set {
-		out = append(out, k)
+		out = append(out, k.Layer+k.ArtifactID)
 	}
 	sort.Strings(out)
+	return strings.Join(out, ",")
+}
+
+// joinedCopies renders copies as layer+ID, comma-separated, in their order.
+func joinedCopies(cs []store.OverlapCopy) string {
+	out := make([]string, len(cs))
+	for i, c := range cs {
+		out[i] = c.Layer + c.ArtifactID
+	}
 	return strings.Join(out, ",")
 }
 
@@ -337,9 +346,9 @@ func ownedSummary(recs []store.OverlapRecord) string {
 // peer, and deletes rather than computes an artifact that is no longer served.
 func TestStaleOverlapArtifacts(t *testing.T) {
 	t.Parallel()
-	served := map[string]store.ManifestRecord{}
+	served := map[store.OverlapCopy]store.ManifestRecord{}
 	for _, id := range []string{"b", "cur", "lonely", "missing", "oldmodel", "oldver", "peergone", "peerold"} {
-		served[id] = store.ManifestRecord{ArtifactID: id, Version: "2"}
+		served[store.OverlapCopy{ArtifactID: id}] = store.ManifestRecord{ArtifactID: id, Version: "2"}
 	}
 	run := func(id, version, model string) store.OverlapComputation {
 		return store.OverlapComputation{ArtifactID: id, Version: version, ModelID: model}
@@ -359,7 +368,7 @@ func TestStaleOverlapArtifacts(t *testing.T) {
 		rec("orphan", "1", "b", "2"),
 	}
 	got := joinedKeys(staleOverlapArtifacts(served, records, runs, "m1"))
-	gone := strings.Join(unservedOverlapArtifacts(served, records, runs), ",")
+	gone := joinedCopies(unservedOverlapArtifacts(served, records, runs))
 	if got != "missing,oldmodel,oldver,peergone,peerold" || gone != "gone,orphan" {
 		t.Errorf("stale = %s, want missing,oldmodel,oldver,peergone,peerold; unserved = %s, want gone,orphan", got, gone)
 	}
@@ -492,7 +501,7 @@ func TestComputeOverlap_WideningIsBounded(t *testing.T) {
 		f.put("a", latest, "L", "alpha", "", true)
 	}
 	f.put("c", "1.0.0", "L", "charlie", "", true)
-	res, err := f.reg.ComputeOverlap(f.ctx, []vector.RowKey{{ArtifactID: "a", Version: latest}})
+	res, err := f.reg.ComputeOverlap(f.ctx, []vector.RowKey{{Layer: "L", ArtifactID: "a", Version: latest}})
 	runs, _ := f.st.ListOverlapComputations(f.ctx, "t")
 	if err != nil || res != (OverlapComputeResult{Computed: 1}) || len(f.records()) != 0 || len(runs) != 1 || runs[0].Version != latest {
 		t.Fatalf("ComputeOverlap = %+v, %v; records %d, entries %+v; want a computed with no record", res, err, len(f.records()), runs)
@@ -508,10 +517,10 @@ func TestComputeOverlap_WideningIsBounded(t *testing.T) {
 func TestComputeOverlap_WidensOnManagedBackends(t *testing.T) {
 	t.Parallel()
 	matches := []vector.Match{
-		{ArtifactID: "a", Version: "1.0.0", Distance: 0},
-		{ArtifactID: "a", Version: "0.9.0", Distance: 0},
-		{ArtifactID: "a", Version: "0.8.0", Distance: 0},
-		{ArtifactID: "b", Version: "1.0.0", Distance: 0.12},
+		{Layer: "L", ArtifactID: "a", Version: "1.0.0", Distance: 0},
+		{Layer: "L", ArtifactID: "a", Version: "0.9.0", Distance: 0},
+		{Layer: "L", ArtifactID: "a", Version: "0.8.0", Distance: 0},
+		{Layer: "L", ArtifactID: "b", Version: "1.0.0", Distance: 0.12},
 	}
 	hosted := &hostedIndex{managedRows: managedRows{matches: matches}}
 	for name, tc := range map[string]struct {
@@ -525,7 +534,7 @@ func TestComputeOverlap_WidensOnManagedBackends(t *testing.T) {
 		f.reg.WithVectorSearch(tc.idx, tc.emb).WithOverlapChecks(lint.Thresholds{}, lint.SemanticConfig{Enabled: true, Neighbors: 1})
 		f.put("a", "1.0.0", "L", "alpha", "", false)
 		f.put("b", "1.0.0", "L", "bravo", "", false)
-		if _, err := f.reg.ComputeOverlap(f.ctx, []vector.RowKey{{ArtifactID: "a", Version: "1.0.0"}}); err != nil {
+		if _, err := f.reg.ComputeOverlap(f.ctx, []vector.RowKey{{Layer: "L", ArtifactID: "a", Version: "1.0.0"}}); err != nil {
 			t.Fatalf("%s: ComputeOverlap: %v", name, err)
 		}
 		if recs := f.records(); ownedSummary(recs) != "a>b" || math.Abs(recs[0].Similarity-0.88) > 1e-6 {
@@ -566,7 +575,7 @@ func TestComputeOverlap_OwnershipKeepsPeersRecords(t *testing.T) {
 	keys := func(ids ...string) []vector.RowKey {
 		out := make([]vector.RowKey, len(ids))
 		for i, id := range ids {
-			out[i] = vector.RowKey{ArtifactID: id, Version: "1.0.0"}
+			out[i] = vector.RowKey{Layer: "L", ArtifactID: id, Version: "1.0.0"}
 		}
 		return out
 	}
@@ -636,7 +645,7 @@ func (s *faultyOverlapStore) ListOverlapComputations(ctx context.Context, tenant
 	return s.Memory.ListOverlapComputations(ctx, tenant)
 }
 
-func (s *faultyOverlapStore) DeleteOverlapArtifacts(ctx context.Context, tenant string, ids []string) error {
+func (s *faultyOverlapStore) DeleteOverlapArtifacts(ctx context.Context, tenant string, ids []store.OverlapCopy) error {
 	if s.failDelete {
 		return errors.New("delete refused")
 	}

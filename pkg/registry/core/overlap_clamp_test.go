@@ -28,15 +28,15 @@ func (o overshootScorer) CosineSimilarities(_ context.Context, _ string, _ []flo
 func TestComputeOverlap_SimilarityClampedToUnitRange(t *testing.T) {
 	t.Parallel()
 	managed := newManagedIndex([]vector.Match{
-		{ArtifactID: "b", Version: "1.0.0", Distance: -0.0000222},
-		{ArtifactID: "c", Version: "1.0.0", Distance: 1.5},
+		{Layer: "L", ArtifactID: "b", Version: "1.0.0", Distance: -0.0000222},
+		{Layer: "L", ArtifactID: "c", Version: "1.0.0", Distance: 1.5},
 	})
 	f := newOverlapFixture(t, []layer.Layer{publicLayer("L")})
 	f.put("a", "1.0.0", "L", "alpha", "", false)
 	f.put("b", "1.0.0", "L", "bravo", "", false)
 	f.put("c", "1.0.0", "L", "charlie", "", false)
 	f.reg.WithVectorSearch(managed, overlapEmbedder{model: "m1"})
-	if _, err := f.reg.ComputeOverlap(f.ctx, []vector.RowKey{{ArtifactID: "a", Version: "1.0.0"}}); err != nil {
+	if _, err := f.reg.ComputeOverlap(f.ctx, []vector.RowKey{{Layer: "L", ArtifactID: "a", Version: "1.0.0"}}); err != nil {
 		t.Fatalf("ComputeOverlap: %v", err)
 	}
 	got := map[string]float64{}
@@ -52,7 +52,7 @@ func TestComputeOverlap_SimilarityClampedToUnitRange(t *testing.T) {
 	g.reg.WithVectorSearch(scorer, overlapEmbedder{table: overlapVectors, model: "m1"})
 	g.put("a", "1.0.0", "L", "alpha", "", true)
 	g.put("a2", "1.0.0", "L", "alpha", "", true)
-	if _, err := g.reg.ComputeOverlap(g.ctx, []vector.RowKey{{ArtifactID: "a", Version: "1.0.0"}}); err != nil {
+	if _, err := g.reg.ComputeOverlap(g.ctx, []vector.RowKey{{Layer: "L", ArtifactID: "a", Version: "1.0.0"}}); err != nil {
 		t.Fatalf("ComputeOverlap: %v", err)
 	}
 	if recs := g.records(); len(recs) != 1 || recs[0].Similarity != 1 {

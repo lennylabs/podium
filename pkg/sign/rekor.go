@@ -114,16 +114,6 @@ func sha256Digest(contentHash string) ([]byte, error) {
 	return hex.DecodeString(hexStr)
 }
 
-// decodeContentHash parses an "alg:hex" string and returns the raw
-// hash bytes.
-func decodeContentHash(s string) ([]byte, error) {
-	_, hexStr, err := splitContentHash(s)
-	if err != nil {
-		return nil, err
-	}
-	return hex.DecodeString(hexStr)
-}
-
 // splitContentHash splits "sha256:abc..." into ("sha256", "abc...").
 func splitContentHash(contentHash string) (string, string, error) {
 	i := strings.Index(contentHash, ":")

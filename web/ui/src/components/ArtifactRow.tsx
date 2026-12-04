@@ -1,16 +1,9 @@
-// One row per catalog entity. The domain browser and the search surface
-// receive the same descriptor, so both render this row and neither formats
-// the same field twice.
+// One row per search result. The row formats each field of the descriptor
+// once, and the domain browser's table renders the same marks from the same
+// components.
 
-import {
-  CuratedBadge,
-  FoldedFromBadge,
-  SensitivityBadge,
-  SurfacedLabel,
-  TypeBadge,
-  formatVersion,
-} from './primitives';
-import { RowOutcome } from './AttestationMarks';
+import { SensitivityBadge, TypeBadge, formatVersion } from './primitives';
+import { BoundedValue, RowOutcome } from './AttestationMarks';
 import { UsageLine } from './Usage';
 import type { ArtifactDescriptor } from '../api';
 import { artifactHref, artifactLeaf } from '../route';
@@ -61,6 +54,37 @@ function RelevanceBars({ filled }: { filled: number }) {
   );
 }
 
+/** LayerMark names the layer a row's `layer` member names, which is the
+ * reader's serving layer of the artifact (§4.6 *Same-ID copies*), in quiet
+ * mono with no box. The version beside it stays bare meta for the same
+ * reason, so a row never carries three equal-weight pills. A row without the
+ * member, which an earlier release stored with no layer, carries no mark. The
+ * name is the registry's and is drawn as its own bounded, escaped
+ * bidirectional run, so it cannot reorder the row around it.
+ *
+ * Spec: §13.10 */
+export function LayerMark({ layer }: { layer?: string }) {
+  if (layer === undefined || layer === '') {
+    return null;
+  }
+  return (
+    <span className="mono quiet artifact-layer" data-testid="row-layer">
+      from <BoundedValue className="artifact-layer-name" text={layer} />
+    </span>
+  );
+}
+
+/** LayerLabel is a layer ID as a sentence states it: in mono, isolated as
+ * its own bidirectional run, escaped, and bounded in length, because the ID
+ * comes from the address or from the registry rather than from the page. The
+ * empty ID, which rows an earlier release stored carry, is stated as such
+ * rather than as an empty run.
+ *
+ * Spec: §13.10 */
+export function LayerLabel({ layer }: { layer: string }) {
+  return layer === '' ? <span>a layer with no ID</span> : <BoundedValue className="mono" text={layer} />;
+}
+
 /** ArtifactRow draws one entry. ranked marks a row that arrived from a ranked
  * result set, which is what decides whether the row carries a relevance
  * indicator and where it places its type and version. */
@@ -70,8 +94,6 @@ export function ArtifactRow({
   rank = 0,
   resultCount = 0,
   matchedByMeaning = false,
-  titled = false,
-  dense = false,
   usage,
 }: {
   artifact: ArtifactDescriptor;
@@ -88,18 +110,6 @@ export function ArtifactRow({
    * score. It says how the row matched rather than how strongly, so the row
    * keeps its rank indicator and carries the label beside it. */
   matchedByMeaning?: boolean;
-  /** titled marks a row that already stands under a head naming what it is.
-   * The at-scale surface groups the domain author's picks under such a head,
-   * and a curated marker on every row under it states the head again once per
-   * row. */
-  titled?: boolean;
-  /** dense marks a row drawn beside the at-scale artifact table, which clips
-   * every description to one line and carries the tags in a column of their
-   * own. A row that keeps the listing treatment beside that table draws the
-   * same kind of entry at roughly twice the height, so the block above the
-   * table pushes it down the page and the surface reads as two listings
-   * rather than one (§13.10). */
-  dense?: boolean;
   /** usage is the row's last 30 days, read for the whole list in one request
    * after it rendered. An absent cell is a list that reads no usage, or whose
    * read failed, and the row draws no usage line (§13.10). */
@@ -124,7 +134,7 @@ export function ArtifactRow({
     </>
   );
   return (
-    <li className={dense ? 'artifact-row artifact-row-dense' : 'artifact-row'}>
+    <li className="artifact-row">
       {/* The relevance column. The indicator leads the row rather than
           trailing the badges, because a badge row is as wide as the values it
           happens to carry: drawn after it, the bars land on a different x
@@ -162,20 +172,9 @@ export function ArtifactRow({
                 them to the column at the row's right edge. */}
             {ranked && marks}
             <SensitivityBadge sensitivity={artifact.sensitivity} />
-            {/* The §4.5.5 notable source, named on both its arms. The list is
-                selected from the domain's featured: entries and from the
-                usage-ranked rest, and marking the featured half alone leaves
-                the other half stating nothing, which a reader can only read as
-                the second source once they have seen a curated row elsewhere
-                in the catalog. A row under a head that already names its half
-                carries neither mark. */}
-            {!titled &&
-              (artifact.source === 'featured' ? (
-                <CuratedBadge />
-              ) : (
-                artifact.source === 'signal' && <SurfacedLabel />
-              ))}
-            <FoldedFromBadge foldedFrom={artifact.folded_from} />
+            {/* The layer that serves the reader this artifact, which is the
+                copy the row's link opens (§13.10). */}
+            <LayerMark layer={artifact.layer} />
             {matchedByMeaning && <span className="quiet label">matched by meaning</span>}
           </span>
         </div>
@@ -183,14 +182,14 @@ export function ArtifactRow({
             column holds the row's height whether the line is drawn or not, so
             omitting it leaves blank space under the identifier that reads as a
             description that failed to render. The absent case therefore states
-            itself, in the quiet tone the subdomain card and the compact
-            listing already state it in. */}
+            itself, in the quiet tone the domain table's Description cell
+            states it in. */}
         {artifact.description !== undefined && artifact.description !== '' ? (
           <p className="artifact-description">{artifact.description}</p>
         ) : (
           <p className="artifact-description quiet absent-description">No description.</p>
         )}
-        {!dense && artifact.tags !== undefined && artifact.tags.length > 0 && (
+        {artifact.tags !== undefined && artifact.tags.length > 0 && (
           <ul className="tag-list">
             {artifact.tags.map((tag) => (
               <li key={tag} className="tag">

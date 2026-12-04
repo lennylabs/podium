@@ -203,6 +203,11 @@ func (p *Pinecone) Put(ctx context.Context, tenantID, layerID, artifactID, versi
 	if err := validateDim(vec, p.Dim); err != nil {
 		return err
 	}
+	return p.putVector(ctx, tenantID, layerID, artifactID, version, vec)
+}
+
+// putVector upserts the vector of the row with vec, whatever its dimension.
+func (p *Pinecone) putVector(ctx context.Context, tenantID, layerID, artifactID, version string, vec []float32) error {
 	body := map[string]any{
 		"namespace": p.namespaceFor(tenantID),
 		"vectors": []map[string]any{{

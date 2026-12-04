@@ -30,6 +30,7 @@ func TestLoadArtifact_AlwaysRevalidate_HeadMatchServesCache(t *testing.T) {
 		case http.MethodHead:
 			atomic.AddInt32(&heads, 1)
 			w.Header().Set("X-Podium-Content-Hash", hash)
+			w.Header().Set("ETag", stubETag(hash))
 			w.WriteHeader(http.StatusOK)
 		case http.MethodGet:
 			atomic.AddInt32(&gets, 1)
@@ -40,10 +41,10 @@ func TestLoadArtifact_AlwaysRevalidate_HeadMatchServesCache(t *testing.T) {
 
 	dir := t.TempDir()
 	cache, _ := newContentCache(dir)
-	primeCachedRecord(t, cache, "team/x", fm, "cached-body")
+	rec := primeCachedRecord(t, cache, "team/x", fm, "cached-body")
 	resolutions := newResolutionCache(dir)
 	defer func() { _ = resolutions.Close() }()
-	resolutions.PutVersion("team/x", "1.0.0", hash, time.Now())
+	putCachedVersion(resolutions, rec, "1.0.0", time.Now())
 
 	srv := &mcpServer{
 		cfg:         &config{cacheDir: dir, cacheMode: "always-revalidate", registry: ts.URL, harness: "none", verifyPolicy: sign.PolicyNever},
@@ -150,6 +151,7 @@ func cachedSeccompServer(t *testing.T, root string) (*mcpServer, *int32) {
 		switch r.Method {
 		case http.MethodHead:
 			w.Header().Set("X-Podium-Content-Hash", rec.ContentHash)
+			w.Header().Set("ETag", stubETag(rec.ContentHash))
 			w.WriteHeader(http.StatusOK)
 		case http.MethodGet:
 			atomic.AddInt32(gets, 1)
@@ -160,7 +162,7 @@ func cachedSeccompServer(t *testing.T, root string) (*mcpServer, *int32) {
 
 	resolutions := newResolutionCache(dir)
 	t.Cleanup(func() { _ = resolutions.Close() })
-	resolutions.PutVersion("ops/tool", "1.0.0", rec.ContentHash, time.Now())
+	putCachedVersion(resolutions, rec, "1.0.0", time.Now())
 
 	return &mcpServer{
 		cfg: &config{
@@ -180,7 +182,6 @@ func cachedSeccompServer(t *testing.T, root string) (*mcpServer, *int32) {
 func TestLoadArtifact_AlwaysRevalidate_HeadMismatchFullFetches(t *testing.T) {
 	t.Parallel()
 	const cachedFM = "---\ntype: agent\nversion: 1.0.0\n---\n"
-	cachedHash := "sha256:" + version.CanonicalContentHash([]byte(cachedFM), nil, nil)
 	respBody := loadArtifactJSON(t, map[string]any{
 		"id": "team/x", "type": "agent", "version": "2.0.0",
 		"manifest_body": "fresh-body", "frontmatter": "---\ntype: agent\nversion: 2.0.0\n---\n",
@@ -193,6 +194,7 @@ func TestLoadArtifact_AlwaysRevalidate_HeadMismatchFullFetches(t *testing.T) {
 			atomic.AddInt32(&heads, 1)
 			// A content hash different from the cached resolution → stale.
 			w.Header().Set("X-Podium-Content-Hash", "sha256:changed")
+			w.Header().Set("ETag", stubETag("sha256:changed"))
 			w.WriteHeader(http.StatusOK)
 		case http.MethodGet:
 			atomic.AddInt32(&gets, 1)
@@ -204,10 +206,10 @@ func TestLoadArtifact_AlwaysRevalidate_HeadMismatchFullFetches(t *testing.T) {
 
 	dir := t.TempDir()
 	cache, _ := newContentCache(dir)
-	_ = cache.put(cachedHash, cachedFM, "cached-body", nil)
+	rec := primeCachedRecord(t, cache, "team/x", cachedFM, "cached-body")
 	resolutions := newResolutionCache(dir)
 	defer func() { _ = resolutions.Close() }()
-	resolutions.PutVersion("team/x", "2.0.0", cachedHash, time.Now())
+	putCachedVersion(resolutions, rec, "2.0.0", time.Now())
 
 	srv := &mcpServer{
 		cfg:         &config{cacheDir: dir, cacheMode: "always-revalidate", registry: ts.URL, harness: "none", verifyPolicy: sign.PolicyNever},

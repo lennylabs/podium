@@ -108,6 +108,7 @@ func TestLoadArtifact_DeprecationWarningForcesARefetch(t *testing.T) {
 			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method == http.MethodHead {
 					w.Header().Set("X-Podium-Content-Hash", rec.ContentHash)
+					w.Header().Set("ETag", stubETag(rec.ContentHash))
 					if c.headWarns {
 						w.Header().Set(deprecationWarningHeader, deprecationNote)
 					}
@@ -118,7 +119,7 @@ func TestLoadArtifact_DeprecationWarningForcesARefetch(t *testing.T) {
 			}))
 			defer ts.Close()
 			srv := deprecationMCP(t, dir, ts.URL, "always-revalidate")
-			srv.resolutions.PutVersion("team/x", "1.0.0", rec.ContentHash, time.Now())
+			putCachedVersion(srv.resolutions, rec, "1.0.0", time.Now())
 
 			out, ok := srv.loadArtifact(map[string]any{"id": "team/x", "version": "1.0.0"}).(map[string]any)
 			if !ok || out["manifest_body"] != "fresh-body" || gets.Load() != 1 {

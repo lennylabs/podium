@@ -56,7 +56,7 @@ func TestRegistration_RestoreBeforeTheWriteKeepsVectors(t *testing.T) {
 	ts := httptest.NewServer(e.Handler())
 	defer ts.Close()
 	registerOverHTTP(t, ts.URL, "board")
-	if _, err := mem.GetManifest(ctx, "t", "board/a", "1.0.0"); err != nil {
+	if _, err := mem.GetManifest(ctx, "t", "board", "board/a", "1.0.0"); err != nil {
 		t.Fatalf("control: the restored version is not served: %v", err)
 	}
 	got, _ := vec.Query(ctx, "t", v, 10, vector.Layers("board"))

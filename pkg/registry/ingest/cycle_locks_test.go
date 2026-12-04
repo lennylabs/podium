@@ -86,10 +86,10 @@ func TestSourceIngest_CycleLocksSerializeALayer(t *testing.T) {
 			t.Fatalf("cycle: %v", err)
 		}
 	}
-	if _, err := st.GetManifest(ctx, "t", "a", "1.0.0"); !errors.Is(err, store.ErrNotFound) {
+	if _, err := st.GetManifest(ctx, "t", "team", "a", "1.0.0"); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("GetManifest(a) = %v, want removed by the second cycle", err)
 	}
-	if _, err := st.GetManifest(ctx, "t", "b", "1.0.0"); err != nil {
+	if _, err := st.GetManifest(ctx, "t", "team", "b", "1.0.0"); err != nil {
 		t.Errorf("GetManifest(b) = %v, want served", err)
 	}
 	locks.mu.Lock()
@@ -162,7 +162,7 @@ func TestSourceIngest_ClaimFailureStopsTheCycle(t *testing.T) {
 	if !errors.Is(err, errClaim) {
 		t.Errorf("SourceIngestWithOptions with a failing claim check = %v, want the check error", err)
 	}
-	if _, err := mem.GetManifest(ctx, "t", "a", "1.0.0"); !errors.Is(err, store.ErrNotFound) {
+	if _, err := mem.GetManifest(ctx, "t", "team", "a", "1.0.0"); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("GetManifest(a) = %v, want nothing stored after the failed check", err)
 	}
 }
@@ -194,7 +194,7 @@ func TestSourceIngest_ClaimTakenDuringTheCycle(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", at, err)
 		}
-		_, getErr := mem.GetManifest(ctx, "t", "a", "1.0.0")
+		_, getErr := mem.GetManifest(ctx, "t", "team", "a", "1.0.0")
 		lc, _ := mem.GetLayerConfig(ctx, "t", "team")
 		switch at {
 		case "removal":

@@ -30,12 +30,12 @@ func TestLoadArtifact_OfflineFirst_StaleLatestServedFromCache(t *testing.T) {
 
 	dir := t.TempDir()
 	cache, _ := newContentCache(dir)
-	hash := primeCachedRecord(t, cache, "team/x", fm, "cached-body").ContentHash
+	rec := primeCachedRecord(t, cache, "team/x", fm, "cached-body")
 	resolutions := newResolutionCache(dir)
 	defer func() { _ = resolutions.Close() }()
 	// Prime (team/x, "latest") -> 1.0.0 -> hash, fetched an hour ago (well past
 	// the 30s TTL) so the entry is present but stale.
-	putLatest(resolutions, "team/x", "1.0.0", hash, time.Now().Add(-time.Hour))
+	putCachedLatest(resolutions, rec, time.Now().Add(-time.Hour))
 
 	srv := &mcpServer{
 		cfg:         &config{cacheDir: dir, cacheMode: "offline-first", registry: ts.URL, harness: "none", verifyPolicy: sign.PolicyNever, resolutionTTL: 30 * time.Second},

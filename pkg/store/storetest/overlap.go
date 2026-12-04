@@ -95,7 +95,7 @@ func overlapComputationEntries(t *testing.T, s store.Store) {
 	must(t, s.ReplaceOverlapRecords(ctx, "a", overlapRun("x", "2.0.0", "m1"), []store.OverlapRecord{overlapRec("x", "2.0.0", "y", "1.0.0", 0.9)}))
 	must(t, s.ReplaceOverlapRecords(ctx, "a", overlapRun("y", "1.0.0", "m1"), []store.OverlapRecord{overlapRec("y", "1.0.0", "x", "2.0.0", 0.9)}))
 	before := overlapSummary(t, s, "a")
-	must(t, s.DeleteOverlapArtifacts(ctx, "a", []string{"x", "gone"}))
+	must(t, s.DeleteOverlapArtifacts(ctx, "a", []store.OverlapCopy{{ArtifactID: "x"}, {ArtifactID: "gone"}}))
 	must(t, s.DeleteOverlapArtifacts(ctx, "a", nil))
 	got := overlapSummary(t, s, "a")
 	wantBefore := "a|x@2.0.0>y@1.0.0=0.90/m1/2026-11-17T12:00:00Z a|y@1.0.0>x@2.0.0=0.90/m1/2026-11-17T12:00:00Z " +
@@ -104,6 +104,59 @@ func overlapComputationEntries(t *testing.T, s store.Store) {
 	if before != wantBefore || got != want {
 		t.Errorf("computation entries:\n before %s\n want   %s\n after  %s\n want   %s", before, wantBefore, got, want)
 	}
+}
+
+// Spec: §7.3.1, §4.6 (Same-ID copies) — the check works per copy: each
+// layer's copy of one ID owns its own records and its own computation entry.
+// Recomputing one copy, a superseding entry of one copy, and deleting one
+// copy leave the other copy's records and entry in place, and a record owned
+// by another copy than the computed one, or naming a copy of the computed
+// ID, is refused without a change.
+func overlapRecordsPerCopy(t *testing.T, s store.Store) {
+	t.Helper()
+	ctx := context.Background()
+	mustCreateTenant(t, s, "a")
+	run := func(layer, version string, d time.Duration) store.OverlapComputation {
+		c := overlapRun("x", version, "m1")
+		c.Layer, c.ComputedAt = layer, overlapAt.Add(d)
+		return c
+	}
+	rec := func(layer, version, peerLayer, peer string) store.OverlapRecord {
+		r := overlapRec("x", version, peer, "1.0.0", 0.9)
+		r.OwnerLayer, r.PeerLayer = layer, peerLayer
+		return r
+	}
+	must(t, s.ReplaceOverlapRecords(ctx, "a", run("L2", "2.0.0", time.Hour), []store.OverlapRecord{rec("L2", "2.0.0", "L2", "y")}))
+	must(t, s.ReplaceOverlapRecords(ctx, "a", run("L1", "1.0.0", 0), []store.OverlapRecord{rec("L1", "1.0.0", "L1", "y"), rec("L1", "1.0.0", "L2", "y")}))
+	must(t, s.ReplaceOverlapRecords(ctx, "a", run("L1", "1.0.0", 0), []store.OverlapRecord{rec("L1", "1.0.0", "L2", "y")}))
+	otherOwner := s.ReplaceOverlapRecords(ctx, "a", run("L1", "1.0.0", 0), []store.OverlapRecord{rec("L2", "1.0.0", "L1", "y")})
+	ownID := s.ReplaceOverlapRecords(ctx, "a", run("L1", "1.0.0", 0), []store.OverlapRecord{rec("L1", "1.0.0", "L2", "x")})
+	before := overlapCopySummary(t, s)
+	must(t, s.DeleteOverlapArtifacts(ctx, "a", []store.OverlapCopy{{Layer: "L2", ArtifactID: "x"}}))
+	got := fmt.Sprintf("%s | %s | refused %v %v", before, overlapCopySummary(t, s),
+		errors.Is(otherOwner, store.ErrInvalidOverlapRecord), errors.Is(ownID, store.ErrInvalidOverlapRecord))
+	want := "L1/x@1.0.0>L2/y L2/x@2.0.0>L2/y run:L1/x@1.0.0 run:L2/x@2.0.0 | L1/x@1.0.0>L2/y run:L1/x@1.0.0 | refused true true"
+	if got != want {
+		t.Errorf("per-copy overlap records:\n got  %s\n want %s", got, want)
+	}
+}
+
+// overlapCopySummary renders tenant a's records and entries with their
+// layers.
+func overlapCopySummary(t *testing.T, s store.Store) string {
+	t.Helper()
+	recs, err := s.ListOverlapRecords(context.Background(), "a")
+	must(t, err)
+	runs, err := s.ListOverlapComputations(context.Background(), "a")
+	must(t, err)
+	parts := make([]string, 0, len(recs)+len(runs))
+	for _, r := range recs {
+		parts = append(parts, fmt.Sprintf("%s/%s@%s>%s/%s", r.OwnerLayer, r.Owner, r.OwnerVersion, r.PeerLayer, r.Peer))
+	}
+	for _, c := range runs {
+		parts = append(parts, fmt.Sprintf("run:%s/%s@%s", c.Layer, c.ArtifactID, c.Version))
+	}
+	return strings.Join(parts, " ")
 }
 
 // Spec: §4.7.1, §7.3.1 — overlap records and computation entries live in the
@@ -117,7 +170,7 @@ func overlapRecordsScopedToTenant(t *testing.T, s store.Store) {
 	must(t, s.ReplaceOverlapRecords(ctx, "a", overlapRun("x", "1", "m1"), []store.OverlapRecord{overlapRec("x", "1", "y", "1", 0.9)}))
 	must(t, s.ReplaceOverlapRecords(ctx, "b", overlapRun("x", "1", "m1"), []store.OverlapRecord{overlapRec("x", "1", "z", "1", 0.8)}))
 	must(t, s.ReplaceOverlapRecords(ctx, "b", overlapRun("x", "1", "m1"), nil))
-	must(t, s.DeleteOverlapArtifacts(ctx, "b", []string{"x"}))
+	must(t, s.DeleteOverlapArtifacts(ctx, "b", []store.OverlapCopy{{ArtifactID: "x"}}))
 	got := overlapSummary(t, s, "a") + " | " + overlapSummary(t, s, "b")
 	if want := "a|x@1>y@1=0.90/m1/2026-11-17T12:00:00Z a|run:x@1/m1/2026-11-17T12:00:00Z | "; got != want {
 		t.Errorf("tenant-scoped records = %q, want %q", got, want)

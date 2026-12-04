@@ -62,7 +62,7 @@ func attestedStub(t *testing.T, ids []string, responses func(base string, call i
 func attestedResponse(t *testing.T, h *sh.Harness, id string, resources map[string]string, bundles map[string][]byte) map[string]any {
 	t.Helper()
 	resp := map[string]any{
-		"id": id, "version": "1.0.0", "type": "skill", "layer": "team",
+		"id": id, "version": "1.0.0", "type": "skill", "layer": "team", "delivery_record": 3,
 		"manifest_body": "Run the linter.\n", "frontmatter": reviewSkillFM, "skill_raw": reviewSkillMD,
 		"artifact_revision": "2025-01-01T00:00:00.000000Z",
 	}
@@ -103,7 +103,7 @@ func attestedResponse(t *testing.T, h *sh.Harness, id string, resources map[stri
 // unattestedResponse is a sealed response for id with no attestation.
 func unattestedResponse(t *testing.T, id string, resources map[string]string) map[string]any {
 	resp := map[string]any{
-		"id": id, "version": "1.0.0", "type": "skill", "layer": "team",
+		"id": id, "version": "1.0.0", "type": "skill", "layer": "team", "delivery_record": 3,
 		"manifest_body": "Run the linter.\n", "frontmatter": reviewSkillFM, "skill_raw": reviewSkillMD,
 		"artifact_revision": "2025-01-01T00:00:00.000000Z",
 		"resources":         resources, "resources_base64": false,
@@ -188,9 +188,9 @@ func TestRun_ServerSourceDuplicateManifestIDRefused(t *testing.T) {
 	}
 }
 
-// Spec: §7.8 (Author attestation) — checkAssigned checks every record of a
-// selected ID, each copy apart, as a defense beside the duplicate refusal.
-func TestCheckAssigned_ChecksEveryCopy(t *testing.T) {
+// Spec: §7.8 (Author attestation) — checkAssigned checks the copy each
+// assignment renders, and a refusal under require fails the render.
+func TestCheckAssigned_ChecksEachAssignedCopy(t *testing.T) {
 	t.Parallel()
 	calls := 0
 	pass := func(context.Context) (attest.Result, error) { calls++; return attest.Result{}, nil }
@@ -198,15 +198,15 @@ func TestCheckAssigned_ChecksEveryCopy(t *testing.T) {
 		calls++
 		return attest.Result{}, attest.NewFailure(attest.CodeAttestationMissing, "", "none")
 	}
-	recs := []materialRecord{{ID: "a", check: fail}, {ID: "a", check: pass}, {ID: "b", check: pass}}
-	_, err := checkAssigned(context.Background(), recs, []assigned{{record: Record{ID: "a"}}})
+	assignments := []assigned{{source: materialRecord{ID: "a", check: fail}}, {source: materialRecord{ID: "b", check: pass}}}
+	_, err := checkAssigned(context.Background(), assignments)
 	if fl, ok := attest.FailureOf(err); !ok || fl.Code != attest.CodeAttestationMissing || calls != 1 {
 		t.Fatalf("err = %v after %d checks", err, calls)
 	}
 	calls = 0
-	recs[0].check = pass
-	if _, err := checkAssigned(context.Background(), recs, []assigned{{record: Record{ID: "a"}}}); err != nil || calls != 2 {
-		t.Fatalf("err = %v after %d checks, want both copies checked", err, calls)
+	assignments[0].source.check = pass
+	if _, err := checkAssigned(context.Background(), append(assignments, assigned{source: materialRecord{ID: "c"}})); err != nil || calls != 2 {
+		t.Fatalf("err = %v after %d checks, want both checked copies", err, calls)
 	}
 }
 
@@ -236,7 +236,7 @@ func TestApplyOverlay_ReplacesEveryCopy(t *testing.T) {
 		t.Fatal(err)
 	}
 	refusal := attest.NewFailure(attest.CodeRequestMismatch, attest.ConstraintDuplicateID, "repeated")
-	out, _, err := applyOverlay([]materialRecord{{ID: "finance/pay", refusal: refusal}, {ID: "finance/pay", refusal: refusal}, {ID: "b"}}, dir, &Attestation{})
+	out, _, err := applyOverlay([]materialRecord{{ID: "finance/pay", refusal: refusal}, {ID: "finance/pay", refusal: refusal}, {ID: "b"}}, dir, &Attestation{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -251,5 +251,64 @@ func TestApplyOverlay_ReplacesEveryCopy(t *testing.T) {
 	}
 	if n != 1 || len(out) != 2 {
 		t.Fatalf("records = %+v", out)
+	}
+}
+
+// Spec: §6.4, §7.5, §7.5.1 (Layer-qualified includes) — a record that a
+// layer-qualified include selects keeps the named layer's copy, and the
+// overlay still replaces the record of an ID that no qualified include
+// selects.
+func TestApplyOverlay_KeepsAQualifiedRecord(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	for _, id := range []string{"finance/pay", "finance/other"} {
+		if err := os.MkdirAll(filepath.Join(dir, filepath.FromSlash(id)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, filepath.FromSlash(id), "ARTIFACT.md"), []byte(agentArtifactSrc), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plan := newLayerPlan(ScopeFilter{Include: []string{"finance/pay@layer:team-finance", "finance/other"}}, nil)
+	out, _, err := applyOverlay([]materialRecord{{ID: "finance/pay", LayerID: "team-finance"}, {ID: "finance/other", LayerID: "team-finance"}},
+		dir, &Attestation{}, plan.selectsNamedLayer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	layers := map[string]string{}
+	for _, r := range out {
+		layers[r.ID] = r.LayerID
+	}
+	if layers["finance/pay"] != "team-finance" || layers["finance/other"] == "team-finance" || len(out) != 2 {
+		t.Fatalf("records = %+v, want finance/pay kept from team-finance and finance/other from the overlay", out)
+	}
+}
+
+// Spec: §6.4, §7.5, §7.5.5 — a record that a toggles.add entry recording a
+// layer selects keeps that layer's copy, and the overlay replaces the record
+// of an ID whose toggle records no layer.
+func TestApplyOverlay_KeepsAQualifiedToggle(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	for _, id := range []string{"finance/pay", "finance/other"} {
+		if err := os.MkdirAll(filepath.Join(dir, filepath.FromSlash(id)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, filepath.FromSlash(id), "ARTIFACT.md"), []byte(agentArtifactSrc), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plan := newLayerPlan(ScopeFilter{}, toggleLayersOf([]LockToggle{{ID: "finance/pay", Layer: "team-finance"}, {ID: "finance/other"}}))
+	out, _, err := applyOverlay([]materialRecord{{ID: "finance/pay", LayerID: "team-finance"}, {ID: "finance/other", LayerID: "team-finance"}},
+		dir, &Attestation{}, plan.selectsNamedLayer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	layers := map[string]string{}
+	for _, r := range out {
+		layers[r.ID] = r.LayerID
+	}
+	if layers["finance/pay"] != "team-finance" || layers["finance/other"] == "team-finance" || len(out) != 2 {
+		t.Fatalf("records = %+v, want finance/pay kept from team-finance and finance/other from the overlay", out)
 	}
 }

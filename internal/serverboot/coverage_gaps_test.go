@@ -64,40 +64,6 @@ func TestCountIngest_NilRegistryIsNoOp(t *testing.T) {
 	countIngest(nil, errors.New("boom"))
 }
 
-// Spec: §4.6, §13.12 — sourceProviderFor maps the built-in source types to
-// their providers, hands the Git provider the PODIUM_GIT_FETCH_TIMEOUT
-// deadline and the PODIUM_GIT_FETCH_DEPTH starting depth, and reports an
-// unknown type as an invalid config so the runner can surface
-// registry.invalid_argument.
-func TestSourceProviderFor_KnownAndUnknown(t *testing.T) {
-	t.Parallel()
-
-	gitSource := source.Git{FetchTimeout: 90 * time.Second, FetchDepth: 4}
-	git, err := sourceProviderFor("git", gitSource)
-	if err != nil {
-		t.Fatalf("git: unexpected error %v", err)
-	}
-	if g, ok := git.(source.Git); !ok || g != gitSource {
-		t.Errorf("git provider = %#v, want %#v", git, gitSource)
-	}
-
-	local, err := sourceProviderFor("local", gitSource)
-	if err != nil {
-		t.Fatalf("local: unexpected error %v", err)
-	}
-	if _, ok := local.(source.Local); !ok {
-		t.Errorf("local provider type = %T, want source.Local", local)
-	}
-
-	prov, err := sourceProviderFor("svn", gitSource)
-	if prov != nil {
-		t.Errorf("unknown source provider = %T, want nil", prov)
-	}
-	if !errors.Is(err, source.ErrInvalidConfig) {
-		t.Errorf("unknown source error = %v, want ErrInvalidConfig", err)
-	}
-}
-
 // Spec: §4.7.2 — applyBreakGlass leaves the freeze windows untouched when there
 // are no windows to bypass or no grant was supplied, so a manual reingest with
 // no override cannot accidentally mark a window as bypassed.

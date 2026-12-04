@@ -46,6 +46,9 @@ type stubArtifact struct {
 	// encoding of the sealed response, so a test can serve a body no map
 	// encodes, such as a repeated member name.
 	raw func(resp map[string]any) string
+	// legacy, when set, ignores the X-Podium-Delivery-Record request header
+	// and serves a version 2 record, as a registry before 0.8.0 does.
+	legacy bool
 }
 
 // newStubRegistry serves the §7.5 server-source endpoints podium sync reads:
@@ -135,7 +138,7 @@ func newCountedStubRegistry(t *testing.T, arts map[string]stubArtifact, signer *
 			writeJSONTest(w, map[string]string{"code": "registry.not_found", "message": id})
 			return
 		}
-		resp := stubLoadResponse(t, srv.URL, id, a, signer)
+		resp := stubLoadResponse(t, srv.URL, id, a, signer, r.Header)
 		if a.raw != nil {
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(a.raw(resp)))
@@ -182,7 +185,7 @@ func stubManifestDocument(a stubArtifact) string {
 
 // stubLoadResponse builds and seals the load_artifact response of one stub
 // artifact.
-func stubLoadResponse(t *testing.T, base, id string, a stubArtifact, signer *deliverySigner) map[string]any {
+func stubLoadResponse(t *testing.T, base, id string, a stubArtifact, signer *deliverySigner, header http.Header) map[string]any {
 	t.Helper()
 	blob := func(path string) string { return base + "/blob?id=" + id + "&path=" + path }
 	resp := map[string]any{
@@ -223,16 +226,32 @@ func stubLoadResponse(t *testing.T, base, id string, a stubArtifact, signer *del
 		}
 		resp["manifest_body"] = body
 	}
+	if !a.legacy {
+		testharness.NegotiateDelivery(header, resp, a.layer)
+	}
+	// Spec: §7.2 (Record fields) — a version 3 response carries the content
+	// digest and each link's content_digest, which the record frames.
+	v3 := resp["delivery_record"] == version.DeliveryRecordV3
+	if v3 {
+		resp["content_digest"] = version.ResourceContentDigest([]byte(id + " stored package"))
+		for path, body := range a.largeResource {
+			resp["large_resources"].(map[string]any)[path].(map[string]any)["content_digest"] = version.ResourceContentDigest([]byte(body))
+		}
+	}
 	seal(t, resp, signer)
 	if a.manifestURL {
 		doc := stubManifestDocument(a)
 		delete(resp, "frontmatter")
 		delete(resp, "skill_raw")
 		delete(resp, "manifest_body")
-		resp["manifest_body_url"] = map[string]any{
+		link := map[string]any{
 			"presigned_url": blob(stubManifestPath),
 			"content_hash":  version.ResourceDigest([]byte(doc)),
 		}
+		if v3 {
+			link["content_digest"] = version.ResourceContentDigest([]byte(doc))
+		}
+		resp["manifest_body_url"] = link
 	}
 	if a.mutate != nil {
 		a.mutate(resp)

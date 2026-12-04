@@ -146,3 +146,32 @@ def read_verify_signatures(cwd: str, home: str | None) -> tuple[str | None, str 
         if value:
             return value, path
     return None, None
+
+
+def read_layer_verification(cwd: str, home: str | None) -> tuple[bool | None, str | None]:
+    """Resolve ``defaults.require_layer_verification`` across the §7.5.2 scopes.
+
+    Spec: §4.7.10 (Layer verification setting), §7.5.2
+
+    The scopes are those of ``defaults.verify_signatures``, and the first file
+    that sets the key decides, as in ``pkg/sync.LayerVerificationSetting``. A
+    file that cannot be read or that Go's config reader does not load
+    contributes nothing. Returns the value with the path of the file that set
+    it, or ``(None, None)`` when no scope sets it. An invalid value raises
+    ``ValueError`` naming the value and the file.
+    """
+    from . import _sync_yaml
+
+    for path in _scope_paths(cwd, home):
+        try:
+            with open(path, "rb") as fh:
+                raw = fh.read()
+        except OSError:
+            continue
+        loads, node = _sync_yaml.layer_verification_node(raw)
+        if not loads:
+            continue
+        value = _sync_yaml.layer_verification_value(node, f"defaults.require_layer_verification in {path}")
+        if value is not None:
+            return value, path
+    return None, None

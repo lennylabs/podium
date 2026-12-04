@@ -17,6 +17,7 @@ import (
 // realistic SQL backing.
 type SQLite struct {
 	db *sql.DB
+	keyFaultHook
 }
 
 // OpenSQLite opens (or creates) the SQLite database at path. Use
@@ -86,32 +87,7 @@ func (s *SQLite) applySchema() error {
 			trust_floor_require_types TEXT NOT NULL DEFAULT '',
 			trust_floor_signers TEXT NOT NULL DEFAULT ''
 		)`,
-		`CREATE TABLE IF NOT EXISTS manifests (
-			tenant_id TEXT NOT NULL,
-			artifact_id TEXT NOT NULL,
-			version TEXT NOT NULL,
-			content_hash TEXT NOT NULL,
-			type TEXT NOT NULL,
-			description TEXT,
-			tags TEXT,
-			sensitivity TEXT,
-			layer TEXT,
-			deprecated INTEGER NOT NULL DEFAULT 0,
-			ingested_at TEXT NOT NULL,
-			frontmatter BLOB,
-			body BLOB,
-			skill_raw BLOB,
-			signature TEXT NOT NULL DEFAULT '',
-			search_visibility TEXT NOT NULL DEFAULT '',
-			resources BLOB,
-			deprecated_at TEXT,
-			deleted_at TEXT,
-			package_digest TEXT NOT NULL DEFAULT '',
-			attestation_outcome TEXT NOT NULL DEFAULT 'not_evaluated',
-			attestation_failure TEXT NOT NULL DEFAULT '',
-			attestation_evaluated_at TEXT,
-			PRIMARY KEY (tenant_id, artifact_id, version)
-		)`,
+		sqliteManifestsTable("manifests"),
 		`CREATE TABLE IF NOT EXISTS domains (
 			tenant_id TEXT NOT NULL,
 			layer TEXT NOT NULL,
@@ -178,44 +154,15 @@ func (s *SQLite) applySchema() error {
 			revision INTEGER NOT NULL DEFAULT 0,
 			PRIMARY KEY (tenant_id, id)
 		)`,
-		`CREATE TABLE IF NOT EXISTS vector_pending (
-			tenant_id TEXT NOT NULL,
-			artifact_id TEXT NOT NULL,
-			version TEXT NOT NULL,
-			text BLOB NOT NULL,
-			enqueued_at TEXT NOT NULL,
-			attempts INTEGER NOT NULL DEFAULT 0,
-			next_retry_at TEXT NOT NULL,
-			last_error TEXT NOT NULL DEFAULT '',
-			layer TEXT NOT NULL DEFAULT '',
-			held INTEGER NOT NULL DEFAULT 0,
-			PRIMARY KEY (tenant_id, artifact_id, version)
-		)`,
+		sqliteVectorPendingTable("vector_pending"),
 		`CREATE TABLE IF NOT EXISTS data_migrations (
 			name TEXT PRIMARY KEY,
 			applied_at TEXT NOT NULL
 		)`,
 		// §7.3.1 semantic overlap records, keyed by owner and peer, and the
 		// per-artifact computation entries.
-		`CREATE TABLE IF NOT EXISTS semantic_overlap_records (
-			tenant_id TEXT NOT NULL,
-			owner_id TEXT NOT NULL,
-			owner_version TEXT NOT NULL,
-			peer_id TEXT NOT NULL,
-			peer_version TEXT NOT NULL,
-			similarity REAL NOT NULL,
-			model_id TEXT NOT NULL DEFAULT '',
-			computed_at TEXT NOT NULL,
-			PRIMARY KEY (tenant_id, owner_id, peer_id)
-		)`,
-		`CREATE TABLE IF NOT EXISTS semantic_overlap_computations (
-			tenant_id TEXT NOT NULL,
-			artifact_id TEXT NOT NULL,
-			version TEXT NOT NULL,
-			model_id TEXT NOT NULL DEFAULT '',
-			computed_at TEXT NOT NULL,
-			PRIMARY KEY (tenant_id, artifact_id)
-		)`,
+		sqliteOverlapRecordsTable("semantic_overlap_records"),
+		sqliteOverlapComputationsTable("semantic_overlap_computations"),
 		// §8.7 daily usage totals, one row per day, layer, artifact, client, and
 		// harness. day is the UTC date as YYYY-MM-DD. The table is clustered on
 		// its key (WITHOUT ROWID), so the report's sums over a range of days
@@ -237,26 +184,20 @@ func (s *SQLite) applySchema() error {
 	// Indexes are created after the additive column migration because
 	// idx_manifests_tenant_layer references the `layer` column, which the
 	// migration backfills on a database initialized by an earlier binary.
-	indexStmts := []string{
-		`CREATE INDEX IF NOT EXISTS idx_manifests_tenant_type
-			ON manifests(tenant_id, type)`,
-		`CREATE INDEX IF NOT EXISTS idx_manifests_tenant_layer
-			ON manifests(tenant_id, layer)`,
+	indexStmts := append(append([]string{}, sqliteManifestIndexStmts...), sqliteVectorPendingIndexStmts...)
+	indexStmts = append(indexStmts,
 		`CREATE INDEX IF NOT EXISTS idx_domains_tenant_path
 			ON domains(tenant_id, path)`,
 		`CREATE INDEX IF NOT EXISTS idx_deps_to
 			ON dependencies(tenant_id, to_artifact)`,
-		// The drain reads due rows by the fixed-width form of next_retry_at
-		// (timeKey), which an index on the bare column cannot serve, so the
-		// index is on that expression and the bare-column one goes.
-		`CREATE INDEX IF NOT EXISTS idx_vector_pending_due
-			ON vector_pending(` + timeKey(`?`, "next_retry_at") + `)`,
+		depsFromIndexStmt,
 		`DROP INDEX IF EXISTS idx_vector_pending_next_retry`,
-	}
+	)
 	indexStmts = append(indexStmts, scimIndexStmts...)
 	// Spec: §4.7.11 (Attestation storage, Root record).
-	// Spec: §4.7 — the layerless-vector mark of a tenant.
-	tableStmts = append(tableStmts, vectorLayerMarksTable, vectorLayerRepairsTable, domainEmbeddingsPendingTable)
+	// Spec: §13.4 (Key migrations) — the re-key work list of the managed
+	// vector backends.
+	tableStmts = append(tableStmts, domainEmbeddingsPendingTable, sqliteVectorRekeyTable)
 	tableStmts = append(tableStmts, attestationTableStmts("BLOB", "TEXT")...)
 	tableStmts = append(tableStmts, rootRecordTableStmt("attestation_roots", "TEXT"))
 	// Spec: §6.3.1 — the SCIM directory of each tenant.
@@ -495,8 +436,8 @@ func sqliteLockClaim(ctx context.Context, tx *sql.Tx, tenantID, layerID, claim s
 	return nil
 }
 
-// sqlitePlaceManifest is the put PutManifest, PutManifestWithVectorPending,
-// and TakeArtifact share, run on ex, which is the database or a transaction.
+// sqlitePlaceManifest is the put PutManifest and PutManifestWithVectorPending
+// share, run on ex, which is the database or a transaction.
 // It inserts rec, restores a tombstoned row of rec's layer with rec's hash, or
 // classifies the row that holds the key. With pending set, it writes the
 // outbox row when it inserted or restored the manifest, and not on an
@@ -522,7 +463,7 @@ func sqlitePlaceManifest(ctx context.Context, ex sqlExec, rec ManifestRecord, pe
 			 signature, search_visibility, resources, deprecated_at, deleted_at, package_digest,
 			 attestation_outcome, attestation_failure, attestation_evaluated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT (tenant_id, artifact_id, version) DO NOTHING`,
+		ON CONFLICT DO NOTHING`,
 		rec.TenantID, rec.ArtifactID, rec.Version, rec.ContentHash,
 		rec.Type, rec.Description,
 		strings.Join(rec.Tags, "\n"),
@@ -549,34 +490,38 @@ func sqlitePlaceManifest(ctx context.Context, ex sqlExec, rec ManifestRecord, pe
 	if !written {
 		// The row already existed (a prior ingest, or the winner of a
 		// concurrent race). Read the stored hash back to classify.
-		var existing, layer string
+		var existing string
 		err = ex.QueryRowContext(ctx, `
-			SELECT content_hash, layer FROM manifests
-			WHERE tenant_id = ? AND artifact_id = ? AND version = ?`,
-			rec.TenantID, rec.ArtifactID, rec.Version).Scan(&existing, &layer)
+			SELECT content_hash FROM manifests
+			WHERE tenant_id = ? AND layer = ? AND artifact_id = ? AND version = ?`,
+			rec.TenantID, rec.Layer, rec.ArtifactID, rec.Version).Scan(&existing)
 		if err != nil {
 			return err
 		}
-		return classifyExistingManifest(rec, existing, layer)
+		return classifyExistingManifest(rec, existing)
 	}
 	if pending == nil {
 		return nil
 	}
+	// The outbox row is written as a new row, with no conflict target, as
+	// pgQueueVector writes it. It replaces the row of rec's copy alone.
+	if _, err := ex.ExecContext(ctx, `
+		DELETE FROM vector_pending WHERE tenant_id = ? AND layer = ? AND artifact_id = ? AND version = ?`,
+		rec.TenantID, rec.Layer, rec.ArtifactID, rec.Version); err != nil {
+		return err
+	}
 	_, err = ex.ExecContext(ctx, `
 		INSERT INTO vector_pending
-			(tenant_id, artifact_id, version, layer, text, enqueued_at, attempts, next_retry_at, last_error)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, '')
-		ON CONFLICT (tenant_id, artifact_id, version) DO UPDATE SET
-			layer = excluded.layer, text = excluded.text, enqueued_at = excluded.enqueued_at,
-			attempts = 0, next_retry_at = excluded.next_retry_at, last_error = '', held = 0`,
+			(tenant_id, artifact_id, version, layer, text, enqueued_at, attempts, next_retry_at, last_error, held, enqueue_id)
+		VALUES (?, ?, ?, ?, ?, ?, 0, ?, '', 0, ?)`,
 		rec.TenantID, rec.ArtifactID, rec.Version, rec.Layer, []byte(pending.Text),
-		pending.EnqueuedAt.UTC().Format(time.RFC3339Nano), pending.Attempts,
-		pending.NextRetryAt.UTC().Format(time.RFC3339Nano))
+		pending.EnqueuedAt.UTC().Format(time.RFC3339Nano),
+		pending.NextRetryAt.UTC().Format(time.RFC3339Nano), newEnqueueID())
 	return err
 }
 
-// sqliteRevive restores a tombstoned row of rec's (artifact_id, version) that
-// carries rec's content hash and was contributed by rec's layer, rewriting it
+// sqliteRevive restores the tombstoned row of rec's (layer, artifact_id,
+// version) that carries rec's content hash, rewriting it
 // as rec states it, and reports whether it did. A live row or a different hash is left for the caller to
 // classify.
 //
@@ -588,14 +533,14 @@ func sqliteRevive(ctx context.Context, ex execContexter, rec ManifestRecord, ing
 			ingested_at = ?, frontmatter = ?, body = ?, skill_raw = ?, signature = ?,
 			search_visibility = ?, resources = ?, deprecated_at = ?, package_digest = ?,
 			attestation_outcome = ?, attestation_failure = ?, attestation_evaluated_at = ?, deleted_at = NULL
-		WHERE tenant_id = ? AND artifact_id = ? AND version = ?
-			AND content_hash = ? AND layer = ? AND deleted_at IS NOT NULL`,
+		WHERE tenant_id = ? AND layer = ? AND artifact_id = ? AND version = ?
+			AND content_hash = ? AND deleted_at IS NOT NULL`,
 		rec.Type, rec.Description, strings.Join(rec.Tags, "\n"), rec.Sensitivity, rec.Layer,
 		boolToInt(rec.Deprecated), ingestedAt.UTC().Format(time.RFC3339Nano),
 		rec.Frontmatter, rec.Body, rec.SkillRaw, rec.Signature, rec.SearchVisibility, resources,
 		nullTimeText(rec.DeprecatedAt), rec.PackageDigest,
 		rec.AttestationOutcome, failure, nullTimeText(rec.AttestationEvaluatedAt),
-		rec.TenantID, rec.ArtifactID, rec.Version, rec.ContentHash, rec.Layer)
+		rec.TenantID, rec.Layer, rec.ArtifactID, rec.Version, rec.ContentHash)
 	return rowsChanged(res, err)
 }
 
@@ -754,7 +699,7 @@ func (s *SQLite) PutManifestWithVectorPending(ctx context.Context, rec ManifestR
 // idx_vector_pending_due indexes, so a drain pass reads the due rows rather
 // than the whole table.
 var sqliteDueVectorPending = `
-		SELECT tenant_id, artifact_id, version, layer, text, enqueued_at, attempts, next_retry_at, last_error
+		SELECT tenant_id, artifact_id, version, layer, text, enqueued_at, attempts, next_retry_at, last_error, enqueue_id
 		FROM vector_pending
 		WHERE ` + timeKey(`?`, "next_retry_at") + ` <= ?
 		ORDER BY ` + timeKey(`?`, "enqueued_at") + ` ASC
@@ -776,7 +721,7 @@ func (s *SQLite) ListVectorPending(ctx context.Context, limit int, now time.Time
 		var text []byte
 		var enqueued, nextRetry string
 		if err := rows.Scan(&p.TenantID, &p.ArtifactID, &p.Version, &p.Layer, &text,
-			&enqueued, &p.Attempts, &nextRetry, &p.LastError); err != nil {
+			&enqueued, &p.Attempts, &nextRetry, &p.LastError, &p.EnqueueID); err != nil {
 			return nil, err
 		}
 		p.Text = string(text)
@@ -790,7 +735,7 @@ func (s *SQLite) ListVectorPending(ctx context.Context, limit int, now time.Time
 // ListVectorPendingKeys returns the key of every outbox row of tenantID.
 func (s *SQLite) ListVectorPendingKeys(ctx context.Context, tenantID string) ([]VectorPendingKey, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT artifact_id, version FROM vector_pending WHERE tenant_id = ?`, tenantID)
+		SELECT layer, artifact_id, version FROM vector_pending WHERE tenant_id = ?`, tenantID)
 	if err != nil {
 		return nil, err
 	}
@@ -798,13 +743,13 @@ func (s *SQLite) ListVectorPendingKeys(ctx context.Context, tenantID string) ([]
 	return scanVectorPendingKeys(rows)
 }
 
-// scanVectorPendingKeys reads (artifact_id, version) rows, which the SQLite
-// and Postgres outbox key listings both select.
+// scanVectorPendingKeys reads (layer, artifact_id, version) rows, which the
+// SQLite and Postgres outbox key listings both select.
 func scanVectorPendingKeys(rows *sql.Rows) ([]VectorPendingKey, error) {
 	var out []VectorPendingKey
 	for rows.Next() {
 		var k VectorPendingKey
-		if err := rows.Scan(&k.ArtifactID, &k.Version); err != nil {
+		if err := rows.Scan(&k.Layer, &k.ArtifactID, &k.Version); err != nil {
 			return nil, err
 		}
 		out = append(out, k)
@@ -813,21 +758,21 @@ func scanVectorPendingKeys(rows *sql.Rows) ([]VectorPendingKey, error) {
 }
 
 // MarkVectorPendingDone removes a drained outbox row.
-func (s *SQLite) MarkVectorPendingDone(ctx context.Context, tenantID, artifactID, version string) error {
+func (s *SQLite) MarkVectorPendingDone(ctx context.Context, tenantID, layerID, artifactID, version, enqueueID string) error {
 	_, err := s.db.ExecContext(ctx, `
 		DELETE FROM vector_pending
-		WHERE tenant_id = ? AND artifact_id = ? AND version = ?`,
-		tenantID, artifactID, version)
+		WHERE tenant_id = ? AND layer = ? AND artifact_id = ? AND version = ? AND enqueue_id = ?`,
+		tenantID, layerID, artifactID, version, enqueueID)
 	return err
 }
 
 // MarkVectorPendingRetry records a failed drain attempt with backoff.
-func (s *SQLite) MarkVectorPendingRetry(ctx context.Context, tenantID, artifactID, version string, nextRetryAt time.Time, errMsg string) error {
+func (s *SQLite) MarkVectorPendingRetry(ctx context.Context, tenantID, layerID, artifactID, version string, nextRetryAt time.Time, errMsg string) error {
 	_, err := s.db.ExecContext(ctx, `
 		UPDATE vector_pending
 		SET attempts = attempts + 1, next_retry_at = ?, last_error = ?, held = 0
-		WHERE tenant_id = ? AND artifact_id = ? AND version = ?`,
-		nextRetryAt.UTC().Format(time.RFC3339Nano), errMsg, tenantID, artifactID, version)
+		WHERE tenant_id = ? AND layer = ? AND artifact_id = ? AND version = ?`,
+		nextRetryAt.UTC().Format(time.RFC3339Nano), errMsg, tenantID, layerID, artifactID, version)
 	return err
 }
 
@@ -835,12 +780,12 @@ func (s *SQLite) MarkVectorPendingRetry(ctx context.Context, tenantID, artifactI
 // unregistered layer.
 //
 // Spec: §4.7
-func (s *SQLite) MarkVectorPendingHeld(ctx context.Context, tenantID, artifactID, version string, nextRetryAt time.Time, reason string) error {
+func (s *SQLite) MarkVectorPendingHeld(ctx context.Context, tenantID, layerID, artifactID, version string, nextRetryAt time.Time, reason string) error {
 	_, err := s.db.ExecContext(ctx, `
 		UPDATE vector_pending
 		SET attempts = attempts + 1, next_retry_at = ?, last_error = ?, held = 1
-		WHERE tenant_id = ? AND artifact_id = ? AND version = ?`,
-		nextRetryAt.UTC().Format(time.RFC3339Nano), reason, tenantID, artifactID, version)
+		WHERE tenant_id = ? AND layer = ? AND artifact_id = ? AND version = ?`,
+		nextRetryAt.UTC().Format(time.RFC3339Nano), reason, tenantID, layerID, artifactID, version)
 	return err
 }
 
@@ -861,15 +806,15 @@ func (s *SQLite) VectorOutboxStats(ctx context.Context) (int, time.Time, error) 
 }
 
 // GetManifest returns the manifest or ErrNotFound.
-func (s *SQLite) GetManifest(ctx context.Context, tenantID, artifactID, version string) (ManifestRecord, error) {
+func (s *SQLite) GetManifest(ctx context.Context, tenantID, layerID, artifactID, version string) (ManifestRecord, error) {
 	row := s.db.QueryRowContext(ctx, `
 		SELECT tenant_id, artifact_id, version, content_hash, type, description,
 		       tags, sensitivity, layer, deprecated, ingested_at, frontmatter, body, skill_raw,
 		       signature, search_visibility, resources, deprecated_at, deleted_at, package_digest,
 		       attestation_outcome, attestation_failure, attestation_evaluated_at
 		FROM manifests
-		WHERE tenant_id = ? AND artifact_id = ? AND version = ? AND deleted_at IS NULL AND `+manifestLayerLive,
-		tenantID, artifactID, version)
+		WHERE tenant_id = ? AND layer = ? AND artifact_id = ? AND version = ? AND deleted_at IS NULL AND `+manifestLayerLive,
+		tenantID, layerID, artifactID, version)
 	rec, err := scanManifest(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ManifestRecord{}, ErrNotFound
@@ -881,13 +826,13 @@ func (s *SQLite) GetManifest(ctx context.Context, tenantID, artifactID, version 
 // compare-and-swap the Store interface documents. It carries no deleted_at
 // condition, because the §13.4 migration rewrites a soft-deleted row a
 // restore would bring back.
-func (s *SQLite) RehashManifest(ctx context.Context, tenantID, artifactID, version, oldHash, oldSignature, newHash, signature string) error {
+func (s *SQLite) RehashManifest(ctx context.Context, tenantID, layerID, artifactID, version, oldHash, oldSignature, newHash, signature string) error {
 	stmt := `
 		UPDATE manifests SET content_hash = ?, signature = ?
-		WHERE tenant_id = ? AND artifact_id = ? AND version = ?
+		WHERE tenant_id = ? AND layer = ? AND artifact_id = ? AND version = ?
 		  AND content_hash = ? AND signature = ?`
 	res, err := s.db.ExecContext(ctx, stmt,
-		newHash, signature, tenantID, artifactID, version, oldHash, oldSignature)
+		newHash, signature, tenantID, layerID, artifactID, version, oldHash, oldSignature)
 	if err != nil {
 		return fmt.Errorf("store: rehash %s/%s@%s: %w", tenantID, artifactID, version, err)
 	}
@@ -898,18 +843,18 @@ func (s *SQLite) RehashManifest(ctx context.Context, tenantID, artifactID, versi
 	if n > 0 {
 		return nil
 	}
-	return s.classifyConditionalMiss(ctx, "rehash", tenantID, artifactID, version)
+	return s.classifyConditionalMiss(ctx, "rehash", tenantID, layerID, artifactID, version)
 }
 
 // SetPackageDigest stores one row's package digest under the content-hash
 // condition the Store interface documents. It carries no deleted_at
 // condition, because the §13.4 fill covers a soft-deleted row a restore would
 // bring back.
-func (s *SQLite) SetPackageDigest(ctx context.Context, tenantID, artifactID, version, contentHash, digest string) error {
+func (s *SQLite) SetPackageDigest(ctx context.Context, tenantID, layerID, artifactID, version, contentHash, digest string) error {
 	res, err := s.db.ExecContext(ctx, `
 		UPDATE manifests SET package_digest = ?
-		WHERE tenant_id = ? AND artifact_id = ? AND version = ? AND content_hash = ?`,
-		digest, tenantID, artifactID, version, contentHash)
+		WHERE tenant_id = ? AND layer = ? AND artifact_id = ? AND version = ? AND content_hash = ?`,
+		digest, tenantID, layerID, artifactID, version, contentHash)
 	changed, err := rowsChanged(res, err)
 	if err != nil {
 		return fmt.Errorf("store: set package digest %s/%s@%s: %w", tenantID, artifactID, version, err)
@@ -917,19 +862,19 @@ func (s *SQLite) SetPackageDigest(ctx context.Context, tenantID, artifactID, ver
 	if changed {
 		return nil
 	}
-	return s.classifyConditionalMiss(ctx, "set package digest", tenantID, artifactID, version)
+	return s.classifyConditionalMiss(ctx, "set package digest", tenantID, layerID, artifactID, version)
 }
 
 // classifyConditionalMiss reads the row back after a conditional update of
 // operation op changed nothing, to tell an absent key (ErrNotFound)
 // from a stored value that no longer matches what the caller read
 // (ErrImmutableViolation).
-func (s *SQLite) classifyConditionalMiss(ctx context.Context, op, tenantID, artifactID, version string) error {
+func (s *SQLite) classifyConditionalMiss(ctx context.Context, op, tenantID, layerID, artifactID, version string) error {
 	var existing string
 	err := s.db.QueryRowContext(ctx, `
 		SELECT content_hash FROM manifests
-		WHERE tenant_id = ? AND artifact_id = ? AND version = ?`,
-		tenantID, artifactID, version).Scan(&existing)
+		WHERE tenant_id = ? AND layer = ? AND artifact_id = ? AND version = ?`,
+		tenantID, layerID, artifactID, version).Scan(&existing)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	}
@@ -985,6 +930,13 @@ func (s *SQLite) ListManifestsIncludingDeleted(ctx context.Context, tenantID str
 }
 
 func (s *SQLite) listManifests(ctx context.Context, tenantID string, includeDeleted bool) ([]ManifestRecord, error) {
+	return s.selectManifests(ctx, tenantID, includeDeleted, "")
+}
+
+// selectManifests returns the tenant's rows that the predicate where admits,
+// with args bound after the tenant, live rows only unless includeDeleted,
+// ordered by artifact ID, version, and layer.
+func (s *SQLite) selectManifests(ctx context.Context, tenantID string, includeDeleted bool, where string, args ...any) ([]ManifestRecord, error) {
 	tombstone := "AND deleted_at IS NULL AND " + manifestLayerLive
 	if includeDeleted {
 		tombstone = ""
@@ -995,8 +947,8 @@ func (s *SQLite) listManifests(ctx context.Context, tenantID string, includeDele
 		       signature, search_visibility, resources, deprecated_at, deleted_at, package_digest,
 		       attestation_outcome, attestation_failure, attestation_evaluated_at
 		FROM manifests
-		WHERE tenant_id = ? `+tombstone+`
-		ORDER BY artifact_id ASC, version ASC`, tenantID)
+		WHERE tenant_id = ? `+where+` `+tombstone+`
+		ORDER BY artifact_id ASC, version ASC, layer ASC`, append([]any{tenantID}, args...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -1010,34 +962,6 @@ func (s *SQLite) listManifests(ctx context.Context, tenantID string, includeDele
 		out = append(out, rec)
 	}
 	return out, rows.Err()
-}
-
-// PurgeDeprecatedManifests removes deprecated versions whose
-// DeprecatedAt predates `before` (§8.4 90-day window). Timestamps are
-// stored as RFC3339Nano UTC text, which sorts lexicographically.
-func (s *SQLite) PurgeDeprecatedManifests(ctx context.Context, before time.Time) (int, error) {
-	// Spec: §4.7.11 (Attestation storage) — the removal and the sweep of its
-	// links and bundles are one transaction.
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return 0, err
-	}
-	defer func() { _ = tx.Rollback() }()
-	res, err := tx.ExecContext(ctx, `
-		DELETE FROM manifests
-		WHERE deprecated = 1 AND deprecated_at IS NOT NULL AND `+timeKey(`?`, "deprecated_at")+` < ?`,
-		timeBound(`?`, before))
-	if err != nil {
-		return 0, err
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return 0, err
-	}
-	if err := sweepAttestations(ctx, tx); err != nil {
-		return 0, err
-	}
-	return int(n), tx.Commit()
 }
 
 // PutDomain upserts the DOMAIN.md record for a (tenant, layer, path).
@@ -1170,29 +1094,56 @@ func (s *SQLite) DependentsOf(ctx context.Context, tenantID, artifactID string) 
 	return out, rows.Err()
 }
 
-// DependencyInDegree counts distinct dependents per target artifact (§4.7.3).
-func (s *SQLite) DependencyInDegree(ctx context.Context, tenantID string) (map[string]int, error) {
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT to_artifact, COUNT(DISTINCT from_artifact)
-		FROM dependencies
-		WHERE tenant_id = ? AND `+indexedEdgeKindsSQL+` AND `+servedEdgeSQL+`
-		GROUP BY to_artifact`,
-		tenantID)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
-	out := map[string]int{}
-	for rows.Next() {
-		var to string
-		var n int
-		if err := rows.Scan(&to, &n); err != nil {
+// DependencySources returns each distinct (target, source, layer) of the
+// tenant's served §4.7.3 edges that end at one of targets (§4.7.3). It reads
+// the targets in chunks of sqliteTargetChunk, so a long candidate list stays
+// under the statement's variable limit. Each statement's DISTINCT covers its
+// own chunk alone, so the targets are made distinct before they are chunked;
+// otherwise an ID that two chunks repeat would return its rows twice.
+func (s *SQLite) DependencySources(ctx context.Context, tenantID string, targets []string) ([]DependencySource, error) {
+	targets = distinctTargets(targets)
+	var out []DependencySource
+	for start := 0; start < len(targets); start += sqliteTargetChunk {
+		chunk := targets[start:min(start+sqliteTargetChunk, len(targets))]
+		marks := strings.Repeat(", ?", len(chunk))[2:]
+		args := make([]any, 0, len(chunk)+1)
+		args = append(args, tenantID)
+		for _, id := range chunk {
+			args = append(args, id)
+		}
+		part, err := scanDependencySources(s.db.QueryContext(ctx, `
+			SELECT DISTINCT to_artifact, from_artifact, layer
+			FROM dependencies
+			WHERE tenant_id = ? AND to_artifact IN (`+marks+`) AND `+indexedEdgeKindsSQL+` AND `+servedEdgeSQL,
+			args...))
+		if err != nil {
 			return nil, err
 		}
-		out[to] = n
+		out = append(out, part...)
 	}
-	return out, rows.Err()
+	sortDependencySources(out)
+	return out, nil
 }
+
+// distinctTargets returns targets without repeats, in first-seen order. The
+// Memory store matches targets through a set and Postgres reads them in one
+// DISTINCT statement, so only the chunked SQLite read needs it.
+func distinctTargets(targets []string) []string {
+	seen := make(map[string]bool, len(targets))
+	out := make([]string, 0, len(targets))
+	for _, id := range targets {
+		if !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+// sqliteTargetChunk is the number of target IDs one DependencySources
+// statement binds on SQLite, well under the default variable limit of 32766.
+// It sets no observable result, so it is not operator-tunable.
+const sqliteTargetChunk = 500
 
 // GrantAdmin records an admin grant.
 func (s *SQLite) GrantAdmin(ctx context.Context, g AdminGrant) error {
@@ -1813,12 +1764,12 @@ func boolToInt(b bool) int {
 	return 0
 }
 
-// ReplaceOverlapRecords removes the records the computed artifact owns,
-// stores recs, and upserts the computation entry in one transaction. It
-// returns ErrOverlapSuperseded, changing nothing, when the stored entry
-// supersedes comp. The transaction's first statement is the delete, a write,
-// so SQLite grants it the database's single write lock before it reads the
-// entry: a concurrent call for the same artifact waits under the busy timeout
+// ReplaceOverlapRecords removes the records the computed copy owns, stores
+// recs, and upserts the copy's computation entry in one transaction. It
+// returns ErrOverlapSuperseded, changing nothing, when the copy's stored
+// entry supersedes comp. The transaction's first statement is the delete, a
+// write, so SQLite grants it the database's single write lock before it reads
+// the entry: a concurrent call for the same copy waits under the busy timeout
 // and then replaces this call's records whole, and the entry read is the
 // latest committed one.
 func (s *SQLite) ReplaceOverlapRecords(ctx context.Context, tenantID string, comp OverlapComputation, recs []OverlapRecord) error {
@@ -1832,8 +1783,8 @@ func (s *SQLite) ReplaceOverlapRecords(ctx context.Context, tenantID string, com
 	}
 	defer func() { _ = tx.Rollback() }()
 	if _, err := tx.ExecContext(ctx, `
-		DELETE FROM semantic_overlap_records WHERE tenant_id = ? AND owner_id = ?`,
-		tenantID, comp.ArtifactID); err != nil {
+		DELETE FROM semantic_overlap_records WHERE tenant_id = ? AND owner_layer = ? AND owner_id = ?`,
+		tenantID, comp.Layer, comp.ArtifactID); err != nil {
 		return err
 	}
 	if superseded, err := s.overlapSupersededTx(ctx, tx, comp); err != nil || superseded {
@@ -1845,31 +1796,36 @@ func (s *SQLite) ReplaceOverlapRecords(ctx context.Context, tenantID string, com
 	for _, r := range norm {
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO semantic_overlap_records
-				(tenant_id, owner_id, owner_version, peer_id, peer_version, similarity, model_id, computed_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-			r.TenantID, r.Owner, r.OwnerVersion, r.Peer, r.PeerVersion, r.Similarity, r.ModelID,
+				(tenant_id, owner_layer, owner_id, owner_version, peer_layer, peer_id, peer_version, similarity, model_id, computed_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			r.TenantID, r.OwnerLayer, r.Owner, r.OwnerVersion, r.PeerLayer, r.Peer, r.PeerVersion, r.Similarity, r.ModelID,
 			r.ComputedAt.Format(time.RFC3339Nano)); err != nil {
 			return err
 		}
 	}
 	if _, err := tx.ExecContext(ctx, `
-		INSERT OR REPLACE INTO semantic_overlap_computations
-			(tenant_id, artifact_id, version, model_id, computed_at)
-		VALUES (?, ?, ?, ?, ?)`,
-		comp.TenantID, comp.ArtifactID, comp.Version, comp.ModelID, comp.ComputedAt.Format(time.RFC3339Nano)); err != nil {
+		DELETE FROM semantic_overlap_computations WHERE tenant_id = ? AND layer = ? AND artifact_id = ?`,
+		comp.TenantID, comp.Layer, comp.ArtifactID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO semantic_overlap_computations
+			(tenant_id, layer, artifact_id, version, model_id, computed_at)
+		VALUES (?, ?, ?, ?, ?, ?)`,
+		comp.TenantID, comp.Layer, comp.ArtifactID, comp.Version, comp.ModelID, comp.ComputedAt.Format(time.RFC3339Nano)); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
 // overlapSupersededTx reports whether the computation entry stored for
-// comp's artifact supersedes comp, reading it inside tx.
+// comp's copy supersedes comp, reading it inside tx.
 func (s *SQLite) overlapSupersededTx(ctx context.Context, tx *sql.Tx, comp OverlapComputation) (bool, error) {
 	var prev OverlapComputation
 	var at string
 	err := tx.QueryRowContext(ctx, `
 		SELECT version, computed_at FROM semantic_overlap_computations
-		WHERE tenant_id = ? AND artifact_id = ?`, comp.TenantID, comp.ArtifactID).Scan(&prev.Version, &at)
+		WHERE tenant_id = ? AND layer = ? AND artifact_id = ?`, comp.TenantID, comp.Layer, comp.ArtifactID).Scan(&prev.Version, &at)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -1882,13 +1838,14 @@ func (s *SQLite) overlapSupersededTx(ctx context.Context, tx *sql.Tx, comp Overl
 	return supersededBy(prev, comp), nil
 }
 
-// ListOverlapRecords returns the tenant's records ordered by owner and peer.
+// ListOverlapRecords returns the tenant's records ordered by owner, peer,
+// and their layers.
 func (s *SQLite) ListOverlapRecords(ctx context.Context, tenantID string) ([]OverlapRecord, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT tenant_id, owner_id, owner_version, peer_id, peer_version, similarity, model_id, computed_at
+		SELECT tenant_id, owner_layer, owner_id, owner_version, peer_layer, peer_id, peer_version, similarity, model_id, computed_at
 		FROM semantic_overlap_records
 		WHERE tenant_id = ?
-		ORDER BY owner_id, peer_id`, tenantID)
+		ORDER BY owner_id, peer_id, owner_layer, peer_layer`, tenantID)
 	if err != nil {
 		return nil, err
 	}
@@ -1897,7 +1854,7 @@ func (s *SQLite) ListOverlapRecords(ctx context.Context, tenantID string) ([]Ove
 	for rows.Next() {
 		var r OverlapRecord
 		var at string
-		if err := rows.Scan(&r.TenantID, &r.Owner, &r.OwnerVersion, &r.Peer, &r.PeerVersion, &r.Similarity, &r.ModelID, &at); err != nil {
+		if err := rows.Scan(&r.TenantID, &r.OwnerLayer, &r.Owner, &r.OwnerVersion, &r.PeerLayer, &r.Peer, &r.PeerVersion, &r.Similarity, &r.ModelID, &at); err != nil {
 			return nil, err
 		}
 		if r.ComputedAt, err = time.Parse(time.RFC3339Nano, at); err != nil {
@@ -1909,13 +1866,13 @@ func (s *SQLite) ListOverlapRecords(ctx context.Context, tenantID string) ([]Ove
 }
 
 // ListOverlapComputations returns the tenant's computation entries ordered by
-// artifact.
+// artifact and layer.
 func (s *SQLite) ListOverlapComputations(ctx context.Context, tenantID string) ([]OverlapComputation, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT tenant_id, artifact_id, version, model_id, computed_at
+		SELECT tenant_id, layer, artifact_id, version, model_id, computed_at
 		FROM semantic_overlap_computations
 		WHERE tenant_id = ?
-		ORDER BY artifact_id`, tenantID)
+		ORDER BY artifact_id, layer`, tenantID)
 	if err != nil {
 		return nil, err
 	}
@@ -1924,7 +1881,7 @@ func (s *SQLite) ListOverlapComputations(ctx context.Context, tenantID string) (
 	for rows.Next() {
 		var c OverlapComputation
 		var at string
-		if err := rows.Scan(&c.TenantID, &c.ArtifactID, &c.Version, &c.ModelID, &at); err != nil {
+		if err := rows.Scan(&c.TenantID, &c.Layer, &c.ArtifactID, &c.Version, &c.ModelID, &at); err != nil {
 			return nil, err
 		}
 		if c.ComputedAt, err = time.Parse(time.RFC3339Nano, at); err != nil {
@@ -1936,20 +1893,22 @@ func (s *SQLite) ListOverlapComputations(ctx context.Context, tenantID string) (
 }
 
 // DeleteOverlapArtifacts removes the records owned by and the computation
-// entries of each named artifact in one transaction.
-func (s *SQLite) DeleteOverlapArtifacts(ctx context.Context, tenantID string, artifactIDs []string) error {
+// entries of each named copy in one transaction.
+func (s *SQLite) DeleteOverlapArtifacts(ctx context.Context, tenantID string, copies []OverlapCopy) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	for _, id := range artifactIDs {
+	for _, c := range copies {
 		if _, err := tx.ExecContext(ctx, `
-			DELETE FROM semantic_overlap_records WHERE tenant_id = ? AND owner_id = ?`, tenantID, id); err != nil {
+			DELETE FROM semantic_overlap_records WHERE tenant_id = ? AND owner_layer = ? AND owner_id = ?`,
+			tenantID, c.Layer, c.ArtifactID); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `
-			DELETE FROM semantic_overlap_computations WHERE tenant_id = ? AND artifact_id = ?`, tenantID, id); err != nil {
+			DELETE FROM semantic_overlap_computations WHERE tenant_id = ? AND layer = ? AND artifact_id = ?`,
+			tenantID, c.Layer, c.ArtifactID); err != nil {
 			return err
 		}
 	}

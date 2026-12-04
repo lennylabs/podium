@@ -42,7 +42,7 @@ func short(d string) string {
 // outcome renders the stored attestation outcome of id@1.0.0.
 func (f *attestFixture) outcome(id string) string {
 	f.t.Helper()
-	rec, err := f.st.GetManifest(context.Background(), "tenant-1", id, "1.0.0")
+	rec, err := f.st.GetManifest(context.Background(), "tenant-1", "team", id, "1.0.0")
 	if err != nil {
 		f.t.Fatal(err)
 	}

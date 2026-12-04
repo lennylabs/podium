@@ -54,7 +54,7 @@ func serveProbe(t *testing.T, bundle []byte, hidden bool, hiddenDigest string) p
 	d := attest.AttestationDigest(bundle)
 	if _, err := st.WriteAttestations(ctx, "default", "", "", store.AttestationWrites{
 		Bundles: []store.StoredAttestation{{Digest: d, Bundle: bundle, StoredAt: at}},
-		Versions: []store.VersionAttestations{{ArtifactID: "pub/x", Version: "1.0.0", Links: []store.AttestationLink{{
+		Versions: []store.VersionAttestations{{Layer: "pub", ArtifactID: "pub/x", Version: "1.0.0", Links: []store.AttestationLink{{
 			PredicateType: asPredicateType, Instance: "github", SignerIssuer: "iss", SignerIdentity: "id",
 			Digest: d, Verdict: store.VerdictUnverified, LinkedAt: at,
 		}}}},

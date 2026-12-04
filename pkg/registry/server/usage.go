@@ -23,6 +23,7 @@ type usageRequest struct {
 	Granularity string   `json:"granularity"`
 	Layers      []string `json:"layers"`
 	Artifacts   []string `json:"artifacts"`
+	CopyLayer   string   `json:"copy_layer"`
 	Types       []string `json:"types"`
 	Query       string   `json:"query"`
 	Sort        string   `json:"sort"`
@@ -32,8 +33,8 @@ type usageRequest struct {
 }
 
 // handleUsage serves the §8.7 usage report. GET /v1/usage takes from, to,
-// days, granularity, query, sort, order, limit, cursor, and repeated layer,
-// artifact, and type query parameters, and POST /v1/usage
+// days, granularity, copy_layer, query, sort, order, limit, cursor, and
+// repeated layer, artifact, and type query parameters, and POST /v1/usage
 // takes the same parameters as a JSON body for a list too long for a query
 // string. Any caller that can search can call it: the request passes through
 // the same identity verification, tenant routing, and browser-session
@@ -81,6 +82,9 @@ func usageQueryFromURL(q url.Values) (core.UsageQuery, error) {
 		LayerIDs: q["layer"], ArtifactIDs: q["artifact"], Types: q["type"], Query: q.Get("query"),
 		Sort: q.Get("sort"), Order: q.Get("order"), Cursor: q.Get("cursor")}
 	var err error
+	if query.CopyLayer, err = copyLayerParam(q); err != nil {
+		return core.UsageQuery{}, err
+	}
 	if query.Days, err = positiveParam(q, "days"); err != nil {
 		return core.UsageQuery{}, err
 	}
@@ -88,6 +92,27 @@ func usageQueryFromURL(q url.Values) (core.UsageQuery, error) {
 		return core.UsageQuery{}, err
 	}
 	return query, nil
+}
+
+// copyLayerParam returns the copy_layer parameter, or "" when it is absent.
+// An empty value counts as absent, so only a second non-empty value is a
+// repeat, which the core cannot see once the query is parsed.
+//
+// Spec: §8.7
+func copyLayerParam(q url.Values) (string, error) {
+	var named []string
+	for _, v := range q["copy_layer"] {
+		if v != "" {
+			named = append(named, v)
+		}
+	}
+	if len(named) > 1 {
+		return "", errors.New("copy_layer must not repeat")
+	}
+	if len(named) == 0 {
+		return "", nil
+	}
+	return named[0], nil
 }
 
 // positiveParam returns the named parameter as a positive integer, or 0 when
@@ -112,7 +137,7 @@ func usageQueryFromBody(body io.Reader) (core.UsageQuery, error) {
 		return core.UsageQuery{}, errors.New("usage request body: " + err.Error())
 	}
 	query := core.UsageQuery{From: req.From, To: req.To, Granularity: req.Granularity,
-		LayerIDs: req.Layers, ArtifactIDs: req.Artifacts, Types: req.Types, Query: req.Query,
+		LayerIDs: req.Layers, ArtifactIDs: req.Artifacts, CopyLayer: req.CopyLayer, Types: req.Types, Query: req.Query,
 		Sort: req.Sort, Order: req.Order, Cursor: req.Cursor}
 	var err error
 	if query.Days, err = positiveField(req.Days, "days"); err != nil {

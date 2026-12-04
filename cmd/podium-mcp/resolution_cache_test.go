@@ -3,8 +3,11 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/lennylabs/podium/internal/revmark"
 )
 
 // spec: §6.5 — "Maps (id, "latest") to semver. TTL 30s by default." A latest
@@ -35,16 +38,51 @@ func TestResolutionCache_LatestTTL(t *testing.T) {
 	}
 }
 
-// spec: §6.5 — a pinned (id, version) is immutable and never expires, so the
-// TTL applies only to `latest`.
-func TestResolutionCache_PinnedNeverExpires(t *testing.T) {
+// Spec: §6.5 (Resolution cache) — a bare pin maps to the serving layer and
+// the content hash and expires with the TTL, because the serving layer of a
+// bare reference can change. A layer-qualified exact version, a
+// registry-assigned version, and a content hash never expire, and a
+// layer-qualified range expires like a bare pin.
+func TestResolutionCache_PinExpiry(t *testing.T) {
 	t.Parallel()
 	r := newResolutionCache(t.TempDir())
 	defer func() { _ = r.Close() }()
 	base := time.Unix(1_700_000_000, 0)
+	later := base.Add(72 * time.Hour)
 	r.PutVersion("team/x", "1.2.3", "sha256:pinned", base)
-	if got, ok := r.Resolve("team/x", "1.2.3", base.Add(72*time.Hour), 30*time.Second, false); !ok || got != "sha256:pinned" {
-		t.Errorf("pinned Resolve = %q ok=%v, want sha256:pinned, true", got, ok)
+	if got, ok := r.Resolve("team/x", "1.2.3", base, 30*time.Second, false); !ok || got != "sha256:pinned" {
+		t.Errorf("fresh bare pin = %q ok=%v, want sha256:pinned, true", got, ok)
+	}
+	if _, ok := r.Resolve("team/x", "1.2.3", later, 30*time.Second, false); ok {
+		t.Error("bare pin past the TTL resolved; want a miss")
+	}
+	const tf = "team-finance"
+	for _, pin := range []string{"1.2.3", "0.0.0-auto.4", "sha256:" + strings.Repeat("ab", 32)} {
+		r.putVersionIn("", "team/x", true, tf, pin, "sha256:q", nil, base)
+		c, ok := r.resolveCopy("team/x", pin, tf, later, 30*time.Second, false)
+		if !ok || c.hash != "sha256:q" || c.ref != tf {
+			t.Errorf("qualified %s = (%q, %q, %v), want (sha256:q, %s, true)", pin, c.hash, c.ref, ok, tf)
+		}
+	}
+	r.putVersionIn("", "team/x", true, tf, "1.x", "sha256:range", nil, base)
+	if _, ok := r.resolveCopy("team/x", "1.x", tf, later, 30*time.Second, false); ok {
+		t.Error("qualified range past the TTL resolved; want a miss")
+	}
+}
+
+// Spec: §6.5 (Resolution cache) — a bare entry an earlier release wrote,
+// which records no layer, is a miss.
+func TestResolutionCache_EntryWithoutLayerIsAMiss(t *testing.T) {
+	t.Parallel()
+	r := newResolutionCache(t.TempDir())
+	defer func() { _ = r.Close() }()
+	now := time.Now()
+	r.putEntry(resolutionKey("", "team/x", "1.0.0"), resolutionEntry{ContentHash: "sha256:old", FetchedAt: now})
+	r.putEntry(resolutionKey("", "team/x", ""), resolutionEntry{ResolvedVersion: "1.0.0", FetchedAt: now})
+	for _, v := range []string{"", "1.0.0"} {
+		if _, ok := r.Resolve("team/x", v, now, 30*time.Second, true); ok {
+			t.Errorf("Resolve(%q) of an entry without a layer hit; want a miss", v)
+		}
 	}
 }
 
@@ -57,24 +95,26 @@ func TestResolutionCache_LatestMapsToSemver(t *testing.T) {
 	now := time.Now()
 	putLatest(r, "team/x", "2.0.0", "sha256:abc", now)
 
-	// The latest key stores the semver, not the hash, directly.
+	// The latest key stores the semver, the serving layer, and the content
+	// hash of the answer it was recorded from.
 	e, ok := r.getEntry(resolutionKey("", "team/x", ""))
 	if !ok {
 		t.Fatal("missing latest entry")
 	}
-	if e.ResolvedVersion != "2.0.0" {
-		t.Errorf("latest ResolvedVersion = %q, want 2.0.0", e.ResolvedVersion)
+	if e.ResolvedVersion != "2.0.0" || e.ContentHash != "sha256:abc" {
+		t.Errorf("latest entry = %+v, want 2.0.0 and sha256:abc", e)
 	}
-	if e.ContentHash != "" {
-		t.Errorf("latest entry should not carry a content hash directly, got %q", e.ContentHash)
-	}
-	// Resolution still recovers the content hash via the version chain.
 	if got, ok := r.Resolve("team/x", "", now, 30*time.Second, false); !ok || got != "sha256:abc" {
 		t.Errorf("Resolve(latest) = %q ok=%v, want sha256:abc, true", got, ok)
 	}
-	// The pinned version entry is also addressable directly.
-	if got, ok := r.Resolve("team/x", "2.0.0", now, 30*time.Second, false); !ok || got != "sha256:abc" {
-		t.Errorf("Resolve(2.0.0) = %q ok=%v, want sha256:abc, true", got, ok)
+	if e.Layer == nil || *e.Layer != revmark.ReservedLayer {
+		t.Errorf("latest entry layer = %v, want the reserved component", e.Layer)
+	}
+	// A latest write leaves the copy key of the resolved version alone,
+	// because a layer-qualified exact-version load keeps its own members
+	// there (§6.5 Resolution cache).
+	if e, ok := r.getEntry(copyKey("", "team/x", revmark.ReservedLayer, "2.0.0")); ok {
+		t.Errorf("a latest write wrote the copy key: %+v", e)
 	}
 }
 
@@ -139,7 +179,7 @@ func TestLoadArtifactFromCache_TouchesBucketOnRead(t *testing.T) {
 	}
 	// The per-ID delivery files make the read a hit; the mtime asserted below
 	// stays the bucket-level frontmatter's, which prune reads.
-	if err := cache.putDelivery(hash, "team/x", deliveryFiles{Frontmatter: "fm", Body: "body", DeliveryHash: "sha256:d", Version: "1.0.0", Type: "agent"}); err != nil {
+	if err := cache.putDelivery(hash, revmark.ReservedLayer, "team/x", deliveryFiles{RecordVersion: 2, Frontmatter: "fm", Body: "body", DeliveryHash: "sha256:d", Version: "1.0.0", Type: "agent"}); err != nil {
 		t.Fatalf("putDelivery: %v", err)
 	}
 	bucket := filepath.Join(dir, sanitizeHash(hash))
@@ -148,8 +188,8 @@ func TestLoadArtifactFromCache_TouchesBucketOnRead(t *testing.T) {
 	_ = os.Chtimes(filepath.Join(bucket, "body"), past, past)
 
 	srv := &mcpServer{cfg: &config{cacheDir: dir}}
-	if _, err := srv.loadArtifactFromCache(hash, "team/x"); err != nil {
-		t.Fatalf("loadArtifactFromCache: %v", err)
+	if _, err := srv.loadCopyFromCache(hash, revmark.ReservedLayer, "team/x", "sha256:d", nil); err != nil {
+		t.Fatalf("loadCopyFromCache: %v", err)
 	}
 	fi, err := os.Stat(filepath.Join(bucket, "frontmatter"))
 	if err != nil {

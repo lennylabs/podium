@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/lennylabs/podium/internal/clock"
 	"github.com/lennylabs/podium/pkg/layer"
 	"github.com/lennylabs/podium/pkg/registry/core"
 	"github.com/lennylabs/podium/pkg/registry/server"
@@ -28,13 +29,21 @@ type layerWriteCaller struct {
 // local-source ingest pipeline.
 func newLayerWriteEndpoint(t *testing.T, st store.Store, caller layer.Identity) string {
 	t.Helper()
+	return newLayerWriteEndpointAt(t, st, caller, nil)
+}
+
+// newLayerWriteEndpointAt is newLayerWriteEndpoint with the endpoint's clock
+// set to clk; nil keeps the wall clock.
+func newLayerWriteEndpointAt(t *testing.T, st store.Store, caller layer.Identity, clk clock.Clock) string {
+	t.Helper()
 	reg := core.New(st, "t", nil)
 	e := server.NewLayerEndpoint(st, "t", server.NewModeTracker()).
 		WithIdentityResolver(func(*http.Request) (layer.Identity, error) { return caller, nil }).
 		WithAdminAuth(func(r *http.Request) error {
 			return reg.AdminAuthorize(r.Context(), caller)
 		}).
-		WithReingestRunner(localReingestRunner(st, nil))
+		WithReingestRunner(localReingestRunner(st, nil)).
+		WithClock(clk)
 	ts := httptest.NewServer(e.Handler())
 	t.Cleanup(ts.Close)
 	return ts.URL

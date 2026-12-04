@@ -7,6 +7,7 @@ import (
 
 	"github.com/lennylabs/podium/pkg/attest"
 	"github.com/lennylabs/podium/pkg/clientfloor"
+	"github.com/lennylabs/podium/pkg/version"
 )
 
 // resourceURIPrefix is the scheme + path the bridge uses to address an
@@ -93,9 +94,9 @@ func (s *mcpServer) resourcesRead(raw json.RawMessage) any {
 	if err := json.Unmarshal(raw, &args); err != nil {
 		return errorResult("registry.invalid_argument: the resources/read parameters do not decode: " + err.Error())
 	}
-	id, ok := artifactIDFromResourceURI(args.URI)
+	id, layerID, ok := artifactFromResourceURI(args.URI)
 	if !ok {
-		return errorResult("registry.invalid_argument: uri must be " + resourceURIPrefix + "<id>")
+		return errorResult("registry.invalid_argument: uri must be " + resourceURIPrefix + "<id> or " + resourceURIPrefix + "<id>@layer:<layer-ref>")
 	}
 	// §4.7.11: the requested ID is the ID in the resource URI, with no pin.
 	// An ID that breaks the well-formed rule is refused before the request.
@@ -103,6 +104,9 @@ func (s *mcpServer) resourcesRead(raw json.RawMessage) any {
 		return verifyFailureResult(err, id)
 	}
 	loadArgs := map[string]any{"id": id}
+	if layerID != "" {
+		loadArgs["layer"] = layerID
+	}
 	// The scope of the credential this request sends keys the §6.5
 	// comparison below. No validator is sent, so the answer is never a 304.
 	body, _, _, scope, err := s.fetchJSONConditional("/v1/load_artifact", loadArgs, "")
@@ -122,7 +126,7 @@ func (s *mcpServer) resourcesRead(raw json.RawMessage) any {
 	if err := s.verifyServedArtifact(&resp, deliverOpts{
 		refresh:         s.largeResourceRefresher(loadArgs),
 		manifestRefresh: s.manifestBodyRefresher(loadArgs),
-		request:         &attest.Request{ID: id},
+		request:         &attest.Request{ID: id, Layer: layerID, RequireLayerVerification: s.cfg.requireLayerVerification},
 	}); err != nil {
 		return verifyFailureResult(err, id)
 	}
@@ -140,7 +144,7 @@ func (s *mcpServer) resourcesRead(raw json.RawMessage) any {
 	if env != nil {
 		return env
 	}
-	s.resolutions.NoteSession(s.markKey(scope.mark, resp.ID), session, rev)
+	s.resolutions.NoteSession(s.markKey(scope.mark, copyRefOf(resp), resp.ID), session, rev)
 	result := map[string]any{
 		"contents": []map[string]any{
 			{
@@ -158,18 +162,26 @@ func (s *mcpServer) resourcesRead(raw json.RawMessage) any {
 	return result
 }
 
-// artifactIDFromResourceURI strips the podium artifact-resource scheme
-// and returns the canonical artifact ID. It reports false for any URI
-// that does not carry the prefix or whose ID portion is empty.
-func artifactIDFromResourceURI(uri string) (string, bool) {
+// artifactFromResourceURI strips the podium artifact-resource scheme and
+// returns the canonical artifact ID and the raw layer ID a §4.2 layer
+// qualifier names, empty for the serving copy. It reports false for any URI
+// that does not carry the prefix, whose ID portion is empty, or whose text
+// after the ID is not one canonical layer qualifier.
+//
+// Spec: §5.0, §4.2 (Layer-qualified references)
+func artifactFromResourceURI(uri string) (id, layerID string, ok bool) {
 	if !strings.HasPrefix(uri, resourceURIPrefix) {
-		return "", false
+		return "", "", false
 	}
-	id := strings.TrimPrefix(uri, resourceURIPrefix)
-	if id == "" {
-		return "", false
+	rest := strings.TrimPrefix(uri, resourceURIPrefix)
+	if !strings.Contains(rest, "@") {
+		return rest, "", rest != ""
 	}
-	return id, true
+	ref, err := version.ParseReference(rest)
+	if err != nil || ref.Pin != "" || ref.Layer == "" {
+		return "", "", false
+	}
+	return ref.ID, ref.Layer, true
 }
 
 // resourceFetchFailure is the error result of a registry request a resource

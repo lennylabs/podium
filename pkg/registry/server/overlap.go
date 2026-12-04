@@ -13,8 +13,10 @@ import (
 // identity verification, tenant routing, and browser-session cookie handling
 // as /v1/search_artifacts, and the report covers only what the caller's
 // identity can see (§4.6). The optional threshold parameter must be a number
-// from 0.5 to 1.0, and the optional artifact parameter restricts the response
-// to one artifact's diagnostics. It reads stored records and issues no index
+// from 0.5 to 1.0, the optional artifact parameter restricts the response to
+// one artifact's diagnostics, and the optional layer parameter, accepted only
+// with artifact, makes the response describe that layer's copy of the
+// artifact. It reads stored records and issues no index
 // query, and it is a read endpoint, so a read-only registry (§13.2.1) serves
 // it.
 //
@@ -26,7 +28,7 @@ func (s *Server) handleOverlap(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
-	query := core.OverlapQuery{ArtifactID: q.Get("artifact")}
+	query := core.OverlapQuery{ArtifactID: q.Get("artifact"), Layer: q.Get("layer")}
 	if q.Has("threshold") {
 		raw := q.Get("threshold")
 		t, ok := lint.ParseSimilarity(raw)

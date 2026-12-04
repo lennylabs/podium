@@ -93,7 +93,7 @@ func selfEmbedFixture(t *testing.T, idx vector.Provider) map[string]float64 {
 	for id, desc := range map[string]string{"a": "alpha", "a2": "alpha", "b": "bravo"} {
 		f.put(id, "1.0.0", "L", desc, "", true)
 	}
-	keys := []vector.RowKey{{ArtifactID: "a", Version: "1.0.0"}, {ArtifactID: "a2", Version: "1.0.0"}, {ArtifactID: "b", Version: "1.0.0"}}
+	keys := []vector.RowKey{{Layer: "L", ArtifactID: "a", Version: "1.0.0"}, {Layer: "L", ArtifactID: "a2", Version: "1.0.0"}, {Layer: "L", ArtifactID: "b", Version: "1.0.0"}}
 	if res, err := f.reg.ComputeOverlap(f.ctx, keys); err != nil || res.Computed != 3 {
 		t.Fatalf("ComputeOverlap = %+v, %v; want 3 computed", res, err)
 	}

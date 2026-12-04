@@ -32,10 +32,17 @@ export const CODE_UNAVAILABLE = "config.signature_provider_unavailable";
 export type VerifyPolicy = "never" | "always";
 export const POLICIES: readonly VerifyPolicy[] = ["never", "always"];
 
-// The framed leading value of every delivery stream, and the record's scalar
-// fields in framing order. Both mirror pkg/version.DeliveryHash, and each
-// field name is the wire member §7.2 "Record fields" maps it to.
+// The framed leading value of the delivery stream of each record version, and
+// the record's scalar fields in framing order. They mirror
+// pkg/version.DeliveryHash, and each field name is the wire member §7.2
+// "Record fields" maps it to. A version 3 stream frames the layer after the
+// identity and the content digest after the content hash, frames a resource
+// content digest after each resource content hash, and is hashed with
+// SHA-384.
 export const RECORD_TAG = "podium/delivery-record/2";
+export const RECORD_TAG_V3 = "podium/delivery-record/3";
+export const RECORD_V2 = 2;
+export const RECORD_V3 = 3;
 export const RECORD_FIELDS = [
   "id",
   "version",
@@ -51,9 +58,17 @@ export const RECORD_FIELDS = [
 type RecordField = (typeof RECORD_FIELDS)[number];
 
 // A record field is served text, framed as its UTF-8 encoding, or the bytes
-// of a fetched manifest document, framed as is.
+// of a fetched manifest document, framed as is. record_version is the
+// §4.7.10 record version, 3 or 2, and an absent value is a version 2 record;
+// layer, content_digest, and resource_digests are the serving layer, the
+// content digest, and each resource content digest a version 3 record frames,
+// and a version 2 record frames none of them.
 export type DeliveryRecord = Record<RecordField, string | Uint8Array> & {
   resources: Map<string, string>;
+  record_version?: number;
+  layer?: string;
+  content_digest?: string;
+  resource_digests?: Map<string, string>;
 };
 
 // The §4.7.10 step 1 nesting limit; the top-level container is level 1.
@@ -271,18 +286,35 @@ async function sha256(bytes: Uint8Array): Promise<Uint8Array> {
   return new Uint8Array(await crypto.subtle.digest("SHA-256", bytes as BufferSource));
 }
 
+async function sha384(bytes: Uint8Array): Promise<Uint8Array> {
+  return new Uint8Array(await crypto.subtle.digest("SHA-384", bytes as BufferSource));
+}
+
 // resourceDigest returns "sha256:" and the lowercase hex SHA-256 digest of body.
 export async function resourceDigest(body: Uint8Array): Promise<string> {
   return "sha256:" + hex(await sha256(body));
 }
 
-// checkLinked applies the §4.7.10 step 6 check to one fetched or decoded body.
-// An empty want is not checked on its own, because the record frames the
-// empty value and the delivery-hash comparison refuses it.
-export async function checkLinked(body: Uint8Array, want: string, what: string): Promise<void> {
-  if (!want) return;
-  const got = await resourceDigest(body);
-  if (got !== want) throw malformed(`${what}: content hash ${got} does not match ${want}`);
+// resourceContentDigest returns "sha384:" and the lowercase hex SHA-384 digest
+// of body, the §4.7.10 resource content digest a version 3 record frames.
+export async function resourceContentDigest(body: Uint8Array): Promise<string> {
+  return "sha384:" + hex(await sha384(body));
+}
+
+// checkLinked applies the §4.7.10 step 6 check to one fetched or decoded body:
+// want is the link's or reference's content_hash and wantDigest its
+// content_digest, which only a version 3 response carries. An empty value is
+// not checked on its own, because the record frames the empty value and the
+// delivery-hash comparison refuses it.
+export async function checkLinked(body: Uint8Array, want: string, what: string, wantDigest = ""): Promise<void> {
+  if (want) {
+    const got = await resourceDigest(body);
+    if (got !== want) throw malformed(`${what}: content hash ${got} does not match ${want}`);
+  }
+  if (wantDigest) {
+    const got = await resourceContentDigest(body);
+    if (got !== wantDigest) throw malformed(`${what}: content digest ${got} does not match ${wantDigest}`);
+  }
 }
 
 function compareBytes(a: Uint8Array, b: Uint8Array): number {
@@ -297,17 +329,30 @@ function asBytes(value: string | Uint8Array): Uint8Array {
   return typeof value === "string" ? encoder.encode(value) : value;
 }
 
-// deliveryHash returns the §4.7.10 delivery hash of record as sha256:<hex>.
-// Paths are sorted by their UTF-8 encodings, because the default string sort
-// orders UTF-16 code units and places a path in U+E000 to U+FFFF after a
+// deliveryHash returns the §4.7.10 delivery hash of record: sha256:<hex> for a
+// version 2 record and sha384:<hex> for a version 3 record, which also frames
+// the layer after the identity, the content digest after the content hash,
+// and each path's resource content digest after its content hash. A path that
+// only one of the two resource maps names frames an empty value for the
+// other. Paths are sorted by their UTF-8 encodings, because the default string
+// sort orders UTF-16 code units and places a path in U+E000 to U+FFFF after a
 // non-BMP path.
 export async function deliveryHash(record: DeliveryRecord): Promise<string> {
-  const parts: Uint8Array[] = [encoder.encode(RECORD_TAG)];
-  for (const name of RECORD_FIELDS) parts.push(asBytes(record[name] ?? ""));
-  const paths = [...record.resources.keys()]
+  const v3 = record.record_version === RECORD_V3;
+  const digests = v3 ? (record.resource_digests ?? new Map<string, string>()) : new Map<string, string>();
+  const parts: Uint8Array[] = [encoder.encode(v3 ? RECORD_TAG_V3 : RECORD_TAG)];
+  for (const name of RECORD_FIELDS) {
+    parts.push(asBytes(record[name] ?? ""));
+    if (v3 && name === "id") parts.push(encoder.encode(record.layer ?? ""));
+    if (v3 && name === "content_hash") parts.push(encoder.encode(record.content_digest ?? ""));
+  }
+  const paths = [...new Set([...record.resources.keys(), ...digests.keys()])]
     .map((p) => ({ p, b: encoder.encode(p) }))
     .sort((x, y) => compareBytes(x.b, y.b));
-  for (const { p, b } of paths) parts.push(b, encoder.encode(record.resources.get(p) ?? ""));
+  for (const { p, b } of paths) {
+    parts.push(b, encoder.encode(record.resources.get(p) ?? ""));
+    if (v3) parts.push(encoder.encode(digests.get(p) ?? ""));
+  }
   const size = parts.reduce((n, part) => n + 8 + part.length, 0);
   const stream = new Uint8Array(size);
   const view = new DataView(stream.buffer);
@@ -317,7 +362,7 @@ export async function deliveryHash(record: DeliveryRecord): Promise<string> {
     stream.set(part, off + 8);
     off += 8 + part.length;
   }
-  return "sha256:" + hex(await sha256(stream));
+  return v3 ? "sha384:" + hex(await sha384(stream)) : "sha256:" + hex(await sha256(stream));
 }
 
 // Lifecycle holds the §4.7.4 members each load and batch entry carries, each
@@ -346,9 +391,11 @@ export interface Served {
 }
 
 // ManifestLink is the manifest_body_url link, read by exact name.
+// content_digest is empty in a version 2 response.
 export interface ManifestLink {
   presigned_url: string;
   content_hash: string;
+  content_digest: string;
 }
 
 // ParsedLoad is a decoded load_artifact body: the record and the exposed
@@ -365,27 +412,59 @@ export interface ParsedLoad {
   members: Members;
 }
 
+// readRecordVersion reads the delivery_record member that §4.7.10 step 2 reads
+// first, the port of pkg/version readRecordVersion: an absent or null member
+// is a version 2 record, the number 3 is a version 3 record, and any other
+// value, the string "3" and a boolean included, is refused. JSON.parse reads
+// 3.0 and 3e0 as the number 3, as Go compares the number by value.
+//
+// Spec: §4.7.10 (Record version negotiation, Verification procedure step 2)
+function readRecordVersion(m: Members): number {
+  const v = m.get("delivery_record");
+  if (v === undefined || v === null) return RECORD_V2;
+  if (typeof v === "number" && v === RECORD_V3) return RECORD_V3;
+  throw malformed("delivery_record holds a value other than the number 3");
+}
+
 function readRecordMembers(m: Members): Served {
   const record = Object.fromEntries(RECORD_FIELDS.map((name) => [name, optStr(m, name)])) as unknown as DeliveryRecord;
   record.resources = new Map();
+  record.record_version = readRecordVersion(m);
+  // A version 2 record frames no layer and no digest, so its layer and
+  // content_digest members stay outside the record.
+  const v3 = record.record_version === RECORD_V3;
+  record.layer = v3 ? optStr(m, "layer") : "";
+  record.content_digest = v3 ? optStr(m, "content_digest") : "";
+  record.resource_digests = new Map();
   return { record, hash: optStr(m, "delivery_hash"), signature: optStr(m, "delivery_signature") };
 }
 
-function parseLink(raw: unknown, where: string): Members {
+// parseLink decodes one link object; v3 type-checks its content_digest. A
+// version 2 link's content_digest lies outside the record.
+function parseLink(raw: unknown, where: string, v3: boolean): Members {
   if (!(raw instanceof Map)) throw malformed(`${where} is not an object`);
   const url = optStr(raw, "presigned_url", where + ".");
   optStr(raw, "content_hash", where + ".");
+  if (v3) optStr(raw, "content_digest", where + ".");
   if (!url) throw malformed(`${where} has no presigned_url`);
   return raw;
 }
 
-function publicLink(link: Members): LargeResourceLink {
-  return {
+// linkDigest returns the content_digest of a version 3 link or reference and
+// the empty value for a version 2 one, which carries no attested digest.
+function linkDigest(link: Members, v3: boolean): string {
+  return v3 ? optStr(link, "content_digest") : "";
+}
+
+function publicLink(link: Members, v3: boolean): LargeResourceLink {
+  const out: LargeResourceLink = {
     url: optStr(link, "presigned_url"),
     content_hash: typed<string>(link, "content_hash", "string"),
     size: typed<number>(link, "size", "number"),
     content_type: typed<string>(link, "content_type", "string"),
   };
+  if (v3) out.content_digest = linkDigest(link, v3);
+  return out;
 }
 
 // parseLoadResponse applies §4.7.10 steps 1 to 5 to a load_artifact body, the
@@ -396,24 +475,29 @@ export async function parseLoadResponse(bytes: Uint8Array): Promise<ParsedLoad> 
   const m = decodeJsonText(bytes);
   if (!(m instanceof Map)) throw malformed("top-level value is not an object");
   const served = readRecordMembers(m);
+  const v3 = served.record.record_version === RECORD_V3;
   const b64 = optBool(m, "resources_base64");
   const hashes = served.record.resources;
+  const digests = served.record.resource_digests as Map<string, string>;
   const resources: Array<[string, string]> = [];
   for (const [path, value] of optObject(m, "resources")) {
     if (value === null) continue;
     if (typeof value !== "string") throw malformed(`resources[${JSON.stringify(path)}] is not a string`);
     resources.push([path, value]);
-    hashes.set(path, await resourceDigest(bodyOf(value, b64)));
+    const body = bodyOf(value, b64);
+    hashes.set(path, await resourceDigest(body));
+    if (v3) digests.set(path, await resourceContentDigest(body));
   }
   const large: Array<[string, LargeResourceLink]> = [];
   for (const [path, raw] of optObject(m, "large_resources")) {
     if (raw === null) continue;
-    const link = parseLink(raw, `large_resources[${JSON.stringify(path)}]`);
+    const link = parseLink(raw, `large_resources[${JSON.stringify(path)}]`, v3);
     if (hashes.has(path)) {
       throw malformed(`resource ${JSON.stringify(path)} is in both resources and large_resources`);
     }
-    large.push([path, publicLink(link)]);
+    large.push([path, publicLink(link, v3)]);
     hashes.set(path, optStr(link, "content_hash"));
+    if (v3) digests.set(path, linkDigest(link, v3));
   }
   const out: ParsedLoad = {
     served,
@@ -425,8 +509,12 @@ export async function parseLoadResponse(bytes: Uint8Array): Promise<ParsedLoad> 
   };
   const mbu = m.get("manifest_body_url");
   if (mbu !== undefined && mbu !== null) {
-    const link = parseLink(mbu, "manifest_body_url");
-    out.manifestLink = { presigned_url: optStr(link, "presigned_url"), content_hash: optStr(link, "content_hash") };
+    const link = parseLink(mbu, "manifest_body_url", v3);
+    out.manifestLink = {
+      presigned_url: optStr(link, "presigned_url"),
+      content_hash: optStr(link, "content_hash"),
+      content_digest: linkDigest(link, v3),
+    };
   }
   return out;
 }
@@ -442,10 +530,10 @@ export function placeManifestDocument(served: Served, doc: Uint8Array, body: Uin
 }
 
 // BatchReference is a batch reference holding only the members step 2 reads
-// for its class.
+// for its class. A reference of a version 3 entry also holds content_digest.
 export type BatchReference =
-  | { path: string; presigned_url: string; content_hash: string }
-  | { path: string; content_hash: string; inline: string; inline_base64: boolean };
+  | { path: string; presigned_url: string; content_hash: string; content_digest?: string }
+  | { path: string; content_hash: string; inline: string; inline_base64: boolean; content_digest?: string };
 
 // BatchEntry is one element of a §7.6.2 batch body. served is set for an ok
 // entry that decoded; error is the step 2 to 6 refusal of an ok entry.
@@ -459,7 +547,16 @@ export interface BatchEntry {
   error?: RegistryError;
 }
 
-async function readReference(ref: unknown, i: number, seen: Map<string, string>): Promise<BatchReference> {
+// readReference decodes one batch reference into the record's resource maps:
+// seen takes its content hash and, for a version 3 entry, digests takes its
+// content digest.
+async function readReference(
+  ref: unknown,
+  i: number,
+  seen: Map<string, string>,
+  digests: Map<string, string>,
+  v3: boolean,
+): Promise<BatchReference> {
   const where = `resources[${i}].`;
   if (!(ref instanceof Map)) throw malformed(`resources[${i}] is not an object`);
   const rawPath = ref.get("path");
@@ -470,10 +567,13 @@ async function readReference(ref: unknown, i: number, seen: Map<string, string>)
   const url = optStr(ref, "presigned_url", where);
   const inline = optStr(ref, "inline", where);
   const b64 = optBool(ref, "inline_base64", where);
+  const digest = v3 ? optStr(ref, "content_digest", where) : "";
   seen.set(path, contentHash);
-  if (url) return { path, presigned_url: url, content_hash: contentHash };
-  await checkLinked(bodyOf(inline, b64), contentHash, `resource ${JSON.stringify(path)}`);
-  return { path, content_hash: contentHash, inline, inline_base64: b64 };
+  if (v3) digests.set(path, digest);
+  const extra = v3 ? { content_digest: digest } : {};
+  if (url) return { path, presigned_url: url, content_hash: contentHash, ...extra };
+  await checkLinked(bodyOf(inline, b64), contentHash, `resource ${JSON.stringify(path)}`, digest);
+  return { path, content_hash: contentHash, inline, inline_base64: b64, ...extra };
 }
 
 async function parseBatchEntry(m: Members): Promise<BatchEntry> {
@@ -489,9 +589,11 @@ async function parseBatchEntry(m: Members): Promise<BatchEntry> {
     entry.status = optStr(m, "status");
     if (entry.status !== STATUS_OK) return entry;
     const served = readRecordMembers(m);
+    const v3 = served.record.record_version === RECORD_V3;
+    const digests = served.record.resource_digests as Map<string, string>;
     const refs = optArray(m, "resources");
     for (let i = 0; i < refs.length; i++) {
-      entry.references.push(await readReference(refs[i], i, served.record.resources));
+      entry.references.push(await readReference(refs[i], i, served.record.resources, digests, v3));
     }
     entry.served = served;
   } catch (e) {
@@ -646,13 +748,32 @@ function envelopeMembers(envelope: string): { keyId: string; sig: Uint8Array } {
   return { keyId, sig };
 }
 
+// SIGNED_DIGEST_DIGITS maps each tag the registry-managed verifier accepts to
+// the digit count of its digest.
+const SIGNED_DIGEST_DIGITS: ReadonlyArray<[string, number]> = [
+  ["sha256:", 64],
+  ["sha384:", 96],
+];
+
+// hashBytes returns the message a registry-managed signature covers for
+// signedHash, the port of pkg/sign registryManagedMessage: exactly sha256:
+// with 64 lowercase hexadecimal digits or sha384: with 96, decoded to 32 or
+// 48 bytes. Every other value, an unknown tag, an uppercase digit, and a digit
+// count that does not match the tag included, is refused with
+// materialize.signature_invalid, so a signature over a value of one tag never
+// verifies for the same digits under another.
 function hashBytes(signedHash: string): Uint8Array {
-  const sep = signedHash.indexOf(":");
-  const h = sep >= 0 ? signedHash.slice(sep + 1) : "";
-  if (!h || h.length % 2 !== 0 || !/^[0-9A-Fa-f]*$/.test(h)) {
-    throw signatureInvalid(`signed hash ${JSON.stringify(signedHash)} is not alg:hex`);
+  for (const [tag, digits] of SIGNED_DIGEST_DIGITS) {
+    if (!signedHash.startsWith(tag)) continue;
+    const h = signedHash.slice(tag.length);
+    if (h.length !== digits || !/^[0-9a-f]*$/.test(h)) {
+      throw signatureInvalid(
+        `signed hash ${JSON.stringify(signedHash)} is not ${tag} followed by ${digits} lowercase hexadecimal digits`,
+      );
+    }
+    return Uint8Array.from(h.match(/../g) as string[], (b) => parseInt(b, 16));
   }
-  return Uint8Array.from(h.match(/../g) as string[], (b) => parseInt(b, 16));
+  throw signatureInvalid(`signed hash ${JSON.stringify(signedHash)} does not start with sha256: or sha384:`);
 }
 
 async function ed25519Verifies(key: Uint8Array, sig: Uint8Array, digest: Uint8Array): Promise<boolean> {
@@ -665,8 +786,8 @@ async function ed25519Verifies(key: Uint8Array, sig: Uint8Array, digest: Uint8Ar
 }
 
 // verifyEnvelope verifies a registry-managed envelope over signedHash
-// (sha256:<hex>) and returns the key_id of the key that verified it. The
-// signed message is the 32-byte digest. The key the envelope's key_id names is
+// (sha256:<hex> or sha384:<hex>) and returns the key_id of the key that
+// verified it. The signed message is the 32-byte or 48-byte digest. The key the envelope's key_id names is
 // tried first and then every other key, because the key_id is
 // unauthenticated. Every refusal is a RegistryError with
 // materialize.signature_invalid; an empty key set is
@@ -683,10 +804,12 @@ export async function verifyEnvelope(envelope: string, signedHash: string, keys:
   throw signatureInvalid("signature does not verify under any trusted key");
 }
 
-// Verification is a client's resolved §4.7.9 policy and verification key set.
+// Verification is a client's resolved §4.7.9 policy and verification key set,
+// and its §4.7.10 layer verification setting, false when absent.
 export interface Verification {
   policy: VerifyPolicy;
   keys: Uint8Array[];
+  requireLayerVerification?: boolean;
 }
 
 // checkDelivery runs the §4.7.10 step 7 comparison and applies the §4.7.9

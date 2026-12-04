@@ -2,7 +2,7 @@
 // artifacts read in one request, the names of the clients and harnesses,
 // and the days and numbers the surfaces print.
 
-import { useMemo } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 
 import type { UsageCounts, UsagePeriod, UsageReport } from './api';
 import { usageReport } from './api';
@@ -31,7 +31,7 @@ export const usageHints = {
 } as const;
 
 /** usageMaxArtifacts is the most artifacts one usage read names (§8.7); a
- * list that shows more states usage for the first ones. */
+ * list that shows more reads them in several reads. */
 export const usageMaxArtifacts = 500;
 
 /** usagePageMax is the largest page the report returns (§8.7). */
@@ -83,25 +83,71 @@ export async function readArtifactUsage(ids: readonly string[]): Promise<Map<str
   return out;
 }
 
-/** useArtifactUsage reads the usage of the artifacts a list shows, in one
- * read issued after the list rendered, and answers each row's cell. The read
- * is keyed on the identifiers, so a list that re-renders with the same rows
- * does not read again.
+/** useArtifactUsage reads the usage of the artifacts a list shows and
+ * answers each row's cell. It reads only the identifiers it has not read
+ * before, once the list rendered them, so a list that grows by a page reads
+ * that page's rows alone, and the rows already shown keep their figures
+ * rather than turning back into placeholders. A list longer than
+ * usageMaxArtifacts is read in several reads of at most that many, so every
+ * row gets a figure. A row whose read is in flight is a placeholder, and a row
+ * whose read failed has no cell, so no row states a count that was not read.
  *
- * Spec: §13.10 */
+ * Spec: §13.10, §8.7 */
 export function useArtifactUsage(ids: readonly string[]): (id: string) => UsageCell | undefined {
-  const key = ids.slice(0, usageMaxArtifacts).join('\n');
-  const read = useAsync(() => readArtifactUsage(key === '' ? [] : key.split('\n')), [key]);
-  return useMemo(() => {
-    if (read.loading) {
-      return () => ({ state: 'loading' });
+  // known holds every answered identifier: its counts, or null where its read
+  // failed. asked holds every identifier a read was issued for, so an
+  // identifier is read once for the life of the list.
+  const [known, setKnown] = useState<ReadonlyMap<string, UsageCounts | null>>(() => new Map());
+  const asked = useRef(new Set<string>());
+  const live = useRef(true);
+  useEffect(() => {
+    live.current = true;
+    return () => {
+      live.current = false;
+    };
+  }, []);
+  const key = ids.join('\n');
+  useEffect(() => {
+    const unread = [...new Set(ids)].filter((id) => !asked.current.has(id));
+    for (let start = 0; start < unread.length; start += usageMaxArtifacts) {
+      const named = unread.slice(start, start + usageMaxArtifacts);
+      for (const id of named) {
+        asked.current.add(id);
+      }
+      const settle = (answer: (id: string) => UsageCounts | null) => {
+        if (!live.current) {
+          return;
+        }
+        setKnown((prior) => {
+          const next = new Map(prior);
+          for (const id of named) {
+            next.set(id, answer(id));
+          }
+          return next;
+        });
+      };
+      readArtifactUsage(named).then(
+        (counts) => {
+          settle((id) => counts.get(id) ?? noCounts);
+        },
+        () => {
+          settle(() => null);
+        },
+      );
     }
-    const counts = read.value;
-    if (counts === null) {
-      return () => undefined;
-    }
-    return (id: string) => ({ state: 'ready', counts: counts.get(id) ?? noCounts });
-  }, [read.loading, read.value]);
+    // The identifiers are what the read keys on, joined so a list that
+    // re-renders with the same rows does not run the effect again.
+  }, [key]);
+  return useMemo(
+    () => (id: string) => {
+      const counts = known.get(id);
+      if (counts === undefined) {
+        return { state: 'loading' };
+      }
+      return counts === null ? undefined : { state: 'ready', counts };
+    },
+    [known],
+  );
 }
 
 /** RailUsage is what the artifact rail's usage section draws: placeholders
@@ -117,21 +163,44 @@ export type RailUsage =
       lastLoaded: string | null;
       lastSynced: string | null;
       today: string;
+      /** copyLayer is the layer the figures were read with as `copy_layer`,
+       * and the empty string where they were read without one. */
+      copyLayer: string;
     };
 
-/** useRailUsage reads one artifact's last 30 days, by day, on a request of
- * its own, which the page issues beside the artifact read rather than before
- * it. An artifact the caller cannot see comes back as no entry, which reads as
- * no activity, the same as an artifact nobody used.
+/** RailCopy names the copy whose uses the rail counts. `layer` is sent as
+ * `copy_layer`, so the figures count only the rows recorded under that layer
+ * for the ID, and the empty string sends none. `known` is false until the
+ * viewer knows which copy it displays: on an address that names no layer that
+ * is the response serving the page, and no figure is read before it. */
+export interface RailCopy {
+  layer: string;
+  known: boolean;
+}
+
+/** useRailUsage reads the last 30 days of the copy the viewer displays, by
+ * day, on a request of its own, which the page issues beside the artifact
+ * read rather than before it. An artifact the caller cannot see comes back as
+ * no entry, which reads as no activity, the same as an artifact nobody used,
+ * and a copy in a layer the caller cannot see is answered the same way.
  *
- * Spec: §13.10 */
-export function useRailUsage(id: string): RailUsage | undefined {
+ * Spec: §13.10, §8.7 */
+export function useRailUsage(id: string, copy: RailCopy = { layer: '', known: true }): RailUsage | undefined {
   const read = useAsync(
-    () => usageReport({ days: usageListDays, artifacts: [id], granularity: 'day', limit: 1 }),
-    [id],
+    async () =>
+      copy.known
+        ? usageReport({
+            days: usageListDays,
+            artifacts: [id],
+            copy_layer: copy.layer === '' ? undefined : copy.layer,
+            granularity: 'day',
+            limit: 1,
+          })
+        : null,
+    [id, copy.layer, copy.known],
   );
   return useMemo((): RailUsage | undefined => {
-    if (read.loading) {
+    if (read.loading || !copy.known) {
       return { state: 'loading' };
     }
     const report = read.value;
@@ -146,8 +215,9 @@ export function useRailUsage(id: string): RailUsage | undefined {
       lastLoaded: entry?.last_loaded ?? null,
       lastSynced: entry?.last_synced ?? null,
       today: report.to,
+      copyLayer: copy.layer,
     };
-  }, [read.loading, read.value, id]);
+  }, [read.loading, read.value, id, copy.known, copy.layer]);
 }
 
 /** formatCount prints a count with thousands separators. */

@@ -8,7 +8,7 @@ description: How a registry composes one catalog from several independent layers
 
 A catalog usually draws on several sources. An organization keeps shared defaults in one repository, a team keeps its own artifacts in another, and an individual keeps work in progress on their own machine. Layered composition merges those sources into one view per caller, in an order the deployment states explicitly.
 
-This page explains how layers combine: precedence, collisions, the workspace overlay, and the no-inheritance rule. [Concepts → Layer](../../getting-started/concepts#layer) defines the model. [Connecting layer sources](layer-sources) covers connecting Git repositories and local paths as layers and keeping them current.
+This page explains how layers combine: precedence, copies of one ID in several layers, the workspace overlay, and the no-inheritance rule. [Concepts → Layer](../../getting-started/concepts#layer) defines the model. [Connecting layer sources](layer-sources) covers connecting Git repositories and local paths as layers and keeping them current.
 
 ---
 
@@ -30,32 +30,58 @@ Every deployment mode applies the same rules. The deployment modes differ in whe
 | [Single node](../modes/single-node) | `registry.layers:` in `~/.podium/registry.yaml`, plus layers registered at runtime | Applied when an identity provider is configured |
 | [Clustered](../modes/clustered) | The tenant's layer config | Always applied |
 
+### Copies of one ID in several layers
+
+Several registry layers can hold a copy of the same artifact ID. A load that names no layer serves the copy of the caller's serving layer, the first layer of the caller's resolution order that holds the ID. The order, highest first, is:
+
+1. The user-defined layers the caller owns. A caller owns a user-defined layer when its verified subject equals the layer's stored owner.
+2. The admin-defined layers.
+3. Every other user-defined layer the caller sees. A caller sees another user's personal layer only through the admin diagnostic override (`as_admin`) or on a registry that does not enforce visibility.
+4. The rows that an earlier release stored with no layer. Only the admin diagnostic override and a registry that does not enforce visibility read them.
+
+Within each group, a layer with a higher stored order ranks higher, and two layers that store the same order rank by layer ID, compared byte by byte, the greater ID higher.
+
+- A personal copy overrides an admin copy for its owner and for no other caller. Every other caller who sees an admin copy of the ID is served the admin copy.
+- An admin who loads with `as_admin` is served the admin copy ahead of another user's personal copy, and reaches that personal copy by naming its layer. The admin's own personal layers still rank above the admin-defined layers.
+- A registry that does not enforce visibility resolves every caller as anonymous, so no caller owns a layer, and every personal layer ranks below the admin-defined layers.
+- The version resolves within the serving layer's copy. A pinned version that the serving layer does not hold is answered with `registry.not_found`, even when another layer the caller sees holds it. Name the layer, as in `load_artifact(id, layer="team-finance", version="1.2.0")`, to load another layer's copy.
+- The response names the serving layer in `layer` and the visible layers below it that hold the ID in `overrides`, highest first.
+
+Each layer's ingest stores its own copy of an ID, as [Copies at ingest](#copies-at-ingest) describes.
+
+#### Copies in the web UI
+
+The web UI reads every page with the reader's identity, so it shows the copies the reader's resolution order reaches.
+
+- Each search result ends its marks with `from <layer>`, the layer that serves the reader the artifact, and each row of the domain browser's table carries the same mark in its Artifact cell. The row's link opens that copy. A row that an earlier release stored with no layer carries no mark.
+- The artifact viewer's address can name one layer's copy: `#/artifact/<id>@layer:<layer-ref>@<version>`, where the ID and the version are percent-encoded and `<layer-ref>` is the layer ID in the canonical encoding of [layer-qualified includes](../../reference/cli#layer-qualified-includes). `#/artifact/finance%2Fap%2Fpay-invoice@layer:team-finance@1.2.0` opens version `1.2.0` of the copy that `team-finance` holds, and leaving out either part reads the serving layer's copy or the latest version. An address with two layer parts, two version parts, a layer part after the version part, an empty part, a layer that is not in the canonical encoding, or an ID or a version that does not decode opens the catalog.
+- On an address that names no layer, where the response lists overridden layers, the viewer states the serving layer and those layers under the title, as in "Served from alice-personal. Overrides team-finance, org-defaults.", and each overridden layer links to the address of its copy. An artifact that one visible layer holds shows no such line, and the provenance rail names its layer.
+- A page whose address names a layer reads the artifact a second time with no layer and no version, which tells the viewer the reader's serving layer. Where the two layers differ, a banner reads "Reading the copy in team-finance. You are served the copy in alice-personal." and links to the reader's copy. Where the second read fails or returns no layer, the banner states that the viewer could not determine which copy the reader is served, and it keeps the link. The usage report counts the second read as a load of the reader's copy.
+- On such a page, the version control lists the versions of that layer's copy and opens the chosen version in the same layer, and the notice of an older version compares it with the latest version of that layer. On an address that names no layer, the version control lists the versions of the copy that serves the reader.
+- The open tab follows the layer and the version parts, as in `#/artifact/finance%2Fap%2Fpay-invoice@layer:team-finance@1.2.0?tab=attestations`, which opens the [Attestations tab](../../signing-and-attestation/registry/ingest#in-the-web-ui) of that copy. Opening another tab keeps the layer and the version, and the version control and the notice of an older version keep the layer and the open tab. The rail's Authorship link opens the Attestations tab of the copy on the page.
+- The registry answers a read of a layer that does not exist, one the reader cannot see, one that was unregistered, and one without a version that meets the pin with `registry.not_found`. The viewer shows one "No such copy" message for each of these, which states that the registry holds no copy of the ID in that layer that the reader can read and links to the reader's copy, so the page does not tell a hidden layer from a missing one. A page that already shows that layer's copy keeps it and states that the registry did not serve the copy the address names. A page held this way under an address that names no version still marks an older version as such, and its notice offers **Load the latest version**, which reads the address on screen again, because that address is already the latest version's address.
+- The viewer's Similarity tab and usage figures describe the copy on the page, as [overlap](../../managing/overlap#reading-the-report-in-the-web-ui) and [usage](../../managing/usage#reading-the-report-in-the-web-ui) describe. The usage section's link opens the Usage page on the same copy, at `#/usage/<id>@layer:<layer-ref>`.
+
 ---
 
-## Collisions
+## Copies at ingest
 
-Two registry-side layers that hold the same artifact ID collide. The outcome depends on whether each layer is admin-defined or user-defined.
+Two registry-side layers that hold the same artifact ID hold two copies of it. Each caller is served the copy of the caller's serving layer, as [Copies of one ID in several layers](#copies-of-one-id-in-several-layers) describes.
 
-Between two admin-defined layers, or between two user-defined layers, Podium rejects the collision rather than resolving it silently.
+An ingest cycle reads the rows of its own layer alone, and no step that decides its answer reads a row of another layer:
 
-- A server rejects the second contribution at ingest with `ingest.collision`. The rejection names the artifact and directs the author to rename it or to remove the other copy.
-- `podium lint` reports the same collision on a local catalog.
-- `podium sync` against a local catalog drops the higher-precedence copy, names it on standard error, materializes the rest, and exits 1. It therefore materializes the copy that a server started on the same directory serves. A local catalog has no user-defined layers.
+- An artifact whose ID or version another layer holds is stored as the ingesting layer's copy. The other layer's row can be served, removed, or retired, and it neither refuses nor confirms the artifact.
+- Two layers can hold one artifact version with different bytes. A version is immutable within its layer: a change of a layer's bytes at a version it holds is rejected with `ingest.immutable_violation`, which reports that layer's own stored content hash.
+- A registry-assigned version `0.0.0-auto.<N>` derives N from the ingesting layer's rows alone, so two layers can each hold `0.0.0-auto.3` of one skill with different bytes. Bytes that another layer holds are no duplicate.
+- `artifact.deprecated` fires when a new version of a copy is deprecated and the ingesting layer holds an earlier version of the ID that is not deprecated. A version of another layer is no earlier version.
+- The artifact-count quota counts copies: each pair of a layer and an artifact ID counts once.
 
-Replacing an artifact that another layer of the same class contributes takes two explicit steps. First remove the lower-precedence copy or rename the higher-precedence one, and then ingest the replacement.
+An ingest answer therefore reveals nothing about a layer the caller cannot see.
 
-### Admin-defined and user-defined layers
+A local catalog holds admin-defined layers only, and the commands that read it keep the copy that a server started on the same directory serves:
 
-Any authenticated user can register a user-defined layer, so an admin-defined layer takes an ID from a user-defined layer that holds it. A user who publishes an ID first cannot keep the tenant's own layers from publishing it.
-
-- An ingest of a user-defined layer rejects an artifact whose ID an admin-defined layer already holds with `ingest.collision`.
-- An ingest of an admin-defined layer stores its artifact even when a user-defined layer holds the ID. In the store transaction that stores the artifact, it deletes every version of the ID that user-defined layers hold, including versions of an unregistered layer and a version a concurrent ingest of a user-defined layer just stored. With those versions go the dependency edges they recorded, their pending embeddings, their overlap records, and their attestation links, and after the transaction their vectors are deleted from the search index. When the registry refuses the admin-defined layer's artifact, for example at a same-version conflict, or the admin-defined layer was unregistered during the ingest, the transaction changes nothing and the user-defined versions stay. The admin-defined layer's own dependency edges for the ID stay as well.
-- The deletion is permanent, and restoring the user-defined layer does not bring those versions back. Each takeover records an [`artifact.taken`](../../reference/audit-events) audit event that names the artifact, both layers, and the deleted versions.
-- The user-defined layer's source still holds the package, so the layer's next ingest reports it with `ingest.collision`. Rename the artifact in the personal layer to keep it.
-
-After the takeover, the owner of the user-defined layer sees the admin-defined layer's artifact when the owner can see that layer, and no artifact of that ID otherwise. When copies from both classes are stored at once, for example because the two ingests ran concurrently, a caller who can see the admin-defined layer is served only its copy.
-
-The `ingest.collision` rejection is the same whichever layer holds the other copy and whether or not the caller can see that layer. It names no layer, version, or content hash of the other copy. Artifact IDs and versions are unique across the tenant, so a rejection still tells the owner of a personal layer that some layer of the tenant holds the ID.
+- `podium sync` against a local catalog keeps the copy of the highest-precedence layer that holds the ID, records that layer in the lock file, and names each overridden copy on standard error with a line `overridden: <id> in layer "<overridden layer>"; the copy of layer "<kept layer>" is kept`. An overridden copy does not change the exit status. `podium sync --dry-run`, `podium sync override`, a `--config` target, and a marketplace render report it the same way. A [layer-qualified include](../../reference/cli#layer-qualified-includes) of the overridden layer selects that layer's copy, as it does against a server.
+- `podium lint` reports each overridden copy with the warning `lint.shadowed_artifact`, which names the ID and both layers.
 
 The workspace local overlay is the exception. It is merged on the client and replaces a registry-side artifact that carries the same ID, as the next section describes.
 
@@ -65,9 +91,11 @@ The workspace local overlay is the exception. It is merged on the client and rep
 
 The workspace local overlay (`<workspace>/.podium/overlay/`) holds a developer's own artifacts on top of the registry's layers. An overlay artifact replaces the registry-side artifact with the same ID in `podium-mcp`, in `podium sync`, and in the SDKs, and no consumer reports the replacement.
 
+- A load that names a registry layer is answered by that layer's copy, and the overlay does not answer it. Such a load is a `load_artifact` call with the `layer` argument on `podium-mcp` or an SDK, the `podium://artifact/<id>@layer:<layer-ref>` resource, an entry that a [layer-qualified include](../../reference/cli#layer-qualified-includes) of `podium sync` selects, and an entry that a `toggles.add` entry recording a layer selects, which a `--watch` cycle and a later override replay.
+
 - The consumer applies no ingest rule to an overlay artifact and serves it as authored.
 - The overlay is per-developer and is never ingested or shared, so a replacement affects only the developer who wrote it.
-- Copying an overlay artifact into a shared layer subjects it to the collision rule and to the [no-inheritance rule](#inheritance).
+- Copying an overlay artifact into a shared layer makes it a copy of that layer and subjects it to the [no-inheritance rule](#inheritance).
 
 [Edge cases](#edge-cases) covers an overlay artifact that carries an `extends` key or a removed type and what `podium lint` reports for the overlay.
 
@@ -87,7 +115,7 @@ Ingest rejects an `ARTIFACT.md` whose frontmatter carries a top-level `extends` 
 A refused artifact is not stored, which has two consequences:
 
 - Another artifact of the same reingest whose prose links to the refused artifact fails `lint.prose_reference`.
-- A refused artifact collides with no other artifact. The other copy of its ID is materialized or ingested, and no `ingest.collision` line is printed for it.
+- A refused artifact overrides no other copy. The other copy of its ID is materialized or ingested, and no `overridden:` line is printed for it.
 
 Release 0.6.0 removed `extends:`. A store that an earlier release wrote can still hold rows ingested from an `ARTIFACT.md` that declared it, and the registry no longer serves those rows. [Upgrade notes](../operations/upgrade-notes#what-readers-see) describes what a reader sees and how to recover.
 
@@ -114,7 +142,7 @@ Ingest refuses an artifact whose `ARTIFACT.md` or `SKILL.md` frontmatter does no
 - The refusal is `ingest.invalid_artifact` with `details.constraint: "manifest_unparseable"`. Its reason names the file and the parse error.
 - The refusal runs before every other per-artifact rule, including the no-inheritance and removed-type checks, because neither can be evaluated without the parsed frontmatter.
 - The refusal covers that artifact alone. Ingest stores the other artifacts of the layer, `podium lint` lints them, and a filesystem-source `podium sync` writes them.
-- A filesystem-source `podium sync` drops such an artifact before the collision rule, names it on standard error, and exits 1. `podium lint` lists it among its refused artifacts and exits 1.
+- A filesystem-source `podium sync` drops such an artifact before it chooses among the copies of an ID, names it on standard error, and exits 1. `podium lint` lists it among its refused artifacts and exits 1.
 - By default, a filesystem-source `podium sync` keeps the files and lock entry an earlier run wrote for the refused artifact and notes that on its standard-error line, which matches a server that keeps serving the earlier version. It keeps them only when the earlier run used the same harness, the artifact passes the run's scope and toggles, and no other artifact of the run takes them over, and otherwise removes them. An artifact takes them over when it writes a file the kept output holds whole, or a configuration-merge entry under the same key, such as an `mcpServers` server of the same name. Another artifact's entry in a shared file such as `.mcp.json` does not end the keep. `--on-unparseable remove`, `PODIUM_SYNC_ON_UNPARSEABLE`, or `defaults.on_unparseable` in `sync.yaml` removes them instead, as [Previous output of an unparseable artifact](../../reference/cli#previous-output-of-an-unparseable-artifact) describes.
 - A row already stored is not parsed again under this rule.
 
@@ -193,7 +221,7 @@ The change leaves the layer's attestation mark and recorded commit as they are. 
 
 - Under `require`, an ingest whose signed state is older than the mark, or whose signed commit does not descend from the recorded commit, is refused with `ingest.attestation_stale`, and the versions the registry holds keep serving.
 - Under `warn`, such an ingest stores the content, apart from the artifacts of the required types, and the attestation record reports `ingest.attestation_stale`.
-- In both modes the mark and the recorded commit stay until an operator resets them with `podium layer reingest <id> --reset-attestation-mark`, adding `--to-commit <sha>` to name the commit of the new source that the next accepted signed state must equal or descend from. [Recover from a refusal](../../signing-and-attestation/registry/ingest#recover-from-a-refusal) describes the reset.
+- In both modes the mark and the recorded commit stay until an operator resets them with `podium layer reingest <id> --reset-attestation-mark`, or with `--reset-attestation-mark` on the `podium layer update` that changes the `ref`, adding `--to-commit <sha>` to name the commit of the new source that the next accepted signed state must equal or descend from. [Recover from a refusal](../../signing-and-attestation/registry/ingest#recover-from-a-refusal) describes the reset.
 
 ---
 
@@ -234,7 +262,7 @@ On a server-backed deployment, `podium admin show-effective [--group <g>]... <us
 
 - **Overlay artifact with `extends`.** An overlay `ARTIFACT.md` that carries an `extends` key is served as authored, and the key has no effect.
 - **Overlay artifact of a removed type.** An overlay `ARTIFACT.md` whose `type` is `command` or `context` is served as authored. The `none` adapter writes the canonical layout, the `claude-code` adapter writes it and its bundled resources under `.claude/podium/<artifact-id>/`, and every other adapter writes nothing for it.
-- **Lint and the overlay.** `podium lint` reports an artifact that the unparseable-manifest rule, the no-inheritance rule, or the removed-type rule refuses. `podium lint` contacts no registry, so it does not report a collision with an artifact that only a registry holds.
+- **Lint and the overlay.** `podium lint` reports an artifact that the unparseable-manifest rule, the no-inheritance rule, or the removed-type rule refuses. `podium lint` contacts no registry, so it does not report an overlay artifact that replaces an artifact only a registry holds.
 - **Reorder by a caller whose credential fails verification.** Such a caller is refused with `auth.token_expired`, `auth.untrusted_token`, or `auth.untrusted_runtime` before either authorization arm is evaluated. On this operation, `auth.forbidden` therefore names a caller the registry verified and did not authorize. The other layer write operations answer such a caller `auth.forbidden`.
 
 ---

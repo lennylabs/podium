@@ -708,8 +708,8 @@ func TestStandaloneServer_PodiumInit(t *testing.T) {
 // materializes the claude-code layout. spec: §2.2 / §7.5.2 — a URL source
 // reads the effective view over HTTP and runs the same harness adapter as the
 // filesystem source. A rule is single-file (body in ARTIFACT.md) and
-// round-trips through the server source; the multi-file (skill) parity gap is
-// documented by TestStandaloneServer_MigrateOutputBitIdentical.
+// round-trips through the server source; multi-file (skill) parity is pinned
+// by TestStandaloneServer_MigrateOutputBitIdentical.
 func TestStandaloneServer_PodiumSyncServerRegistry(t *testing.T) {
 	t.Parallel()
 	reg := writeRegistry(t, map[string]string{
@@ -897,15 +897,10 @@ func TestStandaloneServer_MigrateInitForce(t *testing.T) {
 // filesystem→server migration: podium sync output is
 // bit-identical for the same target and profile, so end-user behavior is
 // preserved across the cut-over. spec: §2.2 / §7.5 — the shared library does
-// the same parsing, composition, and adapter work in both modes.
-//
-// This encodes the strong, general claim (including a multi-file skill), which
-// currently fails: server-source sync omits the SKILL.md secondary file. The
-// single-file (context/rule) case is verified and passing in
-// TestFilesystemSync_BitIdenticalFilesystemVsServer.
+// the same parsing, composition, and adapter work in both modes, for a
+// multi-file skill as well as a single-file artifact.
 func TestStandaloneServer_MigrateOutputBitIdentical(t *testing.T) {
 	t.Parallel()
-	t.Skip("deferred gap (no implementation-gap finding yet): server-source sync omits the SKILL.md secondary file for multi-file artifacts (skills/agents), so the §2.2 bit-identical claim fails for a skill — the filesystem source writes ARTIFACT.md + SKILL.md while the server source writes ARTIFACT.md only and the claude-code adapter then emits nothing for the skill. Single-file (context/rule) parity passes in TestFilesystemSync_BitIdenticalFilesystemVsServer")
 	reg := writeRegistry(t, map[string]string{
 		".registry-config":                     "multi_layer: true\n",
 		"team/glossary/ARTIFACT.md":            agentArtifact("glossary"),
@@ -922,7 +917,7 @@ func TestStandaloneServer_MigrateOutputBitIdentical(t *testing.T) {
 
 	srv := startServer(t, reg)
 	srvTarget := t.TempDir()
-	resSrv := runPodium(t, "", []string{"HOME=" + t.TempDir()},
+	resSrv := runPodium(t, "", append(srvSyncEnv(srv), "HOME="+t.TempDir()),
 		"sync", "--registry", srv.BaseURL, "--target", srvTarget, "--harness", "none")
 	if resSrv.Exit != 0 {
 		t.Fatalf("server-source sync exit=%d stderr=%s", resSrv.Exit, resSrv.Stderr)

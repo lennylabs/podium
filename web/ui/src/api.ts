@@ -11,6 +11,7 @@ export const paths = {
   loadDomain: '/v1/load_domain',
   searchArtifacts: '/v1/search_artifacts',
   catalog: '/v1/catalog',
+  domainArtifacts: '/v1/domain_artifacts',
   loadArtifact: '/v1/load_artifact',
   dependents: '/v1/dependents',
   overlap: '/v1/overlap',
@@ -19,6 +20,7 @@ export const paths = {
   quota: '/v1/quota',
   attestations: '/v1/attestations',
   attestationCoverage: '/v1/attestation_coverage',
+  artifactVersions: '/v1/artifact_versions',
   trustFloor: '/v1/layers/trust_floor',
 } as const;
 
@@ -103,6 +105,7 @@ const readOnlyHeader = 'X-Podium-Read-Only';
 // the write controls live on a read-only registry.
 const readOnlyMarked: ReadonlySet<string> = new Set<string>([
   paths.loadDomain,
+  paths.domainArtifacts,
   paths.searchArtifacts,
   paths.loadArtifact,
   paths.dependents,
@@ -276,6 +279,10 @@ export interface ArtifactDescriptor {
    * latest version, on a search result and on a `load_domain` notable entry,
    * and absent for `not_evaluated`. A row draws it and verifies nothing. */
   attestation_outcome?: AttestationOutcome;
+  /** layer is the reader's serving layer of the artifact on a search result
+   * and on a `load_domain` notable entry (§4.6 *Same-ID copies*), and absent
+   * on a row that an earlier release stored with no layer. */
+  layer?: string;
 }
 
 export interface LoadDomainResponse {
@@ -308,7 +315,14 @@ export interface LoadArtifactResponse {
   manifest_body: string;
   frontmatter: string;
   skill_raw?: string;
+  /** layer is the layer whose copy the response serves: the reader's serving
+   * layer on a read that names no layer, and the named layer on one that
+   * names it. */
   layer?: string;
+  /** overrides lists the visible layers below the serving one that hold the
+   * ID, highest first (§4.6 *Same-ID copies*). It is absent when there are
+   * none and on every read that names a layer (§7.2). */
+  overrides?: string[];
   sensitivity?: string;
   resources?: Record<string, string>;
   resources_base64?: boolean;
@@ -377,6 +391,61 @@ export interface AttestationOutcome {
   outcome: string;
   failure?: AttestationFailure;
   evaluated_at?: string;
+}
+
+/** VersionEntry is one element of the §7.3.6 version list. `deprecated` and
+ * `attestation_outcome` are absent where the version is not deprecated and
+ * where its outcome is `not_evaluated`. */
+export interface VersionEntry {
+  version: string;
+  ingested_at: string;
+  deprecated?: boolean;
+  attestation_outcome?: AttestationOutcome;
+}
+
+/** VersionList is one page of the §7.3.6 version list of a copy. `latest` is
+ * the version a load naming no version serves, whatever the query and the
+ * page hold, and `version_count` counts the versions that match the request
+ * across every page. */
+export interface VersionList {
+  id: string;
+  layer?: string;
+  latest: string;
+  version_count: number;
+  versions: VersionEntry[];
+  next_cursor: string | null;
+}
+
+/** VersionListQuery is a version list request. `layer` is the raw ID of the
+ * layer whose copy to list, and an absent one lists the copy of the caller's
+ * serving layer. */
+export interface VersionListQuery {
+  id: string;
+  layer?: string;
+  query?: string;
+  cursor?: string;
+  limit?: number;
+  /** signal aborts the read, which a search for text the reader has since
+   * changed no longer needs. */
+  signal?: AbortSignal;
+}
+
+/** artifactVersions reads one page of the §7.3.6 version list. The read loads
+ * no artifact, so §8.7 counts nothing for it. */
+export async function artifactVersions(params: VersionListQuery): Promise<VersionList> {
+  const body = await request<Partial<VersionList>>(
+    paths.artifactVersions +
+      query({ id: params.id, layer: params.layer, query: params.query, cursor: params.cursor, limit: params.limit }),
+    params.signal === undefined ? undefined : { signal: params.signal },
+  );
+  return {
+    id: body.id ?? params.id,
+    layer: body.layer,
+    latest: body.latest ?? '',
+    version_count: body.version_count ?? 0,
+    versions: body.versions ?? [],
+    next_cursor: body.next_cursor ?? null,
+  };
 }
 
 /** DependencyEdge is one graph edge served by the dependents endpoint. */
@@ -613,6 +682,79 @@ export function searchArtifacts(filters: SearchFilters, topK?: number, attestati
   );
 }
 
+/** DomainListingSort is a sort key of the §7.3.6 domain listing. */
+export type DomainListingSort = 'id' | 'domain' | 'type' | 'version' | 'loads' | 'description';
+
+/** DomainListingEntry is one artifact of a §7.3.6 domain listing: the latest
+ * version of the reader's serving copy. `domain` is the requested path in a
+ * listing of the direct set and the domain that holds the artifact in a
+ * listing of the subtree set. */
+export interface DomainListingEntry {
+  id: string;
+  name?: string;
+  type: string;
+  version: string;
+  layer?: string;
+  description: string;
+  tags: string[];
+  domain: string;
+  featured?: boolean;
+  folded_from?: string;
+  deprecated?: boolean;
+  attestation_outcome?: AttestationOutcome;
+}
+
+/** DomainListing is the GET /v1/domain_artifacts response. */
+export interface DomainListing {
+  path: string;
+  include_subdomains: boolean;
+  direct_count: number;
+  subtree_count: number;
+  matched: number;
+  artifacts: DomainListingEntry[];
+  next_cursor: string | null;
+}
+
+/** DomainListingQuery holds the listing's parameters. */
+export interface DomainListingQuery {
+  path: string;
+  include_subdomains: boolean;
+  query?: string;
+  sort?: DomainListingSort;
+  order?: 'asc' | 'desc';
+  limit?: number;
+  cursor?: string;
+}
+
+/** domainListing reads the §7.3.6 domain listing with the caller's identity,
+ * as an SDK would: every artifact of the domain the caller can see, as the
+ * direct set or the subtree set, one page at a time.
+ *
+ * Spec: §7.3.6 (Domain listing), §13.10 */
+export async function domainListing(params: DomainListingQuery): Promise<DomainListing> {
+  const body = await request<Partial<DomainListing>>(
+    paths.domainArtifacts +
+      query({
+        path: params.path,
+        include_subdomains: params.include_subdomains ? 'true' : 'false',
+        query: params.query,
+        sort: params.sort,
+        order: params.order,
+        limit: params.limit,
+        cursor: params.cursor,
+      }),
+  );
+  return {
+    path: body.path ?? params.path,
+    include_subdomains: body.include_subdomains ?? params.include_subdomains,
+    direct_count: body.direct_count ?? 0,
+    subtree_count: body.subtree_count ?? 0,
+    matched: body.matched ?? 0,
+    artifacts: (body.artifacts ?? []).map((a) => ({ ...a, tags: a.tags ?? [] })),
+    next_cursor: body.next_cursor ?? null,
+  };
+}
+
 /** catalogArtifactIDs reads the §4.5.2 catalog under a scope: the canonical ID
  * of every artifact the caller can see below it, in one response the registry
  * does not truncate. It is how a listing states an artifact count per child
@@ -623,8 +765,16 @@ export async function catalogArtifactIDs(scope: string): Promise<string[]> {
   return body.ids ?? [];
 }
 
-export function loadArtifact(id: string, version?: string): Promise<LoadArtifactResponse> {
-  return request<LoadArtifactResponse>(paths.loadArtifact + query({ id, version }));
+/** loadArtifact reads an artifact, at the version named or the latest one,
+ * in the copy of the layer named or of the reader's serving layer. The layer
+ * goes in the `layer` parameter as its raw ID in ordinary query encoding,
+ * which is not the layer-ref form an address writes. The read sends no
+ * `session_id`, so a read that names no layer serves the copy the reader is
+ * served now (§4.6 *Same-ID copies*).
+ *
+ * Spec: §7.2 (Load request), §13.10 */
+export function loadArtifact(id: string, version?: string, layer?: string): Promise<LoadArtifactResponse> {
+  return request<LoadArtifactResponse>(paths.loadArtifact + query({ id, version, layer }));
 }
 
 /** loadAttestation reads one stored bundle through the §7.3.5 bundle read
@@ -693,12 +843,16 @@ export interface OverlapReport {
   counts: { error: number; warning: number; info: number };
 }
 
-/** OverlapQuery holds the report's two optional parameters. An absent
- * threshold leaves the registry's configured one in force, and an absent
- * artifact reads the whole catalog the caller can see. */
+/** OverlapQuery holds the report's optional parameters. An absent threshold
+ * leaves the registry's configured one in force, an absent artifact reads the
+ * whole catalog the caller can see, and an absent layer reads the copy that
+ * serves the caller. */
 export interface OverlapQuery {
   threshold?: number;
   artifact?: string;
+  /** layer, sent only with `artifact`, reads the overlap of that layer's
+   * copy of the artifact in place of the copy that serves the caller. */
+  layer?: string;
 }
 
 /** overlapReport reads the §7.3.1 catalog overlap report with the caller's
@@ -716,6 +870,7 @@ export async function overlapReport(params: OverlapQuery = {}): Promise<OverlapR
         // the registry as 0.8500000000000001.
         threshold: params.threshold === undefined ? undefined : params.threshold.toFixed(2),
         artifact: params.artifact,
+        layer: params.artifact === undefined ? undefined : params.layer,
       }),
   );
   return {
@@ -784,6 +939,9 @@ export interface UsageQuery {
   granularity?: 'none' | 'day' | 'week' | 'month';
   layers?: string[];
   artifacts?: string[];
+  /** copy_layer, sent with exactly one artifact and without layers, counts
+   * the uses of that layer's copy of the artifact alone (§8.7). */
+  copy_layer?: string;
   types?: string[];
   query?: string;
   sort?: 'loads' | 'syncs' | 'search_hits' | 'last_loaded';
@@ -1089,8 +1247,8 @@ export function updateLayer(id: string, patch: LayerUpdate): Promise<LayerSecret
  * named layer an absolute order value taken from its position in the array
  * rather than swapping two stored values, so the array is the resulting order
  * of the whole class block rather than a single move. The composition order
- * decides precedence for the collision rule and for `DOMAIN.md` merging
- * (§4.6), and a request that named a subset would leave the rows it omitted holding order values
+ * decides which layer's copy of an artifact ID a caller is served and the
+ * order of `DOMAIN.md` merging (§4.6), and a request that named a subset would leave the rows it omitted holding order values
  * that tie or invert against the ones it rewrote. Each layer in the array is
  * authorized on its own under the §7.3.1 layer-write rule. */
 export function reorderLayers(order: string[]): Promise<unknown> {

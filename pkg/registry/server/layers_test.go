@@ -88,7 +88,7 @@ func TestLayerEndpoint_UnregisterSoftDeletesAndRestoreRecovers(t *testing.T) {
 	if _, err := st.GetLayerConfig(context.Background(), "t", "alice-personal"); err == nil {
 		t.Errorf("layer still visible after unregister")
 	}
-	if _, err := st.GetManifest(context.Background(), "t", "skill/a", "1.0.0"); err == nil {
+	if _, err := st.GetManifest(context.Background(), "t", "alice-personal", "skill/a", "1.0.0"); err == nil {
 		t.Errorf("artifact still visible after unregister")
 	}
 
@@ -108,7 +108,7 @@ func TestLayerEndpoint_UnregisterSoftDeletesAndRestoreRecovers(t *testing.T) {
 	if _, err := st.GetLayerConfig(context.Background(), "t", "alice-personal"); err != nil {
 		t.Errorf("layer not recovered: %v", err)
 	}
-	if _, err := st.GetManifest(context.Background(), "t", "skill/a", "1.0.0"); err != nil {
+	if _, err := st.GetManifest(context.Background(), "t", "alice-personal", "skill/a", "1.0.0"); err != nil {
 		t.Errorf("artifact not recovered: %v", err)
 	}
 

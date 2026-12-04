@@ -33,7 +33,7 @@ func TestAttestationCoverage_ReadFailures(t *testing.T) {
 	}
 	st.fail = map[string]bool{}
 	for _, v := range []string{"1.1.0", "1.2.0"} {
-		rec, err := st.GetManifest(ctx, "t", "a/x", "1.0.0")
+		rec, err := st.GetManifest(ctx, "t", "L", "a/x", "1.0.0")
 		if err != nil {
 			t.Fatal(err)
 		}

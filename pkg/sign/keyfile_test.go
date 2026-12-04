@@ -344,3 +344,18 @@ func TestKeyFile_WriteFailures(t *testing.T) {
 		t.Errorf("WriteKeyFile into a read-only directory = %v, want an error naming %s", err, path)
 	}
 }
+
+// Spec: §4.7.9 — a key file whose name is 255 bytes, the limit of the
+// common file systems, is written and read back: the temporary file the
+// write renames does not lengthen the name.
+func TestKeyFile_WritesALongName(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), strings.Repeat("k", 255))
+	pub, priv := genKey(t)
+	if err := WriteKeyFile(path, KeyFile{Private: priv, Public: pub}); err != nil {
+		t.Fatalf("WriteKeyFile: %v", err)
+	}
+	if got, err := ReadKeyFile(path); err != nil || !got.Public.Equal(pub) {
+		t.Errorf("ReadKeyFile = %+v, %v; want the written keypair", got, err)
+	}
+}

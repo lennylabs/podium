@@ -36,6 +36,7 @@ _VERIFY_VARIABLES = (
     "PODIUM_SIGNATURE_VERIFY_KEY",
     "PODIUM_SIGN_KEY_PATH",
     "PODIUM_VERIFY_SIGNATURES",
+    "PODIUM_REQUIRE_LAYER_VERIFICATION",
     "PODIUM_ATTESTATION_POLICY",
     "PODIUM_ATTESTATION_POLICY_FILE",
     "PODIUM_ATTESTATION_TRUSTED_ROOT_FILE",
@@ -74,6 +75,10 @@ def digest(body: bytes) -> str:
     return "sha256:" + hashlib.sha256(body).hexdigest()
 
 
+def digest384(body: bytes) -> str:
+    return "sha384:" + hashlib.sha384(body).hexdigest()
+
+
 def sign_envelope(seed: bytes, delivery_hash: str) -> str:
     """Return the registry-managed envelope ``seed``'s key makes over a hash."""
     from cryptography.hazmat.primitives import serialization
@@ -102,28 +107,49 @@ def public_key_of(seed: bytes) -> str:
 
 
 def _record_of(body: dict[str, Any]) -> dict[str, Any]:
-    return {name: body.get(name, "") for name in _delivery._RECORD_FIELDS}
+    rec = {name: body.get(name, "") for name in _delivery._RECORD_FIELDS}
+    # A body that carries delivery_record 3 frames its layer and its content
+    # digest (§4.7.10).
+    if body.get("delivery_record") == _delivery.RECORD_V3:
+        rec["record_version"] = _delivery.RECORD_V3
+        rec["layer"] = body.get("layer", "")
+        rec["content_digest"] = body.get("content_digest", "")
+    return rec
 
 
-def _fill_link(link: dict[str, Any], fetched: dict[str, bytes]) -> str:
+def _v3(body: dict[str, Any]) -> bool:
+    return body.get("delivery_record") == _delivery.RECORD_V3
+
+
+def _fill_link(link: dict[str, Any], fetched: dict[str, bytes], v3: bool = False) -> str:
+    """Give a link without a content_hash, and a version 3 link without a
+    content_digest, the digest of the bytes its URL serves."""
     if "content_hash" not in link:
         link["content_hash"] = digest(fetched[link["presigned_url"]])
+    if v3 and "content_digest" not in link:
+        link["content_digest"] = digest384(fetched[link["presigned_url"]])
     return link["content_hash"]
 
 
 def _load_record(out: dict[str, Any], fetched: dict[str, bytes]) -> dict[str, Any]:
     rec = _record_of(out)
+    v3 = _v3(out)
     resources: dict[str, str] = {}
+    digests: dict[str, str] = {}
     for path, value in (out.get("resources") or {}).items():
         raw = base64.b64decode(value) if out.get("resources_base64") else value.encode()
         resources[path] = digest(raw)
+        digests[path] = digest384(raw)
     for path, link in (out.get("large_resources") or {}).items():
-        resources[path] = _fill_link(link, fetched)
+        resources[path] = _fill_link(link, fetched, v3)
+        digests[path] = link.get("content_digest", "")
     rec["resources"] = resources
+    if v3:
+        rec["resource_digests"] = digests
     link = out.get("manifest_body_url")
     if link:
         doc = fetched[link["presigned_url"]]
-        _fill_link(link, fetched)
+        _fill_link(link, fetched, v3)
         name = "skill_raw" if rec["type"] == "skill" else "frontmatter"
         rec[name] = doc
         rec["manifest_body"] = _delivery.manifest_body_of(doc)
@@ -132,17 +158,24 @@ def _load_record(out: dict[str, Any], fetched: dict[str, bytes]) -> dict[str, An
 
 def _entry_record(out: dict[str, Any], fetched: dict[str, bytes]) -> dict[str, Any]:
     rec = _record_of(out)
+    v3 = _v3(out)
     resources: dict[str, str] = {}
+    digests: dict[str, str] = {}
     for ref in out.get("resources") or []:
+        if ref.get("presigned_url"):
+            raw = fetched.get(ref["presigned_url"], b"")
+        else:
+            inline = ref.get("inline", "")
+            raw = base64.b64decode(inline) if ref.get("inline_base64") else inline.encode()
         if "content_hash" not in ref:
-            if ref.get("presigned_url"):
-                ref["content_hash"] = digest(fetched[ref["presigned_url"]])
-            else:
-                inline = ref.get("inline", "")
-                raw = base64.b64decode(inline) if ref.get("inline_base64") else inline.encode()
-                ref["content_hash"] = digest(raw)
+            ref["content_hash"] = digest(raw)
+        if v3 and "content_digest" not in ref:
+            ref["content_digest"] = digest384(raw)
         resources[ref["path"]] = ref["content_hash"]
+        digests[ref["path"]] = ref.get("content_digest", "")
     rec["resources"] = resources
+    if v3:
+        rec["resource_digests"] = digests
     return rec
 
 
@@ -157,6 +190,8 @@ def served(
     ``body`` is a ``load_artifact`` response, or a batch entry when it carries
     ``status``. A link or reference without a ``content_hash`` gets the digest
     of its body: the bytes ``fetched`` serves at its URL, or its inline value.
+    In a version 3 body, one without a ``content_digest`` gets the SHA-384
+    digest of the same bytes.
     A ``manifest_body_url`` document is taken from ``fetched`` and framed as
     §4.7.10 frames it. ``sign_with`` signs the delivery hash with that seed.
     """
@@ -202,10 +237,12 @@ class _StubHandler(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):  # noqa: N802 - signature inherited
         self.server.last_auth = self.headers.get("Authorization", "")  # type: ignore[attr-defined]
+        self.server.last_headers = dict(self.headers)  # type: ignore[attr-defined]
         self._record_client()
         self._reply()
 
     def do_POST(self):  # noqa: N802 - signature inherited
+        self.server.last_headers = dict(self.headers)  # type: ignore[attr-defined]
         self._record_client()
         length = int(self.headers.get("Content-Length", "0"))
         self.server.last_body = self.rfile.read(length)  # type: ignore[attr-defined]
@@ -239,6 +276,7 @@ def stub_server():
     server.clients = []
     server.last_path = ""
     server.last_auth = ""
+    server.last_headers = {}
     yield server
     _stop(server)
 

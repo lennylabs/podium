@@ -49,7 +49,7 @@ func (f ScopeFilter) Select(records []Record) []Record {
 	}
 	out := make([]Record, 0, len(records))
 	for _, rec := range records {
-		if len(f.Include) > 0 && !matchesAny(rec.ID, f.Include) {
+		if len(f.Include) > 0 && !includesRecord(f.Include, rec.ID, rec.LayerID) {
 			continue
 		}
 		if matchesAny(rec.ID, f.Exclude) {
@@ -86,8 +86,8 @@ func (f ScopeFilter) Select(records []Record) []Record {
 // view as a workspace sync).
 //
 // The second return lists the artifacts a filesystem-source composition
-// dropped under the §4.6 collision rule, the §4.6 no-inheritance rule, or the
-// §4.1 removed-type rule (§13.11.3); a server source returns none.
+// dropped under the §4.6 no-inheritance rule or the §4.1 removed-type rule
+// (§13.11.3); a server source returns none.
 //
 // A record that the §4.7.11 well-formed rule or request binding refuses
 // fails the call, as it fails a §7.8 render. FetchRecords runs no

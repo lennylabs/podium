@@ -6,6 +6,7 @@ import (
 	"github.com/lennylabs/podium/pkg/embedding"
 	"github.com/lennylabs/podium/pkg/registry/core"
 	"github.com/lennylabs/podium/pkg/registry/ingest"
+	"github.com/lennylabs/podium/pkg/store"
 	"github.com/lennylabs/podium/pkg/vector"
 )
 
@@ -24,11 +25,6 @@ type collocatedVectorIngest struct {
 	Embedder        ingest.EmbedderFunc
 	VectorPut       ingest.VectorPutFunc
 	DomainVectorPut ingest.DomainVectorPutFunc
-	// VectorDelete removes the vectors of the versions a §4.6 takeover
-	// deleted. Run sets it after buildCollocatedVectorIngest returns, for
-	// every vector backend, collocated or managed, because the takeover's
-	// deletion applies whichever path wrote the vector.
-	VectorDelete ingest.VectorDeleteFunc
 	// DomainVectorDelete deletes a layer's stale DOMAIN.md embedding on a
 	// cycle that embeds no DOMAIN.md. Run sets it for every vector backend.
 	DomainVectorDelete ingest.DomainVectorDeleteFunc
@@ -58,9 +54,12 @@ type collocatedVectorIngest struct {
 // The VectorPut closure mirrors core.upsertVector: a model-versioned backend
 // (pgvector, sqlite-vec) tags each row with the embedder's model id so a later
 // query restricts to the current model and a re-embed can purge stale-model
-// rows (§4.7 model versioning). The DomainVectorPut closure embeds DOMAIN.md
-// projections the same way so search_domains has a current semantic index.
-func buildCollocatedVectorIngest(vec vector.Provider, emb embedding.Provider, useVectorOutbox bool) collocatedVectorIngest {
+// rows (§4.7 model versioning), and, like every write of a row's vector, it
+// marks the row's §13.4 re-key entry in rekey before the write and deletes
+// the entry after it; a nil rekey keeps no work list. The DomainVectorPut
+// closure embeds DOMAIN.md projections the same way so search_domains has a
+// current semantic index.
+func buildCollocatedVectorIngest(vec vector.Provider, emb embedding.Provider, useVectorOutbox bool, rekey store.VectorRekey) collocatedVectorIngest {
 	if vec == nil || emb == nil || useVectorOutbox {
 		return collocatedVectorIngest{}
 	}
@@ -75,10 +74,21 @@ func buildCollocatedVectorIngest(vec vector.Provider, emb embedding.Provider, us
 			return vecs[0], nil
 		},
 		VectorPut: func(ctx context.Context, tenantID, layerID, artifactID, version string, v []float32) error {
-			if modelVersioned {
-				return mv.PutModel(ctx, tenantID, layerID, artifactID, version, v, model)
+			if rekey != nil {
+				if err := core.MarkVectorRekey(ctx, rekey, tenantID, layerID, artifactID, version); err != nil {
+					return err
+				}
 			}
-			return vec.Put(ctx, tenantID, layerID, artifactID, version, v)
+			var err error
+			if modelVersioned {
+				err = mv.PutModel(ctx, tenantID, layerID, artifactID, version, v, model)
+			} else {
+				err = vec.Put(ctx, tenantID, layerID, artifactID, version, v)
+			}
+			if err != nil || rekey == nil {
+				return err
+			}
+			return core.ReleaseOldVectorID(ctx, rekey, vec, tenantID, layerID, artifactID, version)
 		},
 		DomainVectorPut: func(ctx context.Context, tenantID, layerID, path string, v []float32) error {
 			// A nil vector deletes the layer's row for the path (§4.7).
@@ -104,15 +114,4 @@ func buildDomainVectorDelete(vec vector.Provider) ingest.DomainVectorDeleteFunc 
 	return func(ctx context.Context, tenantID, layerID, path string) error {
 		return vec.Delete(ctx, tenantID, layerID, path, core.DomainVectorVersion(layerID))
 	}
-}
-
-// buildVectorDelete returns the §4.6 takeover's vector deletion for vec, and
-// nil when the registry has no vector backend.
-//
-// Spec: §4.6 (Collisions), §4.7
-func buildVectorDelete(vec vector.Provider) ingest.VectorDeleteFunc {
-	if vec == nil {
-		return nil
-	}
-	return vec.Delete
 }

@@ -28,15 +28,16 @@ func overlapStatementFailures(t *testing.T, s Store, tenant string, exec func(st
 	listRuns := func() error { _, err := s.ListOverlapComputations(ctx, tenant); return err }
 	var errs []error
 	exec(`DROP TABLE semantic_overlap_computations`)
-	exec(`CREATE TABLE semantic_overlap_computations (tenant_id TEXT, artifact_id TEXT, version TEXT, computed_at TEXT)`)
+	exec(`CREATE TABLE semantic_overlap_computations (tenant_id TEXT, layer TEXT, artifact_id TEXT, version TEXT, computed_at TEXT)`)
 	errs = append(errs, s.ReplaceOverlapRecords(ctx, tenant, comp, recs))
 	exec(`DROP TABLE semantic_overlap_computations`)
-	errs = append(errs, s.ReplaceOverlapRecords(ctx, tenant, comp, recs), s.DeleteOverlapArtifacts(ctx, tenant, []string{"a"}), listRuns())
+	copies := []OverlapCopy{{ArtifactID: "a"}}
+	errs = append(errs, s.ReplaceOverlapRecords(ctx, tenant, comp, recs), s.DeleteOverlapArtifacts(ctx, tenant, copies), listRuns())
 	exec(`DROP TABLE semantic_overlap_records`)
-	exec(`CREATE TABLE semantic_overlap_records (tenant_id TEXT, owner_id TEXT)`)
+	exec(`CREATE TABLE semantic_overlap_records (tenant_id TEXT, owner_layer TEXT, owner_id TEXT)`)
 	errs = append(errs, s.ReplaceOverlapRecords(ctx, tenant, comp, recs), listRecs())
 	exec(`DROP TABLE semantic_overlap_records`)
-	errs = append(errs, s.ReplaceOverlapRecords(ctx, tenant, comp, recs), s.DeleteOverlapArtifacts(ctx, tenant, []string{"a"}))
+	errs = append(errs, s.ReplaceOverlapRecords(ctx, tenant, comp, recs), s.DeleteOverlapArtifacts(ctx, tenant, copies))
 	succeeded := 0
 	for _, err := range errs {
 		if err == nil {
@@ -68,8 +69,8 @@ func TestSQLite_OverlapStatementFailures(t *testing.T) {
 			t.Fatalf("%s: %v", stmt, err)
 		}
 	}
-	exec(`INSERT INTO semantic_overlap_records VALUES ('bad', 'a', '1', 'b', '1', 0.9, 'm1', 'not a time')`)
-	exec(`INSERT INTO semantic_overlap_computations VALUES ('bad', 'a', '1', 'm1', 'not a time')`)
+	exec(`INSERT INTO semantic_overlap_records VALUES ('bad', '', 'a', '1', '', 'b', '1', 0.9, 'm1', 'not a time')`)
+	exec(`INSERT INTO semantic_overlap_computations VALUES ('bad', '', 'a', '1', 'm1', 'not a time')`)
 	_, recErr := s.ListOverlapRecords(ctx, "bad")
 	_, runErr := s.ListOverlapComputations(ctx, "bad")
 	if recErr == nil || runErr == nil {

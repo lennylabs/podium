@@ -7,6 +7,7 @@
 import { resolveRegistry, resolveVerification } from "./config.js";
 import {
   POLICIES,
+  RECORD_V3,
   checkDelivery,
   checkLinked,
   decodeBase64,
@@ -17,6 +18,7 @@ import {
   placeManifestDocument,
   plainJson,
   type BatchEntry,
+  type ManifestLink,
   type ParsedLoad,
   type Verification,
   type VerifyPolicy,
@@ -460,6 +462,9 @@ function mergeSubdomains(
 export interface LargeResourceLink {
   url: string;
   content_hash?: string;
+  // content_digest is the §4.7.10 resource content digest a version 3
+  // response serves for the linked bytes, absent in a version 2 response.
+  content_digest?: string;
   size?: number;
   content_type?: string;
 }
@@ -618,7 +623,7 @@ async function materializeCanonical(args: {
       throw new MaterializeError(`fetch large resource ${rel}: HTTP ${resp.status}`);
     }
     const body = new Uint8Array(await resp.arrayBuffer());
-    await checkLinked(body, link.content_hash ?? "", `large resource ${JSON.stringify(rel)}`);
+    await checkLinked(body, link.content_hash ?? "", `large resource ${JSON.stringify(rel)}`, link.content_digest ?? "");
     files.push([target, body]);
   }
 
@@ -851,6 +856,17 @@ export class LoadedArtifact {
   // field, because no registry served the record.
   delivery_hash?: string;
   delivery_signature?: string;
+  // spec: §4.6 (Same-ID copies), §4.7.10, §7.2 — the copy the registry
+  // served. deliveryRecord is the delivery record version, 3 or 2. layer is
+  // the serving layer: for a version 3 record the layer the record frames,
+  // which the delivery hash covers, and for a version 2 record the
+  // unattested layer member, absent when the response omits it. overrides
+  // lists the visible layers below the serving layer that hold the ID,
+  // highest first, outside the record and absent when the response omits
+  // the member. A §6.4 workspace-overlay load carries none of the three.
+  layer?: string;
+  deliveryRecord?: number;
+  overrides?: string[];
 
   constructor(data: Partial<LoadedArtifact>) {
     this.id = data.id ?? "";
@@ -869,6 +885,9 @@ export class LoadedArtifact {
     this.deprecation_warning = data.deprecation_warning;
     this.delivery_hash = data.delivery_hash;
     this.delivery_signature = data.delivery_signature;
+    this.layer = data.layer;
+    this.deliveryRecord = data.deliveryRecord;
+    this.overrides = data.overrides ? [...data.overrides] : undefined;
   }
 
   async materialize(to: string, opts: MaterializeOptions = {}): Promise<string[]> {
@@ -909,11 +928,13 @@ export class BatchResult {
   // carries presigned_url (§7.6.2). A loaded entry holds only the members
   // §4.7.10 step 2 reads: a link reference {path, presigned_url,
   // content_hash}, and an inline reference {path, content_hash, inline,
-  // inline_base64} whose body passed step 6.
+  // inline_base64} whose body passed step 6. A reference of a version 3 entry
+  // also holds content_digest.
   resources?: {
     path: string;
     presigned_url?: string;
     content_hash?: string;
+    content_digest?: string;
     inline?: string;
     inline_base64?: boolean;
   }[];
@@ -929,6 +950,17 @@ export class BatchResult {
   // served the record.
   delivery_hash?: string;
   delivery_signature?: string;
+  // spec: §4.6 (Same-ID copies), §4.7.10, §7.2 — the copy the registry
+  // served. deliveryRecord is the delivery record version, 3 or 2. layer is
+  // the serving layer: for a version 3 record the layer the record frames,
+  // which the delivery hash covers, and for a version 2 record the
+  // unattested layer member, absent when the response omits it. overrides
+  // lists the visible layers below the serving layer that hold the ID,
+  // highest first, outside the record and absent when the response omits
+  // the member. A §6.4 workspace-overlay load carries none of the three.
+  layer?: string;
+  deliveryRecord?: number;
+  overrides?: string[];
   error?: {
     code: string;
     message: string;
@@ -953,6 +985,9 @@ export class BatchResult {
     this.deprecation_warning = data.deprecation_warning;
     this.delivery_hash = data.delivery_hash;
     this.delivery_signature = data.delivery_signature;
+    this.layer = data.layer;
+    this.deliveryRecord = data.deliveryRecord;
+    this.overrides = data.overrides ? [...data.overrides] : undefined;
     this.error = data.error;
   }
 
@@ -979,7 +1014,10 @@ export class BatchResult {
     const large: Record<string, LargeResourceLink> = Object.fromEntries(
       refs
         .filter((r) => r.presigned_url)
-        .map((r) => [r.path, { url: r.presigned_url as string, content_hash: r.content_hash }]),
+        .map((r) => [
+          r.path,
+          { url: r.presigned_url as string, content_hash: r.content_hash, content_digest: r.content_digest },
+        ]),
     );
     const inline: Record<string, string | Uint8Array> = Object.fromEntries(
       refs
@@ -1011,6 +1049,25 @@ function recordText(value: string | Uint8Array): string {
 // loadedArtifactFrom builds the public LoadedArtifact from a verified
 // load_artifact body. Every path-keyed object is a plain-object copy built with
 // Object.fromEntries, so a "__proto__" path stays an own property.
+// servedCopyOf returns the members that name the copy a verified response or
+// ok batch entry served: the record version, the serving layer, which a
+// version 3 record attests and a version 2 response asserts in its layer
+// member, and overrides. A member outside the record is copied only when it
+// has its §7.2 JSON type, and otherwise is absent without a refusal.
+//
+// Spec: §4.6 (Same-ID copies), §4.7.10, §7.2 (Other response members)
+function servedCopyOf(
+  served: ParsedLoad["served"],
+  members: Map<string, unknown>,
+): { layer?: string; deliveryRecord: number; overrides?: string[] } {
+  const deliveryRecord = served.record.record_version === RECORD_V3 ? RECORD_V3 : 2;
+  const member = members.get("layer");
+  const layer = deliveryRecord === RECORD_V3 ? (served.record.layer ?? "") : typeof member === "string" ? member : undefined;
+  const raw = members.get("overrides");
+  const overrides = Array.isArray(raw) && raw.every((v) => typeof v === "string") ? (raw as string[]) : undefined;
+  return { layer, deliveryRecord, overrides };
+}
+
 function loadedArtifactFrom(parsed: ParsedLoad): LoadedArtifact {
   const rec = parsed.served.record;
   return new LoadedArtifact({
@@ -1030,6 +1087,7 @@ function loadedArtifactFrom(parsed: ParsedLoad): LoadedArtifact {
     ...parsed.lifecycle,
     delivery_hash: parsed.served.hash,
     delivery_signature: parsed.served.signature || undefined,
+    ...servedCopyOf(parsed.served, parsed.members),
   });
 }
 
@@ -1045,6 +1103,7 @@ async function batchResultFrom(
   checker?: Checker,
   pin = "",
   binding?: Error,
+  request: { layer?: string; requireLayerVerification?: boolean } = {},
 ): Promise<BatchResult> {
   if (!entry.served && !entry.error) {
     const envelope = plainJson(entry.members.get("error"));
@@ -1073,7 +1132,7 @@ async function batchResultFrom(
     try {
       if (binding) throw binding;
       const rec = checkedRecordOf(entry.served.record);
-      const result = await checker.verify({ request: { id: rec.id, pin }, record: rec, members: entry.members });
+      const result = await checker.verify({ request: { id: rec.id, pin, ...request }, record: rec, members: entry.members });
       warnEach(rec.id, result.warnings);
     } catch (e) {
       if (!(e instanceof RegistryError)) throw e;
@@ -1095,6 +1154,7 @@ async function batchResultFrom(
     ...entry.lifecycle,
     delivery_hash: entry.served.hash,
     delivery_signature: entry.served.signature || undefined,
+    ...servedCopyOf(entry.served, entry.members),
   });
 }
 
@@ -1194,6 +1254,12 @@ export interface ClientOptions {
   // spec: §4.7.9 — a PODIUM_SIGNATURE_VERIFY_KEY key list that takes
   // precedence over the variable and the key file.
   verifyKeys?: string;
+  // spec: §4.7.10 / §7.6.3 — the layer verification setting, which takes
+  // precedence over PODIUM_REQUIRE_LAYER_VERIFICATION and
+  // defaults.require_layer_verification. When it resolves to true, the
+  // client refuses every response that carries no version 3 delivery record.
+  // Unset, the default is false.
+  requireLayerVerification?: boolean;
   // spec: §7.2.2, §8.7 — the client name and harness the program reports in
   // X-Podium-Client, so the usage report counts its calls under its own name.
   // Unset, the SDK reports the name "sdk" and no harness.
@@ -1260,6 +1326,50 @@ async function bundleCacheKey(authorization: string, digest: string): Promise<st
   return `${await fileDigest(new TextEncoder().encode(authorization))} ${digest}`;
 }
 
+// DELIVERY_RECORD_HEADER is the §7.2 request header that asks for a delivery
+// record version.
+const DELIVERY_RECORD_HEADER = "X-Podium-Delivery-Record";
+
+// checkPinKeys refuses a layerPins or versionPins key that names no ID of the
+// call with registry.invalid_argument naming the key, before any request.
+// The check runs against the IDs of the whole call, so a key whose ID falls
+// in another 50-ID chunk is valid. layerPins is checked first, and each
+// member's keys in sorted order, as the registry checks them. A mistyped key
+// would otherwise load another copy or version than the caller meant,
+// because each chunk's body carries only the pins of its own IDs.
+//
+// Spec: §7.6.2 (Wire format)
+function checkPinKeys(
+  ids: string[],
+  layerPins: Record<string, string> | undefined,
+  versionPins: Record<string, string> | undefined,
+): void {
+  const requested = new Set(ids);
+  for (const [member, pins] of [
+    ["layer_pins", layerPins],
+    ["version_pins", versionPins],
+  ] as const) {
+    const stray = Object.keys(pins ?? {})
+      .filter((k) => !requested.has(k))
+      .sort();
+    if (stray.length > 0) {
+      throw new RegistryError("registry.invalid_argument", `${member} key ${JSON.stringify(stray[0])} names no ID that ids lists`);
+    }
+  }
+}
+
+// pinSubset returns the entries of pins whose ID is in chunk and whose value
+// is non-empty, or undefined when none is, so a batch request carries a pin
+// map only when one of its IDs has a pin.
+function pinSubset(pins: Record<string, string> | undefined, chunk: string[]): Record<string, string> | undefined {
+  if (!pins) return undefined;
+  const subset: Record<string, string> = {};
+  for (const id of chunk) {
+    if (Object.hasOwn(pins, id) && pins[id]) subset[id] = pins[id];
+  }
+  return Object.keys(subset).length > 0 ? subset : undefined;
+}
+
 // checkedRecordOf is the record the §4.7.11 checks read from a verified
 // delivery record.
 function checkedRecordOf(rec: ParsedLoad["served"]["record"]): CheckedRecord {
@@ -1273,6 +1383,8 @@ function checkedRecordOf(rec: ParsedLoad["served"]["record"]): CheckedRecord {
     manifest_body: rec.manifest_body,
     skill_raw: rec.skill_raw,
     resources: rec.resources,
+    record_version: rec.record_version,
+    layer: rec.layer,
   };
 }
 
@@ -1285,10 +1397,11 @@ export class Client {
   readonly harness: string;
   private readonly fetcher: typeof fetch;
   private token: string;
-  private readonly explicitVerification: { verifySignatures?: string; verifyKeys?: string };
+  private readonly explicitVerification: { verifySignatures?: string; verifyKeys?: string; requireLayerVerification?: boolean };
   // The memoized §4.7.9 resolution; resolvedPolicy is set once it settles.
   private verificationPromise?: Promise<Verification>;
   private resolvedPolicy?: VerifyPolicy;
+  private resolvedLayerVerification?: boolean;
   // spec §6.4 — the overlay index is read on demand and cached per
   // session_id ("cached for the duration of a session_id"). The empty-string
   // key holds the most recent no-session read, which is refreshed each call.
@@ -1336,7 +1449,15 @@ export class Client {
         `verifySignatures must be one of ${POLICIES.join(" | ")}, got ${String(opts.verifySignatures)}`,
       );
     }
-    this.explicitVerification = { verifySignatures: opts.verifySignatures, verifyKeys: opts.verifyKeys };
+    // spec: §4.7.10 / §7.6.3 — the layer verification setting is a boolean.
+    if (opts.requireLayerVerification !== undefined && typeof opts.requireLayerVerification !== "boolean") {
+      throw new Error(`requireLayerVerification must be a boolean, got ${String(opts.requireLayerVerification)}`);
+    }
+    this.explicitVerification = {
+      verifySignatures: opts.verifySignatures,
+      verifyKeys: opts.verifyKeys,
+      requireLayerVerification: opts.requireLayerVerification,
+    };
     // spec: §6.6.2, §13.12 — PODIUM_LOCK_STALE_AFTER and
     // PODIUM_ATTESTATION_MAX_BYTES are validated at construction with
     // config.invalid, also for a client whose policy takes no lock, and
@@ -1487,6 +1608,12 @@ export class Client {
     return this.resolvedPolicy;
   }
 
+  // requireLayerVerification is the resolved §4.7.10 layer verification
+  // setting, or undefined before the client has resolved it.
+  get requireLayerVerification(): boolean | undefined {
+    return this.resolvedLayerVerification;
+  }
+
   // verification resolves the §4.7.9 policy and key set once and memoizes the
   // result, a rejection included. Every method that sends a request to the
   // registry awaits it before the request, so an unusable key refuses the call
@@ -1507,6 +1634,7 @@ export class Client {
         proc ? (proc.env.HOME ?? proc.env.USERPROFILE) : undefined,
       ).then((v) => {
         this.resolvedPolicy = v.policy;
+        this.resolvedLayerVerification = v.requireLayerVerification ?? false;
         return v;
       });
     }
@@ -1548,6 +1676,7 @@ export class Client {
     });
     client.verificationPromise = Promise.resolve(verification);
     client.resolvedPolicy = verification.policy;
+    client.resolvedLayerVerification = verification.requireLayerVerification ?? false;
     return client;
   }
 
@@ -2022,11 +2151,13 @@ export class Client {
   }
 
   // spec: §7.6.1 — load_artifact accepts session_id for consistent latest
-  // resolution within a session (§4.7.6).
+  // resolution within a session (§4.7.6). opts.layer names the layer of the
+  // copy to load (§4.6 Same-ID copies, §7.2 Load request); empty or absent
+  // loads the copy of the caller's serving layer.
   async loadArtifact(
     id: string,
     version?: string,
-    opts: { sessionID?: string; fetcher?: typeof fetch } = {},
+    opts: { sessionID?: string; layer?: string; fetcher?: typeof fetch } = {},
   ): Promise<LoadedArtifact> {
     // spec: §4.7.11 — the requested ID meets the well-formed rule before any
     // request, under every attestation mode.
@@ -2034,8 +2165,10 @@ export class Client {
     // spec §6.4 — the overlay is the highest-precedence layer, so an
     // in-progress overlay artifact resolves ahead of the registry. A pinned
     // version still goes to the registry: the overlay carries a single
-    // working copy, not a version history.
-    if (!version) {
+    // working copy, not a version history. A load that names a registry
+    // layer is answered by that layer's copy, and the overlay does not
+    // answer it.
+    if (!version && !opts.layer) {
       const index = await this.overlayIndex(opts.sessionID ?? "");
       const art = index?.get(id);
       if (art) {
@@ -2051,22 +2184,30 @@ export class Client {
         }));
       }
     }
+    const layer = opts.layer ?? "";
     const params: Record<string, unknown> = { id };
     if (version) params.version = version;
     if (opts.sessionID) params.session_id = opts.sessionID;
+    if (layer) params.layer = layer;
     // spec: §4.7.10 / §7.6.3 — the body is decoded by the verification
     // procedure from its raw bytes, the manifest document is fetched and
-    // checked, and the record is verified before anything is returned.
-    const parsed = await parseLoadResponse(await this.getRaw("/v1/load_artifact", params));
+    // checked, and the record is verified before anything is returned. Every
+    // load asks for a version 3 delivery record, which a release before 0.8.0
+    // ignores.
+    const parsed = await parseLoadResponse(
+      await this.getRaw("/v1/load_artifact", params, { [DELIVERY_RECORD_HEADER]: String(RECORD_V3) }),
+    );
     if (parsed.manifestLink) {
       await this.placeManifestBody(parsed, opts.fetcher ?? fetch);
     }
-    await checkDelivery(parsed.served, await this.verification());
-    // spec: §4.7.11 — the request binding and, under a mode above none, the
+    const verification = await this.verification();
+    await checkDelivery(parsed.served, verification);
+    // spec: §4.7.11 — the request binding, which names the requested layer
+    // and the layer verification setting, and, under a mode above none, the
     // attestation check run on the verified record before it is returned.
     const { checker } = await this.attestation();
     const result = await checker.verify({
-      request: { id, pin: version ?? "" },
+      request: { id, pin: version ?? "", layer, requireLayerVerification: verification.requireLayerVerification },
       record: checkedRecordOf(parsed.served.record),
       members: parsed.members,
     });
@@ -2085,12 +2226,13 @@ export class Client {
   // arrives as a link with the inline manifest fields cleared. The document is
   // fetched from the link's exact-name presigned_url, so an unknown url member
   // is ignored as the Go consumers ignore it, and the fetched bytes are checked
-  // against the link's content_hash before the body is derived. The record
+  // against the link's content_hash and, in a version 3 response, its
+  // content_digest before the body is derived. The record
   // keeps the fetched bytes rather than decoded text, because the registry
   // frames the raw document and a document that is not valid UTF-8 would
   // otherwise fail the delivery hash.
   private async placeManifestBody(parsed: ParsedLoad, fetcher: typeof fetch): Promise<void> {
-    const link = parsed.manifestLink as { presigned_url: string; content_hash: string };
+    const link = parsed.manifestLink as ManifestLink;
     // The client's token goes to a URL that is not SigV4 presigned (§13.12).
     const resp = await fetcher(link.presigned_url, {
       headers: presignedSigV4(link.presigned_url) ? {} : this.headers(),
@@ -2099,7 +2241,7 @@ export class Client {
       throw new RegistryError("registry.unknown", `fetch manifest body: HTTP ${resp.status}`);
     }
     const doc = new Uint8Array(await resp.arrayBuffer());
-    await checkLinked(doc, link.content_hash, "manifest_body_url document");
+    await checkLinked(doc, link.content_hash, "manifest_body_url document", link.content_digest);
     placeManifestDocument(parsed.served, doc, manifestBodyOf(doc));
   }
 
@@ -2109,14 +2251,20 @@ export class Client {
   // status="ok" with manifest bytes, or status="error" with a
   // §6.10 envelope. Partial failure does not throw. The request
   // selects no harness (§7.6.2), so the body carries only ids,
-  // session_id, and version_pins.
+  // session_id, version_pins, layer_pins, and delivery_record.
+  // opts.layerPins maps an ID to the layer of its copy (§4.6 Same-ID
+  // copies); an ID it does not name loads the serving layer's copy.
   async loadArtifacts(
     ids: string[],
     opts: {
       sessionID?: string;
       versionPins?: Record<string, string>;
+      layerPins?: Record<string, string>;
     } = {},
   ): Promise<BatchResult[]> {
+    // spec: §7.6.2 — a pin key that names no requested ID is refused before
+    // the empty-call return, so a call with no IDs refuses every pin.
+    checkPinKeys(ids, opts.layerPins, opts.versionPins);
     if (ids.length === 0) return [];
     // spec: §4.7.11 — every requested ID meets the well-formed rule before
     // the request is sent.
@@ -2131,15 +2279,13 @@ export class Client {
     const cap = 50;
     for (let i = 0; i < ids.length; i += cap) {
       const chunk = ids.slice(i, i + cap);
-      const body: Record<string, unknown> = { ids: chunk };
+      // spec: §7.2, §7.6.2 — every batch asks for version 3 records.
+      const body: Record<string, unknown> = { ids: chunk, delivery_record: RECORD_V3 };
       if (opts.sessionID) body.session_id = opts.sessionID;
-      if (opts.versionPins) {
-        const subset: Record<string, string> = {};
-        for (const id of chunk) {
-          if (opts.versionPins[id]) subset[id] = opts.versionPins[id];
-        }
-        if (Object.keys(subset).length > 0) body.version_pins = subset;
-      }
+      const versionPins = pinSubset(opts.versionPins, chunk);
+      if (versionPins) body.version_pins = versionPins;
+      const layerPins = pinSubset(opts.layerPins, chunk);
+      if (layerPins) body.layer_pins = layerPins;
       let resp: Response;
       try {
         resp = await this.fetcher(this.registry + "/v1/artifacts:batchLoad", {
@@ -2175,21 +2321,37 @@ export class Client {
     // request by its id; an entry that answers no requested ID, or repeats
     // one, becomes an error result.
     const pins = opts.versionPins ?? {};
+    const layerPins = opts.layerPins ?? {};
+    const requireLayerVerification = verification.requireLayerVerification;
     const decoded = entries.filter((e) => e.served && !e.error);
     const bound = bindBatch(
       ids,
       pins,
       decoded.map((e) => {
         const rec = (e.served as NonNullable<BatchEntry["served"]>).record;
-        return { id: recordText(rec.id), version: recordText(rec.version), contentHash: recordText(rec.content_hash) };
+        return {
+          id: recordText(rec.id),
+          version: recordText(rec.version),
+          contentHash: recordText(rec.content_hash),
+          recordVersion: rec.record_version,
+          layer: rec.layer,
+        };
       }),
+      { layerPins, requireLayerVerification },
     );
     const binding = new Map(decoded.map((e, i) => [e, bound[i]]));
     const { checker } = await this.attestation();
     const ownership = await this.ownership();
     const out: BatchResult[] = [];
     for (const entry of entries) {
-      const result = await batchResultFrom(entry, verification, checker, Object.hasOwn(pins, entry.id) ? pins[entry.id] : "", binding.get(entry));
+      const result = await batchResultFrom(
+        entry,
+        verification,
+        checker,
+        Object.hasOwn(pins, entry.id) ? pins[entry.id] : "",
+        binding.get(entry),
+        { layer: Object.hasOwn(layerPins, entry.id) ? layerPins[entry.id] : "", requireLayerVerification },
+      );
       ownershipOf.set(result, ownership);
       out.push(result);
     }
@@ -2264,7 +2426,7 @@ export class Client {
   }
 
   // getRaw issues a registry GET and returns the raw response body.
-  private async getRaw(path: string, params: Record<string, unknown>): Promise<Uint8Array> {
+  private async getRaw(path: string, params: Record<string, unknown>, extra?: Record<string, string>): Promise<Uint8Array> {
     // spec: §7.6.3 — resolve the §4.7.9 policy before the registry request.
     await this.verification();
     // §7.4 offline-only short-circuit before any network request.
@@ -2276,7 +2438,7 @@ export class Client {
     }
     let resp: Response;
     try {
-      resp = await this.fetcher(url.toString(), { headers: await this.apiHeaders() });
+      resp = await this.fetcher(url.toString(), { headers: await this.apiHeaders(extra) });
     } catch (e) {
       // spec: §7.4 — a rejected fetch (no Response) is the always-revalidate
       // no-cache case.

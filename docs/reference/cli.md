@@ -55,6 +55,7 @@ Subcommands:
   migrate-to-standard  Pump standalone state into a standard deployment.
   sign-stored-rows     Rewrite stored content hashes under the current release's rules or, once that rewrite is recorded, re-sign the rows a verification-only key verifies, signing under the registry signing key when signing is on.
   signing-key          Generate or rotate the registry signing key file.
+  layer-keys           Run the per-layer key migrations that the store lacks, with no registry process of the previous release running.
 ```
 
 ## Unsupported client version
@@ -243,6 +244,7 @@ The command walks every artifact of every layer under the root. To lint a single
 - The `DOMAIN.md` body-size warning, which registry ingest does not apply. The command does not run the warning on a `DOMAIN.md` `discovery:` block, which applies when the registry's `discovery.allow_per_domain_overrides` setting is false, because the command does not read that setting.
 - The catalog advisories: `lint.thin_description`, `lint.colliding_descriptions`, and `lint.near_duplicate_content`. Each is a warning. Registry ingest runs them over the layer it ingests and reports them without blocking the ingest, and the command runs them over every artifact it walks. [Skill lint checks](../authoring/frontmatter-reference#skill-lint-checks) describes each one and the `lint_suppress` field that silences it.
 - The `lint.non_portable_name` warning, which registry ingest reports beside the catalog advisories. [Checks that matter to curators](../managing/quality#checks-that-matter-to-curators) describes it.
+- The `lint.shadowed_artifact` warning, one for each copy of an artifact ID that a higher-precedence layer's copy overrides. The warning names the ID and both layers, and two layers that contribute one ID do not fail the walk.
 
 The command refuses each artifact whose `ARTIFACT.md` or `SKILL.md` frontmatter does not parse, each artifact whose `ARTIFACT.md` declares `extends:` or a removed type (`command` or `context`), each `mcp-server` whose declared `name` is not 1 to 64 ASCII letters, digits, `_`, or `-`, and each artifact whose canonical ID holds a control character, before it runs any lint rule. Without `--json`, the command prints a `rejected: <id> (ingest.invalid_artifact): <reason>` line on standard error for each refused artifact. With `--json`, the artifact appears in `rejected` with `details.constraint: "manifest_unparseable"` for frontmatter that does not parse, `details.constraint: "extends_removed"` for an `extends:` refusal, `details.constraint: "type_removed"` for a removed type, `details.constraint: "mcp_server_name"` for an `mcp-server` name, and `details.constraint: "id_control_character"` for an ID with a control character. The checks run in that order, so an `ARTIFACT.md` that declares both `extends:` and a removed type reports `extends_removed`. In every case the command lints the remaining artifacts and exits 1. `PODIUM_LINT_*` environment variables set the size and similarity thresholds, as [Lint](configuration#lint) in the configuration reference lists.
 
@@ -274,7 +276,7 @@ With `--json`, standard output carries one JSON object and nothing else, and a r
 | `1` | A diagnostic reaches the `--fail-on` severity, an artifact was refused because its frontmatter does not parse or its `ARTIFACT.md` declares `extends:` or a removed type, the registry could not be opened or walked, or the run was interrupted. |
 | `2` | A usage error: `--registry` is absent, or `--fail-on` is neither `error` nor `warning`. |
 
-An `info` diagnostic, such as `lint.skill_version_assigned`, never fails the run under either `--fail-on` value. When the registry cannot be opened or walked, including on a collision between two layers and on a manifest at a layer root, which has no canonical ID, the command writes the error on standard error, writes no JSON object, and exits 1. An interrupted run writes no JSON object and exits 1, so an interrupted run never reports a clean catalog.
+An `info` diagnostic, such as `lint.skill_version_assigned`, never fails the run under either `--fail-on` value. When the registry cannot be opened or walked, including on a manifest at a layer root, which has no canonical ID, the command writes the error on standard error, writes no JSON object, and exits 1. An interrupted run writes no JSON object and exits 1, so an interrupted run never reports a clean catalog.
 
 ### `podium import`
 
@@ -534,8 +536,8 @@ podium sync [--registry <url-or-path>] [--target <path>] [--harness <name>]
 | `--harness <name>` | Override the configured harness. |
 | `--profile <name>` | Use a named profile from `sync.yaml`. |
 | `--config <path>` | Run one sync per entry in a `sync.yaml` `targets:` list. Each entry is `kind: workspace` (the default, a project-files layout) or `kind: marketplace` (a git-repo distribution Podium renders). A marketplace target's `workflow` supplies the operator commands that clone and push. |
-| `--include <pattern>` | Glob to include, matched against canonical artifact IDs. Repeatable. |
-| `--exclude <pattern>` | Glob to exclude. Applied after include. Repeatable. |
+| `--include <pattern>` | Glob to include, matched against canonical artifact IDs, optionally followed by a layer qualifier. Repeatable. See [Layer-qualified includes](#layer-qualified-includes). |
+| `--exclude <pattern>` | Glob to exclude. Applied after include. Repeatable. An exclude pattern takes no layer qualifier. |
 | `--type <t1,t2,...>` | Restrict to a comma-separated list of artifact types. |
 | `--overlay <path>` | Workspace overlay path watched alongside the registry. |
 | `--on-unparseable keep\|remove` | What a filesystem-source sync does with the previous output of an artifact whose manifest does not parse. See [Previous output of an unparseable artifact](#previous-output-of-an-unparseable-artifact). |
@@ -545,16 +547,56 @@ podium sync [--registry <url-or-path>] [--target <path>] [--harness <name>]
 | `--check` | Validate the merged `sync.yaml` and report warnings: unresolved profiles, malformed globs, target/profile collisions, and invalid `listing_budgets` entries. With `--config`, validate every target in the named file and materialize none. |
 | `--json` | Structured envelope output, for piping to `jq`. |
 
-The lock file is written to `<target>/.podium/sync.lock`, at version 2. Each entry records one materialized file: the artifact's `id`, `version`, `content_hash`, `layer`, and `type`, the `materialized_path`, and, for a path shared with the operator, `merge` (`json` for a JSON config merge, `inject` for a marker-based inject). An artifact whose author attestation check accepted a bundle also records `package_digest` and `attestations`, and a version 1 lock is read as before. See [Author attestation in `podium sync`](../signing-and-attestation/consumers/podium-sync). An entry for a file sync writes whole also records `file_hash`, the `sha256:<hex>` digest of the file's bytes. The next sync deletes an out-of-scope file only when its bytes still match `file_hash`, and names a file it leaves in place on standard error. A `kind: marketplace` target fails instead of keeping such a file. See [Removal of out-of-scope files](../consuming/selective-materialization#removal-of-out-of-scope-files).
+The lock file is written to `<target>/.podium/sync.lock`, at version 2. Each entry records one materialized file: the artifact's `id`, `version`, `content_hash`, `layer`, and `type`, where `layer` names the layer whose copy the sync wrote, the `materialized_path`, and, for a path shared with the operator, `merge` (`json` for a JSON config merge, `inject` for a marker-based inject). An artifact whose author attestation check accepted a bundle also records `package_digest` and `attestations`, and a version 1 lock is read as before. The top-level member `delivery_record: 3` is the record version floor, which the lock carries once the target has written an artifact from a version 3 delivery record; see [Record version floor](#record-version-floor). See [Author attestation in `podium sync`](../signing-and-attestation/consumers/podium-sync). An entry for a file sync writes whole also records `file_hash`, the `sha256:<hex>` digest of the file's bytes. The next sync deletes an out-of-scope file only when its bytes still match `file_hash`, and names a file it leaves in place on standard error. A `kind: marketplace` target fails instead of keeping such a file. See [Removal of out-of-scope files](../consuming/selective-materialization#removal-of-out-of-scope-files).
 
 #### Exit status
 
 | Status | Cause |
 |:--|:--|
-| `1` | The run refused a record under the author attestation check, the request binding, or the well-formed rule (see [Author attestation in `podium sync`](../signing-and-attestation/consumers/podium-sync)), the run dropped an artifact (see [Dropped artifacts](#dropped-artifacts)), the listing estimate exceeded its budget or an entry exceeded `max_entry_chars` under `check: error` (see [Listing budget](#listing-budget)), a delivery check failed on a one-shot sync, a `--config` target failed, or a `sync.yaml` scope failed to load on a `listing_budgets` value of the wrong YAML type. Under `--watch`, the command exits 1 on interrupt when any cycle it reported failed, dropped an artifact, or reported a listing excess or an entry that exceeded `max_entry_chars` under `check: error`. |
-| `2` | The consumer trust policy did not load (`config.attestation_policy_unavailable`), including when a `sync.yaml` scope or the `--config` file exists and cannot be read, is not valid YAML, holds a value the schema does not accept, or holds a YAML anchor or alias, `--on-unparseable`, `PODIUM_SYNC_ON_UNPARSEABLE`, or `defaults.on_unparseable` holds a value other than `keep` or `remove`, the signature policy or the verification key set did not resolve (see [Delivery verification](#delivery-verification)), or the `listing_budgets` entry for the run's harness is invalid. The entry check covers `--preview`, and a run that sets no harness runs the `none` adapter, so a `listing_budgets.none` entry exits 2 on it. |
+| `1` | The run refused a record under the author attestation check, the request binding, the layer member check, or the well-formed rule, a version 2 record failed the target under the [record version floor](#record-version-floor) (see [Author attestation in `podium sync`](../signing-and-attestation/consumers/podium-sync)), the run dropped an artifact (see [Dropped artifacts](#dropped-artifacts)), the listing estimate exceeded its budget or an entry exceeded `max_entry_chars` under `check: error` (see [Listing budget](#listing-budget)), a delivery check failed on a one-shot sync, a `--config` target failed, or a `sync.yaml` scope failed to load on a `listing_budgets` value of the wrong YAML type. Under `--watch`, the command exits 1 on interrupt when any cycle it reported failed, dropped an artifact, or reported a listing excess or an entry that exceeded `max_entry_chars` under `check: error`. |
+| `2` | A scope that the run refuses as configuration (`config.invalid`): an exclude pattern with a layer qualifier, an include whose qualifier is not in the canonical encoding, or two layer-qualified includes that select two layers for one ID. The layer verification setting holds a value other than `true` or `false` (see [Layer verification](#layer-verification)). The consumer trust policy did not load (`config.attestation_policy_unavailable`), including when a `sync.yaml` scope or the `--config` file exists and cannot be read, is not valid YAML, holds a value the schema does not accept, or holds a YAML anchor or alias, `--on-unparseable`, `PODIUM_SYNC_ON_UNPARSEABLE`, or `defaults.on_unparseable` holds a value other than `keep` or `remove`, the signature policy or the verification key set did not resolve (see [Delivery verification](#delivery-verification)), or the `listing_budgets` entry for the run's harness is invalid. The entry check covers `--preview`, and a run that sets no harness runs the `none` adapter, so a `listing_budgets.none` entry exits 2 on it. |
 
 A drop and a listing report under `check: error` each add a cause for exit status 1 and leave the command's other exit statuses unchanged.
+
+#### Copies in several layers
+
+An artifact ID can exist in several registry layers. Against a server source, the sync manifest lists one entry per ID, the copy of the caller's serving layer, with the layer it comes from and the overridden layers. `podium sync` loads each entry by naming the entry's layer, so the record it writes is the copy the manifest named, and the request binding checks that a version 3 record frames that layer. Every load asks for a version 3 delivery record, which frames the layer. The entry's layer comes from the registry's sync manifest, so the load names it implicitly. A layer that a qualified include, a qualified `podium sync override --add`, or the `toggles.add` entry that such an `--add` records names is named explicitly.
+
+When the layer that serves an ID differs from the layer the target's previous lock records for it, the command writes a line on standard error and continues:
+
+```
+finance/ap/pay-invoice: served from alice-personal (was team-finance)
+```
+
+Under `--dry-run --json`, each entry of `artifacts` carries `overrides`, the overridden layers of the entry, absent when the entry overrides no layer.
+
+A registry before 0.8.0 ignores the request for a version 3 record and serves version 2 records, which frame no layer. Under the default layer verification setting, `podium sync`, `podium sync override`, and a marketplace render accept a version 2 record for a manifest entry and record the entry's layer in the lock. That layer is not attested by the record. A load whose layer is named explicitly refuses a version 2 record with `materialize.request_mismatch` and the constraint `delivery_record`, whatever the setting. Two checks apply to a version 2 record of a manifest entry:
+
+- **Layer member check.** A version 2 response carries the serving layer in its `layer` member. A record whose member names another layer than the manifest entry, as when the registry's rows changed between the manifest read and the load, is refused with `materialize.request_mismatch` and the constraint `layer`, and the run keeps the previous output of that artifact.
+- **Record version floor.** See [Record version floor](#record-version-floor).
+
+##### Record version floor
+
+A target whose lock records the top-level `delivery_record: 3` refuses every version 2 record. The lock gains the member when a run writes an artifact from a version 3 record, and every later run keeps it, a manual sync and a run whose view is empty included. A release before 0.8.0 drops the member when it rewrites the lock, so the target holds no floor until a later run writes an artifact from a version 3 record again. A 0.8.0 registry serves version 3 to every request that asks for it, so on such a target a version 2 record means that a party on the network path removed the request header, that the target now reads another registry, or that the registry was restored to a release before 0.8.0.
+
+Within one materialization, which is a one-shot sync, one target of a `--config` run, one `--watch` cycle, one `podium sync override`, or one marketplace render, a version 2 record is also refused when another load of the same materialization received a version 3 record, whichever arrived first.
+
+Both refusals fail the target before it writes anything, with `materialize.request_mismatch`, the constraint `delivery_record`, `served: 2`, and `required: 3`. The message of the first names the floor in the lock. The message of the second says that the registry served version 3 to other requests of the materialization.
+
+After a deliberate change, such as moving the target to a registry before 0.8.0 or restoring the registry to one, remove the `delivery_record: 3` line from the top level of the target's `.podium/sync.lock`. The artifact entries stay as they are, and the next run accepts version 2 records until it writes an artifact from a version 3 record again. A 0.7.0 `podium sync` that rewrites the lock drops the member. See the [upgrade notes](../deployment/operations/upgrade-notes).
+
+##### Layer-qualified includes
+
+An include pattern can end in a layer qualifier, `@layer:<layer-ref>`, such as `finance/ap/pay-invoice@layer:team-finance` or `finance/**@layer:team-finance`. `<layer-ref>` is the layer ID in the canonical encoding: each ASCII letter, digit, `-`, `.`, `_`, and `~` is written as itself, and every other byte of the ID's UTF-8 encoding is written as `%` followed by two uppercase hexadecimal digits, so the layer `team finance` is written `team%20finance`. The qualifier is lowercase.
+
+- A qualified include selects the named layer's copy of each matching ID that the caller can see, in place of the copy of the serving layer, and the sync loads that copy by naming the layer.
+- A qualified include of a layer that holds no copy of a matching ID selects nothing for that ID. An unqualified include that also matches the ID still selects the serving copy.
+- The workspace overlay does not replace the copy that a qualified include selects, nor the copy that a `toggles.add` entry recording a layer selects.
+- Against a local catalog, a qualified include selects the named layer's copy even when a higher-precedence layer overrides it, which is the copy a server started on the same directory serves for the include, and the lock records the named layer. The `overridden:` line then names the named layer's copy as the kept one and each other copy as overridden.
+- Two qualified includes that select copies from two layers for one ID make the run exit 2, and the message names the ID.
+- An exclude pattern with a qualifier, and a qualifier that is not in the canonical encoding, make the run exit 2 with `config.invalid` before any request.
+
+`scope.include` in the lock records each pattern verbatim, a qualified one included. A release before 0.8.0 reads a qualified include as a glob that matches nothing.
 
 #### Config targets
 
@@ -576,17 +618,26 @@ Against a local catalog, `podium sync` drops the artifacts the table below lists
 | An `ARTIFACT.md` or `SKILL.md` frontmatter does not parse | The artifact that holds the file. | `rejected: <id> (ingest.invalid_artifact): <reason>` |
 | An `ARTIFACT.md` declares `extends:` | The declaring artifact. | `rejected: <id> (ingest.invalid_artifact): <reason>` |
 | An `ARTIFACT.md` declares a removed type (`command` or `context`) | The declaring artifact. | `rejected: <id> (ingest.invalid_artifact): <reason>` |
-| Two registry layers contribute the same ID (a collision) | The higher-precedence copy. | `rejected: <id> (ingest.collision): <reason>` |
 
 The rules below apply to every drop in the table:
 
 - The command materializes every other artifact, writes the lock file without the dropped artifact except as [Previous output of an unparseable artifact](#previous-output-of-an-unparseable-artifact) describes, and exits 1.
 - `--dry-run` reports the drop and exits 1 without writing.
-- An unparseable-manifest drop, an `extends:` drop, and a removed-type drop happen before the collision rule, in that order, so an `ARTIFACT.md` that declares both `extends:` and a removed type reports the `extends:` reason. A dropped artifact collides with no other artifact, so the other copy of its ID is materialized and no `ingest.collision` line is printed for it.
+- An unparseable-manifest drop, an `extends:` drop, and a removed-type drop happen in that order, so an `ARTIFACT.md` that declares both `extends:` and a removed type reports the `extends:` reason. The drops happen before the command chooses among the copies of an ID, so a dropped artifact overrides no other copy: the other copy of its ID is materialized, and no `overridden:` line is printed for it.
 - Under `--config`, a target that dropped an artifact counts as a failed target, and the command exits 1. This includes a `kind: workspace` target under `--check`. A target's workflow still runs before the target is marked failed.
 - `--check` without `--config` validates `sync.yaml` only and reports no drop. A `kind: marketplace` target under `--check` renders nothing.
 - Under `--json`, the report stays on standard error.
 - Under `--watch`, each cycle prints its report. A cycle still running when the interrupt arrives can finish without a report, and the next `podium sync` reports its drops.
+
+#### Copies of one ID in several layers
+
+Two registry layers of a local catalog that contribute the same ID hold two copies of it. `podium sync` keeps the copy of the highest-precedence layer that holds the ID, which is the copy a server started on the same directory serves, and records that layer in the lock file. It names each overridden copy on standard error:
+
+```text
+overridden: <id> in layer "<overridden layer>"; the copy of layer "<kept layer>" is kept
+```
+
+An overridden copy is no drop and does not change the exit status. `--dry-run`, `podium sync override`, a `--config` target, and a marketplace render print the same line, and under `--config` an overridden copy does not make a target fail. `podium lint` reports each overridden copy with the warning `lint.shadowed_artifact`.
 
 A sync against a server reports no drop, because the server rejected the artifact at ingest.
 
@@ -599,7 +650,7 @@ An unparseable manifest is usually a file in the middle of an edit. `--on-unpars
 - When another copy of the ID parses, from a lower-precedence layer or the workspace overlay, the command materializes that copy.
 - Under `remove`, the command removes the previous output, as it does for the other drops.
 - Under either value, the artifact counts as a drop for the exit status, `--dry-run`, `--config` targets, and `podium sync override`.
-- An `extends:` drop, a removed-type drop, and a collision drop always remove the previous output.
+- An `extends:` drop and a removed-type drop always remove the previous output.
 - The setting has no effect on a sync against a server. The registry never stores the unparseable version and keeps serving the earlier one, so the sync receives that version and drops nothing.
 
 #### Listing budget
@@ -643,7 +694,7 @@ An invalid `listing_budgets` entry for the run's harness exits 2 before the view
 Against a server source, `podium sync` runs the delivery check on every record it loads:
 
 - It recomputes `delivery_hash` from the bytes it received.
-- It checks every fetched manifest document and bundled-resource body against its `content_hash`.
+- It checks every fetched manifest document and bundled-resource body against its `content_hash` and, in a version 3 record, against its `content_digest`.
 - It applies its signature policy to `delivery_signature`.
 
 [Verifying a response](http-api#verifying-a-response) states the procedure. A filesystem-source sync runs no delivery check and needs no key material.
@@ -667,6 +718,17 @@ Sync verifies with the registry-managed verifier. It does not read `PODIUM_SIGNA
 | `--config` | Stops at the target whose load resolved, after the earlier targets have run and after any operator `prepare` phase that target runs before its load. Prints `target <id>: error: <message>`. |
 | `podium sync override` | Keeps the toggle change it recorded in the lock. |
 | `--watch` | Exits without subscribing to change events. |
+
+#### Layer verification
+
+`podium sync` resolves the layer verification setting with its signature policy, immediately before its first request to a server source: `PODIUM_REQUIRE_LAYER_VERIFICATION`, then `defaults.require_layer_verification` in `sync.yaml`, then the default `false`. The values are `true` and `false`, and an empty value counts as unset. Any other value prints `error: <message>` naming the value and its source, sends no request, and exits 2.
+
+| Setting | A version 2 delivery record |
+|:--|:--|
+| `false` (default) | Refused on a load that names a layer explicitly. Accepted on a load of a manifest entry, which names the entry's layer implicitly, under the layer member check and the [record version floor](#record-version-floor), and on a load that names no layer. |
+| `true` | Refused on every load with `materialize.request_mismatch` and the constraint `delivery_record`. |
+
+A [marketplace render](../deployment/content/publishing) loads through the same path and applies the setting the `podium sync` process resolves. [Configuration](configuration#layer-verification-setting) describes the setting for every consumer.
 
 **Check failure.** A record that fails the check fails that target's materialization with `materialize.content_hash_mismatch`, `materialize.signature_invalid`, or `materialize.signature_missing`. Sync writes no file and no lock for the target.
 
@@ -703,6 +765,7 @@ Toggles artifacts on or off in a materialized target without editing `sync.yaml`
 ```
 podium sync override                              # TUI checklist
 podium sync override --add <id>                   # repeatable
+podium sync override --add <id>@layer:<layer-ref> # one layer's copy
 podium sync override --remove <id>                # repeatable
 podium sync override --reset                      # clear all toggles
 podium sync override --add <id> --dry-run
@@ -710,8 +773,8 @@ podium sync override --add <id> --dry-run
 
 | Flag | Effect |
 |:--|:--|
-| `--add <id>` | Artifact ID to materialize on top of the profile. Repeatable. |
-| `--remove <id>` | Artifact ID to drop from the profile. Repeatable. |
+| `--add <id>` | Artifact ID to materialize on top of the profile. Repeatable. `<id>@layer:<layer-ref>`, with the layer in the canonical encoding of [Layer-qualified includes](#layer-qualified-includes), materializes that layer's copy in place of the serving copy. |
+| `--remove <id>` | Artifact ID to drop from the profile. Repeatable. It takes a bare ID, because a target holds one copy of an ID, and an ID with a qualifier is refused. |
 | `--reset` | Clear all toggles. |
 | `--dry-run` | Resolve and report. Writes nothing, runs no re-materialization, and reports no drop. |
 | `--target <path>` | Materialized directory. Default: the current directory. |
@@ -721,7 +784,9 @@ podium sync override --add <id> --dry-run
 
 With no flags, the command opens an interactive checklist.
 
-When a registry is configured, override re-materializes the target through the same composition as `podium sync`. Against a local catalog, a collision between two registry layers, an `ARTIFACT.md` or `SKILL.md` whose frontmatter does not parse, or an `ARTIFACT.md` that declares `extends:` or a removed type drops the artifact. The command then prints the same `rejected: <id> (ingest.collision): <reason>` or `rejected: <id> (ingest.invalid_artifact): <reason>` line for each dropped artifact, keeps the recorded toggles, and exits 1.
+A `toggles.add` entry of the lock records `layer` when its `--add` named a layer, and the toggle lists print such an entry as its qualified reference. An `--add` of a copy the target already holds from the same layer is a no-op with a warning, and an `--add` that names another layer replaces the earlier toggle of the ID. A toggle whose layer holds no copy of the ID that the caller can see adds nothing. A release before 0.8.0 ignores the toggle's `layer` and reads the toggle as a bare ID. The re-materialization sends the caller's credential, as `podium sync` does.
+
+When a registry is configured, override re-materializes the target through the same composition as `podium sync`. Against a local catalog, an `ARTIFACT.md` or `SKILL.md` whose frontmatter does not parse, or an `ARTIFACT.md` that declares `extends:` or a removed type drops the artifact. The command then prints the same `rejected: <id> (ingest.invalid_artifact): <reason>` line for each dropped artifact, keeps the recorded toggles, and exits 1. It prints an `overridden:` line for each copy that another layer's copy overrides, which does not change the exit status.
 
 The re-materialization also reports the [listing budget](#listing-budget) of the harness. Under `check: error`, an excess or an oversized entry exits 1 and keeps the recorded toggles. Before it records a toggle, an override that re-materializes validates the `listing_budgets` entry for its harness, and an invalid entry exits 2 with no toggle recorded. An override that does not re-materialize validates no entry and computes no listing. `--dry-run`, an override with no registry, and an interactive checklist that is cancelled, saves no change, or runs with neither a terminal nor piped commands are such overrides. A `sync.yaml` that does not load, including on a `listing_budgets` value of the wrong YAML type, is ignored as before: the registry and the harness come from the flags, the environment, or the lock, and the listing uses the default budget.
 
@@ -754,7 +819,7 @@ podium sync save-as --profile <name> [--target <path>] [--update] [--dry-run]
 | `--update` | Overwrite an existing profile. |
 | `--dry-run` | Print the proposed YAML diff and write nothing. |
 
-After `save-as` succeeds, the command clears the lock file's toggles.
+After `save-as` succeeds, the command clears the lock file's toggles. A `toggles.add` entry that records a layer becomes an include pinned to the ID and followed by the layer qualifier, such as `finance/ap/pay-invoice@layer:team-finance`.
 
 The command writes an existing `listing_budgets` block back with the keys and values it held, whether or not they are valid. A `sync.yaml` that holds a YAML anchor or alias anywhere makes the command print `save-as failed:` with the line of the first one and exit 1, and it leaves `sync.yaml` and the lock file unchanged.
 
@@ -924,6 +989,7 @@ Prints an artifact's manifest body and frontmatter to standard output. It does *
 
 ```
 podium artifact show <id> [--version <semver>]
+                          [--layer <layer-id>]
                           [--session-id <uuid>]
                           [--json]
 ```
@@ -931,8 +997,11 @@ podium artifact show <id> [--version <semver>]
 | Flag | Effect |
 |:--|:--|
 | `--version <semver>` | Version to show. Default: the latest version. |
+| `--layer <layer-id>` | Layer whose copy to show, as the raw layer ID. Default: the copy of the highest-precedence layer the caller can see that holds the ID. A layer that holds no copy the caller can see answers `registry.not_found`. |
 | `--session-id <uuid>` | Session ID, for consistent resolution of `latest`. |
 | `--json` | JSON output. See [JSON output](#json-output). |
+
+In the default output, the command prints the serving layer and the overridden layers on standard error, as `layer: alice-personal (overrides team-finance, org-defaults)`, and omits the parenthesis when no layer is overridden. A control character in a layer ID is printed as an escape. Under `--json`, the object carries `layer` and `overrides` instead, each omitted when the registry omits it.
 
 When the registry returns a deprecation warning, the command prints it on standard error as `warning: <text>`, in both output modes. Under `--json`, the object also carries the `deprecated`, `replaced_by`, and `deprecation_warning` members, each omitted when the registry omits it. [Deprecation members](http-api#load_artifact) describes them.
 
@@ -1312,7 +1381,7 @@ The command reports each artifact of the cycle:
 - Standard output carries one line per accepted and unchanged artifact, and a `removed: <id>` line per artifact the cycle soft-deleted because its folder is no longer in the source. A removed artifact does not change the exit status. [Remove an artifact](../managing/lifecycle#remove-an-artifact) describes recovery.
 - Standard error carries one line per conflicted or rejected artifact, with that artifact's identifier, its error code, and its reason.
 - Standard error also carries a `lint failures: <n>` line with the number of lint diagnostics the cycle raised.
-- When a later ingest of the layer, or a change to the layer, superseded this ingest before it finished, standard error carries a `superseded:` line saying so. A change to the layer that supersedes an ingest is an unregister, a registration under the layer's ID, an update that changes the `ref` of a `git` layer, or a start that writes a declared layer a different `ref` or `repo`. This ingest stopped at that point and recorded no reference, and the line does not change the exit status.
+- When a store write of the cycle stopped it before it finished, standard error carries a `superseded:` line naming the causes: a later ingest cycle of the layer, an unregister of the layer, a change of its attestation record or trust policy, or a write that changed the layer and cleared the claim. A write that clears the claim is a registration under the layer's ID, an update that changes the `ref` of a `git` layer, or a start that writes a declared layer a different `ref` or `repo`. This ingest stopped at that point and recorded no reference, and the line does not change the exit status.
 - When the registry answers the request with an error, the command prints that error response on standard error instead of the per-artifact lines.
 
 | Exit code | Meaning |
@@ -1337,6 +1406,8 @@ podium layer update --id <id>
                     [--group <oidc-group>]... [--user <oidc-sub-or-email>]...
                     [--clear-groups] [--clear-users]
                     [<trust flags>] [--clear-trust-requirements] [--clear-trust-require-types]
+                    [--reset-attestation-mark [--to-commit <sha>]]
+podium layer update --id <id> --restore-trust-from <file>
 ```
 
 | Flag | Effect |
@@ -1360,6 +1431,9 @@ podium layer update --id <id>
 | Trust flags | The [trust policy flags](#trust-policy-flags) of `podium layer register`. |
 | `--clear-trust-requirements` | Remove the layer's trust requirements. Cannot be combined with `--trust-signer`, `--trust-public-key`, or `--trust-requirements-file`. |
 | `--clear-trust-require-types` | Remove the layer's `trust_require_types`. Cannot be combined with `--trust-require-type`. |
+| `--reset-attestation-mark` | Clear the layer's attestation mark and recorded commit in the update's write. See [Mark reset and policy restore](#mark-reset-and-policy-restore). |
+| `--to-commit <sha>` | With `--reset-attestation-mark`, record this full commit name. Refused on a `local` layer. |
+| `--restore-trust-from <file>` | Send the trust policy and the attested commit of the layer object of `--id` that `podium layer show <id>` wrote, with the mark reset. Cannot be combined with a trust flag, `--clear-trust-requirements`, `--clear-trust-require-types`, `--reset-attestation-mark`, or `--to-commit`. |
 
 #### Trust policy updates
 
@@ -1371,6 +1445,33 @@ podium layer update --id <id>
 - A trust flag that changes the policy of a layer declared in `registry.yaml` is refused with `registry.invalid_argument` and a message stating that the layer's trust policy is declared in `registry.yaml`, because the next start re-applies the declaration. Change the declaration instead.
 - While `PODIUM_LAYER_TRUST_DEFAULT` is `warn` or `require`, an update that leaves the layer with no `trust_mode` and no requirement is refused, and so is a registration without trust flags.
 - Changing the policy of an admin-defined layer requires the per-tenant `admin` role, and the owner of a user-defined layer can change its own.
+
+#### Mark reset and policy restore
+
+`--reset-attestation-mark` applies the [mark reset](../signing-and-attestation/registry/ingest#recover-from-a-refusal) with the update: the registry stores the trust policy the update carries, the cleared mark, and the commit that `--to-commit` names in one write, so the ingest cycle that a policy change requests reads all of them. The update takes no ingest claim.
+
+- The reset needs the authorization of a reset on `podium layer reingest`: the [layer write authorization](http-api#layer-write-authorization), and on a layer whose source is a filesystem path on the registry host the `admin` role under the [local-source authorization](http-api#local-source-authorization).
+- `--to-commit` without `--reset-attestation-mark` exits 2 before any request. The registry refuses a `--to-commit` on a layer whose source provider answers no lineage query, such as a `local` layer, one longer than 128 bytes, and one that is not 40 or 64 hexadecimal digits with `registry.invalid_argument`, and the command exits 1.
+- An update whose only flag is `--reset-attestation-mark` stores the reset, and requests no ingest cycle because the policy is unchanged.
+- An ingest cycle that claimed the layer before the update cannot write its mark over a reset that changed the stored mark, the recorded commit, or the trust policy. Its attestation record write reports the cycle superseded, and the content the cycle wrote before that point stays. [Recover from a refusal](../signing-and-attestation/registry/ingest#recover-from-a-refusal) lists every order of the update and a running cycle.
+- A freeze window does not block the update. The cycle the update requests is refused until the window ends, and the next cycle reads the stored reset.
+
+`--restore-trust-from <file>` reads the layer object of the layer that `--id` names, as `podium layer show <id>` wrote it, and sends its `trust_mode`, `trust_requirements`, `trust_require_types`, and `trust_layer_root`, with the mark reset. A member that the object omits or holds as `null` is cleared. When the object holds an `attested_commit` and its `source_type` is not `local`, the command sends it as the commit of the reset. For a `local` layer it sends no commit, so the update clears the mark and the recorded commit, and the next cycle that passes the layer step records the commit again. Save a layer's policy and restore it with its mark in one write:
+
+```
+podium layer show finance > finance.json
+podium layer update --id finance --restore-trust-from finance.json
+```
+
+The command exits 1 before any request, with a message that names the problem, when the file cannot be read or its content is refused:
+
+- the content is not one JSON object, such as an empty file, a JSON array, or an object followed by more data;
+- the object has no string `id`, or its `id` differs from `--id` byte for byte, which covers the output of `podium layer list`, a requirements file, and the object of another layer;
+- the object has no non-empty string `source_type`;
+- a policy member or `attested_commit` is not of the type the layer object gives it;
+- the `attested_commit` it would send is not 40 or 64 lowercase hexadecimal digits. Lower the value or remove the member, because the registry stores the commit in lowercase and a rewritten value would no longer match the saved object.
+
+A misuse of the flags exits 2 before any file is read: `--restore-trust-from` without a file, without `--id`, or beside a flag of the other form. For a layer of a custom source type whose provider answers no lineage query, the registry refuses the restored commit with `registry.invalid_argument`; remove `attested_commit` from the file before the restore.
 
 #### Repository credential updates
 
@@ -1622,6 +1723,17 @@ Both subcommands print the following:
 
 The registry loads the key file once, at start, so a running registry picks a rotated key up at its next start. [Rotating the signing key](../signing-and-attestation/registry/delivery-keys#rotating-the-signing-key) gives the procedure.
 
+### `podium admin layer-keys`
+
+Runs every part of the per-layer key migrations that the store lacks, `layer-keys-1` and then `vector-keys-1`, in order, and exits without binding a listen address. The same command runs as `podium-server layer-keys migrate`, which is the form the container image carries and the form the chart's migrate Job runs in its `layer-keys` mode. It reads the configuration a registry start reads. It opens neither the vector backend nor the embedding provider and makes no embedding request, so it requires none of their settings, such as an embedding provider API key or `PODIUM_NO_EMBEDDINGS`. It looks for the pgvector or sqlite-vec table in the store's own databases and in the `PODIUM_PGVECTOR_DSN` database. [Rollback floor for per-layer keys](../deployment/operations/upgrade-notes#rollback-floor-for-per-layer-keys) gives the upgrade procedure: stop every registry process of the previous release and back up the store before the first run.
+
+```
+podium admin layer-keys migrate
+podium-server layer-keys migrate
+```
+
+The command prints one line per part it committed, with what the part changed, and a last line with the number of parts. A run that finds every part recorded commits none. A run that stops partway leaves the parts it committed, and the next run skips them. It refuses a store that records a key migration this build does not know with `config.store_from_newer_release`, writing nothing. It exits with status 0 on success, 2 on a usage error, and 1 on any other error.
+
 ### `podium admin sign-stored-rows`
 
 Rewrites stored content hashes under the current release's rules or, once that rewrite is recorded, re-signs the rows a verification-only key verifies, signing under the registry signing key when signing is on. [The `sign-stored-rows` command](../signing-and-attestation/registry/delivery-keys#the-sign-stored-rows-command) describes when to run it. The same command runs as `podium-server sign-stored-rows`, which is the form the container image carries, and both forms share one implementation. It reads the configuration a registry start reads, opens the same store and object storage, binds no listen address, and exits.
@@ -1641,7 +1753,7 @@ podium-server sign-stored-rows [--include-unsigned] [--dry-run | --plan-digest=<
 
 A dry run prints these lines, in order:
 
-1. One `dry-run:` line per planned row, in ascending order of tenant, artifact ID, and version: `<tenant>/<artifact>@<version> class=<class> target=<hash> write=<bool> sign=<bool> signed_by=<state> stored=<hash>`.
+1. One `dry-run:` line per planned row, in ascending order of tenant, layer, artifact ID, and version: `<tenant>/<artifact>@<version> class=<class> target=<hash> write=<bool> sign=<bool> signed_by=<state> stored=<hash>`.
 2. A header line: `dry-run: plan mode=<mode> include_unsigned=<bool> signing_key=<key_id> verify_keys=<key_id,...>`.
 3. The totals a run would report.
 4. Last, `dry-run: plan digest sha256:<hex> over <K> row(s)`.
@@ -1660,7 +1772,7 @@ These combinations are usage errors, which the command refuses before it opens t
 - A malformed digest.
 - `--include-unsigned` given without `--dry-run` and without `--plan-digest`.
 
-The digest depends on the completion-record mode, the `--include-unsigned` setting, the signing `key_id` and the verification-only `key_id`s, and each covered row's tenant, ID, version, stored hash, outcome, target, sign decision, and signature state. A store, DSN, bucket, or Secret change that leaves those values identical does not change it.
+The digest depends on the completion-record mode, the `--include-unsigned` setting, the signing `key_id` and the verification-only `key_id`s, and each covered row's tenant, layer, ID, version, stored hash, outcome, target, sign decision, and signature state. A store, DSN, bucket, or Secret change that leaves those values identical does not change it.
 
 | Change between the dry run and the run | Effect |
 |:--|:--|
@@ -1738,6 +1850,10 @@ The SCIM directory is copied exactly, with its ids. When the target tenant alrea
 When the target store already holds a tenant under a source tenant's ID, the command writes the source's quotas, `expose_scope_preview` setting, and active state over it. Apart from its record of the rewrite of stored content hashes, which the next section describes, the command removes nothing from the target store.
 
 A tenant other than the `default` org receives requests on the target only when the target runs in multi-tenant mode with an identity provider it verifies (see `PODIUM_MULTI_TENANT` in [Configuration](configuration#tenancy-and-administrators)).
+
+#### Key migrations of the target
+
+Stop every registry that serves the target store, and the source registry, before the command runs: the command changes the keys of a target that an earlier release wrote, and no registry may serve the store while its keys change. Before it copies the first row, the command runs on the target store every part of the per-layer key migrations that the target lacks, which on an empty target writes only their records, and copies each row with its layer. It reads a source store that 0.7.0 or a later release wrote. It refuses a target that records a key migration its build does not know with `config.store_from_newer_release`, writing nothing. A tenant creation on the target that would still have to run a key-migration part that changes the store stops the command with `config.layer_keys_migration_required` on standard error and a non-zero exit, and writes no tenant; that happens only when the target changes between its key migrations and the copy. Run `podium-server layer-keys migrate` against the target and run the command again.
 
 #### Content hashes and signing
 
@@ -1847,7 +1963,7 @@ The `<artifact>` form resolves the artifact's canonical content hash through the
 | Flag | Effect |
 |:--|:--|
 | `--registry <url>` | Registry URL used to resolve the `<artifact>` form. Defaults to `PODIUM_REGISTRY`. |
-| `--content-hash sha256:<hex>` | Sign this content hash directly, instead of resolving an artifact. |
+| `--content-hash sha256:<hex>` | Sign this content hash directly, instead of resolving an artifact. The default `registry-managed` provider accepts `sha256:` followed by 64 lowercase hexadecimal digits or `sha384:` followed by 96, and refuses any other value, such as one with an uppercase digit or another tag, with `sign failed:` and exit status 1, without signing. `--provider noop` signs any value, and `--provider sigstore-keyless` refuses every tag other than `sha256:`, as before. |
 | `--provider <name>` | Signature provider: `registry-managed`, `sigstore-keyless`, or `noop`. Defaults to `PODIUM_SIGNATURE_PROVIDER`, then `registry-managed`. |
 
 | Provider | Behavior |
@@ -1882,28 +1998,32 @@ Notes:
 Verifies a signature ad hoc.
 
 ```
-podium verify <artifact> [--registry <url>] [--provider <name>] [--signature <envelope>]
+podium verify <artifact>[@layer:<layer-ref>] [--registry <url>] [--provider <name>] [--signature <envelope>]
 podium verify --content-hash sha256:<hex> --signature <envelope> [--provider <name>]
 ```
 
 | Form | What it verifies |
 |:--|:--|
-| `<artifact>` without `--signature` | Resolves the artifact's delivery hash and delivery signature through the registry and verifies that pair, which is the pair `podium-mcp` verifies on a load. It uses the verification key set the resolution order below finds. It refuses a response that carries no delivery hash or no delivery signature. |
-| `<artifact>` with `--signature` | Verifies the explicit envelope against the artifact's resolved content hash, which is what `podium sign <artifact>` signs. |
+| `<artifact>` without `--signature` | Resolves the artifact's delivery record, delivery hash, and delivery signature through the registry, recomputes the delivery hash from the record, and verifies the signature over that hash, which is the check `podium-mcp` makes on a load. It uses the verification key set the resolution order below finds. It refuses a response that carries no delivery hash or no delivery signature, and a record that does not reproduce its delivery hash, with `materialize.content_hash_mismatch`. |
+| `<artifact>` with `--signature` | Makes every check of the form without `--signature`, and also verifies the explicit envelope against the record's content hash, which is what `podium sign <artifact>` signs. `--provider` names the provider of the envelope, such as `sigstore-keyless` for a keyless bundle, and the delivery signature is verified under the registry-managed verification key set whatever `--provider` names. The envelope covers the content hash alone, so the delivery signature is what authenticates the ID, the version, the layer, and the served documents. When the response carries no delivery signature, the command verifies the envelope, runs neither the request binding nor the author attestation check, prints `request binding: not run: the record is not authenticated; the response carries no delivery signature`, and exits 1. |
 | `--content-hash` with `--signature` | Verifies an explicit pair. |
 
 | Flag | Effect |
 |:--|:--|
 | `--registry <url>` | Registry URL used to resolve the `<artifact>` form. Defaults to `PODIUM_REGISTRY`. |
-| `--content-hash sha256:<hex>` | Verify against this content hash directly, instead of resolving an artifact. |
-| `--signature <envelope>` | Signature envelope to verify. Pairs with `--content-hash`. In the `<artifact>` form, it is verified against the resolved content hash in place of the served delivery signature. |
+| `--content-hash sha256:<hex>` | Verify against this content hash directly, instead of resolving an artifact. The default `registry-managed` provider accepts `sha256:` followed by 64 lowercase hexadecimal digits or `sha384:` followed by 96, and refuses any other value before it checks the signature, printing `verify failed: signature_invalid:` followed by the reason, with exit status 1. `--provider noop` refuses every envelope, and `--provider sigstore-keyless` refuses every tag other than `sha256:`, as before. |
+| `--signature <envelope>` | Signature envelope to verify. Pairs with `--content-hash`. In the `<artifact>` form, it is verified against the resolved content hash in addition to the served delivery signature. |
 | `--provider <name>` | Signature provider: `registry-managed`, `sigstore-keyless`, or `noop`. Defaults to `PODIUM_SIGNATURE_PROVIDER`, then `registry-managed`. |
 
 | Exit code | Meaning |
 |:--|:--|
 | `0` | The signature is valid, and in the `<artifact>` form the request binding passed and the author attestation check did not refuse the record. |
-| `1` | Mismatch or other error, an ID that breaks the well-formed rule, a failed request binding, or a refusal of the attestation check under `require`. |
-| `2` | Usage error, or a consumer trust policy that does not load (`config.attestation_policy_unavailable`). |
+| `1` | Mismatch or other error, a record that does not reproduce its delivery hash, an ID that breaks the well-formed rule, a failed request binding, or a refusal of the attestation check under `require`. Standard error then carries a `verify failed:` or `error:` line, and `verify ok` appears only on exit status `0`. |
+| `2` | Usage error, a consumer trust policy that does not load (`config.attestation_policy_unavailable`), or a layer verification setting other than `true` or `false`. |
+
+The `<artifact>` form asks the registry for a version 3 delivery record. It resolves the layer verification setting from `PODIUM_REQUIRE_LAYER_VERIFICATION`, then `defaults.require_layer_verification` in `sync.yaml`, then `false`, after it loads the consumer trust policy and before it sends the request. Under `true`, a version 2 record fails the request binding with `materialize.request_mismatch` and the constraint `delivery_record`, and the command exits 1. Under `false`, a version 2 record passes the binding. [Configuration](configuration#layer-verification-setting) describes the setting.
+
+The `<artifact>` argument can name one layer's copy as `<id>@layer:<layer-ref>`, with the layer in the canonical encoding of [layer-qualified includes](#layer-qualified-includes), such as `podium verify finance/close-books@layer:team-finance`. The command then reads that layer's copy and binds the record to that layer whatever the layer verification setting: a version 2 record, or a record of another layer, fails the request binding with `materialize.request_mismatch`, and the command exits 1. The argument takes no version: a pin, with or without a layer, and a layer-ref that is not canonical fail with `materialize.request_mismatch` and exit 1 before the request. An ID the named layer does not hold, or a layer the caller cannot see, is answered `404` and the command exits 1.
 
 The `<artifact>` form also reports the request binding and the author attestation check on standard output, under the consumer trust policy that `podium sync` loads. See [`podium verify`](../signing-and-attestation/consumers/podium-sync#check-one-artifact-with-podium-verify).
 
@@ -1911,10 +2031,11 @@ The `<artifact>` form also reports the request binding and the author attestatio
 
 - The provider resolves the verification key set from `PODIUM_SIGNATURE_VERIFY_KEY` when that variable is set, as one base64 key or a comma-separated list. Otherwise it reads the `public:` line and every `verify:` line of the key file at `PODIUM_SIGN_KEY_PATH` (default `~/.podium/standalone/registry-signing.key`).
 - A signature that verifies under any key of the set is accepted. The envelope's `key_id` selects the key tried first, without refusing an envelope another key of the set verifies.
+- The signed message is the digest the attested value encodes: the 32 bytes of a `sha256:` value or the 48 bytes of a `sha384:` value. A version 3 delivery hash is a `sha384:` value. Any other value is refused with `materialize.signature_invalid`, so a signature over a `sha256:` value never verifies for the same digits under another tag.
 - A set variable with an entry that is empty or does not decode is an error naming it.
 - `podium verify` reads no private key. An invocation that cannot resolve the key exits non-zero naming `config.signature_provider_unavailable`.
 - `--provider noop` refuses every envelope.
-- The delivery signature is always a registry-managed envelope. The form without `--signature` therefore verifies with `--provider registry-managed`, and `--provider sigstore-keyless` refuses it.
+- The delivery signature is always a registry-managed envelope. The form without `--signature` therefore verifies with `--provider registry-managed`, and `--provider sigstore-keyless` refuses it. With `--signature`, `--provider` applies to the envelope alone.
 
 #### Sigstore keyless verification
 
@@ -1961,7 +2082,9 @@ podium cache prune [--dir <path>] [--days <n>] [--dry-run]
 
 The cache lives at `~/.podium/cache/` by default; override it with `PODIUM_CACHE_DIR`. Content cache entries are immutable, so pruning by age is safe.
 
-`podium-mcp` records each `(id, version)` resolution under the registry URL, the `PODIUM_TENANT_ID` value, and the identity of the credential that the registry call sent. The identity of a JWT is a digest of all its claims except those that change when the token is refreshed (`exp`, `iat`, `nbf`, `jti`, `auth_time`, `nonce`, `at_hash`, `c_hash`, `uti`, `rh`, and `aio`), so a token with another read scope, email, or group list is another identity, and a refreshed token of the same identity keeps its resolutions. The identity of any other token is its digest. A resolution that another identity or another registry recorded is a cache miss, in every cache mode and when the registry is unreachable. When `podium-mcp` cannot read its credential, as when the keychain refuses the read, every lookup misses.
+`podium-mcp` records each resolution, and the copy of an artifact ID it resolved to, under the registry URL, the `PODIUM_TENANT_ID` value, and the identity of the credential that the registry call sent. The identity of a JWT is a digest of all its claims except those that change when the token is refreshed (`exp`, `iat`, `nbf`, `jti`, `auth_time`, `nonce`, `at_hash`, `c_hash`, `uti`, `rh`, and `aio`), so a token with another read scope, email, or group list is another identity, and a refreshed token of the same identity keeps its resolutions. The identity of any other token is its digest. A resolution that another identity or another registry recorded is a cache miss, in every cache mode and when the registry is unreachable. When `podium-mcp` cannot read its credential, as when the keychain refuses the read, every lookup misses.
+
+The resolution entry of a reference also keeps the members of the answer that depend on the identity's view: the entity tag, `overrides`, the `layer` member of a version 2 answer, and the deprecation members `deprecated`, `replaced_by`, and `deprecation_warning`. The content cache, which every identity shares, keeps none of them. A load served from the cache carries the members of the identity's own earlier answer, and a revalidation sends the identity's own entity tag. A load that names a layer carries no `overrides`. The entry also records the delivery hash and the attestation members of the answer. When the cached record of the copy is another record, such as one that a load under another identity wrote for a copy with the same content hash, the lookup is a miss: `podium-mcp` fetches the artifact without a validator, or answers with the cache-miss error in `offline-only`.
 
 `podium-mcp` keeps the attestation bundles it fetches under `attestations/` in the same directory, under the same registry, tenant, and identity, and reads a bundle only for the identity that fetched it.
 
@@ -1990,7 +2113,8 @@ Notes:
 
 - When the command exits 1, stop every MCP server that uses the cache directory and run it again.
 - A `podium-mcp` that could not open the index holds its marks in memory, and they are cleared when that process exits.
-- The command also deletes the marks a `podium-mcp` before 0.8.0 stored without an identity, which later releases do not read.
+- The command deletes the marks of every layer of each matched ID, the marks of version 2 answers included.
+- The command also deletes the marks a `podium-mcp` before 0.8.0 stored without an identity or without a layer, which later releases do not read.
 - `podium cache prune` does not touch revision marks.
 
 ### `podium quota`
@@ -2018,6 +2142,8 @@ Most read commands accept `--json` for piping into other tools. The read CLI's e
 | `podium domain search --json` | Keys the ranked domains under `results`. The wire response uses `domains`. |
 | `podium search --json` and `podium artifact show --json` | Deliver `frontmatter` as a parsed object. The wire response delivers a raw string. |
 | `podium artifact show --json` | Renames the wire's `manifest_body` to `body`. |
+
+In `podium search --json`, each result carries `layer`, the layer whose copy the caller is served, as the wire response does. `podium domain show --json` prints the wire response, whose notable entries carry `layer` the same way. A result or entry for a row that a release before layers were recorded stored carries no `layer`.
 
 The following pipeline searches for skills, keeps the results that score above 0.5, and syncs each one into a Claude Code target:
 
@@ -2053,6 +2179,7 @@ The tables below list the variables that client processes read: the CLI, `podium
 
 | Variable | Purpose |
 |:--|:--|
+| `PODIUM_REQUIRE_LAYER_VERIFICATION` | `true` or `false`. Read by `podium-mcp`, server-source `podium sync`, `podium verify <artifact>`, and the language SDKs, after their own configuration and before `defaults.require_layer_verification`. The default is `false`. Set to the empty string, it counts as unset. Under `true`, a consumer refuses every version 2 delivery record. Any other value refuses the `podium-mcp` start, makes `podium sync` and `podium verify` exit 2 before any request, and fails SDK client resolution. See [Layer verification setting](configuration#layer-verification-setting). |
 | `PODIUM_VERIFY_SIGNATURES` | `never` or `always`. Read by `podium-mcp`, server-source `podium sync`, and the language SDKs. The default is `always` for `podium-mcp` and server-source `podium sync`. The SDK default is `always` with a verification key configured and `never` otherwise. Set to the empty string, it counts as unset. Under `always`, a load whose artifact carries no signature fails with `materialize.signature_missing`. Under either value above `never`, a signature the response carries is verified. `never` checks nothing. |
 | `PODIUM_SIGNATURE_VERIFY_KEY` | The verification key set the `registry-managed` provider verifies with: one base64 Ed25519 public key or a comma-separated list of them. Read by `podium-mcp`, `podium verify`, server-source `podium sync`, and the language SDKs. Set to the empty string, it counts as unset. A non-empty value is authoritative. An entry that is empty or does not decode is an error naming it in `podium verify`, and in `podium-mcp`, server-source `podium sync`, and the SDKs under a policy above `never`. When unset, the set comes from the `public:` line and every `verify:` line of the key file at `PODIUM_SIGN_KEY_PATH`. |
 | `PODIUM_SIGN_KEY_PATH` | Registry signing key file, default `~/.podium/standalone/registry-signing.key`. It carries the signing keypair on `private:` and `public:` lines and zero or more verification-only `verify:` lines. Set to the empty string, it counts as unset. See the readers below. |

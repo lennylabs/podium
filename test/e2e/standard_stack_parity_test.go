@@ -159,8 +159,8 @@ func msStartStandardServerEnv(t *testing.T, dsn, bucket, region, pemPath string,
 // store that holds manifest rows and no record, and Postgres is never the
 // co-located SQLite store. The test/e2e binary runs on the base
 // PODIUM_POSTGRES_DSN with no internal/testpg isolation, and within it
-// ruStageLegacyDatabase, which the rolling-upgrade and rollback-before-finalize
-// tests call, and the lifecycle chain's migrate-to-standard clear the record
+// ruStageLegacyDatabase, which the rolling-upgrade test calls, and the
+// lifecycle chain's migrate-to-standard clear the record
 // and leave manifest rows without it, so a later standard-stack start would be
 // refused. pkg/store and test/integration, whose ResetForTest truncates
 // public.data_migrations, run in private databases and do not reach it. The

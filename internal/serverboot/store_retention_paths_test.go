@@ -8,6 +8,7 @@ import (
 
 	"github.com/lennylabs/podium/pkg/store"
 	"github.com/lennylabs/podium/pkg/vector"
+	"github.com/lennylabs/podium/pkg/vector/vectortest"
 )
 
 // retentionFaults fails one store read or write of the sweep, by name.
@@ -32,38 +33,25 @@ func (f retentionFaults) PurgeExpiredLayer(ctx context.Context, tenant, layerID 
 	return f.Store.PurgeExpiredLayer(ctx, tenant, layerID, before)
 }
 
-func (f retentionFaults) ListManifestsIncludingDeleted(ctx context.Context, tenant string) ([]store.ManifestRecord, error) {
-	if f.fail == "manifests" {
+func (f retentionFaults) ListLayerVectorRekey(ctx context.Context, tenant, layerID string) ([]store.VectorRekeyEntry, error) {
+	if f.fail == "rekey" {
 		return nil, errRetentionFault
 	}
-	return f.Store.ListManifestsIncludingDeleted(ctx, tenant)
+	return f.Store.ListLayerVectorRekey(ctx, tenant, layerID)
 }
 
-func (f retentionFaults) ListDomainsIncludingDeleted(ctx context.Context, tenant string) ([]store.StoredDomain, error) {
-	if f.fail == "domains" {
-		return nil, errRetentionFault
+func (f retentionFaults) VectorRekeyPending(ctx context.Context, tenant, layerID, artifactID, version string) (bool, error) {
+	if f.fail == "rekey" {
+		return false, errRetentionFault
 	}
-	return f.Store.ListDomainsIncludingDeleted(ctx, tenant)
+	return f.Store.VectorRekeyPending(ctx, tenant, layerID, artifactID, version)
 }
 
-// layerlessFaults is a managed-like backend whose layerless key deletes fail.
-type layerlessFaults struct {
-	*vector.Memory
-	fail string
-}
-
-func (l layerlessFaults) DeleteLayerless(ctx context.Context, tenant, id, version string) error {
-	if l.fail == "delete-"+version {
-		return errRetentionFault
-	}
-	return l.DeleteRows(ctx, tenant, []vector.RowKey{{ArtifactID: id, Version: version}})
-}
-
-func (layerlessFaults) LayerlessKeySeparate() bool { return false }
-
-// Spec: §8.4 — every failure on the way to a layer's purge leaves that layer
-// unregistered and unpurged for the next sweep; a vector-side failure counts
-// as a deferral and a store-side one is logged.
+// Spec: §8.4, §13.4 (Key migrations) — every failure on the way to a layer's
+// purge leaves that layer unregistered and unpurged for the next sweep; a
+// vector-side failure counts as a deferral and a store-side one is logged.
+// The vector side includes the read of the layer's re-key entries and the
+// deletion of their old IDs on a managed backend.
 func TestStoreRetention_FailurePathsKeepTheLayer(t *testing.T) {
 	ctx := context.Background()
 	for _, tc := range []struct {
@@ -72,17 +60,18 @@ func TestStoreRetention_FailurePathsKeepTheLayer(t *testing.T) {
 	}{
 		{"list unregistered layers", "deleted", "", 0},
 		{"purge write", "purge", "", 0},
-		{"list manifests", "manifests", "", 1},
-		{"artifact key delete", "", "delete-1.0.0", 1},
-		{"list domains", "domains", "", 1},
-		{"domain key delete", "", "delete-" + legacyDomainVersion, 1},
+		{"list re-key entries", "rekey", "", 1},
+		{"old ID delete", "", "delete-old", 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mem := store.NewMemory()
 			if err := mem.CreateTenant(ctx, store.Tenant{ID: "t"}); err != nil {
 				t.Fatal(err)
 			}
-			vec := layerlessFaults{Memory: vector.NewMemory(8), fail: tc.vecFail}
+			vec := vectortest.NewManaged(8)
+			if tc.vecFail != "" {
+				vec.Fail[tc.vecFail] = errRetentionFault
+			}
 			if err := mem.PutLayerConfig(ctx, store.LayerConfig{TenantID: "t", ID: "gone", SourceType: "local", LocalPath: "/x"}); err != nil {
 				t.Fatal(err)
 			}
@@ -90,7 +79,7 @@ func TestStoreRetention_FailurePathsKeepTheLayer(t *testing.T) {
 				ContentHash: "sha256:a", Type: "agent", Description: "d", Layer: "gone"}); err != nil {
 				t.Fatal(err)
 			}
-			if err := mem.PutDomain(ctx, store.DomainRecord{TenantID: "t", Layer: "gone", Path: "gone", Raw: []byte("---\ndescription: d\n---\n")}, ""); err != nil {
+			if _, err := mem.MigrateKeys(ctx, true, store.VectorKeyTarget{}); err != nil {
 				t.Fatal(err)
 			}
 			if err := mem.DeleteLayerConfig(ctx, "t", "gone"); err != nil {

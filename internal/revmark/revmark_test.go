@@ -56,14 +56,14 @@ func TestNormalizeRegistry(t *testing.T) {
 // prefix, while artifactIDOf reads the ID from both forms.
 func TestKeyEncode(t *testing.T) {
 	t.Parallel()
-	k := Key{Scope: "s1", Registry: "https://r", ArtifactID: "team/x"}
-	if got := string(k.Encode()); got != "https://r\x00team/x\x00s1" {
+	k := Key{Scope: "s1", Registry: "https://r", ArtifactID: "team/x", Layer: "team-finance"}
+	if got := string(k.Encode()); got != "https://r\x00team/x\x00team-finance\x00s1" {
 		t.Errorf("Encode = %q", got)
 	}
 	if id, ok := artifactIDOf(k.Encode()); !ok || id != "team/x" {
 		t.Errorf("artifactIDOf = %q, %v", id, ok)
 	}
-	other := Key{Scope: "s2", Registry: "https://r", ArtifactID: "team/x"}
+	other := Key{Scope: "s2", Registry: "https://r", ArtifactID: "team/x", Layer: "team-finance"}
 	unscoped := Key{Registry: "https://r", ArtifactID: "team/x"}
 	legacy := "https://r\x00team/x"
 	for _, enc := range []string{string(other.Encode()), string(unscoped.Encode())} {
@@ -86,6 +86,39 @@ func TestKeyEncode(t *testing.T) {
 	}
 	if id, ok := artifactIDOf([]byte(legacy)); !ok || id != "team/x" {
 		t.Errorf("artifactIDOf(legacy) = %q, %v", id, ok)
+	}
+}
+
+// Spec: §6.5 (Revision marks) — the layer component sits between the
+// artifact ID and the scope. The reserved component of a version 2 answer
+// equals no layer reference, the empty layer's included; DecodeKey reads
+// every component back and refuses the two earlier forms, which hold fewer
+// NULs; and every layer of one artifact shares its ArtifactPrefix, so the cap
+// and Reset see every layer.
+func TestKeyLayerComponent(t *testing.T) {
+	t.Parallel()
+	base := Key{Scope: "a-1", Registry: "https://r", ArtifactID: "team/x"}
+	layered := func(layer string) Key { k := base; k.Layer = layer; return k }
+	reserved, empty, named := layered(ReservedLayer), layered(""), layered("team%20finance")
+	seen := map[string]bool{}
+	for _, k := range []Key{reserved, empty, named} {
+		enc := string(k.Encode())
+		if seen[enc] {
+			t.Errorf("two layers share the key %q", enc)
+		}
+		seen[enc] = true
+		if !strings.HasPrefix(enc, string(base.ArtifactPrefix())) {
+			t.Errorf("%q lacks the artifact prefix", enc)
+		}
+		got, ok := DecodeKey([]byte(enc))
+		if !ok || got != k {
+			t.Errorf("DecodeKey(%q) = %+v, %v; want %+v", enc, got, ok, k)
+		}
+	}
+	for _, earlier := range []string{"https://r\x00team/x", "https://r\x00team/x\x00a-1", "https://r\x00team/x\x00a\x00b\x00c"} {
+		if _, ok := DecodeKey([]byte(earlier)); ok {
+			t.Errorf("DecodeKey(%q) accepted a key that is not of the current form", earlier)
+		}
 	}
 }
 

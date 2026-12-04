@@ -96,7 +96,7 @@ func TestIngest_EmbedderFailureDoesNotRejectIngest(t *testing.T) {
 		t.Errorf("EmbeddingFailures = %v, want one entry for x", res.EmbeddingFailures)
 	}
 	// Manifest persisted; vector did not.
-	if _, err := st.GetManifest(context.Background(), "t", "x", "1.0.0"); err != nil {
+	if _, err := st.GetManifest(context.Background(), "t", "L", "x", "1.0.0"); err != nil {
 		t.Errorf("manifest missing: %v", err)
 	}
 }
