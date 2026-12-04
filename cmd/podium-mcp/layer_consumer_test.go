@@ -564,6 +564,25 @@ func TestLoadDomain_OverlayKeepsLayer(t *testing.T) {
 	}
 }
 
+// Spec: §5, §4.5.4 — an overlay DOMAIN.md include: that matches a registry
+// notable entry keeps that entry, with its serving layer and its notable
+// source, rather than replacing it with the catalog descriptor, which names
+// no layer.
+func TestLoadDomain_OverlayIncludeKeepsLayer(t *testing.T) {
+	t.Parallel()
+	srv := fakeRegistry(t, map[string]any{
+		"path":       "finance",
+		"subdomains": []map[string]any{},
+		"notable":    []map[string]any{{"id": "finance/x", "type": "skill", "layer": "team-finance", "summary": "x", "source": "signal"}},
+	}, []catalogEntry{{ID: "finance/x", Type: "skill", Summary: "x"}})
+	srv.overlayDomains = map[string]*manifest.Domain{"finance": {Include: []string{"finance/*"}}}
+	resp := decodeDomain(t, srv.loadDomain(map[string]any{"path": "finance"}))
+	got := notableIDs(resp)["finance/x"]
+	if got.Layer != "team-finance" || got.Source != "signal" {
+		t.Errorf("notable entry = %+v, want layer team-finance and source signal", got)
+	}
+}
+
 // Spec: §6.2, §4.7.10 (Layer verification setting) — the flag and the
 // configuration file take precedence over PODIUM_REQUIRE_LAYER_VERIFICATION,
 // which takes precedence over defaults.require_layer_verification; an empty

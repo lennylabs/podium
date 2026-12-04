@@ -439,7 +439,7 @@ func overlayArtifactDescriptor(rec filesystem.ArtifactRecord) ldArtifact {
 }
 
 // mergeNotable appends the overlay candidates to the registry notable list with
-// overlay precedence on a shared id, tags each entry's §4.5.5 notable source
+// overlay-record precedence on a shared id, tags each entry's §4.5.5 notable source
 // (featured wins), orders featured entries first, and caps the result when the
 // overlay DOMAIN.md sets a notable_count. The registry already capped its own
 // stream; overlay additions extend it unless an overlay notable_count applies.
@@ -452,7 +452,12 @@ func mergeNotable(reg, candidates []ldArtifact, featured map[string]bool, cap in
 	}
 	for _, c := range candidates {
 		if i, ok := idx[c.ID]; ok {
-			out[i] = c // overlay precedence shadows the registry descriptor
+			// An overlay record shadows the registry descriptor. A catalog
+			// descriptor that an overlay include: resolved to does not: it
+			// names the same registry copy without its §5 serving layer.
+			if c.Overlay {
+				out[i] = c
+			}
 			continue
 		}
 		idx[c.ID] = len(out)
