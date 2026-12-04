@@ -310,8 +310,12 @@ func runSyncOverrideInteractive(target, registryFlag, harnessFlag string, dryRun
 	// Spec: §7.2.2. The view and the apply step send the same harness, so one
 	// invocation never records its loads both with and without it.
 	harness := resolveOverrideHarness(merged, harnessFlag, target)
+	// Spec: §7.5.5, §6.3.2 — the checklist reads the caller's effective
+	// view, so the view request carries the caller credential under
+	// --dry-run as well; only the apply step of a dry run sends nothing.
 	view, err := sync.ResolveEffectiveView(sync.Options{
 		RegistryPath:      registryPath,
+		Token:             overrideToken(registryPath, false),
 		Target:            target,
 		AdapterID:         harness,
 		Delivery:          delivery,
@@ -361,6 +365,7 @@ func runSyncOverrideInteractive(target, registryFlag, harnessFlag string, dryRun
 		OnUnparseable:     onUnparseable,
 		Attestation:       attestation,
 		LayerVerification: layers,
+		Token:             overrideToken(registryPath, dryRun),
 	})
 	if err != nil {
 		if reportDeliveryConfigError(err, "") || reportAttestationConfigError(err, "") {
