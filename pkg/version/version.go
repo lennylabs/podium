@@ -203,36 +203,6 @@ func ResolveLatest(candidates []Candidate) (string, error) {
 	return best, nil
 }
 
-// ComparePrecedence orders two stored versions by semver precedence, the
-// order ResolveLatest breaks an ingest-time tie by: it returns -1, 0, or 1
-// when a ranks below, equal to, or above b. Every stored version is an exact
-// version, so the fallback for a string that is not one only keeps the order
-// total: such a string ranks below every exact version, and two of them
-// compare byte for byte.
-//
-// Spec: §4.7.6, §7.3.6 (Version list)
-func ComparePrecedence(a, b string) int {
-	pa, errA := ParsePin(a)
-	pb, errB := ParsePin(b)
-	exactA := errA == nil && pa.Kind == PinExact
-	exactB := errB == nil && pb.Kind == PinExact
-	switch {
-	case exactA && exactB:
-		if less(pa, pb) {
-			return -1
-		}
-		if less(pb, pa) {
-			return 1
-		}
-		return 0
-	case exactA:
-		return 1
-	case exactB:
-		return -1
-	}
-	return strings.Compare(a, b)
-}
-
 // parseCore parses the major.minor.patch core of an exact semver string,
 // discarding any prerelease or build suffix (so a "-dev" or "-rc.1" binary
 // version compares by its release core). It returns ErrInvalidPin when the
@@ -273,6 +243,38 @@ func Compare(a, b string) (int, error) {
 	default:
 		return 0, nil
 	}
+}
+
+// IsExact reports whether s is an exact version the registry stores: a
+// major.minor.patch triple or a registry-assigned 0.0.0-auto.N.
+func IsExact(s string) bool {
+	p, err := ParsePin(s)
+	return err == nil && p.Kind == PinExact
+}
+
+// CompareExact orders two exact versions by semver precedence as the registry
+// stores them: the major.minor.patch core, then a registry-assigned version
+// below a release of the same core, then assigned versions by N. It returns
+// -1, 0, or 1, and false when either string is not an exact version. Unlike
+// Compare, it keeps the assigned suffix, so two assigned versions compare by N.
+//
+// Spec: §4.7.6
+func CompareExact(a, b string) (int, bool) {
+	pa, err := ParsePin(a)
+	if err != nil || pa.Kind != PinExact {
+		return 0, false
+	}
+	pb, err := ParsePin(b)
+	if err != nil || pb.Kind != PinExact {
+		return 0, false
+	}
+	switch {
+	case less(pa, pb):
+		return -1, true
+	case less(pb, pa):
+		return 1, true
+	}
+	return 0, true
 }
 
 // AtLeast reports whether version is greater than or equal to minimum,

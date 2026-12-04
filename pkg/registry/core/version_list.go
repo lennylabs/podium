@@ -88,7 +88,7 @@ func (a versionPosition) before(b versionPosition) bool {
 	if !a.at.Equal(b.at) {
 		return a.at.After(b.at)
 	}
-	return version.ComparePrecedence(a.version, b.version) > 0
+	return compareVersions(a.version, b.version) > 0
 }
 
 func positionOf(m store.ManifestRecord) versionPosition {
@@ -208,18 +208,4 @@ func versionPage(rows []store.ManifestRecord, after *versionPosition, q VersionL
 	raw, _ := json.Marshal(versionCursor{ID: q.ArtifactID, Layer: q.Layer, Query: q.Query, At: &at, Version: last.Version})
 	next := base64.RawURLEncoding.EncodeToString(raw)
 	return rows[start:end], &next
-}
-
-// servedDeprecated returns the deprecated member a load of m carries. A load
-// serves the value that admission resolves from the row's bytes, which for a
-// skill row that an earlier release stored can differ from the stored flag
-// that resolution reads, and the stored flag for a row whose bytes do not
-// resolve. It reads the bytes alone, so it needs no object read.
-//
-// Spec: §7.3.6 (Version list), §7.2 (Deprecation members), §13.4
-func servedDeprecated(m store.ManifestRecord) bool {
-	if a := admittedArtifact(m); a != nil {
-		return a.Deprecated
-	}
-	return m.Deprecated
 }

@@ -136,21 +136,29 @@ domain paths and the leaves are artifact packages. This surface is the entry
 point and the primary navigation, so it has to make a reader's position in that
 hierarchy obvious at every level.
 
-The surface is backed by the `load_domain` call documented in
+The surface is backed by two reads. The `load_domain` call documented in
 `docs/reference/http-api.md` under Discovery, which takes the domain path and an
-optional depth. The response schema is `LoadDomainResponse` in
-`pkg/registry/server/server.go`, mirrored for clients in the same reference
-section. Read the request and the response there; this brief does not restate
-them. What each part of the response gives the design:
+optional depth, gives the header and the subdomains. Its response schema is
+`LoadDomainResponse` in `pkg/registry/server/server.go`. The domain listing,
+`GET /v1/domain_artifacts` (§7.3.6, documented under Domain listing in the same
+reference), gives the one table of the domain's artifacts. Its response schema is
+`DomainListing` in `pkg/registry/core/domain_listing.go`. Read the requests and
+the responses there; this brief does not restate them. What each part gives the
+design:
 
-| Part of the response | What it gives the design |
+| Part of a response | What it gives the design |
 |:--|:--|
 | the requested domain, echoed back | It always carries a value, so breadcrumbs can be rendered from the response alone. |
-| the domain description | It is optional, so every domain header and every subdomain card needs a treatment for a domain that arrives without one, and that treatment cannot be a blank gap where the text would have been. |
+| the domain description | It is optional, so every domain header and every subdomain tile needs a treatment for a domain that arrives without one, and that treatment cannot be a blank gap where the text would have been. |
 | the domain's keywords | Author-supplied and optional, so the header has to read as finished when a domain declares none. |
-| the child domains | Always present and possibly empty, so a domain with no children still needs a treatment. |
-| the domain's artifacts | Always present and possibly empty, so a domain that is pure navigation needs its own state. |
-| the rendering note | One short sentence, present only when the server reduced the response in a way the caller did not ask for, such as trimming the depth or the artifact list to fit the response budget (§4.5.5, "Rendering note"). The reader is seeing an incomplete map when it appears, so it needs a place that reads as a system message about the listing rather than as domain content or as an error. |
+| the child domains | Always present and possibly empty, so a domain with no children still needs a treatment. The page draws them as tiles above the table on every domain page, in the order the response lists them. |
+| the listing's two counts | `direct_count` and `subtree_count` count the domain's direct set and its subtree set, whatever the filter and the page. The header states them beside the domain name as "N here · M in all", or as one figure where they are equal, and the segmented control above the table states them again; where they are equal the page draws no control. |
+| the listing's artifacts | One page of the set the address chooses, possibly empty, so a domain that is pure navigation needs its own state inside the table. The page reads 25 rows at a time and states how many of `matched` it shows. |
+
+The `load_domain` response also carries a capped notable list and a rendering
+note. The page draws neither: the table is where the domain's artifacts are
+listed, and the listing is not capped, so the page has no trimmed listing to
+continue past.
 
 The registry root is addressed by the empty path, and §4.5.5 records that the
 root carries no description and no author-curated entries. The browser therefore
@@ -163,60 +171,55 @@ prediction the layer panel reads admits this caller on a registration, and it
 states it unchanged where the identity posture read settled nothing, because an
 unanswered read settles nothing about whether the registry resolved a caller.
 
-Each child entry is a `DomainDescriptor` (`pkg/registry/server/server.go`), which
-is the same structure the search surface ranks, so a subdomain row and a domain
-search result can share one component. Its comment records that an entry has a
-path, a display name, a description that may be absent, and, when the call
-expands more than one level, its own nested child tree. The row component
-therefore has to render recursively rather than assume a flat list.
+Each child entry is a `DomainDescriptor` (`pkg/registry/server/server.go`). Its
+comment records that an entry has a path, a display name, a description that may
+be absent, and, when the call expands more than one level, its own nested child
+tree. A tile carries no artifact count: the descriptor carries none, and a count
+read from anywhere other than the child's own listing disagrees with the counts
+the child's page states, which include imports and leave out unlisted folders.
 
-An artifact entry is an `ArtifactDescriptor` (`pkg/registry/server/server.go`),
-the same structure a search result uses, so one card component serves both
-surfaces. Which of its members are always present and which are omitted when
-empty is recorded by the struct's tags, and most of them are omitted, so the card
-has to hold together when a version, a description, a tag list, or a summary is
-missing. The struct comments record which members populate on which call, and two
-of them carry design consequences:
+Each row of the table is a `DomainListingEntry`
+(`pkg/registry/core/domain_listing.go`): the latest version of the reader's
+serving copy of one artifact. Most members are always present; `name`, `layer`,
+`featured`, `folded_from`, `deprecated`, and `attestation_outcome` are omitted
+when empty. Several carry design consequences:
 
-- An entry records whether it was curated by the domain's author or selected by
-  ranking. The permitted values, the precedence when an artifact qualifies for
-  both, and the cases where the field is absent are defined by
-  `ArtifactDescriptor.Source` in `pkg/registry/core/core.go` and by the
-  notable-selection rules in §4.5.5. The distinction is meaningful to a reader and
-  is currently invisible.
-- An entry can record the subpath it was folded up from, which the server sets
-  when a sparse subdomain is collapsed into this domain's leaf set
-  (`ArtifactDescriptor.FoldedFrom` in `pkg/registry/server/server.go`, and the
-  folding rules in §4.5.5). Such an entry is not a direct child of the requested
-  domain, and showing it as one misrepresents the hierarchy.
-- An entry carries the attestation outcome the registry serves for the
-  artifact's latest version, absent when the registry has not evaluated it
-  (`ArtifactDescriptor.AttestationOutcome` in `pkg/registry/server/server.go`,
-  §7.2). A row draws the outcome mark for a verified or a failed outcome and
-  nothing for an unchecked one, the same mark the search results draw, on the
-  listing rows, the curated rows, and the compact table. The compact table
-  carries it beside the identifier rather than in a column of its own, because
-  most rows of an unsigned catalog would leave such a column empty.
-- An entry carries the layer that serves the reader the artifact
-  (`ArtifactDescriptor.Layer`, §4.6 *Same-ID copies*), absent on a row an
-  earlier release stored with no layer. Several layers can hold one artifact
-  ID, so a row states which copy its link opens: every row, the compact
-  table's included, carries "from <layer>" in quiet mono with no box, as the
-  version stays bare meta. A search row draws it after its type, version,
-  outcome, and sensitivity marks; a domain listing row draws it after the
-  path, with its type, version, and outcome mark in the right-hand column;
-  and the compact table draws it in the identifier cell after the link and
-  the outcome mark. On every row it comes before the curated or surfaced
-  label, the folded-from badge, and "matched by meaning". A row without the
-  member draws no mark. The name is the registry's, so it is drawn as its own bounded, escaped
-  bidirectional run.
+- `domain` is the requested path in a listing of the direct set, and in a
+  listing of the subtree set the domain that holds the artifact, which is not
+  always its canonical home: an artifact a subdomain imports is held by the
+  importing domain. Under "Including subdomains" the table draws a Domain column
+  that states it relative to the page and states nothing for a row of the page's
+  own domain.
+- `featured` is true where the row's domain features the artifact, and
+  `folded_from` names the subdomain that §4.5.5 folding collapsed the artifact
+  from. Both are marks in the Artifact cell, after the link, the outcome mark,
+  and "from <layer>". A folded row is not a direct child of the domain, and the
+  mark is what says so.
+- `attestation_outcome` is the outcome the registry serves for the version
+  (§7.2). The Artifact cell draws the same mark the search results draw, beside
+  the identifier rather than in a column of its own, because most rows of an
+  unsigned catalog would leave such a column empty.
+- `layer` is the reader's serving layer of the artifact (§4.6 *Same-ID
+  copies*). Several layers can hold one artifact ID, so the cell states which
+  copy its link opens as "from <layer>" in quiet mono with no box. A row without
+  the member draws no mark. The name is the registry's, so it is drawn as its own
+  bounded, escaped bidirectional run.
 
-The directory hierarchy nests to arbitrary depth, and one response does not. The
-rendered subtree is capped by the configured depth ceiling and trimmed further to
-fit the response budget, and a caller-supplied depth is capped at the same ceiling
-(§4.5.5, with the rendering in `pkg/registry/core/core.go`). The design needs a
-position on how much of the returned tree to render at once and on how a reader
-continues past the returned edge.
+Every column header orders the table by the listing's sort key for that column
+in either direction, and the filter sends its text as the listing's `query`.
+The registry orders and filters the whole set, so a change of the choice, the
+order, or the filter reads the table from its first page with no cursor, and the
+control below the table reads the next page with the response's cursor. A
+refused or failed listing read is stated in place of the table as a sentence and
+its §6.10 code, and the tiles stay on the page.
+
+The directory hierarchy nests to arbitrary depth, and one `load_domain` response
+does not. The rendered subtree is capped by the configured depth ceiling and
+trimmed further to fit the response budget, and a caller-supplied depth is
+capped at the same ceiling (§4.5.5, with the rendering in
+`pkg/registry/core/core.go`). The page reads two levels and draws one: a tile
+opens its child's page, and "Including subdomains" lists every artifact below
+the domain in the table.
 
 ### 2. Search
 
@@ -239,9 +242,8 @@ returns no result list at all, and a browse call that passes filters without a
 query gets no echo of what was asked. Every element the design leans on needs an
 absent state as well as a populated one.
 
-Each result is an `ArtifactDescriptor` (`pkg/registry/server/server.go`), the
-same structure the domain browser's artifact entries use, filled for search by
-`descriptorOf` in the same file. It gives the design the artifact's identity, a
+Each result is an `ArtifactDescriptor` (`pkg/registry/server/server.go`), filled
+for search by `descriptorOf` in the same file. It gives the design the artifact's identity, a
 short description, tags, a relevance score, an optional classification label, and
 the artifact's frontmatter. Two of those drive design decisions:
 
@@ -255,7 +257,7 @@ the artifact's frontmatter. Two of those drive design decisions:
   the artifact rather than as an alert, and every screen showing it needs an
   unclassified state.
 
-Each result carries the same attestation outcome member a domain entry carries,
+Each result carries the same attestation outcome member a domain table row carries,
 and draws the same outcome mark after its version. It also carries the same
 layer member, the reader's serving layer of the artifact, and draws the same
 "from <layer>" mark. A verified outcome is a
@@ -1021,14 +1023,16 @@ panel above states, and it carries no session information.
 **Per-surface states.** Each surface needs loading, empty, error, and forbidden.
 The following deserve specific attention:
 
-- **Empty versus filtered.** A domain response is assembled entirely from the
-  caller's visible set (`LoadDomain` in `pkg/registry/core/core.go`) and carries
-  no field reporting that visibility filtering removed anything, so a domain with
-  no visible artifacts looks identical to an anonymous caller and to a user whose
-  visibility excludes everything in it. The same filtering produces a second case:
-  when nothing of the domain itself is visible the path does not resolve and the
-  call fails as not found, so one URL can render for one caller and read as
-  missing for another. Whether the UI distinguishes empty from filtered, and how
+- **Empty versus filtered.** A domain response and a domain listing are
+  assembled entirely from the caller's visible set (`LoadDomain` in
+  `pkg/registry/core/core.go`, `DomainListing` in
+  `pkg/registry/core/domain_listing.go`) and carry no field reporting that
+  visibility filtering removed anything, so a domain with no visible artifacts
+  looks identical to an anonymous caller and to a user whose visibility excludes
+  everything in it. The same filtering produces a second case: when nothing of
+  the domain itself is visible the path does not resolve and both reads fail as
+  not found, so one URL can render for one caller and read as missing for
+  another. Whether the UI distinguishes empty from filtered, and how
   it does so without disclosing that hidden artifacts exist, is a design question
   with a privacy constraint attached.
 - **Not-found versus not-permitted.** A single-artifact load for an artifact the

@@ -321,34 +321,6 @@ func TestCompare_Ordering(t *testing.T) {
 	}
 }
 
-// Spec: §4.7.6, §7.3.6 (Version list) — ComparePrecedence orders stored
-// versions as ResolveLatest breaks a tie, a registry-assigned version below
-// the release of its core, and keeps the order total for a string that is not
-// an exact version.
-func TestComparePrecedence(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		a, b string
-		want int
-	}{
-		{"1.0.2", "1.0.1", 1},
-		{"1.0.1", "1.0.2", -1},
-		{"1.10.0", "1.9.0", 1},
-		{"2.0.0", "2.0.0", 0},
-		{"0.0.0-auto.2", "0.0.0-auto.1", 1},
-		{"0.0.0-auto.9", "0.0.0", -1},
-		{"0.0.1", "garbage", 1},
-		{"garbage", "0.0.1", -1},
-		{"b", "a", 1},
-		{"1.x", "1.x", 0},
-	}
-	for _, c := range cases {
-		if got := ComparePrecedence(c.a, c.b); got != c.want {
-			t.Errorf("ComparePrecedence(%q, %q) = %d, want %d", c.a, c.b, got, c.want)
-		}
-	}
-}
-
 // Spec: §6.7 "Versioning" — Compare rejects a non-exact version string.
 func TestCompare_InvalidIsError(t *testing.T) {
 	t.Parallel()
@@ -802,6 +774,37 @@ func TestStripPin(t *testing.T) {
 	for _, c := range cases {
 		if got := StripPin(c.in); got != c.want {
 			t.Errorf("StripPin(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
+
+// Spec: §4.7.6 — CompareExact orders exact versions by the core, ranks a
+// registry-assigned version below a release of the same core, orders assigned
+// versions by N, and reports a string that is not an exact version.
+func TestCompareExact(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		a, b string
+		want int
+		ok   bool
+	}{
+		{"1.2.0", "1.10.0", -1, true},
+		{"2.0.0", "1.9.9", 1, true},
+		{"1.0.0", "1.0.0", 0, true},
+		{"0.0.0-auto.3", "0.0.0-auto.12", -1, true},
+		{"0.0.0-auto.3", "0.0.0", -1, true},
+		{"1.1z", "1.0.0", 0, false},
+		{"1.0.0", "1.x", 0, false},
+	}
+	for _, c := range cases {
+		got, ok := CompareExact(c.a, c.b)
+		if got != c.want || ok != c.ok {
+			t.Errorf("CompareExact(%q, %q) = %d, %v; want %d, %v", c.a, c.b, got, ok, c.want, c.ok)
+		}
+	}
+	for s, want := range map[string]bool{"1.2.3": true, "0.0.0-auto.4": true, "1.x": false, "build-7": false, "": false, "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": false} {
+		if got := IsExact(s); got != want {
+			t.Errorf("IsExact(%q) = %v, want %v", s, got, want)
 		}
 	}
 }

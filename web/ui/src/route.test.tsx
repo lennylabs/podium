@@ -40,14 +40,29 @@ function drawnRoute(): string {
 
 describe("parseRoute", () => {
   it("reads the registry root from the catalog address", () => {
-    expect(parseRoute("#/")).toEqual({ name: "domain", path: "" });
-    expect(parseRoute("")).toEqual({ name: "domain", path: "" });
+    expect(parseRoute("#/")).toEqual({ name: "domain", path: "", subtree: false });
+    expect(parseRoute("")).toEqual({ name: "domain", path: "", subtree: false });
+  });
+
+  // Spec: §13.10 (Domain browser) — the address carries the table's choice,
+  // and an address without it reads "This domain".
+  it("carries the domain table's Including subdomains choice in the address", () => {
+    expect(domainHref("finance/ap", true)).toBe("#/domain/finance%2Fap?subdomains");
+    expect(parseRoute(domainHref("finance/ap", true))).toEqual({ name: "domain", path: "finance/ap", subtree: true });
+    expect(parseRoute(domainHref("", true))).toEqual({ name: "domain", path: "", subtree: true });
+    expect(domainHref("", false)).toBe("#/");
+    expect(parseRoute("#/domain/finance%2Fap")).toEqual({ name: "domain", path: "finance/ap", subtree: false });
+    // A path whose own text ends in the mark's words arrives encoded, so it
+    // does not read as the choice.
+    expect(parseRoute(domainHref("x?subdomains"))).toEqual({ name: "domain", path: "x?subdomains", subtree: false });
+    expect(routeKey(parseRoute(domainHref("finance", true))!)).toBe(routeKey(parseRoute(domainHref("finance"))!));
   });
 
   it("reads each addressable surface", () => {
     expect(parseRoute(domainHref("finance/ap"))).toEqual({
       name: "domain",
       path: "finance/ap",
+      subtree: false,
     });
     expect(parseRoute(artifactHref("finance/ap/pay"))).toEqual({
       name: "artifact",
@@ -292,8 +307,8 @@ describe("useTopOfNewRoute", () => {
 // Spec: §13.10
 describe("routeTitle", () => {
   it("names each surface the way the surface heads its own page", () => {
-    expect(routeTitle({ name: "domain", path: "" })).toBe("All domains");
-    expect(routeTitle({ name: "domain", path: "platform/ci" })).toBe("ci");
+    expect(routeTitle({ name: "domain", path: "", subtree: false })).toBe("All domains");
+    expect(routeTitle({ name: "domain", path: "platform/ci", subtree: false })).toBe("ci");
     expect(routeTitle({ name: "search", query: "deploy", verified: false })).toBe("Search");
     expect(
       routeTitle({ name: "artifact", id: "platform/ci/deploy", version: "", layer: "", tab: "" }),
@@ -310,7 +325,7 @@ describe("routeTitle", () => {
   it("names a route whose identifier has no last segment", () => {
     expect(routeTitle({ name: "artifact", id: "eng/deploy/", version: "", layer: "", tab: "" })).toBe("eng/deploy/");
     expect(routeTitle({ name: "artifact", id: "", version: "", layer: "", tab: "" })).toBe("Artifact");
-    expect(routeTitle({ name: "domain", path: "eng/deploy/" })).toBe("eng/deploy/");
+    expect(routeTitle({ name: "domain", path: "eng/deploy/", subtree: false })).toBe("eng/deploy/");
   });
 
   // The name comes from the route rather than from the read the surface

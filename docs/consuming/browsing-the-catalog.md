@@ -129,6 +129,39 @@ agent then has these options:
 - Fall back to `search_artifacts(scope=<path>)` for more notable artifacts than
   fit.
 
+### The domain page in the web UI
+
+The web UI's domain page shows the header, the description, and the keywords
+that `load_domain` returns, the subdomains as tiles in the order `load_domain`
+lists them, and one table of the domain's artifacts. A tile names its
+subdomain and carries no artifact count. The header states the listing's two
+counts, as in "3 here · 22 in all", or one count where the two are equal. The table reads the [domain listing](../reference/http-api#domain-listing)
+with the reader's identity, 25 rows at a time, and **Show the next 25** below
+the table adds the next page. The page lists artifacts nowhere else, so the
+capped notable list does not appear.
+
+- A segmented control above the table chooses **This domain**, the artifacts of
+  the domain's own direct set, or **Including subdomains**, every artifact of
+  the listed domains below it. Each segment shows its count. The page address
+  carries the choice as `?subdomains`, as in `#/domain/finance%2Fap?subdomains`,
+  and an address without it opens on **This domain**. Where the two counts are
+  equal, which holds on every domain without subdomains, the page draws no
+  control and lists the domain's own artifacts.
+- The table has Artifact, Type, Version, Loads, and Description columns, and
+  under **Including subdomains** a Domain column that names each row's domain
+  relative to the page and leaves the page's own domain blank. The Artifact
+  cell carries the attestation outcome mark, `from <layer>`, a **Curated** mark
+  where the row's domain features the artifact, and the subdomain a folded
+  artifact came from.
+- Each column header orders the table in either direction, and the filter above
+  it matches the ID, the name, and the tags. A change of the choice, the order,
+  or the filter reads the table from its first page, and the line under the
+  table states how many of the matching artifacts it shows.
+- Each row links to the artifact's address with no layer and no version, which
+  opens the copy and the version the reader is served.
+- A refused or failed listing read is stated in place of the table, with its
+  error code, and the subdomain tiles stay on the page.
+
 The [Domains page](../authoring/domains) covers the `DOMAIN.md` schema for
 authors: descriptions, keywords, featured artifacts, and discovery rendering
 settings.
