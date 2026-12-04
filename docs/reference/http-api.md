@@ -464,7 +464,7 @@ The version resolves within the serving layer's copy. A pin that the serving lay
 
 #### Layer-qualified loads
 
-Several layers can hold an artifact with the same ID. A load that names a `layer` reads that layer's copy and resolves the version over that layer's versions alone. A pin that the layer's versions cannot meet is answered with `404 registry.not_found`, even when another layer the caller can see holds a matching version. Under `as_admin`, every layer of the tenant can be named, so an admin reaches another user's personal copy.
+Several layers can hold an artifact with the same ID. A load that names a `layer` reads that layer's copy and resolves the version over that layer's versions alone. A pin that the layer's versions cannot meet is answered with `404 registry.not_found`, even when another layer the caller can see holds a matching version. The body is the body of a load of a layer that does not exist, and its message names the artifact rather than the pin. Under `as_admin`, every layer of the tenant can be named, so an admin reaches another user's personal copy.
 
 A load that names a layer that does not exist, that the caller cannot see, or that was unregistered gets the answer of an artifact that does not exist: the same `404 registry.not_found` body, the same audit events, and no usage count. A caller therefore learns nothing about a layer it cannot see by naming it. A layer of another tenant reads as a layer that does not exist.
 
@@ -696,8 +696,8 @@ POST /v1/artifacts:batchLoad
 |:--|:--|
 | `ids` | The artifact IDs to load. Hard cap: 50 IDs per batch. |
 | `session_id` | The session identifier, at most 256 bytes. A longer one is refused with `400 registry.invalid_argument`. |
-| `version_pins` | A map of artifact ID to the version to load. |
-| `layer_pins` | A map of artifact ID to the ID of the layer whose copy to load, as the `layer` parameter of [`load_artifact`](#layer-qualified-loads) names it. An ID the map does not name, or maps to an empty string, loads the copy of the caller's serving layer. An ID appears once in `ids`, so one batch loads one copy of an ID. |
+| `version_pins` | A map of artifact ID to the version to load. Each key is an ID that `ids` lists. |
+| `layer_pins` | A map of artifact ID to the ID of the layer whose copy to load, as the `layer` parameter of [`load_artifact`](#layer-qualified-loads) names it. An ID the map does not name, or maps to an empty string, loads the copy of the caller's serving layer. Each key is an ID that `ids` lists. An ID appears once in `ids`, so one batch loads one copy of an ID. |
 | `delivery_record` | `3` requests a version 3 [delivery record](#delivery-record-version) for every item. Every other value, and an absent member, selects version 2 without refusing the request. |
 
 **Response.** An array of per-item envelopes. Each item has its own `status` (`ok` or `error`) and either the manifest payload or an error envelope.
@@ -743,7 +743,7 @@ Each `ok` item carries `delivery_hash`, `delivery_signature`, and `artifact_revi
 
 An item that failed inside the registry, with `registry.unavailable`, `registry.unknown`, or an admission code, carries a fixed message and the `trace_id` of the batch request, under which the registry log records the cause.
 
-A request rejected as a whole, such as one with more than 50 IDs or with an empty `ids`, returns `400 registry.invalid_argument`.
+A request rejected as a whole, such as one with more than 50 IDs, with an empty `ids`, or with a `layer_pins` or `version_pins` key that `ids` does not list, returns `400 registry.invalid_argument`. The message of a stray pin key names the member and the key, so a mistyped ID fails rather than loading another copy or version than the one the caller meant.
 
 **Notes.**
 
@@ -2186,13 +2186,14 @@ GET  /objects/{key}
 HEAD /objects/{key}
 ```
 
-**Authorization.** A caller who can see an artifact that owns the object. Visibility is re-checked on every fetch, so a caller who has lost access to the artifact can no longer follow a previously-issued URL.
+**Authorization.** A caller who can see an artifact that owns the object. Visibility is re-checked on every fetch, so a caller who has lost access to the artifact can no longer follow a previously-issued URL. A URL that carries `as_admin=1` requires the admin role.
 
 **Parameters.**
 
 | Parameter | Description |
 |:--|:--|
 | `key` | A content hash. |
+| `as_admin` | `1` or `true` applies the admin diagnostic visibility override, which checks the owner over every layer of the tenant. A URL that a `load_artifact` response with `as_admin` hands out carries `as_admin=1`. |
 
 **Response.** `GET` streams the bytes. `HEAD` reports the size without streaming the body. Both carry `Cache-Control: private, no-cache` and `ETag: "sha256:<key>"`. A request whose `If-None-Match` matches the tag is answered with `304` and no body after the visibility check, so a cached copy is reused only while the caller can still read it (see [Response caching](#response-caching)).
 
@@ -2202,6 +2203,7 @@ HEAD /objects/{key}
 - The route serves a bundled resource to a caller who can see an artifact that bundles it. That includes a copy that another of the caller's layers overrides in a load without a `layer` parameter, because a load that names the copy's layer hands the caller its URLs.
 - It serves a manifest document to a caller who can see an artifact that serves that document through `manifest_body_url`: a skill's `SKILL.md`, or another type's stored `ARTIFACT.md`.
 - A key the caller can see no owner of is answered as a key that does not exist.
+- A URL with `as_admin=1` is refused with `403 auth.forbidden` for a caller without the admin role, as `load_artifact` refuses `as_admin`. For an admin, the fetch records the override in the audit log, as the load does, and any servable artifact of the tenant within the caller's read scope can own the key. A URL without the parameter is checked against the caller's own view, whatever role the caller holds.
 - The S3 backend returns its own presigned URLs instead and does not use this route.
 
 ---

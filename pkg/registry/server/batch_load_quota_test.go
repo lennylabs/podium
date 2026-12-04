@@ -213,3 +213,49 @@ func TestBatchLoad_ChargesTheRoutedTenant(t *testing.T) {
 		}
 	}
 }
+
+// Spec: §7.6.2 (Wire format), §4.7.8 — a layer_pins or version_pins key that
+// ids does not list rejects the whole request with registry.invalid_argument
+// naming the member and the key, layer_pins first and each member's keys in
+// byte order, and charges nothing: with a rate of 1 the token is still there
+// for the valid batch that follows, whose pins name only requested IDs.
+//
+// Matrix: §6.10 (registry.invalid_argument)
+func TestBatchLoad_StrayPinKeysAreRefused(t *testing.T) {
+	t.Parallel()
+	ts := newRatedBatchFixture(t, 1)
+	cases := []struct {
+		body map[string]any
+		want string
+	}{
+		{map[string]any{"ids": []string{"team/a"}, "layer_pins": map[string]string{"team/b": "L"}},
+			`layer_pins key \"team/b\" names no ID that ids lists`},
+		{map[string]any{"ids": []string{"team/a"}, "layer_pins": map[string]string{"team/a": "L", "z": "L", "team/x": ""}},
+			`layer_pins key \"team/x\"`},
+		{map[string]any{"ids": []string{"team/a"}, "version_pins": map[string]string{"team/ab": "1.0.0"}},
+			`version_pins key \"team/ab\" names no ID that ids lists`},
+		{map[string]any{"ids": []string{"team/a"}, "version_pins": map[string]string{"v": "1.0.0"}, "layer_pins": map[string]string{"l": "L"}},
+			`layer_pins key \"l\"`},
+	}
+	for _, c := range cases {
+		body, err := json.Marshal(c.body)
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+		status, raw := postBatch(t, ts.URL, "", body)
+		if status != http.StatusBadRequest || !strings.Contains(string(raw), `"registry.invalid_argument"`) ||
+			!strings.Contains(string(raw), c.want) {
+			t.Errorf("%s = %d %s, want 400 registry.invalid_argument naming %s", body, status, raw, c.want)
+		}
+	}
+	body, err := json.Marshal(map[string]any{"ids": []string{"team/a"},
+		"layer_pins": map[string]string{"team/a": "L"}, "version_pins": map[string]string{"team/a": "1.0.0"}})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	status, raw := postBatch(t, ts.URL, "", body)
+	var out []server.BatchLoadEnvelope
+	if status != http.StatusOK || json.Unmarshal(raw, &out) != nil || len(out) != 1 || out[0].Status != "ok" {
+		t.Errorf("valid pinned batch = %d %s, want one ok entry", status, raw)
+	}
+}

@@ -1384,6 +1384,9 @@ func (s *Server) handleLoadArtifact(w http.ResponseWriter, r *http.Request) {
 		writeUnavailable(w, r, err)
 		return
 	}
+	if asAdmin {
+		markAdminObjectLinks(&resp)
+	}
 	writeJSON(w, http.StatusOK, resp)
 }
 
@@ -1671,11 +1674,23 @@ func (s *Server) handleObjectsRoute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Spec: §13.12 (Filesystem backend), §4.7.2 — a link that a read under
+	// the admin diagnostic override handed out carries the override. It is
+	// gated as the read gates it, so a caller without the admin role gets
+	// 403 auth.forbidden, and a link without it is checked against the
+	// caller's own view whatever role the caller holds.
+	asAdmin := isTrue(r.URL.Query().Get(adminOverrideParam))
+	if asAdmin {
+		if err := s.requireAdmin(r); err != nil {
+			writeError(w, http.StatusForbidden, "auth.forbidden", err.Error())
+			return
+		}
+	}
 	// Re-check visibility on every fetch: the caller must currently see
 	// an artifact that bundles these bytes (§4.4 deduplicates by content
 	// hash, so any one visible owner authorizes the read). A caller who
 	// has lost access can no longer follow a previously-issued URL.
-	if _, ok := s.core.ResolveResourceOwner(r.Context(), s.identity(r), key); !ok {
+	if _, ok := s.core.ResolveResourceOwner(r.Context(), s.identity(r), key, asAdmin); !ok {
 		writeError(w, http.StatusNotFound, "registry.not_found", "no such object")
 		return
 	}

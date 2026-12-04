@@ -316,9 +316,44 @@ describe("layer-qualified loadArtifacts", () => {
     const replies = [await entry("a", "org-defaults"), await entry("b", "team-finance")];
     const reg = registry(() => replies);
     const c = new Client({ registry: "http://reg", fetcher: reg.fetcher });
-    const out = await c.loadArtifacts(["a", "b"], { layerPins: { b: "team-finance", z: "other", a: "" } });
+    const out = await c.loadArtifacts(["a", "b"], { layerPins: { b: "team-finance", a: "" } });
     expect(JSON.parse(reg.sent[0].body)).toEqual({ ids: ["a", "b"], delivery_record: 3, layer_pins: { b: "team-finance" } });
     expect(out.map((r) => r.status)).toEqual(["ok", "ok"]);
+  });
+
+  // Spec: §7.6.2 (Wire format) — a layerPins or versionPins key that the call
+  // does not request is refused with registry.invalid_argument naming the
+  // member and the key before any request, layer_pins first, including on a
+  // call with no IDs; a key whose ID falls in another chunk of the call is
+  // valid.
+  // Matrix: §6.10 (registry.invalid_argument)
+  it("refuses a pin key that names no requested ID", async () => {
+    const reg = registry(() => []);
+    const c = new Client({ registry: "http://reg", fetcher: reg.fetcher });
+    const cases: Array<[Parameters<Client["loadArtifacts"]>[1], string]> = [
+      [{ layerPins: { a: "team-finance", zz: "unused" } }, 'layer_pins key "zz"'],
+      [{ versionPins: { b: "1.0.0" } }, 'version_pins key "b"'],
+      [{ layerPins: { y: "L", x: "L" }, versionPins: { v: "1.0.0" } }, 'layer_pins key "x"'],
+    ];
+    for (const [opts, want] of cases) {
+      const err = await c.loadArtifacts(["a"], opts).then(
+        () => undefined,
+        (e: unknown) => e,
+      );
+      expect(err).toBeInstanceOf(RegistryError);
+      expect(err).toMatchObject({ code: "registry.invalid_argument" });
+      expect((err as Error).message).toContain(want);
+      expect((err as Error).message).toContain("names no ID that ids lists");
+    }
+    for (const opts of [{ layerPins: { x: "L" } }, { versionPins: { x: "1.0.0" } }]) {
+      await expect(c.loadArtifacts([], opts)).rejects.toMatchObject({ code: "registry.invalid_argument" });
+    }
+    expect(await c.loadArtifacts([], { layerPins: {} })).toEqual([]);
+    expect(reg.sent).toEqual([]);
+
+    const ids = Array.from({ length: 51 }, (_, i) => `team/a${i}`);
+    await c.loadArtifacts(ids, { layerPins: { "team/a50": "team-finance" } });
+    expect(reg.sent.map((r) => JSON.parse(r.body).layer_pins)).toEqual([undefined, { "team/a50": "team-finance" }]);
   });
 
   // Spec: §4.7.11 (Batch entries, Request binding)

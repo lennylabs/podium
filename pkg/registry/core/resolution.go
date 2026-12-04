@@ -107,11 +107,10 @@ func (r *Registry) resolvedManifests(ctx context.Context, id layer.Identity, sel
 		if err := r.authorizeVisibilityOverride(ctx, id, sel.target); err != nil {
 			return resolution{}, err
 		}
-		all, err := r.store.ListManifests(ctx, r.TenantFor(ctx))
-		if err != nil {
-			return resolution{}, fmt.Errorf("%w: %v", ErrUnavailable, err)
+		var err error
+		if rows, err = r.overrideRows(ctx, id); err != nil {
+			return resolution{}, err
 		}
-		rows = applyReadScope(r.servableRows(ctx, all), layer.ParseScopes(id.Scopes))
 		layers = r.resolveLayers(ctx)
 	} else {
 		v, err := r.callerView(ctx, id)
@@ -121,6 +120,19 @@ func (r *Registry) resolvedManifests(ctx context.Context, id layer.Identity, sel
 		rows, layers = v.rows, v.layers
 	}
 	return resolve(rows, resolutionRanks(layers, id), sel.artifactID), nil
+}
+
+// overrideRows returns the rows a read under the §4.7.2 admin diagnostic
+// override reads: every servable row of the tenant, of every layer, narrowed
+// by the caller's read scope. The caller has already authorized the override.
+//
+// Spec: §4.7.2, §6.3.1
+func (r *Registry) overrideRows(ctx context.Context, id layer.Identity) ([]store.ManifestRecord, error) {
+	all, err := r.store.ListManifests(ctx, r.TenantFor(ctx))
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
+	}
+	return applyReadScope(r.servableRows(ctx, all), layer.ParseScopes(id.Scopes)), nil
 }
 
 // visibleManifests returns the rows of every ID's serving layer in the

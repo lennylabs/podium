@@ -151,3 +151,29 @@ func TestLayerKeysMigrateConfigurationFailures(t *testing.T) {
 		t.Errorf("configuration failures: config=%v open=%v stdout=%q", config, open, out.String())
 	}
 }
+
+// Spec: §13.4 (Key migrations) — layer-keys migrate opens neither the vector
+// backend nor the embedding provider, so it runs without the embedding
+// provider's API key, without PODIUM_NO_EMBEDDINGS, and with the semantic
+// overlap check on, which a registry start with the same configuration
+// refuses.
+func TestLayerKeysMigrateNeedsNoEmbeddingConfiguration(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("PODIUM_REGISTRY_STORE", "sqlite")
+	t.Setenv("PODIUM_SQLITE_PATH", filepath.Join(dir, "podium.db"))
+	t.Setenv("PODIUM_VECTOR_BACKEND", "pgvector")
+	t.Setenv("PODIUM_PGVECTOR_DSN", "")
+	t.Setenv("PODIUM_EMBEDDING_PROVIDER", "openai")
+	t.Setenv("OPENAI_API_KEY", "")
+	t.Setenv("PODIUM_NO_EMBEDDINGS", "")
+	t.Setenv("PODIUM_LINT_SEMANTIC_OVERLAP", "on")
+	if _, err := loadBootConfig(); err == nil || !strings.Contains(err.Error(), "OPENAI_API_KEY") {
+		t.Fatalf("start configuration: err = %v, want the missing OPENAI_API_KEY", err)
+	}
+	var out bytes.Buffer
+	if err := runLayerKeys(context.Background(), []string{"migrate"}, &out); err != nil ||
+		!strings.Contains(out.String(), "layer-keys: layer-keys-1:") {
+		t.Errorf("migrate without embedding configuration: %v\n%s", err, out.String())
+	}
+}

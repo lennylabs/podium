@@ -148,7 +148,7 @@ def test_batch_binds_each_entry_to_its_layer_pin(stub_server):
         served({"id": "d", "status": "ok", "type": "rule", "version": "1.0.0", "artifact_revision": _REVISION,
                 "delivery_record": 3, "layer": "org-defaults"}),
     ]
-    pins = {"b": "team-finance", "c": "team-finance", "d": "team-finance", "zz": "unused"}
+    pins = {"b": "team-finance", "c": "team-finance", "d": "team-finance"}
     out = _client(stub_server).load_artifacts(["a", "b", "c", "d"], layer_pins=pins)
     body = json.loads(stub_server.last_body)
     assert body["layer_pins"] == {"b": "team-finance", "c": "team-finance", "d": "team-finance"}
@@ -157,6 +157,47 @@ def test_batch_binds_each_entry_to_its_layer_pin(stub_server):
     assert out[1].layer == "team-finance" and out[1].delivery_record == 3
     assert out[2].error.details["constraint"] == "delivery_record"
     assert out[3].error.details["constraint"] == "layer"
+
+
+# Spec: §7.6.2 (Wire format) — a layer_pins or version_pins key that ids does
+# not list raises registry.invalid_argument naming the member and the key
+# before any request, layer_pins first; a key whose ID falls in another chunk
+# of the call is valid.
+# Matrix: §6.10 (registry.invalid_argument)
+@pytest.mark.parametrize(
+    "kwargs, want",
+    [
+        ({"layer_pins": {"a": "team-finance", "zz": "unused"}}, 'layer_pins key "zz"'),
+        ({"version_pins": {"b": "1.0.0"}}, 'version_pins key "b"'),
+        ({"layer_pins": {"y": "L", "x": "L"}, "version_pins": {"v": "1.0.0"}}, 'layer_pins key "x"'),
+    ],
+)
+def test_batch_refuses_stray_pin_keys(stub_server, kwargs, want):
+    with pytest.raises(RegistryError) as exc:
+        _client(stub_server).load_artifacts(["a"], **kwargs)
+    assert exc.value.code == "registry.invalid_argument"
+    assert want in str(exc.value) and "names no ID that ids lists" in str(exc.value)
+    assert stub_server.requests == []
+
+
+# Spec: §7.6.2 (Wire format) — a call with no IDs refuses every pin key before
+# it returns, and an empty pin map still returns no result.
+def test_batch_with_no_ids_refuses_pins(stub_server):
+    for kwargs in ({"layer_pins": {"x": "L"}}, {"version_pins": {"x": "1.0.0"}}):
+        with pytest.raises(RegistryError) as exc:
+            _client(stub_server).load_artifacts([], **kwargs)
+        assert exc.value.code == "registry.invalid_argument"
+    assert _client(stub_server).load_artifacts([], layer_pins={}) == []
+    assert stub_server.requests == []
+
+
+def test_batch_pin_key_in_another_chunk_is_valid(stub_server):
+    ids = [f"team/a{i}" for i in range(51)]
+    stub_server.next_response = []
+    _client(stub_server).load_artifacts(ids, layer_pins={"team/a50": "team-finance"})
+    bodies = [json.loads(b) for b in stub_server.bodies]
+    assert len(bodies) == 2 and "layer_pins" not in bodies[0]
+    assert bodies[1]["layer_pins"] == {"team/a50": "team-finance"}
 
 
 # Spec: §7.6.2 — a batch with no layer pin sends no layer_pins member.

@@ -68,3 +68,33 @@ func TestLoadArtifact_LayerQualifiedBranches(t *testing.T) {
 		t.Errorf("failed layer read: err = %v, want ErrUnavailable", err)
 	}
 }
+
+// listFails fails the tenant listing that an admin override read makes.
+type listFails struct {
+	store.Store
+}
+
+func (listFails) ListManifests(context.Context, string) ([]store.ManifestRecord, error) {
+	return nil, errors.New("simulated db outage")
+}
+
+// Spec: §4.7.2, §13.12 — a failed listing under the admin override is
+// registry.unavailable for a load and owns no object for the /objects/ route,
+// which fails closed.
+func TestAdminOverride_ListingFailure(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	erin := layer.Identity{Sub: "erin", IsAuthenticated: true}
+	reg := lqRegistry(t, func(s store.Store) store.Store {
+		if err := s.GrantAdmin(ctx, store.AdminGrant{UserID: "erin", OrgID: "t"}); err != nil {
+			t.Fatal(err)
+		}
+		return listFails{s}
+	})
+	if _, err := reg.LoadArtifact(ctx, erin, "team/x", core.LoadArtifactOptions{AsAdmin: true}); !errors.Is(err, core.ErrUnavailable) {
+		t.Errorf("admin load over a failed listing: err = %v, want ErrUnavailable", err)
+	}
+	if _, ok := reg.ResolveResourceOwner(ctx, erin, "deadbeef", true); ok {
+		t.Error("admin object check over a failed listing owned the key")
+	}
+}

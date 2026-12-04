@@ -14,17 +14,27 @@ import "github.com/lennylabs/podium/pkg/audit"
 // and cannot lower it, so a value set here too high cannot be worked around
 // without a new release.
 //
-// 0.8.0: a review of the 0.8.0 changes against the 0.7.0 clients found
-// nothing that makes a 0.7.0 client fail or mis-verify, so every minimum is
-// absent. The review covers the same-ID copies of several layers: a request
-// that does not ask for a version 3 delivery record still receives version
-// 2, no wire member that a 0.7.0 client reads was removed, the new entity tag
-// changes only caching (a conditional GET that a 0.7.0 podium-mcp sends after
-// a failed HEAD, or for a cached record it cannot read, gets the full response
-// where 0.7.0 answered 304, and its HEAD revalidation, which compares
-// X-Podium-Content-Hash, is unaffected), and a 0.7.0 client never sends an @ in
-// id or an @layer: reference, the request forms that 0.8.0 answers
-// differently.
+// 0.8.0: the release sets the mcp minimum to 0.8.0 and keeps cli and sdk
+// absent. A 0.7.0 podium-mcp, run against a 0.8.0 registry that holds copies
+// of one ID in several layers, does two things wrong. It keeps one revision
+// mark per ID, so after the serving layer falls back to an older copy in a
+// lower layer it refuses every later latest load of the ID with
+// materialize.stale_resolution until the user runs podium cache
+// reset-revisions. It also passes a layer argument that its tool schema does
+// not advertise through to the registry, caches the lower-precedence copy it
+// is served under the bare ID, and keeps serving that copy in offline-first.
+// The 0.7.0 CLI and SDKs are unaffected: a request that does not ask for a
+// version 3 delivery record still receives version 2, no wire member they
+// read was removed, the new entity tag changes only caching, and neither
+// sends an @ in id or an @layer: reference.
+//
+// The mcp value is set in the 0.8.0 release prep commit with the version
+// bump rather than here ahead of it. An untagged build reports the previous
+// release's version in X-Podium-Client, so a minimum equal to the release
+// being prepared would refuse the podium-mcp built from the same source. A
+// pre-release prep sets it to the pre-release version, such as 0.8.0-rc.1,
+// which semver orders below 0.8.0, and the release prep sets it to 0.8.0.
+// TestBuiltinMinimums_TrackTheRelease enforces both.
 //
 // Spec: §7.2.3
 var builtinMinimums = map[string]string{
