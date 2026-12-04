@@ -1104,7 +1104,10 @@ func TestStandardDeploy_LoginDeviceCode(t *testing.T) {
 		"--issuer", stub.URL+"/device",
 		"--client-id", "podium-cli",
 	)
-	cmd.Env = mergeEnv("PODIUM_NO_AUTOSTANDALONE=1", "HOME="+t.TempDir(), "PODIUM_REGISTRY=")
+	// An empty working directory keeps §7.5.2 workspace discovery from
+	// climbing out of the checkout into the real ~/.podium.
+	cmd.Dir = cmdharness.IsolatedHome(t)
+	cmd.Env = isolatedEnv(t, "PODIUM_NO_AUTOSTANDALONE=1", "HOME="+t.TempDir(), "PODIUM_REGISTRY=")
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &out
@@ -1790,7 +1793,10 @@ func TestStandardDeploy_LayerWatchPolls(t *testing.T) {
 		"--id", "local-test",
 		"--interval", "1s",
 	)
-	cmd.Env = mergeEnv("PODIUM_NO_AUTOSTANDALONE=1")
+	// An empty working directory keeps §7.5.2 workspace discovery from
+	// climbing out of the checkout into the real ~/.podium.
+	cmd.Dir = cmdharness.IsolatedHome(t)
+	cmd.Env = isolatedEnv(t, "PODIUM_NO_AUTOSTANDALONE=1")
 	cmd.Stdout = lf
 	cmd.Stderr = lf
 	if err := cmd.Start(); err != nil {

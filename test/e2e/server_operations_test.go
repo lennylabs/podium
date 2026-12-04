@@ -1326,7 +1326,10 @@ func TestServerOps_NoAutostandaloneInHarness(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, "status")
-	cmd.Env = mergeEnv("PODIUM_NO_AUTOSTANDALONE=1", "HOME="+t.TempDir(), "PODIUM_REGISTRY=")
+	// An empty working directory keeps §7.5.2 workspace discovery from
+	// climbing out of the checkout into the real ~/.podium.
+	cmd.Dir = cmdharness.IsolatedHome(t)
+	cmd.Env = isolatedEnv(t, "PODIUM_NO_AUTOSTANDALONE=1", "HOME="+t.TempDir(), "PODIUM_REGISTRY=")
 	cmd.Stdin = bytes.NewReader(nil)
 	var outBuf bytes.Buffer
 	cmd.Stdout = &outBuf

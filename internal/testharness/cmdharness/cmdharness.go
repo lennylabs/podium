@@ -30,10 +30,15 @@ type Result struct {
 
 // Run builds the named binary (e.g., "podium") and invokes it with args
 // from cwd. The binary is rebuilt only on the first call per test
-// process; subsequent calls reuse the cached path.
+// process; subsequent calls reuse the cached path. A podium-mcp invocation
+// gets MCPSeamArgs ahead of args, so its account home is the test's
+// temporary home too.
 func Run(t testing.TB, binary, cwd string, args ...string) Result {
 	t.Helper()
 	bin := buildBinary(t, binary)
+	if binary == "podium-mcp" {
+		args = append(MCPSeamArgs(t), args...)
+	}
 
 	cmd := exec.Command(bin, args...)
 	// HOME (and USERPROFILE on Windows) and the working directory are both
@@ -51,10 +56,7 @@ func Run(t testing.TB, binary, cwd string, args ...string) Result {
 	// PODIUM_NO_BROWSER suppresses the login command's verification-URL
 	// browser auto-open so a device-code test never launches the system
 	// browser; PODIUM_NO_AUTOSTANDALONE keeps a CLI path from spawning a daemon.
-	cmd.Env = append(os.Environ(),
-		"PODIUM_NO_AUTOSTANDALONE=1", "PODIUM_NO_BROWSER=1",
-		"HOME="+home, "USERPROFILE="+home,
-	)
+	cmd.Env = append(os.Environ(), IsolatedEnv(t, "PODIUM_NO_AUTOSTANDALONE=1", "PODIUM_NO_BROWSER=1")...)
 
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout

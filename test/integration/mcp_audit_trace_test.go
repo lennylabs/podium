@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/lennylabs/podium/internal/testharness"
+	"github.com/lennylabs/podium/internal/testharness/cmdharness"
 	"github.com/lennylabs/podium/pkg/version"
 )
 
@@ -65,8 +66,9 @@ func TestPodiumMCP_LocalAuditSharesTraceID(t *testing.T) {
 
 	auditPath := filepath.Join(t.TempDir(), "local-audit.log")
 	bin := buildMCP(t)
-	cmd := exec.Command(bin, mcpSeamArgs(t)...)
-	cmd.Env = append(os.Environ(),
+	cmd := exec.Command(bin, cmdharness.MCPSeamArgs(t)...)
+	cmd.Dir = cmdharness.IsolatedHome(t)
+	cmd.Env = inheritedEnv(t,
 		"PODIUM_REGISTRY="+stub.URL,
 		"PODIUM_CACHE_DIR="+t.TempDir(),
 		"PODIUM_AUDIT_SINK="+auditPath,

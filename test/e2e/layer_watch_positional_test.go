@@ -29,7 +29,10 @@ func startLayerWatch(t *testing.T, args ...string) *watchProc {
 		t.Fatalf("watch log: %v", err)
 	}
 	cmd := exec.Command(cmdharness.Bin(t, "podium"), append([]string{"layer", "watch"}, args...)...)
-	cmd.Env = mergeEnv("PODIUM_NO_AUTOSTANDALONE=1", "HOME="+t.TempDir())
+	// An empty working directory keeps §7.5.2 workspace discovery from
+	// climbing out of the checkout into the real ~/.podium.
+	cmd.Dir = cmdharness.IsolatedHome(t)
+	cmd.Env = isolatedEnv(t, "PODIUM_NO_AUTOSTANDALONE=1", "HOME="+t.TempDir())
 	cmd.Stdin = bytes.NewReader(nil)
 	cmd.Stdout = logf
 	cmd.Stderr = logf
