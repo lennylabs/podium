@@ -37,7 +37,6 @@ import (
 	"github.com/lennylabs/podium/internal/duration"
 	"github.com/lennylabs/podium/internal/repourl"
 	"github.com/lennylabs/podium/pkg/audit"
-	"github.com/lennylabs/podium/pkg/clientfloor"
 	"github.com/lennylabs/podium/pkg/embedding"
 	"github.com/lennylabs/podium/pkg/identity"
 	"github.com/lennylabs/podium/pkg/layer"
@@ -3211,7 +3210,7 @@ func LoadConfig() *Config {
 			fileClientUpgradeMessage = y.ClientUpgradeMessage
 		}
 	}
-	c.clientFloor = resolveClientFloor(envValue, fileClientMinVersions, fileClientUpgradeMessage, clientfloor.BuiltinMinimums())
+	c.clientFloor = resolveClientFloor(envValue, fileClientMinVersions, fileClientUpgradeMessage, builtinClientMinimums())
 	c.gitFetch = resolveGitFetchTimeout(envValue(source.FetchTimeoutSetting), fileGitFetchTimeout)
 	c.layerTrust = resolveLayerTrustDefault(envValue(layerTrustDefaultEnv))
 	c.gitFetchDepth = resolveGitFetchDepth(envValue(source.FetchDepthSetting), fileGitFetchDepth)

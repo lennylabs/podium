@@ -471,7 +471,7 @@ The registry counts loads, syncs, and search hits for the [usage report](../mana
 
 ## Client versions
 
-These settings raise the minimum version of Podium's own clients that the registry serves. A request from an older release of the `podium` CLI (client name `cli`), the MCP server (`mcp`), or an SDK (`sdk`) is refused with `400 registry.client_version_unsupported` and the upgrade message, as [Client version floor](http-api#client-version-floor) describes. Each registry release also carries a built-in minimum for each client name, which the [upgrade notes](../deployment/operations/upgrade-notes) of the release state. An operator minimum can raise the built-in minimum and cannot lower it, and the registry applies the higher of the two. No built-in minimum is set in 0.8.0, so with both settings unset the registry refuses no client.
+These settings raise the minimum version of Podium's own clients that the registry serves. A request from an older release of the `podium` CLI (client name `cli`), the MCP server (`mcp`), or an SDK (`sdk`) is refused with `400 registry.client_version_unsupported` and the upgrade message, as [Client version floor](http-api#client-version-floor) describes. Each registry release also carries a built-in minimum for each client name, which the [upgrade notes](../deployment/operations/upgrade-notes) of the release state. An operator minimum can raise the built-in minimum and cannot lower it, and the registry applies the higher of the two. In 0.8.0 the built-in minimum of `mcp` is 0.8.0 and the built-in minimums of `cli` and `sdk` are absent, so with both settings unset the registry refuses the MCP server releases before 0.8.0 and no other client.
 
 | Variable | `registry.yaml` key | Default | Description |
 |:--|:--|:--|:--|
