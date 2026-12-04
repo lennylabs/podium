@@ -1321,9 +1321,6 @@ async function bundleCacheKey(authorization: string, digest: string): Promise<st
 // record version.
 const DELIVERY_RECORD_HEADER = "X-Podium-Delivery-Record";
 
-// pinSubset returns the entries of pins whose ID is in chunk and whose value
-// is non-empty, or undefined when none is, so a batch request carries a pin
-// map only when one of its IDs has a pin.
 // checkPinKeys refuses a layerPins or versionPins key that names no ID of the
 // call with registry.invalid_argument naming the key, before any request.
 // The check runs against the IDs of the whole call, so a key whose ID falls
@@ -1352,6 +1349,9 @@ function checkPinKeys(
   }
 }
 
+// pinSubset returns the entries of pins whose ID is in chunk and whose value
+// is non-empty, or undefined when none is, so a batch request carries a pin
+// map only when one of its IDs has a pin.
 function pinSubset(pins: Record<string, string> | undefined, chunk: string[]): Record<string, string> | undefined {
   if (!pins) return undefined;
   const subset: Record<string, string> = {};
@@ -2250,11 +2250,13 @@ export class Client {
       layerPins?: Record<string, string>;
     } = {},
   ): Promise<BatchResult[]> {
+    // spec: §7.6.2 — a pin key that names no requested ID is refused before
+    // the empty-call return, so a call with no IDs refuses every pin.
+    checkPinKeys(ids, opts.layerPins, opts.versionPins);
     if (ids.length === 0) return [];
     // spec: §4.7.11 — every requested ID meets the well-formed rule before
     // the request is sent.
     for (const id of ids) checkRequestedID(id);
-    checkPinKeys(ids, opts.layerPins, opts.versionPins);
     // spec: §7.6.3 — resolve the §4.7.9 policy before the registry request.
     const verification = await this.verification();
     // §7.4 offline-only short-circuit before any network request.

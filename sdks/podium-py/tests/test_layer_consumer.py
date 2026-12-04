@@ -180,6 +180,17 @@ def test_batch_refuses_stray_pin_keys(stub_server, kwargs, want):
     assert stub_server.requests == []
 
 
+# Spec: §7.6.2 (Wire format) — a call with no IDs refuses every pin key before
+# it returns, and an empty pin map still returns no result.
+def test_batch_with_no_ids_refuses_pins(stub_server):
+    for kwargs in ({"layer_pins": {"x": "L"}}, {"version_pins": {"x": "1.0.0"}}):
+        with pytest.raises(RegistryError) as exc:
+            _client(stub_server).load_artifacts([], **kwargs)
+        assert exc.value.code == "registry.invalid_argument"
+    assert _client(stub_server).load_artifacts([], layer_pins={}) == []
+    assert stub_server.requests == []
+
+
 def test_batch_pin_key_in_another_chunk_is_valid(stub_server):
     ids = [f"team/a{i}" for i in range(51)]
     stub_server.next_response = []

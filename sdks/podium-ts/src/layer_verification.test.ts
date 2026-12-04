@@ -323,8 +323,9 @@ describe("layer-qualified loadArtifacts", () => {
 
   // Spec: §7.6.2 (Wire format) — a layerPins or versionPins key that the call
   // does not request is refused with registry.invalid_argument naming the
-  // member and the key before any request, layer_pins first; a key whose ID
-  // falls in another chunk of the call is valid.
+  // member and the key before any request, layer_pins first, including on a
+  // call with no IDs; a key whose ID falls in another chunk of the call is
+  // valid.
   // Matrix: §6.10 (registry.invalid_argument)
   it("refuses a pin key that names no requested ID", async () => {
     const reg = registry(() => []);
@@ -344,6 +345,10 @@ describe("layer-qualified loadArtifacts", () => {
       expect((err as Error).message).toContain(want);
       expect((err as Error).message).toContain("names no ID that ids lists");
     }
+    for (const opts of [{ layerPins: { x: "L" } }, { versionPins: { x: "1.0.0" } }]) {
+      await expect(c.loadArtifacts([], opts)).rejects.toMatchObject({ code: "registry.invalid_argument" });
+    }
+    expect(await c.loadArtifacts([], { layerPins: {} })).toEqual([]);
     expect(reg.sent).toEqual([]);
 
     const ids = Array.from({ length: 51 }, (_, i) => `team/a${i}`);

@@ -1877,13 +1877,15 @@ class Client:
         raises ``RegistryError`` with ``registry.invalid_argument`` naming the
         key, before any request is sent.
         """
+        # spec: §7.6.2 — a pin key that names no requested ID is refused
+        # before the empty-call return, so a call with no IDs refuses every pin.
+        _check_pin_keys(ids, layer_pins, version_pins)
         if not ids:
             return []
         # spec: §4.7.11 — every requested ID meets the well-formed rule
         # before any request is sent.
         for requested_id in ids:
             _wellformed.check_requested_id(requested_id)
-        _check_pin_keys(ids, layer_pins, version_pins)
         # §7.4 offline-only short-circuit before any network request.
         self._guard_offline()
         chunks: list[tuple[list[str], list[_delivery.BatchEntry]]] = []
