@@ -2,6 +2,7 @@ package serverboot
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -56,12 +57,14 @@ func (c clientFloorConfig) errs() []error {
 
 // minimumsDisplay is the client_min_versions row of config show: the
 // effective minimum of each client name, built-in ones included, the value
-// as set marked invalid when the registry would refuse it, or none.
+// as set marked invalid when the registry would refuse it, or none. The
+// invalid value is quoted, so a control character the operator wrote is
+// printed as an escape and never reaches the terminal.
 //
 // Spec: §7.2.3, §13.12
 func (c clientFloorConfig) minimumsDisplay() string {
 	if c.minErr != nil {
-		return c.minRaw + " (invalid)"
+		return strconv.Quote(c.minRaw) + " (invalid)"
 	}
 	var parts []string
 	for _, name := range clientfloor.ClientNames {
@@ -179,10 +182,10 @@ func fileClientMinimums(n yaml.Node) (map[string]string, error) {
 		// an empty minimum as absent, so it is refused here, as the
 		// variable's syntax refuses "cli=".
 		if v.Value == "" {
-			return nil, fmt.Errorf("line %d: client %s has an empty version", v.Line, k.Value)
+			return nil, fmt.Errorf("line %d: client %q has an empty version", v.Line, k.Value)
 		}
 		if _, dup := out[k.Value]; dup {
-			return nil, fmt.Errorf("line %d: client %s is listed twice", k.Line, k.Value)
+			return nil, fmt.Errorf("line %d: client %q is listed twice", k.Line, k.Value)
 		}
 		out[k.Value] = v.Value
 	}

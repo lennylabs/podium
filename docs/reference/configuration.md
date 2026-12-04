@@ -449,7 +449,7 @@ These settings raise the minimum version of Podium's own clients that the regist
 
 The registry refuses to start with `config.invalid`, naming the variable or the key, for an entry without `=` or with an empty side, a client name other than `cli`, `mcp`, and `sdk`, a client name listed twice, a version that is not a Semantic Versioning 2.0.0 version, a key value that is not a string, an operator minimum lower than the built-in minimum of its client name, and a message that breaks its rules. The refusal for an operator minimum below the built-in one names both versions. Neither variable is a security setting, so a value of white space alone counts as unset.
 
-`podium config show --server` reports the settings as `client_min_versions`, which shows the minimum in effect for each client name with the built-in minimums included, or `none`, and `client_upgrade_message`, which shows the default sentence when no message is set. A value the registry would refuse is shown marked `(invalid)`, and the refusal is printed as a warning. An invalid message is shown as `(invalid)` without its text.
+`podium config show --server` reports the settings as `client_min_versions`, which shows the minimum in effect for each client name with the built-in minimums included, or `none`, and `client_upgrade_message`, which shows the default sentence when no message is set. A minimums value the registry would refuse is shown in double quotes, with any control character escaped, and marked `(invalid)`, and the refusal is printed as a warning. An invalid message is shown as `(invalid)` without its text.
 
 ```yaml
 registry:

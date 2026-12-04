@@ -31,7 +31,7 @@ func ParseMinimumList(raw string) (map[string]string, error) {
 			return nil, fmt.Errorf("%w: entry %q is not <client>=<version>", ErrInvalidList, entry)
 		}
 		if _, dup := out[name]; dup {
-			return nil, fmt.Errorf("%w: client %s is listed twice", ErrInvalidList, name)
+			return nil, fmt.Errorf("%w: client %q is listed twice", ErrInvalidList, name)
 		}
 		out[name] = ver
 	}

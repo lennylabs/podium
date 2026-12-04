@@ -323,7 +323,7 @@ func TestConfigShow_ClientFloorRows(t *testing.T) {
 			name: "invalid variable and message",
 			cfg: resolveClientFloor(floorEnv(map[string]string{clientMinVersionsEnv: "cli=0.8", clientUpgradeMessageEnv: "bad\x1b[2J"}),
 				yaml.Node{}, "", clientfloor.BuiltinMinimums()),
-			wantMin:      Setting{clientMinVersionsKey, "cli=0.8 (invalid)", clientMinVersionsEnv},
+			wantMin:      Setting{clientMinVersionsKey, `"cli=0.8" (invalid)`, clientMinVersionsEnv},
 			wantMsg:      Setting{clientUpgradeMessageKey, "(invalid)", clientUpgradeMessageEnv},
 			wantWarnings: 2,
 			warnContains: "config.invalid: PODIUM_CLIENT_MIN_VERSIONS",
@@ -331,7 +331,7 @@ func TestConfigShow_ClientFloorRows(t *testing.T) {
 		{
 			name:         "invalid file key",
 			cfg:          resolveClientFloor(floorEnv(nil), floorNode(t, "client_min_versions: {cli: \"\"}\n"), "", clientfloor.BuiltinMinimums()),
-			wantMin:      Setting{clientMinVersionsKey, "cli= (invalid)", "registry.yaml:client_min_versions"},
+			wantMin:      Setting{clientMinVersionsKey, `"cli=" (invalid)`, "registry.yaml:client_min_versions"},
 			wantMsg:      Setting{clientUpgradeMessageKey, clientfloor.DefaultMessage, "default"},
 			wantWarnings: 1,
 			warnContains: "config.invalid: registry.yaml client_min_versions",
@@ -339,7 +339,7 @@ func TestConfigShow_ClientFloorRows(t *testing.T) {
 		{
 			name:         "below the built-in minimum",
 			cfg:          resolveClientFloor(floorEnv(map[string]string{clientMinVersionsEnv: "cli=0.7.0"}), yaml.Node{}, "", map[string]string{"cli": "0.8.0"}),
-			wantMin:      Setting{clientMinVersionsKey, "cli=0.7.0 (invalid)", clientMinVersionsEnv},
+			wantMin:      Setting{clientMinVersionsKey, `"cli=0.7.0" (invalid)`, clientMinVersionsEnv},
 			wantMsg:      Setting{clientUpgradeMessageKey, clientfloor.DefaultMessage, "default"},
 			wantWarnings: 1,
 			warnContains: "built-in minimum 0.8.0",
@@ -367,5 +367,39 @@ func TestConfigShow_ClientFloorRows(t *testing.T) {
 				t.Errorf("warnings %v do not contain %q", floorWarnings, tc.warnContains)
 			}
 		})
+	}
+}
+
+// Spec: §7.2.3, §13.12 — an operator value with a control character, in the
+// variable or in the config-file key, reaches neither the config show row
+// nor the refusal as a raw control character: both quote it.
+func TestClientFloor_ControlCharactersAreQuoted(t *testing.T) {
+	t.Parallel()
+	esc := "\x1b[31mx"
+	cases := map[string]clientFloorConfig{
+		"variable, listed twice": resolveClientFloor(floorEnv(map[string]string{clientMinVersionsEnv: esc + "=1.0.0," + esc + "=1.0.0"}), yaml.Node{}, "", clientfloor.BuiltinMinimums()),
+		"variable, unknown":      resolveClientFloor(floorEnv(map[string]string{clientMinVersionsEnv: esc + "=1.0.0"}), yaml.Node{}, "", clientfloor.BuiltinMinimums()),
+		"variable, no =":         resolveClientFloor(floorEnv(map[string]string{clientMinVersionsEnv: esc}), yaml.Node{}, "", clientfloor.BuiltinMinimums()),
+		"key, empty version":     resolveClientFloor(floorEnv(nil), floorNode(t, "client_min_versions: {\"\\e[31mx\": \"\"}\n"), "", clientfloor.BuiltinMinimums()),
+		"key, listed twice": resolveClientFloor(floorEnv(nil), yaml.Node{Kind: yaml.MappingNode, Content: []*yaml.Node{
+			{Kind: yaml.ScalarNode, Tag: "!!str", Value: esc}, {Kind: yaml.ScalarNode, Tag: "!!str", Value: "1.0.0"},
+			{Kind: yaml.ScalarNode, Tag: "!!str", Value: esc}, {Kind: yaml.ScalarNode, Tag: "!!str", Value: "1.0.0"},
+		}}, "", clientfloor.BuiltinMinimums()),
+		"key, unknown": resolveClientFloor(floorEnv(nil), floorNode(t, "client_min_versions: {\"\\e[31mx\": 1.0.0}\n"), "", clientfloor.BuiltinMinimums()),
+	}
+	for name, c := range cases {
+		if c.err() == nil {
+			t.Errorf("%s: no refusal", name)
+			continue
+		}
+		if strings.ContainsRune(c.err().Error(), 0x1b) {
+			t.Errorf("%s: the refusal carries a raw ESC: %q", name, c.err().Error())
+		}
+		row := (&Config{clientFloor: c}).Settings()
+		for _, s := range row {
+			if strings.ContainsRune(s.Value, 0x1b) {
+				t.Errorf("%s: the %s row carries a raw ESC: %q", name, s.Name, s.Value)
+			}
+		}
 	}
 }
