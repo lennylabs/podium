@@ -367,7 +367,7 @@ func less(a, b Pin) bool {
 // frontmatter, so no stored artifact carries a zero-byte SKILL.md.
 func CanonicalContentHash(artifactBytes, skillBytes []byte, resources map[string][]byte) string {
 	h := sha256.New()
-	WriteCanonicalSerialization(h, artifactBytes, skillBytes, resources)
+	writeCanonicalSerialization(h, artifactBytes, skillBytes, resources)
 	return hex.EncodeToString(h.Sum(nil))
 }
 
@@ -381,16 +381,16 @@ func CanonicalContentHash(artifactBytes, skillBytes []byte, resources map[string
 // Spec: §4.7.6, §4.7.10
 func CanonicalDigests(artifactBytes, skillBytes []byte, resources map[string][]byte) (contentHash, contentDigest string) {
 	h256, h384 := sha256.New(), sha512.New384()
-	WriteCanonicalSerialization(io.MultiWriter(h256, h384), artifactBytes, skillBytes, resources)
+	writeCanonicalSerialization(io.MultiWriter(h256, h384), artifactBytes, skillBytes, resources)
 	return "sha256:" + hex.EncodeToString(h256.Sum(nil)), "sha384:" + hex.EncodeToString(h384.Sum(nil))
 }
 
-// WriteCanonicalSerialization writes the §4.7.6 canonical serialization of one
+// writeCanonicalSerialization writes the §4.7.6 canonical serialization of one
 // artifact to w: the framed manifest bytes, the framed SKILL.md bytes, and
 // each bundled resource's framed path and framed body in ascending byte-wise
 // path order.
 // Spec: §4.7.6
-func WriteCanonicalSerialization(w io.Writer, artifactBytes, skillBytes []byte, resources map[string][]byte) {
+func writeCanonicalSerialization(w io.Writer, artifactBytes, skillBytes []byte, resources map[string][]byte) {
 	WriteFramed(w, artifactBytes)
 	WriteFramed(w, skillBytes)
 	keys := make([]string, 0, len(resources))
