@@ -2193,13 +2193,18 @@ func ManifestBodyKey(doc []byte) string {
 // layer. Only documents above the inline cutoff are stored externally, so the
 // hash is computed for those alone.
 //
-// Spec: §13.12 filesystem backend, §4.1, §4.6.
-func (r *Registry) ResolveResourceOwner(ctx context.Context, id layer.Identity, key string) (string, bool) {
-	view, err := r.callerView(ctx, id)
+// asAdmin applies the §4.7.2 admin diagnostic override that the read which
+// handed out the URL used: the caller must hold the admin role, the override
+// is audited before any row is read, and the candidates are the tenant's
+// servable rows of every layer, narrowed by the read scope, as an as_admin
+// load reads them. A caller without the role owns nothing through it.
+//
+// Spec: §13.12 filesystem backend, §4.1, §4.6, §4.7.2.
+func (r *Registry) ResolveResourceOwner(ctx context.Context, id layer.Identity, key string, asAdmin bool) (string, bool) {
+	visible, err := r.ownerCandidates(ctx, id, key, asAdmin)
 	if err != nil {
 		return "", false
 	}
-	visible := view.rows
 	want := "sha256:" + key
 	for _, m := range visible {
 		for _, ref := range m.Resources {
@@ -2216,6 +2221,20 @@ func (r *Registry) ResolveResourceOwner(ctx context.Context, id layer.Identity, 
 		return m.ArtifactID, true
 	}
 	return "", false
+}
+
+// ownerCandidates returns the rows ResolveResourceOwner searches for an owner
+// of key: the caller's view, or under the admin override every servable row
+// of the tenant within the caller's read scope.
+func (r *Registry) ownerCandidates(ctx context.Context, id layer.Identity, key string, asAdmin bool) ([]store.ManifestRecord, error) {
+	if !asAdmin {
+		view, err := r.callerView(ctx, id)
+		return view.rows, err
+	}
+	if err := r.authorizeVisibilityOverride(ctx, id, "sha256:"+key); err != nil {
+		return nil, err
+	}
+	return r.overrideRows(ctx, id)
 }
 
 // newestIfDeprecated returns the most recently ingested of rows, one layer's
