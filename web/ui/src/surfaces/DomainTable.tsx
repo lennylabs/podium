@@ -271,7 +271,7 @@ function Row({
 }) {
   return (
     <tr>
-      <td className="mono">
+      <td className="mono artifact-cell">
         <a className="artifact-name" href={artifactHref(row.id)} title={row.id}>
           {pathUnder(row.id, row.domain)}
         </a>

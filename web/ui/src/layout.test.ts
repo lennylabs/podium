@@ -2008,6 +2008,29 @@ describe("attention row", () => {
 // the solid border and the fill the direct listing takes, the group is
 // indistinguishable from the domain's own artifacts. jsdom performs no layout,
 // so the cases pin the declarations that reach the elements.
+describe("domain table columns", () => {
+  // Spec: §13.10 — the Artifact column keeps a name of up to 32 characters
+  // on one line with `from <layer>` beside it or on the line below. The
+  // Description column takes the rest, so without a floor the table layout
+  // shrank the Artifact column to its longest word and broke `from <layer>`
+  // one word to a line.
+  it("floors the Artifact column at the name cap and moves the layer mark as one unit", () => {
+    const wrap = document.createElement("div");
+    wrap.className = "domain-table";
+    wrap.innerHTML =
+      '<table class="data-table artifact-rows"><tbody><tr><td class="mono artifact-cell"><a class="artifact-name">pay-invoice</a><span class="mono quiet artifact-layer">from <bdi>team-finance</bdi></span></td><td class="quiet description-cell"><span class="clipped">x</span></td></tr></tbody></table>';
+    document.body.appendChild(wrap);
+    mounted.push(wrap);
+    const cell = wrap.querySelector("td.artifact-cell") as HTMLElement;
+    const mark = wrap.querySelector(".artifact-layer") as HTMLElement;
+    expect(window.getComputedStyle(cell).minWidth).toBe("34ch");
+    expect(window.getComputedStyle(mark).display).toBe("inline-block");
+    expect(window.getComputedStyle(mark).maxWidth).toBe("100%");
+    // The name keeps its own 32-character cap, which the floor holds.
+    expect(window.getComputedStyle(wrap.querySelector(".artifact-name") as HTMLElement).maxWidth).toBe("32ch");
+  });
+});
+
 describe("subdomain tiles", () => {
   // Spec: §13.10 — the subdomain count follows its label, as the Artifacts
   // heading's controls follow theirs. The sidebar's count rule pushed it to

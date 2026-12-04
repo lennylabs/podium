@@ -339,6 +339,9 @@ describe('the domain table', () => {
     await openPage(domainHref('finance/ap', true));
     const name = await within(table()).findByRole('link', { name: 'pay-invoice' });
     expect(name.className).toContain('artifact-name');
+    // Spec: §13.10 — the cell carries the floor that holds the 32-character
+    // name and its layer mark (index.css, layout.test.ts).
+    expect((name.closest('td') as HTMLElement).className).toContain('artifact-cell');
     // The name takes its own width up to 32 characters, which keeps a name of
     // normal length on one line and lets a longer one break within the bound.
     const style = window.getComputedStyle(name);

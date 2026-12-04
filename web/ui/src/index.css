@@ -8705,6 +8705,25 @@ button.cluster-row-selected:hover {
   overflow-wrap: anywhere;
 }
 
+/* The Artifact column holds a name at its 32-character cap with the cell's
+   padding around it. The Description column asks for the whole remaining
+   width, and without a floor the table layout shrank this column to its
+   longest unbreakable word, so the name broke at its hyphens and
+   `from <layer>` stood one word to a line. With the floor the name keeps its
+   line, and `from <layer>` follows it on the same line or the next. */
+.domain-table .artifact-rows td.artifact-cell {
+  min-width: 34ch;
+}
+
+/* `from <layer>` moves as one unit: it sits beside the name where it fits and
+   below it where it does not, and it breaks inside itself only for a layer
+   ID too long for the column. */
+.domain-table .artifact-rows .artifact-layer {
+  display: inline-block;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
 .domain-table .artifact-rows td.description-cell {
   width: 100%;
   max-width: 0;
