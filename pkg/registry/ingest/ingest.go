@@ -186,6 +186,14 @@ type Request struct {
 	// FreezeWindows blocks ingest when any window is currently active
 	// (§4.7.2). An ingest with BreakGlass=true bypasses the windows.
 	FreezeWindows []FreezeWindow
+	// FreezeAt, when not zero, is the instant the freeze windows are
+	// evaluated at in place of the clock's time. An orchestrated cycle sets
+	// it to the instant its check before the claim used, so the cycle and
+	// that check reach one decision: a window that starts while the cycle
+	// fetches its snapshot refuses neither, and a request that ends in
+	// ingest.frozen has applied no mark reset with its claim (§4.7.11 Mark
+	// reset).
+	FreezeAt time.Time
 	// StorageQuotaBytes is the per-tenant storage budget. Zero disables.
 	// Ingest sums frontmatter + body + bundled-resource bytes against
 	// the quota and returns ErrQuotaExceeded when exceeded (§4.7.8).
@@ -556,15 +564,19 @@ func Ingest(ctx context.Context, st store.Store, req Request) (*Result, error) {
 	// window blocks it. Break-glass windows that would otherwise
 	// block emit a §8.1 freeze.break_glass audit event so the
 	// override is recorded.
+	freezeAt := req.FreezeAt
+	if freezeAt.IsZero() {
+		freezeAt = req.Clock.Now()
+	}
 	for _, w := range req.FreezeWindows {
-		if w.Active(req.Clock.Now(), "ingest") {
+		if w.Active(freezeAt, "ingest") {
 			return nil, fmt.Errorf("%w: window %q active", ErrFrozen, w.Name)
 		}
-		if w.BreakGlass && wouldBlockWithoutBreakGlass(w, req.Clock.Now(), "ingest") {
+		if w.BreakGlass && wouldBlockWithoutBreakGlass(w, freezeAt, "ingest") {
 			// Only fire when the §4.7.2 grant is valid; an
 			// invalid grant left the window Active above and
 			// already returned ErrFrozen.
-			if w.ValidateBreakGlass(req.Clock.Now()) != nil {
+			if w.ValidateBreakGlass(freezeAt) != nil {
 				continue
 			}
 			if req.AuditEmit != nil {

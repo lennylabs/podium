@@ -17,11 +17,21 @@ func (Local) ID() string { return "local" }
 // `podium layer reingest <id>` (§7.3.1).
 func (Local) Trigger() TriggerModel { return TriggerManual }
 
+// CheckConfig refuses a configuration that names no path with
+// ErrInvalidConfig, the refusal Snapshot returns before it reads, so a caller
+// can refuse it before it starts a cycle.
+func (Local) CheckConfig(cfg LayerConfig) error {
+	if cfg.Path == "" {
+		return fmt.Errorf("%w: local source requires path", ErrInvalidConfig)
+	}
+	return nil
+}
+
 // Snapshot opens the layer's configured filesystem path and returns a
 // Snapshot exposing it as an fs.FS.
-func (Local) Snapshot(_ context.Context, cfg LayerConfig) (*Snapshot, error) {
-	if cfg.Path == "" {
-		return nil, fmt.Errorf("%w: local source requires path", ErrInvalidConfig)
+func (l Local) Snapshot(_ context.Context, cfg LayerConfig) (*Snapshot, error) {
+	if err := l.CheckConfig(cfg); err != nil {
+		return nil, err
 	}
 	// spec: §6.10 — a path that cannot be stat'd is unreachable whatever the
 	// reason. A permission failure is the same condition as a missing
