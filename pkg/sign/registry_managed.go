@@ -90,14 +90,16 @@ func KeyIDFor(pub ed25519.PublicKey) string {
 // Sign signs contentHash with the configured Ed25519 private key. The
 // returned envelope carries the base64-encoded signature and the key_id of
 // the signing key's public half, derived from PrivateKey whatever PublicKey
-// holds, so the id always names the key that signed.
+// holds, so the id always names the key that signed. A contentHash that is not
+// a sha256: or sha384: value in the registryManagedMessage form is refused and
+// nothing is signed.
 //
 // Spec: §4.7.9.
 func (k RegistryManagedKey) Sign(_ context.Context, contentHash string) (string, error) {
 	if len(k.PrivateKey) == 0 {
 		return "", ErrRegistryManagedUnavailable
 	}
-	hashBytes, err := decodeContentHash(contentHash)
+	hashBytes, err := registryManagedMessage(contentHash)
 	if err != nil {
 		return "", err
 	}
@@ -114,7 +116,9 @@ func (k RegistryManagedKey) Sign(_ context.Context, contentHash string) (string,
 
 // Verify checks that signature is a valid Ed25519 signature for contentHash
 // under a key of the verification key set. It is VerifiedKeyID without the
-// key_id of the verifying key.
+// key_id of the verifying key. A contentHash that is not a sha256: or sha384:
+// value in the registryManagedMessage form is refused with ErrSignatureInvalid
+// before any signature is checked.
 //
 // Spec: §4.7.9.
 func (k RegistryManagedKey) Verify(ctx context.Context, contentHash, signature string) error {
@@ -139,7 +143,7 @@ func (k RegistryManagedKey) VerifiedKeyID(_ context.Context, contentHash, signat
 	if err != nil {
 		return "", err
 	}
-	hashBytes, err := decodeContentHash(contentHash)
+	hashBytes, err := registryManagedMessage(contentHash)
 	if err != nil {
 		return "", fmt.Errorf("%w: %v", ErrSignatureInvalid, err)
 	}
@@ -281,4 +285,48 @@ func containsKey(keys []ed25519.PublicKey, pub ed25519.PublicKey) bool {
 		}
 	}
 	return false
+}
+
+// registryManagedDigestHexLen maps each tag the registry-managed signer and
+// verifier accept to the number of hexadecimal digits its digest carries.
+var registryManagedDigestHexLen = map[string]int{
+	"sha256:": 64,
+	"sha384:": 96,
+}
+
+// registryManagedMessage returns the message the registry-managed key signs
+// for an attested value: the 32 bytes of a sha256: value or the 48 bytes of a
+// sha384: value. It accepts exactly those two tags, each followed by its digit
+// count of lowercase hexadecimal digits, and refuses every other value. The
+// tag is part of the check rather than discarded, so a signature over a value
+// of one tag never verifies for the same digits under another tag, such as
+// sha3-256:, and a delivery hash of one record version never verifies as the
+// other. Uppercase digits are refused because every attested value the
+// registry serves is lowercase and a verifier compares the served text.
+//
+// Spec: §4.7.9
+func registryManagedMessage(value string) ([]byte, error) {
+	for tag, n := range registryManagedDigestHexLen {
+		digits, ok := strings.CutPrefix(value, tag)
+		if !ok {
+			continue
+		}
+		if len(digits) != n || !isLowerHex(digits) {
+			return nil, fmt.Errorf("attested value %q is not %s followed by %d lowercase hexadecimal digits", value, tag, n)
+		}
+		// isLowerHex admitted only hexadecimal digits of even count, so the
+		// decode cannot fail.
+		return hex.DecodeString(digits)
+	}
+	return nil, fmt.Errorf("attested value %q carries neither the sha256 tag nor the sha384 tag", value)
+}
+
+// isLowerHex reports whether s holds only the digits 0-9 and a-f.
+func isLowerHex(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
 }
