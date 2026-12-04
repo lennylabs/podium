@@ -274,6 +274,36 @@ func TestRun_ClientFloorRefusesStart(t *testing.T) {
 	}
 }
 
+// Spec: §7.2.3, §13.12 — under the 0.8.0 built-in table, which sets the mcp
+// minimum to 0.8.0, an operator mcp minimum below 0.8.0, from the variable or
+// from registry.yaml, refuses the start with config.invalid naming both
+// versions, and an equal one starts.
+func TestRun_OperatorMCPMinimumBelowBuiltinRefusesStart(t *testing.T) {
+	saved := builtinClientMinimums
+	t.Cleanup(func() { builtinClientMinimums = saved })
+	builtinClientMinimums = func() map[string]string {
+		return map[string]string{"cli": "", "mcp": "0.8.0", "sdk": ""}
+	}
+	f := newBootFixture(t)
+	for _, v := range []string{"mcp=0.7.0", "mcp=0.8.0-rc.1"} {
+		t.Setenv(clientMinVersionsEnv, v)
+		_, err := f.boot(t)
+		if err == nil {
+			t.Fatalf("%s started under a built-in mcp minimum of 0.8.0", v)
+		}
+		for _, want := range []string{"config.invalid: PODIUM_CLIENT_MIN_VERSIONS", "mcp", "operator minimum " + strings.TrimPrefix(v, "mcp="), "built-in minimum 0.8.0"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("%s: error %q does not name %q", v, err, want)
+			}
+		}
+	}
+	t.Setenv(clientMinVersionsEnv, "mcp=0.8.0")
+	c := LoadConfig()
+	if err := c.validate(); err != nil || c.clientFloor.policy.Minimum("mcp") != "0.8.0" {
+		t.Errorf("mcp=0.8.0: validate = %v, minimum %q; want a start at 0.8.0", err, c.clientFloor.policy.Minimum("mcp"))
+	}
+}
+
 // settingRow returns the row config show prints for name.
 func floorSettingRow(t *testing.T, c *Config, name string) Setting {
 	t.Helper()

@@ -83,13 +83,28 @@ func TestResolveResourceOwner_VisibilityReCheck(t *testing.T) {
 	alice := layer.Identity{Sub: "alice", IsAuthenticated: true}
 	bob := layer.Identity{Sub: "bob", IsAuthenticated: true}
 
-	if owner, ok := reg.ResolveResourceOwner(context.Background(), alice, "deadbeef"); !ok || owner != "team/secret" {
+	if owner, ok := reg.ResolveResourceOwner(context.Background(), alice, "deadbeef", false); !ok || owner != "team/secret" {
 		t.Errorf("alice should own deadbeef: owner=%q ok=%v", owner, ok)
 	}
-	if _, ok := reg.ResolveResourceOwner(context.Background(), bob, "deadbeef"); ok {
+	if _, ok := reg.ResolveResourceOwner(context.Background(), bob, "deadbeef", false); ok {
 		t.Errorf("bob cannot see the private layer; resolution must fail")
 	}
-	if _, ok := reg.ResolveResourceOwner(context.Background(), alice, "0000"); ok {
+	if _, ok := reg.ResolveResourceOwner(context.Background(), alice, "0000", false); ok {
 		t.Errorf("unknown content hash must not resolve to an owner")
+	}
+	// Spec: §4.7.2, §13.12 — under the admin override an admin outside the
+	// layer owns the bytes, and a caller without the role owns nothing.
+	if err := st.GrantAdmin(context.Background(), store.AdminGrant{UserID: "erin", OrgID: tenantID}); err != nil {
+		t.Fatalf("GrantAdmin: %v", err)
+	}
+	erin := layer.Identity{Sub: "erin", IsAuthenticated: true}
+	if _, ok := reg.ResolveResourceOwner(context.Background(), erin, "deadbeef", false); ok {
+		t.Errorf("an admin without the override must not see the private layer")
+	}
+	if owner, ok := reg.ResolveResourceOwner(context.Background(), erin, "deadbeef", true); !ok || owner != "team/secret" {
+		t.Errorf("admin override: owner=%q ok=%v, want team/secret", owner, ok)
+	}
+	if _, ok := reg.ResolveResourceOwner(context.Background(), bob, "deadbeef", true); ok {
+		t.Errorf("a caller without the admin role must own nothing through the override")
 	}
 }

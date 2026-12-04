@@ -595,6 +595,31 @@ def _materialize_canonical(
     return [path for path, _ in files]
 
 
+def _check_pin_keys(
+    ids: list[str],
+    layer_pins: dict[str, str] | None,
+    version_pins: dict[str, str] | None,
+) -> None:
+    """Refuse a pin key that names no requested ID.
+
+    Spec: §7.6.2 (Wire format)
+
+    The check runs against the IDs of the whole call, so a key whose ID falls
+    in another 50-ID chunk is valid. ``layer_pins`` is checked first, and the
+    keys of each member in sorted order, as the registry checks them. A
+    mistyped key would otherwise load another copy or version than the caller
+    meant, because each chunk's body carries only the pins of its own IDs.
+    """
+    requested = set(ids)
+    for member, pins in (("layer_pins", layer_pins), ("version_pins", version_pins)):
+        stray = sorted(k for k in (pins or {}) if k not in requested)
+        if stray:
+            raise RegistryError(
+                "registry.invalid_argument",
+                f"{member} key {json.dumps(stray[0])} names no ID that ids lists",
+            )
+
+
 def _batch_result_from(
     entry: _delivery.BatchEntry, verification: _delivery.Verification
 ) -> BatchResult:
@@ -1849,7 +1874,14 @@ class Client:
         copies); an ID it does not name loads the copy of the caller's serving
         layer. An entry whose ID it names requires a version 3 delivery record
         that frames that layer.
+
+        A ``layer_pins`` or ``version_pins`` key that ``ids`` does not list
+        raises ``RegistryError`` with ``registry.invalid_argument`` naming the
+        key, before any request is sent.
         """
+        # spec: §7.6.2 — a pin key that names no requested ID is refused
+        # before the empty-call return, so a call with no IDs refuses every pin.
+        _check_pin_keys(ids, layer_pins, version_pins)
         if not ids:
             return []
         # spec: §4.7.11 — every requested ID meets the well-formed rule

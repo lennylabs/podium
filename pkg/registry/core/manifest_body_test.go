@@ -53,15 +53,15 @@ func TestResolveResourceOwner_ManifestBodyVisibility(t *testing.T) {
 	bob := layer.Identity{Sub: "bob", IsAuthenticated: true}
 	key := core.ManifestBodyKey(doc)
 
-	if owner, ok := reg.ResolveResourceOwner(context.Background(), alice, key); !ok || owner != "team/secret" {
+	if owner, ok := reg.ResolveResourceOwner(context.Background(), alice, key, false); !ok || owner != "team/secret" {
 		t.Errorf("alice should own the manifest-body object: owner=%q ok=%v", owner, ok)
 	}
-	if _, ok := reg.ResolveResourceOwner(context.Background(), bob, key); ok {
+	if _, ok := reg.ResolveResourceOwner(context.Background(), bob, key, false); ok {
 		t.Errorf("bob cannot see the private layer; the manifest-body object must not resolve")
 	}
 	// A sub-cutoff document is delivered inline, never stored as an object,
 	// so its hash must not authorize an /objects fetch.
-	if _, ok := reg.ResolveResourceOwner(context.Background(), alice, core.ManifestBodyKey([]byte("small"))); ok {
+	if _, ok := reg.ResolveResourceOwner(context.Background(), alice, core.ManifestBodyKey([]byte("small")), false); ok {
 		t.Errorf("a below-cutoff document key must not resolve through the body path")
 	}
 }
@@ -91,10 +91,10 @@ func TestResolveResourceOwner_SkillBodyKeyedOnSkillRaw(t *testing.T) {
 	})
 	pub := layer.Identity{IsPublic: true}
 
-	if _, ok := reg.ResolveResourceOwner(context.Background(), pub, core.ManifestBodyKey(skill)); !ok {
+	if _, ok := reg.ResolveResourceOwner(context.Background(), pub, core.ManifestBodyKey(skill), false); !ok {
 		t.Errorf("the SKILL.md manifest-body object should resolve for a visible caller")
 	}
-	if _, ok := reg.ResolveResourceOwner(context.Background(), pub, core.ManifestBodyKey(front)); ok {
+	if _, ok := reg.ResolveResourceOwner(context.Background(), pub, core.ManifestBodyKey(front), false); ok {
 		t.Errorf("the below-cutoff ARTIFACT.md frontmatter is not stored externally; its key must not resolve")
 	}
 }

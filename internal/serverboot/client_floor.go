@@ -93,6 +93,12 @@ func (c clientFloorConfig) messageDisplay() string {
 	return c.message
 }
 
+// builtinClientMinimums returns the built-in client minimums a start applies.
+// A test replaces it to boot under the minimums of a release whose table
+// differs from this build's, such as the 0.8.0 table that its release prep
+// sets (pkg/clientfloor/builtin.go).
+var builtinClientMinimums = clientfloor.BuiltinMinimums
+
 // resolveClientFloor resolves the §7.2.3 floor from the environment and the
 // config-file keys over builtin. Each variable, when it holds a value,
 // replaces its key whole, so the minimums of the variable and the key never

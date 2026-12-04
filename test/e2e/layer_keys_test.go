@@ -108,8 +108,8 @@ func lkRefusedStart(t *testing.T, env []string) cliResult {
 // the v0.7.0 registry wrote, and over one that holds tenants and layers and no
 // manifest row, exits before it serves with config.layer_keys_migration_required
 // naming podium-server layer-keys migrate, and writes no record. podium-server
-// layer-keys migrate migrates the store, a second run writes nothing, and a
-// start then serves.
+// layer-keys migrate migrates the store with no embedding configuration, a
+// second run writes nothing, and a start then serves.
 // Matrix: §6.10 (config.layer_keys_migration_required)
 func TestLayerKeys_StartOver070PostgresStoreIsRefusedUntilMigrated(t *testing.T) {
 	for _, dump := range []string{"postgres-0.7.0.sql", "postgres-main-no-manifests.sql"} {
@@ -125,8 +125,17 @@ func TestLayerKeys_StartOver070PostgresStoreIsRefusedUntilMigrated(t *testing.T)
 					dump, refused.Exit, lkRecords(t, dsn), before, out)
 			}
 			server := cmdharness.Bin(t, "podium-server")
-			first := runBin(t, server, "", env, nil, 90*time.Second, "layer-keys", "migrate")
-			second := runBin(t, server, "", env, nil, 90*time.Second, "layer-keys", "migrate")
+			// The command runs without PODIUM_NO_EMBEDDINGS and without the API
+			// key of the openai provider that a standard store defaults to,
+			// which a start refuses, because it opens no embedding provider.
+			migrateEnv := []string{"OPENAI_API_KEY="}
+			for _, kv := range env {
+				if !strings.HasPrefix(kv, "PODIUM_NO_EMBEDDINGS=") {
+					migrateEnv = append(migrateEnv, kv)
+				}
+			}
+			first := runBin(t, server, "", migrateEnv, nil, 90*time.Second, "layer-keys", "migrate")
+			second := runBin(t, server, "", migrateEnv, nil, 90*time.Second, "layer-keys", "migrate")
 			if first.Exit != 0 || !strings.Contains(first.Stdout, "manifests key") || second.Exit != 0 ||
 				!strings.Contains(second.Stdout, "layer-keys: 0 part(s) committed") {
 				t.Fatalf("migrate runs: first exit=%d\n%s%s\nsecond exit=%d\n%s%s", first.Exit, first.Stdout, first.Stderr,

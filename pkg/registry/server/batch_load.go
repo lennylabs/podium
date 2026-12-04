@@ -5,7 +5,9 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"sort"
 	"unicode/utf8"
 
 	"github.com/lennylabs/podium/pkg/layer"
@@ -168,6 +170,10 @@ func (s *Server) handleBatchLoad(w http.ResponseWriter, r *http.Request) {
 			"ids exceeds the batch cap of 50")
 		return
 	}
+	if msg := strayPinKey(req); msg != "" {
+		writeError(w, http.StatusBadRequest, "registry.invalid_argument", msg)
+		return
+	}
 	// Spec: §4.7.6 — an over-long session_id refuses the whole request.
 	if err := core.CheckSessionID(req.SessionID); err != nil {
 		writeError(w, http.StatusBadRequest, "registry.invalid_argument", err.Error())
@@ -190,6 +196,38 @@ func (s *Server) handleBatchLoad(w http.ResponseWriter, r *http.Request) {
 		}))
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// strayPinKey returns the refusal message of a request whose layer_pins or
+// version_pins holds a key that ids does not list, naming the member and the
+// key, and "" when every key names a requested ID. Such a key is most often a
+// mistyped ID, and ignoring it would load another copy or version than the
+// caller meant. layer_pins is checked first, and the keys of each member in
+// byte order, so the message names the same key on every run.
+//
+// Spec: §7.6.2 (Wire format)
+func strayPinKey(req BatchLoadRequest) string {
+	requested := make(map[string]bool, len(req.IDs))
+	for _, id := range req.IDs {
+		requested[id] = true
+	}
+	for _, m := range []struct {
+		member string
+		pins   map[string]string
+	}{{"layer_pins", req.LayerPins}, {"version_pins", req.VersionPins}} {
+		keys := make([]string, 0, len(m.pins))
+		for k := range m.pins {
+			if !requested[k] {
+				keys = append(keys, k)
+			}
+		}
+		if len(keys) == 0 {
+			continue
+		}
+		sort.Strings(keys)
+		return fmt.Sprintf("%s key %q names no ID that ids lists", m.member, keys[0])
+	}
+	return ""
 }
 
 // admitPrefix charges n items in request order through allow and returns how

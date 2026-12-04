@@ -329,6 +329,33 @@ func TestLayerWire_HiddenLayerAnswersAsAMissingLayer(t *testing.T) {
 	lwAssertNotFoundShape(t, missing)
 }
 
+// Spec: §4.6 (Layer-qualified reads) — a qualified load whose named layer is
+// visible and holds the ID, but holds no version that meets the pin, answers
+// byte for byte as a load that names a layer the caller cannot see or a layer
+// that does not exist, for an exact version, a range, and a content hash.
+func TestLayerWire_UnmetPinAnswersAsAMissingLayer(t *testing.T) {
+	t.Parallel()
+	e := newLWEnv(t, lwWorld{personal: "holds"})
+	hash := "sha256:" + strings.Repeat("0", 64)
+	for _, pin := range []string{"9.9.9", "9.x", hash} {
+		var want string
+		for i, layerID := range []string{"alice-personal", "no-such-layer", "team-finance"} {
+			r := e.do(t, http.MethodGet, lwLoadPath(lwQuery("layer", layerID, "version", pin)), "bob", nil, nil)
+			got := r.comparable()
+			if i == 0 {
+				want = got
+				if r.status != http.StatusNotFound || !bytes.Contains(r.body, []byte(`: artifact `+lwID+`"`)) {
+					t.Fatalf("pin %s hidden layer = %s, want registry.not_found naming the artifact", pin, got)
+				}
+				continue
+			}
+			if got != want {
+				t.Errorf("pin %s layer %s:\n%s\n=== hidden layer\n%s", pin, layerID, got, want)
+			}
+		}
+	}
+}
+
 // Spec: §4.6 (Layer-qualified reads) — a soft-deleted layer answers as a
 // layer that does not exist, for the caller who owned it.
 func TestLayerWire_SoftDeletedLayerAnswersAsAMissingLayer(t *testing.T) {

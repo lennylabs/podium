@@ -1738,7 +1738,7 @@ func (r *Registry) LoadArtifact(ctx context.Context, id layer.Identity, artifact
 		return nil, err
 	}
 	if len(copies.ids) == 0 {
-		return nil, fmt.Errorf("%w: artifact %s", ErrNotFound, artifactID)
+		return nil, missingArtifact(artifactID)
 	}
 	// §6.3.1 fine-grained scopes: a load grant (with any "@version" pin)
 	// must cover the resolved record, otherwise the load is outside the
@@ -1768,10 +1768,10 @@ func (r *Registry) LoadArtifact(ctx context.Context, id layer.Identity, artifact
 		// exist: the same registry.not_found message, a read event of result
 		// size 0, and no §8.7 load count.
 		if bridgeRefuses(ctx, rec) {
-			return nil, fmt.Errorf("%w: artifact %s", ErrNotFound, artifactID)
+			return nil, missingArtifact(artifactID)
 		}
 		if scopes.Active() && !scopes.AllowsLoad(artifactID, rec.Version) {
-			return nil, fmt.Errorf("%w: artifact %s", ErrNotFound, artifactID)
+			return nil, missingArtifact(artifactID)
 		}
 		// §8.2 manifest-declared redaction + §4.7.5 read-event context:
 		// record the resolved version/content_hash/layer and carry the
@@ -1869,6 +1869,9 @@ func (r *Registry) LoadArtifact(ctx context.Context, id layer.Identity, artifact
 		if c, ok := contentPinMatch(serving.rows, "sha256:"+pin.Hash); ok {
 			return assemble(c)
 		}
+		if opts.Layer != "" {
+			return nil, missingArtifact(artifactID)
+		}
 		return nil, fmt.Errorf("%w: no version with content hash sha256:%s", ErrNotFound, pin.Hash)
 	}
 	versions := make([]string, 0, len(serving.rows))
@@ -1899,6 +1902,9 @@ func (r *Registry) LoadArtifact(ctx context.Context, id layer.Identity, artifact
 		resolved, err = version.Resolve(pin, versions)
 	}
 	if err != nil {
+		if opts.Layer != "" {
+			return nil, missingArtifact(artifactID)
+		}
 		return nil, fmt.Errorf("%w: %v", ErrNotFound, err)
 	}
 	rec, _ := rowOfVersion(serving.rows, resolved)
@@ -1909,6 +1915,19 @@ func (r *Registry) LoadArtifact(ctx context.Context, id layer.Identity, artifact
 		r.recordSessionPin(sessionPin, sessionCopy{layer: rec.Layer, version: rec.Version})
 	}
 	return assemble(rec)
+}
+
+// missingArtifact is the answer of a load of an ID that does not exist, which
+// every load that must not tell its case apart gives: a hidden or out-of-scope
+// ID, a record refused to the bridge, and each layer-qualified load that
+// resolves nothing. A qualified load of a layer that does not exist, is not
+// visible, or is soft-deleted reads as a missing ID, so a visible layer that
+// holds the ID and no version meeting the pin answers with the same message;
+// a message that named the pin would tell those cases apart.
+//
+// Spec: §4.6 (Layer-qualified reads)
+func missingArtifact(artifactID string) error {
+	return fmt.Errorf("%w: artifact %s", ErrNotFound, artifactID)
 }
 
 // rowOfVersion returns the row of rows, one layer's copy of an ID, that holds
@@ -2174,13 +2193,18 @@ func ManifestBodyKey(doc []byte) string {
 // layer. Only documents above the inline cutoff are stored externally, so the
 // hash is computed for those alone.
 //
-// Spec: §13.12 filesystem backend, §4.1, §4.6.
-func (r *Registry) ResolveResourceOwner(ctx context.Context, id layer.Identity, key string) (string, bool) {
-	view, err := r.callerView(ctx, id)
+// asAdmin applies the §4.7.2 admin diagnostic override that the read which
+// handed out the URL used: the caller must hold the admin role, the override
+// is audited before any row is read, and the candidates are the tenant's
+// servable rows of every layer, narrowed by the read scope, as an as_admin
+// load reads them. A caller without the role owns nothing through it.
+//
+// Spec: §13.12 filesystem backend, §4.1, §4.6, §4.7.2.
+func (r *Registry) ResolveResourceOwner(ctx context.Context, id layer.Identity, key string, asAdmin bool) (string, bool) {
+	visible, err := r.ownerCandidates(ctx, id, key, asAdmin)
 	if err != nil {
 		return "", false
 	}
-	visible := view.rows
 	want := "sha256:" + key
 	for _, m := range visible {
 		for _, ref := range m.Resources {
@@ -2197,6 +2221,20 @@ func (r *Registry) ResolveResourceOwner(ctx context.Context, id layer.Identity, 
 		return m.ArtifactID, true
 	}
 	return "", false
+}
+
+// ownerCandidates returns the rows ResolveResourceOwner searches for an owner
+// of key: the caller's view, or under the admin override every servable row
+// of the tenant within the caller's read scope.
+func (r *Registry) ownerCandidates(ctx context.Context, id layer.Identity, key string, asAdmin bool) ([]store.ManifestRecord, error) {
+	if !asAdmin {
+		view, err := r.callerView(ctx, id)
+		return view.rows, err
+	}
+	if err := r.authorizeVisibilityOverride(ctx, id, "sha256:"+key); err != nil {
+		return nil, err
+	}
+	return r.overrideRows(ctx, id)
 }
 
 // newestIfDeprecated returns the most recently ingested of rows, one layer's
