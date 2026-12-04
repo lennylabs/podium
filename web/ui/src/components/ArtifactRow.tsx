@@ -171,8 +171,8 @@ export function ArtifactRow({
             column holds the row's height whether the line is drawn or not, so
             omitting it leaves blank space under the identifier that reads as a
             description that failed to render. The absent case therefore states
-            itself, in the quiet tone the subdomain card and the compact
-            listing already state it in. */}
+            itself, in the quiet tone the domain table's Description cell
+            states it in. */}
         {artifact.description !== undefined && artifact.description !== '' ? (
           <p className="artifact-description">{artifact.description}</p>
         ) : (

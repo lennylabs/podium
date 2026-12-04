@@ -700,7 +700,7 @@ function Surface({
       // The page holds its filter in the address as the reader types, so it
       // is not keyed on the route: a remount per keystroke would drop the
       // focus from the field.
-      return <UsageSurface query={route.query} onError={onCatalogOutcome} />;
+      return <UsageSurface query={route.query} copy={route.copy} onError={onCatalogOutcome} />;
     case 'layers':
       // A restore moves the same figures the sidebar footer states, so the
       // recovery surface reports it the way every other layer write does.

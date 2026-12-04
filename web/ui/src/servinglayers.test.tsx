@@ -273,7 +273,7 @@ describe('the copy of a named layer', () => {
     // The qualified response carries no overrides, so no served-from line is
     // drawn on this page, though the bare read carried one.
     expect(within(viewer).queryByTestId('served-from')).toBeNull();
-    expect(document.title).toBe('pay-invoice in ⁨team-finance⁩ · Podium');
+    expect(document.title).toBe('pay-invoice in team-finance · Podium');
   });
 
   it('draws no banner where the serving layer is the layer the address names', async () => {
@@ -569,6 +569,77 @@ describe('the figures of the copy on screen', () => {
     });
     expect(usageBodies()[0]).not.toHaveProperty('copy_layer');
     expect(usageBodies()[0]).toMatchObject({ artifacts: [id] });
+  });
+
+  // Spec: §13.10 (Usage), §8.7 — the rail counts the copy on screen with
+  // copy_layer, so its link opens the Usage page on that copy, and the page
+  // lists the figure the rail stated rather than the sum across layers.
+  it('links the rail to the Usage page on the copy it counts, and the page reads that copy', async () => {
+    const daily = Array.from({ length: 30 }, (_, i) => ({
+      start: `2026-11-${String(i + 1).padStart(2, '0')}`,
+      end: `2026-11-${String(i + 1).padStart(2, '0')}`,
+      loads: i === 29 ? 13 : 0,
+      syncs: 0,
+      search_hits: 0,
+    }));
+    const copyUsage: Stub = {
+      body: {
+        ...(usageEmpty.body as Record<string, unknown>),
+        artifacts: [
+          {
+            artifact_id: id,
+            type: 'skill',
+            layer: 'org-defaults',
+            loads: 13,
+            syncs: 0,
+            search_hits: 0,
+            by_client: {},
+            by_harness: {},
+            series: daily,
+            last_loaded: '2026-11-30',
+            last_synced: null,
+          },
+        ],
+        artifact_count: 1,
+      },
+    };
+    const viewer = await openViewer(artifactHref(id, { layer: 'org-defaults' }), {
+      [loadURL('', 'org-defaults')]: { body: copyOf('org-defaults', '1.3.0') },
+      [loadURL()]: { body: copyOf('team-finance', '2.2.0') },
+      '/v1/usage': copyUsage,
+    });
+    const section = await within(viewer).findByTestId('rail-usage');
+    await waitFor(() => {
+      expect(section.textContent).toContain('13');
+    });
+    const link = within(section).getByRole('link', { name: 'Open in Usage →' });
+    expect(link.getAttribute('href')).toBe(`#/usage/${encodedID}@layer:org-defaults`);
+
+    requests.length = 0;
+    navigate(link.getAttribute('href') ?? '');
+    const note = await screen.findByTestId('usage-copy');
+    expect(note.textContent).toContain('Counting the copy in org-defaults.');
+    const list = await screen.findByRole('table', { name: 'Usage by artifact' });
+    await within(list).findByText('org-defaults');
+    const listReads = usageBodies().filter((body) => body.granularity === undefined);
+    expect(listReads.length).toBeGreaterThan(0);
+    for (const body of listReads) {
+      expect(body).toMatchObject({ artifacts: [id], copy_layer: 'org-defaults' });
+      expect(body).not.toHaveProperty('layers');
+      expect(body).not.toHaveProperty('query');
+    }
+
+    // Leaving the copy lists the ID across every layer again.
+    requests.length = 0;
+    fireEvent.click(within(note).getByRole('button', { name: 'Count every layer' }));
+    await waitFor(() => {
+      expect(usageBodies().some((body) => body.query === id)).toBe(true);
+    });
+    expect(usageBodies().every((body) => !('copy_layer' in body))).toBe(true);
+    expect(screen.queryByTestId('usage-copy')).toBeNull();
+    await waitFor(() => {
+      expect(window.location.hash).toBe(`#/usage/${encodedID}`);
+    });
   });
 
   it('reads no usage on a bare address until the page response arrives', async () => {

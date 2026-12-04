@@ -19683,7 +19683,11 @@ describe("usage", () => {
       expect(section.textContent).toContain("today");
       expect(section.textContent).toContain("3 days ago");
       expect(within(section).getByRole("img").children).toHaveLength(30);
-      expect(within(section).getByRole("link", { name: "Open in Usage →" }).getAttribute("href")).toBe(usageHref(traceReview));
+      // The rail counts the copy of the response's layer, and its link opens
+      // the Usage page on that copy.
+      expect(within(section).getByRole("link", { name: "Open in Usage →" }).getAttribute("href")).toBe(
+        `${usageHref(traceReview)}@layer:platform`,
+      );
     });
 
     it("states no activity for an artifact the report has no counts for", async () => {

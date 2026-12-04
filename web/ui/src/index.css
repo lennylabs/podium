@@ -5421,8 +5421,8 @@ a.info-link:focus-visible {
 
 /* The at-scale section header: the label and the count on the left, the
    controls over the listing pushed to the row's right edge. At this count the
-   listing needs a filter, and a filter under its own label above the grid
-   costs a row the compact treatment exists to save. */
+   listing needs a filter, and a filter under its own label above the table
+   costs a row of the first screen. */
 .section-head {
   display: flex;
   flex-wrap: wrap;
@@ -8143,6 +8143,24 @@ button.cluster-row-selected:hover {
   font: inherit;
 }
 
+/* Opened from an artifact page that reads one layer's copy, the list counts
+   that copy alone, and the line under the filters says so beside the way back
+   to the count across every layer. */
+.usage-copy-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 12px;
+  color: var(--meta);
+  font-size: 12.5px;
+}
+
+.usage-copy-note .mono {
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
 .usage-count {
   margin-left: auto;
   color: var(--faint);
@@ -8236,8 +8254,8 @@ button.cluster-row-selected:hover {
 
 /* The outcome mark of a row (§13.10): a 16px shield in the ok tone for a
    verified outcome, and a shield and the word "Failed" in the danger tone for
-   a failed one. It sits after the version on a search result and a domain
-   row, and beside the identifier in the compact table. The mark is a
+   a failed one. It sits after the version on a search result, and beside the
+   identifier in the Artifact cell of the domain table. The mark is a
    control, so it carries a focus ring and nothing else of a button. */
 .outcome-mark {
   display: inline-flex;

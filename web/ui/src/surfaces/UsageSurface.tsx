@@ -44,10 +44,20 @@ function windowParams(w: UsageWindow): Pick<UsageQuery, 'days' | 'from' | 'to'> 
 }
 
 /** UsageSurface is the usage page. `query` is the artifact ID text the list
- * opens filtered by, which the artifact viewer's link sets.
+ * opens filtered by, which the artifact viewer's link sets, and `copy` the
+ * layer whose copy of that artifact the list opens counting, which the link
+ * sets from the copy its rail counts.
  *
  * Spec: §13.10, §8.7 */
-export function UsageSurface({ query, onError }: { query: string; onError: (err: unknown) => void }) {
+export function UsageSurface({
+  query,
+  copy = '',
+  onError,
+}: {
+  query: string;
+  copy?: string;
+  onError: (err: unknown) => void;
+}) {
   const [range, setRange] = useState<UsageWindow>({ days: 30 });
   const summary = useAsync(
     () => usageReport({ ...windowParams(range), granularity: 'day', limit: 1 }),
@@ -83,6 +93,7 @@ export function UsageSurface({ query, onError }: { query: string; onError: (err:
             range={range}
             layers={report.layers.map((l) => l.layer)}
             initialQuery={query}
+            initialCopy={copy}
             today={'days' in range ? report.to : new Date().toISOString().slice(0, 10)}
           />
         </>
@@ -299,19 +310,27 @@ function LayerUsage({ report }: { report: UsageReport }) {
  * layer menus, the count, and the sortable table that pages with the
  * report's cursor. Every change to a filter or the sort reads the list from
  * its first page, because a cursor belongs to the order it was issued in
- * (§8.7). */
+ * (§8.7).
+ *
+ * Opened on a copy, the list counts that layer's copy of the one artifact the
+ * filter names, read with the artifact and `copy_layer`, which is how the
+ * artifact viewer's rail counts the copy on screen. A change of the filter
+ * or of the layer menu leaves the copy and lists by ID text again. */
 function ArtifactUsage({
   range,
   layers,
   initialQuery,
+  initialCopy,
   today,
 }: {
   range: UsageWindow;
   layers: string[];
   initialQuery: string;
+  initialCopy: string;
   today: string;
 }) {
   const [filter, setFilter] = useState(initialQuery);
+  const [copy, setCopy] = useState(initialQuery === '' ? '' : initialCopy);
   const [type, setType] = useState('');
   const [layer, setLayer] = useState('');
   const [sort, setSort] = useState<SortKey>('loads');
@@ -324,19 +343,34 @@ function ArtifactUsage({
   const [moreFailed, setMoreFailed] = useState(false);
   const sentinel = useRef<HTMLDivElement | null>(null);
   const typed = useDebounced(filter.trim());
-  // The address carries the filter text, so a copied link opens the list the
-  // reader filtered.
+  // The address carries the filter text and the copy, so a copied link opens
+  // the list the reader filtered.
   useEffect(() => {
-    replaceRoute(usageHref(typed));
-  }, [typed]);
-  const params: UsageQuery = {
-    ...windowParams(range),
-    query: typed === '' ? undefined : typed,
-    types: type === '' ? undefined : [type],
-    layers: layer === '' ? undefined : [layer],
-    sort,
-    order,
-    limit: listPage,
+    replaceRoute(usageHref(typed, copy));
+  }, [typed, copy]);
+  const params: UsageQuery =
+    copy !== ''
+      ? {
+          ...windowParams(range),
+          artifacts: [initialQuery],
+          copy_layer: copy,
+          types: type === '' ? undefined : [type],
+          sort,
+          order,
+          limit: listPage,
+        }
+      : {
+          ...windowParams(range),
+          query: typed === '' ? undefined : typed,
+          types: type === '' ? undefined : [type],
+          layers: layer === '' ? undefined : [layer],
+          sort,
+          order,
+          limit: listPage,
+        };
+  const typeFilter = (value: string) => {
+    setFilter(value);
+    setCopy('');
   };
   const key = JSON.stringify(params);
   const list = useAsync(() => usageReport(params), [key]);
@@ -448,7 +482,7 @@ function ArtifactUsage({
     <section className="usage-artifacts" aria-label="By artifact">
       <h2 className="usage-section-title">By artifact</h2>
       <div className="usage-filters">
-        <FilterField label="Filter by artifact id" value={filter} onTyped={setFilter} />
+        <FilterField label="Filter by artifact id" value={filter} onTyped={typeFilter} />
         <label className="usage-menu">
           Type:
           <select
@@ -473,6 +507,7 @@ function ArtifactUsage({
             value={layer}
             onChange={(event) => {
               setLayer(event.target.value);
+              setCopy('');
             }}
           >
             <option value="">all</option>
@@ -489,6 +524,22 @@ function ArtifactUsage({
           </span>
         )}
       </div>
+      {copy !== '' && (
+        <p className="usage-copy-note" data-testid="usage-copy">
+          <span>
+            Counting the copy in <span className="mono">{copy}</span>.
+          </span>
+          <button
+            type="button"
+            className="button"
+            onClick={() => {
+              setCopy('');
+            }}
+          >
+            Count every layer
+          </button>
+        </p>
+      )}
       {list.error !== null && (
         <ErrorState error={list.error} title="The artifact list did not load." onRetry={list.reload} />
       )}
