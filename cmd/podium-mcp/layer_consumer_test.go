@@ -215,10 +215,17 @@ func TestLoadArtifact_NonStringLayerRefused(t *testing.T) {
 	t.Parallel()
 	stub := twoCopies()
 	s := newCopyBridge(t, stub, "")
-	for _, v := range []any{5, float64(5), true, []any{"team-finance"}, map[string]any{"id": "team-finance"}} {
-		out := envelope(t, s.loadArtifact(map[string]any{"id": "team/x", "layer": v}))
-		if out["code"] != "registry.invalid_argument" {
-			t.Errorf("layer %#v = %v, want registry.invalid_argument", v, out)
+	for _, c := range []struct {
+		v    any
+		want string
+	}{
+		{5, "got a number"}, {float64(5), "got a number"}, {true, "got a boolean"},
+		{[]any{"team-finance"}, "got an array"}, {map[string]any{"id": "team-finance"}, "got an object"},
+		{struct{}{}, "got a value that is not a string"},
+	} {
+		out := envelope(t, s.loadArtifact(map[string]any{"id": "team/x", "layer": c.v}))
+		if msg, _ := out["message"].(string); out["code"] != "registry.invalid_argument" || !strings.Contains(msg, c.want) {
+			t.Errorf("layer %#v = %v, want registry.invalid_argument naming %q", c.v, out, c.want)
 		}
 	}
 	if n := len(stub.seen()); n != 0 {

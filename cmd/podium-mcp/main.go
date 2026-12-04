@@ -1768,9 +1768,25 @@ func checkLayerArg(args map[string]any) error {
 		return nil
 	}
 	if _, ok := v.(string); !ok {
-		return fmt.Errorf("registry.invalid_argument: the layer argument must be a string, got %T", v)
+		return fmt.Errorf("registry.invalid_argument: the layer argument must be a string, got %s", jsonTypeName(v))
 	}
 	return nil
+}
+
+// jsonTypeName names the JSON type of a decoded argument value, as a reader
+// of the request wrote it, rather than the Go type it decoded to.
+func jsonTypeName(v any) string {
+	switch v.(type) {
+	case bool:
+		return "a boolean"
+	case float64, int, int64, json.Number:
+		return "a number"
+	case []any, []string:
+		return "an array"
+	case map[string]any:
+		return "an object"
+	}
+	return "a value that is not a string"
 }
 
 // layerRefOf returns the §4.2 layer reference of a layer a request names,
