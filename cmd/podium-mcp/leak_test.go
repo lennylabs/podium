@@ -1,12 +1,14 @@
 package main
 
 import (
+	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"testing"
 
-	"go.uber.org/goleak"
-
 	"github.com/lennylabs/podium/internal/testharness"
+	"github.com/lennylabs/podium/internal/testharness/homeguard"
 )
 
 // Spec: §6.4 / §6.3.2.1 — the stdio bridge's serve loop starts two
@@ -30,9 +32,21 @@ import (
 // CloseIdleConnections called". TestRevalidatedLatest_RefreshesOnlyAfterVerification/304_refused
 // failed that way in CI run 46507230849. With keep-alives off, no connection
 // enters the pool. No test in this package depends on connection reuse.
+//
+// The tests run under homeguard.RunMainInHome's isolation: HOME and the
+// working directory are a temporary directory, so a loadConfig call that a
+// test makes without its own HOME reads no ~/.podium/sync.yaml of the
+// developer, and workspace discovery from the package directory does not
+// climb into ~/.podium when the checkout lies under the home.
 func TestMain(m *testing.M) {
 	testharness.DisableDefaultKeepAlives()
-	goleak.VerifyTestMain(m)
+	abs, err := filepath.Abs(vectorFile)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "TestMain: resolve %s: %v\n", vectorFile, err)
+		os.Exit(1)
+	}
+	vectorFile = abs
+	os.Exit(homeguard.RunInHome(func() int { return homeguard.RunWithoutLeaks(m) }))
 }
 
 // TestMain_BodilessResponseSurvivesCloseIdle pins the TestMain setting: a
@@ -48,5 +62,24 @@ func TestMain_BodilessResponseSurvivesCloseIdle(t *testing.T) {
 	}
 	if err := testharness.CloseIdleDuringBodilessResponse(t, tr); err != nil {
 		t.Fatalf("a 304 through the default transport: %v", err)
+	}
+}
+
+// TestMain_RunsInTheTemporaryHome pins TestMain's isolation: HOME is not the
+// account home, and the working directory is HOME, so workspace discovery
+// from loadConfig starts outside the checkout.
+func TestMain_RunsInTheTemporaryHome(t *testing.T) {
+	home := os.Getenv("HOME")
+	if h, err := accountHome(); err == nil && home == h {
+		t.Fatalf("HOME = %q, the account home", home)
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rw, _ := filepath.EvalSymlinks(wd)
+	rh, _ := filepath.EvalSymlinks(home)
+	if rw == "" || rw != rh {
+		t.Errorf("working directory = %s, want HOME %s", wd, home)
 	}
 }

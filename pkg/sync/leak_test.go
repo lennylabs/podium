@@ -1,9 +1,10 @@
 package sync_test
 
 import (
+	"os"
 	"testing"
 
-	"go.uber.org/goleak"
+	"github.com/lennylabs/podium/internal/testharness/homeguard"
 )
 
 // Spec: §7.5.4 — `podium sync --watch` subscribes to registry change events and
@@ -13,6 +14,10 @@ import (
 // goroutine-leak guard asserts that the package's tests leave no goroutine
 // running past their context, so a regression that drops a ctx.Done() exit (a
 // genuine leak) fails the test binary instead of silently surviving.
+//
+// The tests run under homeguard.Run, which points HOME at a temporary
+// directory for the test binary and fails the run when the real ~/.podium
+// changed, because the package's defaults resolve paths under the home.
 func TestMain(m *testing.M) {
-	goleak.VerifyTestMain(m)
+	os.Exit(homeguard.Run(func() int { return homeguard.RunWithoutLeaks(m) }))
 }

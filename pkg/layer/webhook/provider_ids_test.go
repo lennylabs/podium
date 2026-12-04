@@ -47,7 +47,7 @@ func TestBitbucket_VerifyHMACSHA256(t *testing.T) {
 	if err := bb.Verify(body, sig, secret); err != nil {
 		t.Errorf("matching: %v", err)
 	}
-	if err := bb.Verify(body, "deadbeef", secret); !errors.Is(err, webhook.ErrInvalidSignature) {
+	if err := bb.Verify(body, "sha256=deadbeef", secret); !errors.Is(err, webhook.ErrInvalidSignature) {
 		t.Errorf("mismatched: %v", err)
 	}
 	if err := bb.Verify(body, "", secret); !errors.Is(err, webhook.ErrInvalidSignature) {

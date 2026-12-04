@@ -63,6 +63,27 @@ func equalHex(sum []byte, expectedHex string) bool {
 	return err == nil && hmac.Equal(sum, got)
 }
 
+// verifySHA256 checks a "sha256=<hex>" signature, the form GitHub and
+// Bitbucket Cloud both send, against HMAC-SHA256(body, secret) in constant
+// time. Any other method, or a value with no method, is ErrUnsupportedScheme.
+// The body is hashed before any check, so every call computes exactly one
+// HMAC-SHA256 whatever the signature and the secret hold (§7.3.1 Inbound
+// webhook refusals).
+func verifySHA256(body []byte, signature, secret string) error {
+	scheme, digest, split := strings.Cut(signature, "=")
+	sum := bodyMAC(body, []byte(secret), sha256.New)
+	if signature == "" || secret == "" {
+		return ErrInvalidSignature
+	}
+	if !split || scheme != "sha256" {
+		return ErrUnsupportedScheme
+	}
+	if !equalHex(sum, digest) {
+		return ErrInvalidSignature
+	}
+	return nil
+}
+
 // GitHub verifies GitHub-style webhook signatures. The signature is
 // passed in the X-Hub-Signature-256 header in the form "sha256=<hex>".
 // The legacy X-Hub-Signature "sha1=<hex>" form is not accepted.
@@ -81,18 +102,7 @@ func (GitHub) ConstantWork() {}
 // webhook refusals). The body is hashed once before any check, so a missing
 // secret or a malformed signature costs the same hashing as a wrong one.
 func (GitHub) Verify(body []byte, signature, secret string) error {
-	scheme, digest, split := strings.Cut(signature, "=")
-	sum := bodyMAC(body, []byte(secret), sha256.New)
-	if signature == "" || secret == "" {
-		return ErrInvalidSignature
-	}
-	if !split || scheme != "sha256" {
-		return ErrUnsupportedScheme
-	}
-	if !equalHex(sum, digest) {
-		return ErrInvalidSignature
-	}
-	return nil
+	return verifySHA256(body, signature, secret)
 }
 
 // GitLab verifies GitLab webhook signatures. GitLab uses a shared
@@ -121,9 +131,11 @@ func (GitLab) Verify(body []byte, signature, secret string) error {
 	return nil
 }
 
-// Bitbucket verifies Bitbucket Cloud webhook signatures. Bitbucket
-// signs payloads with HMAC-SHA256 in the X-Hub-Signature header
-// (similar to GitHub but always sha256 prefix-less).
+// Bitbucket verifies Bitbucket webhook signatures. Bitbucket Cloud, Server,
+// and Data Center sign the raw body with HMAC-SHA256 under the webhook secret
+// and send the result in the X-Hub-Signature header as "sha256=<hex>", the
+// WebSub method=signature form. Server and Data Center let an operator pick
+// another HMAC algorithm, whose method this provider refuses.
 type Bitbucket struct{}
 
 // ID returns "bitbucket".
@@ -132,17 +144,14 @@ func (Bitbucket) ID() string { return "bitbucket" }
 // ConstantWork declares that Verify hashes the body exactly once.
 func (Bitbucket) ConstantWork() {}
 
-// Verify computes HMAC-SHA256(body, secret) and constant-time-compares
-// against the received hex digest. The body is hashed before any check.
+// Verify expects signature in the form "sha256=<hex>". Bitbucket documents
+// the method as one that can change, so a value with another method, or with
+// none, is refused as an unsupported scheme rather than checked under a hash
+// the registry does not compute (§7.3.1 Inbound webhook refusals). The body is
+// hashed once before any check, so a missing secret or a malformed signature
+// costs the same hashing as a wrong one.
 func (Bitbucket) Verify(body []byte, signature, secret string) error {
-	sum := bodyMAC(body, []byte(secret), sha256.New)
-	if signature == "" || secret == "" {
-		return ErrInvalidSignature
-	}
-	if !equalHex(sum, signature) {
-		return ErrInvalidSignature
-	}
-	return nil
+	return verifySHA256(body, signature, secret)
 }
 
 // Sign produces a signature for body under secret using the named
@@ -150,16 +159,12 @@ func (Bitbucket) Verify(body []byte, signature, secret string) error {
 // outbound webhooks.
 func Sign(providerID string, body []byte, secret string) (string, error) {
 	switch providerID {
-	case "github":
+	case "github", "bitbucket":
 		mac := hmac.New(sha256.New, []byte(secret))
 		_, _ = mac.Write(body)
 		return "sha256=" + hex.EncodeToString(mac.Sum(nil)), nil
 	case "gitlab":
 		return secret, nil
-	case "bitbucket":
-		mac := hmac.New(sha256.New, []byte(secret))
-		_, _ = mac.Write(body)
-		return hex.EncodeToString(mac.Sum(nil)), nil
 	}
 	return "", ErrUnsupportedScheme
 }

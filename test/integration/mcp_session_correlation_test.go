@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lennylabs/podium/internal/testharness/cmdharness"
 	"github.com/lennylabs/podium/pkg/layer"
 	"github.com/lennylabs/podium/pkg/registry/core"
 	"github.com/lennylabs/podium/pkg/registry/server"
@@ -46,7 +47,8 @@ func TestPodiumMCP_AdvertisesAndThreadsSession(t *testing.T) {
 	t.Cleanup(reg.Close)
 
 	bin := buildMCP(t)
-	cmd := exec.Command(bin, mcpSeamArgs(t)...)
+	cmd := exec.Command(bin, cmdharness.MCPSeamArgs(t)...)
+	cmd.Dir = cmdharness.IsolatedHome(t)
 	cmd.Env = append(cmd.Env, "PODIUM_VERIFY_SIGNATURES=never", "PODIUM_REGISTRY="+reg.URL, "PODIUM_CACHE_DIR="+t.TempDir())
 	cmd.Stdin = bytes.NewReader(newlineDelimitedRequests([]rpcCall{
 		{Method: "initialize", ID: 1},
@@ -153,7 +155,8 @@ type bridgeProc struct {
 
 func newBridgeProc(t *testing.T, bin, registryURL string) *bridgeProc {
 	t.Helper()
-	cmd := exec.Command(bin, mcpSeamArgs(t)...)
+	cmd := exec.Command(bin, cmdharness.MCPSeamArgs(t)...)
+	cmd.Dir = cmdharness.IsolatedHome(t)
 	cmd.Env = append(cmd.Env, "PODIUM_VERIFY_SIGNATURES=never", "PODIUM_REGISTRY="+registryURL, "PODIUM_CACHE_DIR="+t.TempDir())
 	in, err := cmd.StdinPipe()
 	if err != nil {

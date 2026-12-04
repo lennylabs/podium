@@ -141,7 +141,10 @@ func smallteamRawExecFail(t *testing.T, env []string, args ...string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, args...)
-	cmd.Env = mergeEnv(env...)
+	// An empty working directory keeps §7.5.2 workspace discovery from
+	// climbing out of the checkout into the real ~/.podium.
+	cmd.Dir = cmdharness.IsolatedHome(t)
+	cmd.Env = isolatedEnv(t, env...)
 	cmd.Stdin = bytes.NewReader(nil)
 	var out bytes.Buffer
 	cmd.Stdout = &out
@@ -769,7 +772,10 @@ func TestStandaloneServer_LayerWatch(t *testing.T) {
 	bin := cmdharness.Bin(t, "podium")
 	watchCmd := exec.Command(bin, "layer", "watch",
 		"--registry", srv.BaseURL, "--id", layerID, "--interval", "2s")
-	watchCmd.Env = mergeEnv("HOME="+t.TempDir(), "PODIUM_NO_AUTOSTANDALONE=1")
+	// An empty working directory keeps §7.5.2 workspace discovery from
+	// climbing out of the checkout into the real ~/.podium.
+	watchCmd.Dir = cmdharness.IsolatedHome(t)
+	watchCmd.Env = isolatedEnv(t, "HOME="+t.TempDir(), "PODIUM_NO_AUTOSTANDALONE=1")
 	watchCmd.Stdin = bytes.NewReader(nil)
 	watchCmd.Stdout = logf
 	watchCmd.Stderr = logf

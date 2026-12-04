@@ -3,8 +3,8 @@ package integration
 import (
 	"bytes"
 	"encoding/json"
+	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -46,7 +46,8 @@ func TestPodiumMCP_InitializeReturnsCapabilities(t *testing.T) {
 	h := registryharness.New(t)
 
 	bin := buildMCP(t)
-	cmd := exec.Command(bin, mcpSeamArgs(t)...)
+	cmd := exec.Command(bin, cmdharness.MCPSeamArgs(t)...)
+	cmd.Dir = cmdharness.IsolatedHome(t)
 	cmd.Env = append(cmd.Env, "PODIUM_VERIFY_SIGNATURES=never", "PODIUM_REGISTRY="+h.URL)
 	cmd.Stdin = bytes.NewReader(newlineDelimitedRequests([]rpcCall{
 		{Method: "initialize", ID: 1},
@@ -75,7 +76,8 @@ func TestPodiumMCP_ToolsListReturnsMetaTools(t *testing.T) {
 	t.Parallel()
 	h := registryharness.New(t)
 	bin := buildMCP(t)
-	cmd := exec.Command(bin, mcpSeamArgs(t)...)
+	cmd := exec.Command(bin, cmdharness.MCPSeamArgs(t)...)
+	cmd.Dir = cmdharness.IsolatedHome(t)
 	cmd.Env = append(cmd.Env, "PODIUM_VERIFY_SIGNATURES=never", "PODIUM_REGISTRY="+h.URL)
 	cmd.Stdin = bytes.NewReader(newlineDelimitedRequests([]rpcCall{
 		{Method: "tools/list", ID: 1},
@@ -104,7 +106,8 @@ func TestPodiumMCP_RejectsFilesystemRegistry(t *testing.T) {
 	t.Parallel()
 	bin := buildMCP(t)
 	dir := t.TempDir()
-	cmd := exec.Command(bin, mcpSeamArgs(t)...)
+	cmd := exec.Command(bin, cmdharness.MCPSeamArgs(t)...)
+	cmd.Dir = cmdharness.IsolatedHome(t)
 	// An absolute filesystem path is a §7.5.2 filesystem source.
 	cmd.Env = append(cmd.Env, "PODIUM_VERIFY_SIGNATURES=never", "PODIUM_REGISTRY="+dir)
 	// No stdin is consumed: the bridge must reject the config before serving.
@@ -133,7 +136,8 @@ func TestPodiumMCP_RejectsFilesystemRegistry(t *testing.T) {
 func TestPodiumMCP_RejectsUnknownHarness(t *testing.T) {
 	t.Parallel()
 	bin := buildMCP(t)
-	cmd := exec.Command(bin, mcpSeamArgs(t)...)
+	cmd := exec.Command(bin, cmdharness.MCPSeamArgs(t)...)
+	cmd.Dir = cmdharness.IsolatedHome(t)
 	cmd.Env = append(cmd.Env,
 		"PODIUM_VERIFY_SIGNATURES=never",
 		"PODIUM_REGISTRY=http://127.0.0.1:1", // server source so only the harness is at fault
@@ -171,7 +175,8 @@ func TestPodiumMCP_ToolsListDescriptionsSchemasAndInstructions(t *testing.T) {
 	t.Parallel()
 	h := registryharness.New(t)
 	bin := buildMCP(t)
-	cmd := exec.Command(bin, mcpSeamArgs(t)...)
+	cmd := exec.Command(bin, cmdharness.MCPSeamArgs(t)...)
+	cmd.Dir = cmdharness.IsolatedHome(t)
 	cmd.Env = append(cmd.Env, "PODIUM_VERIFY_SIGNATURES=never", "PODIUM_REGISTRY="+h.URL)
 	cmd.Stdin = bytes.NewReader(newlineDelimitedRequests([]rpcCall{
 		{Method: "initialize", ID: 1, Params: map[string]any{"protocolVersion": "2024-11-05"}},
@@ -258,7 +263,8 @@ func TestPodiumMCP_ToolsCallProxiesSearchArtifacts(t *testing.T) {
 		},
 	)
 	bin := buildMCP(t)
-	cmd := exec.Command(bin, mcpSeamArgs(t)...)
+	cmd := exec.Command(bin, cmdharness.MCPSeamArgs(t)...)
+	cmd.Dir = cmdharness.IsolatedHome(t)
 	cmd.Env = append(cmd.Env, "PODIUM_VERIFY_SIGNATURES=never", "PODIUM_REGISTRY="+h.URL)
 	cmd.Stdin = bytes.NewReader(newlineDelimitedRequests([]rpcCall{
 		{Method: "tools/call", ID: 1, Params: map[string]any{
@@ -328,7 +334,8 @@ func TestPodiumMCP_ResourcesMirror(t *testing.T) {
 		},
 	)
 	bin := buildMCP(t)
-	cmd := exec.Command(bin, mcpSeamArgs(t)...)
+	cmd := exec.Command(bin, cmdharness.MCPSeamArgs(t)...)
+	cmd.Dir = cmdharness.IsolatedHome(t)
 	cmd.Env = append(cmd.Env, "PODIUM_VERIFY_SIGNATURES=never", "PODIUM_REGISTRY="+h.URL, "PODIUM_CACHE_DIR="+t.TempDir())
 	cmd.Stdin = bytes.NewReader(newlineDelimitedRequests([]rpcCall{
 		{Method: "initialize", ID: 1, Params: map[string]any{"protocolVersion": "2024-11-05"}},
@@ -391,19 +398,19 @@ func TestPodiumMCP_ResourcesMirror(t *testing.T) {
 }
 
 // buildMCP returns the podium-mcp binary the command harness builds with
-// the podiumtest tag, which defines the hidden flags mcpSeamArgs passes.
+// the podiumtest tag, which defines the hidden flags cmdharness.MCPSeamArgs
+// passes.
 func buildMCP(t testing.TB) string {
 	t.Helper()
 	return cmdharness.Bin(t, "podium-mcp")
 }
 
-// mcpSeamArgs are the hidden flags of a podiumtest build that replace the
-// account home and the machine file directory with directories of the
-// test, so a podium-mcp process reads no ~/.podium/sync.yaml of the
-// developer or the CI runner and no /etc/podium/sync.yaml (§4.7.11 Test
-// seam). The account home is the isolated HOME of the test.
-func mcpSeamArgs(t testing.TB) []string {
+// inheritedEnv returns the test process's environment with extra applied
+// and HOME, USERPROFILE, and PODIUM_CACHE_DIR inside the test's temporary
+// home for each of them that extra does not set, so a podium-mcp process
+// that inherits the environment never resolves the developer's real
+// ~/.podium.
+func inheritedEnv(t testing.TB, extra ...string) []string {
 	t.Helper()
-	home := cmdharness.IsolatedHome(t)
-	return []string{"--test-account-home", home, "--test-machine-config-dir", filepath.Join(home, ".no-machine-config")}
+	return append(os.Environ(), cmdharness.IsolatedEnv(t, extra...)...)
 }

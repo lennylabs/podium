@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/lennylabs/podium/internal/testharness"
+	"github.com/lennylabs/podium/internal/testharness/cmdharness"
 	"github.com/lennylabs/podium/internal/testharness/registryharness"
 )
 
@@ -24,7 +25,8 @@ func loadArtifactOver(t *testing.T, registry, cacheDir string, extraEnv ...strin
 // in-process state such as the bridge's session ID does not carry over.
 func loadArtifactWith(t *testing.T, bin, registry, cacheDir string, args map[string]any, extraEnv ...string) map[string]any {
 	t.Helper()
-	cmd := exec.Command(bin, mcpSeamArgs(t)...)
+	cmd := exec.Command(bin, cmdharness.MCPSeamArgs(t)...)
+	cmd.Dir = cmdharness.IsolatedHome(t)
 	cmd.Env = append(cmd.Env,
 		"PODIUM_VERIFY_SIGNATURES=never",
 		"PODIUM_REGISTRY="+registry,

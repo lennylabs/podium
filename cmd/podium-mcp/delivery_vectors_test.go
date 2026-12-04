@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -16,8 +17,9 @@ import (
 )
 
 // vectorFile is the cross-language §4.7.10 vector file the Go suite under
-// test/vectors generates.
-const vectorFile = "../../test/vectors/delivery-record.json"
+// test/vectors generates. TestMain makes it absolute before it moves the
+// working directory into the temporary home.
+var vectorFile = filepath.Join("..", "..", "test", "vectors", "delivery-record.json")
 
 // responseVector is one case of the vector file's responses section. Fetched
 // maps each presigned URL the body names to the base64 bytes the object store

@@ -193,7 +193,10 @@ func oidcRunLogin(t testing.TB, stub *oidcStub, extraEnv []string, loginTimeout 
 	args := append(baseArgs, extraArgs...)
 
 	cmd := exec.CommandContext(ctx, bin, args...)
-	cmd.Env = mergeEnv(append([]string{"PODIUM_NO_AUTOSTANDALONE=1"}, extraEnv...)...)
+	// An empty working directory keeps §7.5.2 workspace discovery from
+	// climbing out of the checkout into the real ~/.podium.
+	cmd.Dir = cmdharness.IsolatedHome(t)
+	cmd.Env = isolatedEnv(t, append([]string{"PODIUM_NO_AUTOSTANDALONE=1"}, extraEnv...)...)
 	cmd.Stdin = bytes.NewReader(nil)
 	var so, se bytes.Buffer
 	cmd.Stdout = &so
@@ -280,7 +283,7 @@ func TestAuth_PublicModeWithIdPFails(t *testing.T) {
 	defer cancel()
 	reg := writeRegistry(t, map[string]string{"seed/ARTIFACT.md": agentArtifact("seed")})
 	cmd := exec.CommandContext(ctx, bin, "serve", "--standalone", "--layer-path", reg)
-	cmd.Env = mergeEnv(
+	cmd.Env = isolatedEnv(t,
 		"HOME="+t.TempDir(),
 		"PODIUM_PUBLIC_MODE=true",
 		"PODIUM_IDENTITY_PROVIDER=external",
@@ -974,7 +977,10 @@ func TestAuth_GuessTokenURL(t *testing.T) {
 		"--issuer", srv.URL+"/oauth2/device",
 		"--client-id", "test-client",
 	)
-	cmd.Env = mergeEnv("PODIUM_NO_AUTOSTANDALONE=1")
+	// An empty working directory keeps §7.5.2 workspace discovery from
+	// climbing out of the checkout into the real ~/.podium.
+	cmd.Dir = cmdharness.IsolatedHome(t)
+	cmd.Env = isolatedEnv(t, "PODIUM_NO_AUTOSTANDALONE=1")
 	cmd.Stdin = bytes.NewReader(nil)
 	var se bytes.Buffer
 	cmd.Stderr = &se
@@ -1147,7 +1153,10 @@ func TestAuth_UnreachableIssuer(t *testing.T) {
 		"--issuer", "http://127.0.0.1:1/device",
 		"--client-id", "podium",
 	)
-	cmd.Env = mergeEnv("PODIUM_NO_AUTOSTANDALONE=1")
+	// An empty working directory keeps §7.5.2 workspace discovery from
+	// climbing out of the checkout into the real ~/.podium.
+	cmd.Dir = cmdharness.IsolatedHome(t)
+	cmd.Env = isolatedEnv(t, "PODIUM_NO_AUTOSTANDALONE=1")
 	cmd.Stdin = bytes.NewReader(nil)
 	var se bytes.Buffer
 	cmd.Stderr = &se

@@ -242,8 +242,11 @@ func TestDexLogin_DeviceCodeFlow(t *testing.T) {
 		"--client-id", dexClientID,
 		"--scopes", "openid profile email groups",
 	)
+	// An empty working directory keeps §7.5.2 workspace discovery from
+	// climbing out of the checkout into the real ~/.podium.
+	cmd.Dir = cmdharness.IsolatedHome(t)
 	// PODIUM_NO_BROWSER is pinned by mergeEnv so login never opens a browser.
-	cmd.Env = mergeEnv("PODIUM_NO_AUTOSTANDALONE=1")
+	cmd.Env = isolatedEnv(t, "PODIUM_NO_AUTOSTANDALONE=1")
 
 	stderr, err := cmd.StderrPipe()
 	if err != nil {

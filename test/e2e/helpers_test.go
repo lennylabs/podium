@@ -150,6 +150,16 @@ func runPodiumStdin(t testing.TB, cwd string, env []string, stdin string, args .
 	return runBin(t, cmdharness.Bin(t, "podium"), cwd, append(env, "PODIUM_NO_AUTOSTANDALONE=1"), []byte(stdin), 90*time.Second, args...)
 }
 
+// isolatedEnv is mergeEnv over cmdharness.IsolatedEnv: the inherited
+// environment with extra applied, and HOME, USERPROFILE, and
+// PODIUM_CACHE_DIR inside the test's temporary home for each of them that
+// extra does not set. Every subprocess a test starts takes its environment
+// from here or from runBin, so none resolves the developer's real ~/.podium.
+func isolatedEnv(t testing.TB, extra ...string) []string {
+	t.Helper()
+	return mergeEnv(cmdharness.IsolatedEnv(t, extra...)...)
+}
+
 // withIsolatedHome appends HOME (and USERPROFILE on Windows) pointing at home
 // so a CLI subprocess resolves the §7.5.2 user-global config scope from an
 // empty directory instead of the developer's real ~/.podium, which would
@@ -165,11 +175,16 @@ func withIsolatedHome(env []string, home string) []string {
 	return append(env, "HOME="+home, "USERPROFILE="+home)
 }
 
-// runBin is the generic bounded subprocess runner.
+// runBin is the generic bounded subprocess runner. A podium-mcp binary
+// gets cmdharness.MCPSeamArgs ahead of args, so its account home is the
+// test's temporary home; a caller that names another account home passes
+// its own flags in args, which the binary applies later.
 func runBin(t testing.TB, bin, cwd string, env []string, stdin []byte, timeout time.Duration, args ...string) cliResult {
 	t.Helper()
 	home := cmdharness.IsolatedHome(t)
-	env = withIsolatedHome(env, home)
+	if filepath.Base(bin) == "podium-mcp" {
+		args = append(cmdharness.MCPSeamArgs(t), args...)
+	}
 	if cwd == "" {
 		// Run in the isolated HOME dir so §7.5.2 workspace discovery walks up
 		// through empty parents instead of climbing from the repo working dir
@@ -180,7 +195,7 @@ func runBin(t testing.TB, bin, cwd string, env []string, stdin []byte, timeout t
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Dir = cwd
-	cmd.Env = mergeEnv(env...)
+	cmd.Env = isolatedEnv(t, env...)
 	cmd.Stdin = bytes.NewReader(stdin)
 	var so, se bytes.Buffer
 	cmd.Stdout = &so
@@ -439,6 +454,7 @@ func spawnServer(t testing.TB, env []string, args ...string) *serverProc {
 		t.Fatalf("server log: %v", err)
 	}
 	cmd := exec.Command(cmdharness.Bin(t, "podium"), args...)
+	env = cmdharness.IsolatedEnv(t, env...)
 	cmd.Env = mergeEnv(env...)
 	cmd.Stdin = bytes.NewReader(nil)
 	cmd.Stdout = logf
@@ -596,7 +612,7 @@ func startWatchIn(t testing.TB, cwd string, env []string, args ...string) *watch
 	if cwd != "" {
 		cmd.Dir = cwd
 	}
-	cmd.Env = mergeEnv(withIsolatedHome(append([]string{"PODIUM_NO_AUTOSTANDALONE=1"}, env...), home)...)
+	cmd.Env = isolatedEnv(t, append([]string{"PODIUM_NO_AUTOSTANDALONE=1"}, env...)...)
 	cmd.Stdin = bytes.NewReader(nil)
 	cmd.Stdout = logf
 	cmd.Stderr = logf
@@ -656,18 +672,7 @@ func mcpExec(t testing.TB, env []string, reqs ...rpcReq) cliResult {
 		in.Write(b)
 		in.WriteByte('\n')
 	}
-	return runBin(t, cmdharness.Bin(t, "podium-mcp"), "", env, in.Bytes(), 45*time.Second, mcpSeamArgs(t)...)
-}
-
-// mcpSeamArgs are the hidden flags of a podiumtest build that replace the
-// account home and the machine file directory (§4.7.11 Test seam). The
-// account home is the isolated HOME of the test, which the bridge reads
-// ~/.podium/sync.yaml from, and the machine file directory does not exist,
-// so no test reads the home of the developer or /etc/podium/sync.yaml.
-func mcpSeamArgs(t testing.TB) []string {
-	t.Helper()
-	home := cmdharness.IsolatedHome(t)
-	return []string{"--test-account-home", home, "--test-machine-config-dir", filepath.Join(home, ".no-machine-config")}
+	return runBin(t, cmdharness.Bin(t, "podium-mcp"), "", env, in.Bytes(), 45*time.Second)
 }
 
 // toolCall is a convenience for a tools/call request.
