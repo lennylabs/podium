@@ -200,6 +200,46 @@ describe("version 3 digests", () => {
   });
 });
 
+describe("manifest_body_url documents", () => {
+  const url = "http://store/objects/doc.md";
+  const doc = "---\nname: big\n---\nBig body.\n";
+
+  async function manifestBody(record: Record<string, unknown>, link: Record<string, unknown>): Promise<Record<string, unknown>> {
+    return served(
+      { ...record, frontmatter: "", manifest_body: "", manifest_body_url: { presigned_url: url, ...link } },
+      { fetched: { [url]: enc(doc) } },
+    );
+  }
+
+  // Spec: §4.7.10 step 6 — loadArtifact checks a version 3 manifest_body_url
+  // document against the link's content_digest: a document that matches the
+  // link's content_hash and not its content_digest is refused.
+  it("refuses a version 3 document that fails its content digest", async () => {
+    const body = await manifestBody(await v3("acme/v3"), {
+      content_hash: await sha256(doc),
+      content_digest: await digest384("other"),
+    });
+    const err = await expectCode(
+      client(body).loadArtifact("acme/v3", undefined, { fetcher: objectStore({ [url]: doc }).fetcher }),
+      MISMATCH,
+    );
+    expect(err.message).toContain("manifest_body_url document: content digest");
+  });
+
+  // Spec: §4.7.10 step 2 — a version 2 link's content_digest lies outside the
+  // record, so a bogus one is ignored and the load verifies.
+  it("ignores a bogus content digest on a version 2 link", async () => {
+    const record = await v3("acme/v2");
+    delete record.delivery_record;
+    delete record.layer;
+    delete record.content_digest;
+    const body = await manifestBody(record, { content_hash: await sha256(doc), content_digest: await digest384("other") });
+    const art = await client(body).loadArtifact("acme/v2", undefined, { fetcher: objectStore({ [url]: doc }).fetcher });
+    expect(art.frontmatter).toBe(doc);
+    expect(art.manifest_body).toBe("Big body.\n");
+  });
+});
+
 describe("registry-managed envelope values", () => {
   const keys = [unb64(VECTOR_PUBLIC_KEY)];
 

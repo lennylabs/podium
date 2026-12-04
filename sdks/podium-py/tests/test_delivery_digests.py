@@ -180,3 +180,35 @@ def test_verifier_refuses_other_signed_values(value):
 def test_verifier_accepts_both_digest_forms():
     assert len(_delivery._hash_bytes("sha256:" + "ab" * 32)) == 32
     assert len(_delivery._hash_bytes("sha384:" + "ab" * 48)) == 48
+
+
+def _manifest_link_body(object_server, doc: bytes, record: dict, **link) -> dict:
+    url = object_server.base + "/objects/doc.md"
+    object_server.objects["/objects/doc.md"] = doc
+    record.update(frontmatter="", manifest_body="", manifest_body_url=dict({"presigned_url": url}, **link))
+    return served(record, fetched={url: doc})
+
+
+# Spec: §4.7.10 step 6 — load_artifact checks a version 3 manifest_body_url
+# document against the link's content_digest: a document that matches the
+# link's content_hash and not its content_digest is refused.
+def test_version3_manifest_document_failing_its_content_digest_is_refused(stub_server, object_server):
+    doc = b"---\nname: big\n---\nBig body.\n"
+    stub_server.next_response = _manifest_link_body(
+        object_server, doc, _v3("acme/v3"), content_hash=digest(doc), content_digest=digest384(b"other")
+    )
+    err = _raises(MISMATCH, lambda: _client(stub_server).load_artifact("acme/v3"))
+    assert "manifest_body_url document: content digest" in err.message
+
+
+# Spec: §4.7.10 step 2 — a version 2 manifest_body_url link's content_digest
+# lies outside the record, so a bogus one is ignored and the load verifies.
+def test_version2_manifest_link_ignores_a_bogus_content_digest(stub_server, object_server):
+    doc = b"---\nname: big\n---\nBig body.\n"
+    body = _v3("acme/v2")
+    del body["delivery_record"], body["layer"], body["content_digest"]
+    stub_server.next_response = _manifest_link_body(
+        object_server, doc, body, content_hash=digest(doc), content_digest=digest384(b"other")
+    )
+    art = _client(stub_server).load_artifact("acme/v2")
+    assert (art.frontmatter, art.manifest_body) == (doc.decode(), "Big body.\n")
