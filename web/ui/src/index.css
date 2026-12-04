@@ -8687,15 +8687,22 @@ button.cluster-row-selected:hover {
   margin-left: 6px;
 }
 
-/* The artifact's name is one unbreakable run, so a name such as
-   close-calendar stays on one line rather than breaking at its hyphen when
-   the Domain column narrows the table; the marks after it, such as `from
-   <layer>`, still wrap below it. The Description column takes the width the
-   other columns leave and no more: a zero maximum keeps its text from asking
-   for width, and the clipped line truncates within what it gets. Below the
-   table's floor the table still scrolls inside its wrapper. */
+/* The artifact's name takes its own width up to 32 characters, so a name
+   such as close-calendar stays on one line rather than breaking at its hyphen
+   when the Domain column narrows the table, and a longer name breaks within
+   that bound, at a `/` or a hyphen where the line breaker allows one and
+   anywhere otherwise, so one long ID does not push the
+   Description column out of view for every row. The marks after the name,
+   such as `from <layer>`, still wrap below it. The Description column takes
+   the width the other columns leave and no more: a zero maximum keeps its
+   text from asking for width, and the clipped line truncates within what it
+   gets. Below the table's floor the table still scrolls inside its wrapper. */
 .domain-table .artifact-name {
-  white-space: nowrap;
+  display: inline-block;
+  width: max-content;
+  max-width: 32ch;
+  vertical-align: top;
+  overflow-wrap: anywhere;
 }
 
 .domain-table .artifact-rows td.description-cell {

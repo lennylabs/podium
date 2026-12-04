@@ -263,6 +263,16 @@ function VersionField({
   // the page sideways at phone width. It is shifted left until it keeps the
   // page's 16px gutter, after every render, because the header row can
   // reflow under it, and whenever the viewport changes size.
+  //
+  // The popover is placed in page coordinates, and its text box takes the
+  // focus only once it is placed, without scrolling: focusing a box that lies
+  // past the right edge scrolls the page sideways, and a placement measured
+  // in the scrolled page shifts the popover too little and leaves the page
+  // panned. Should the opening have scrolled the page sideways anyway, it is
+  // scrolled back to where it stood when the popover opened.
+  const [openedAt] = useState(() => window.scrollX);
+  const input = useRef<HTMLInputElement>(null);
+  const focused = useRef(false);
   useLayoutEffect(() => {
     const place = () => {
       const popover = field.current;
@@ -271,12 +281,22 @@ function VersionField({
       }
       popover.style.left = '0px';
       const box = popover.getBoundingClientRect();
+      const left = box.left + window.scrollX;
+      const right = box.right + window.scrollX;
       // The document's client width is the layout viewport. A phone browser
       // zooms out to fit content that overflows, which widens innerWidth to
       // the overflowing popover itself, so innerWidth cannot be the bound.
-      const right = document.documentElement.clientWidth - viewportGutter;
-      const shift = Math.max(Math.min(0, right - box.right), viewportGutter - box.left);
+      const bound = document.documentElement.clientWidth - viewportGutter;
+      const shift = Math.max(Math.min(0, bound - right), viewportGutter - left);
       popover.style.left = `${String(shift)}px`;
+      if (focused.current) {
+        return;
+      }
+      focused.current = true;
+      input.current?.focus({ preventScroll: true });
+      if (window.scrollX !== openedAt) {
+        window.scrollTo({ left: openedAt, top: window.scrollY });
+      }
     };
     place();
     window.addEventListener('resize', place);
@@ -379,7 +399,7 @@ function VersionField({
         type="text"
         value={text}
         placeholder="Filter or type a version"
-        autoFocus
+        ref={input}
         autoComplete="off"
         spellCheck={false}
         role="combobox"

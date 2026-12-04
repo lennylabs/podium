@@ -203,9 +203,10 @@ when empty. Several carry design consequences:
   copies*). Several layers can hold one artifact ID, so the cell states which
   copy its link opens as "from <layer>" in quiet mono with no box. A row without
   the member draws no mark. The name is the registry's, so it is drawn as its own
-  bounded, escaped bidirectional run. The artifact's name never breaks, so a
-  hyphenated name stays on one line beside the Domain column, and the layer
-  mark wraps below it; the Description column takes the width the other columns
+  bounded, escaped bidirectional run. The artifact's name takes its own width
+  up to 32 characters, so a hyphenated name of normal length stays on one line
+  beside the Domain column and a longer one breaks within that bound, and the
+  layer mark wraps below it; the Description column takes the width the other columns
   leave and truncates within it.
 
 Every column header orders the table by the listing's sort key for that column
@@ -391,8 +392,9 @@ fails or is refused, `registry.not_found` included, states that the versions
 could not be read and leaves the typed text openable, so the list's answer
 changes nothing else on the page. A failed read is read again when the badge
 opens the list again. The popover opens under the badge and shifts left where
-it would run past the viewport, so it keeps the page's 16px gutter at phone
-width and beside the right edge, and a change of the page's address, such as a
+it would run past the viewport, placed in page coordinates before its text box
+takes the focus without scrolling, so it keeps the page's 16px gutter at every
+width and the page never pans sideways, and a change of the page's address, such as a
 step back to another version, closes it and stops its search.
 
 **Similarity of an older version.** The overlap report describes the latest

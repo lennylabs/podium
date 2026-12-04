@@ -904,6 +904,50 @@ describe('the version popover in the page', () => {
     }
   });
 
+  // The popover is placed in page coordinates and its text box is focused
+  // without scrolling only after it is placed. Focusing a box past the right
+  // edge scrolls the page sideways, and a placement measured in the scrolled
+  // page shifted the popover too little: here the page stands scrolled by
+  // 125px, and the shift must still bring the popover's right edge, at 938px
+  // of the page, inside 768 - 16 = 752.
+  it('places the popover in page coordinates and focuses it without scrolling', async () => {
+    const rect = Element.prototype.getBoundingClientRect;
+    const focus = HTMLElement.prototype.focus;
+    const calls: { options: FocusOptions | undefined; left: string }[] = [];
+    Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, value: 768 });
+    Object.defineProperty(window, 'scrollX', { configurable: true, value: 125 });
+    Element.prototype.getBoundingClientRect = function box(this: Element) {
+      if (this instanceof HTMLElement && this.classList.contains('version-picker-field')) {
+        const left = 618 - 125 + parseFloat(this.style.left || '0');
+        return { left, right: left + 320, top: 0, bottom: 0, width: 320, height: 0, x: left, y: 0, toJSON: () => ({}) } as DOMRect;
+      }
+      return rect.call(this);
+    };
+    HTMLElement.prototype.focus = function spy(this: HTMLElement, options?: FocusOptions) {
+      if (this.classList.contains('version-picker-input')) {
+        calls.push({ options, left: this.closest<HTMLElement>('.version-picker-field')?.style.left ?? '' });
+      }
+      focus.call(this, options);
+    };
+    try {
+      await openViewer(artifactHref(id), {
+        [loadURL()]: { body: copyOf('org-defaults', '1.2.0') },
+        [versionsURL()]: { body: firstPage() },
+      });
+      await screen.findByText('Pay invoice from org-defaults at 1.2.0');
+      fireEvent.click(badge());
+      const popover = screen.getByRole('dialog', { name: 'Read another version' });
+      expect(popover.style.left).toBe('-186px');
+      expect(calls[0]).toEqual({ options: { preventScroll: true }, left: '-186px' });
+      expect(document.activeElement).toBe(combobox());
+    } finally {
+      Element.prototype.getBoundingClientRect = rect;
+      HTMLElement.prototype.focus = focus;
+      delete (document.documentElement as { clientWidth?: number }).clientWidth;
+      delete (window as { scrollX?: number }).scrollX;
+    }
+  });
+
   // A change of the page's address, a step back or forward or a link to
   // another version, closes the popover and stops its search.
   it('closes the popover and stops its search when the address changes', async () => {

@@ -258,15 +258,21 @@ describe('the domain table', () => {
     expect(lastListing().get('include_subdomains')).toBe('false');
   });
 
-  // A name such as close-calendar stays on one line beside the Domain column:
-  // the name is one unbreakable run, and the Description cell takes the width
+  // A name such as close-calendar stays on one line beside the Domain column,
+  // a name past 32 characters breaks within that bound, and the Description cell takes the width
   // the other columns leave rather than asking for its own, so it truncates.
   it('keeps the artifact name on one line and lets the description take the rest', async () => {
     stubRegistry(apStubs());
     await openPage(domainHref('finance/ap', true));
     const name = await within(table()).findByRole('link', { name: 'pay-invoice' });
     expect(name.className).toContain('artifact-name');
-    expect(window.getComputedStyle(name).whiteSpace).toBe('nowrap');
+    // The name takes its own width up to 32 characters, which keeps a name of
+    // normal length on one line and lets a longer one break within the bound.
+    const style = window.getComputedStyle(name);
+    expect(style.display).toBe('inline-block');
+    expect(style.width).toBe('max-content');
+    expect(style.maxWidth).toBe('32ch');
+    expect(style.overflowWrap).toBe('anywhere');
     const description = within(name.closest('tr') as HTMLElement).getByText('about finance/ap/pay-invoice').closest('td') as HTMLElement;
     const cell = window.getComputedStyle(description);
     expect(cell.width).toBe('100%');
