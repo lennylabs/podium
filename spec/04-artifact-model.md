@@ -1074,6 +1074,8 @@ Pinning syntax in references (`delegates_to:`, `mcpServers:`, and the references
 - `<id>@<semver>.x`: minor or patch range (e.g., `1.2.x`, `1.x`). A range never selects a registry-assigned version.
 - `<id>@sha256:<hash>`: content-pinned.
 
+The digits of a content pin are hexadecimal in either case. Resolution compares `sha256:` followed by the pin's digits in lowercase with each candidate's stored `content_hash`, so a pin written in uppercase and the same pin in lowercase select the same version.
+
 A reference that a read surface accepts can also name the layer of the copy it addresses, before the pin (§4.2 *Layer-qualified references*). An authored reference cannot.
 
 **Resolution within one layer.** Version resolution runs over the servable rows of one layer: the caller's serving layer for the ID (§4.6), or the layer that a qualified read names. `<semver>`, `<semver>.x`, and `0.0.0-auto.<N>` select among that layer's versions. A pin that no version of that layer meets is answered with `registry.not_found`, even when another layer the caller sees holds a matching version, so a pin's answer never depends on which versions another layer holds.
