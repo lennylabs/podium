@@ -188,9 +188,9 @@ func TestRun_ServerSourceDuplicateManifestIDRefused(t *testing.T) {
 	}
 }
 
-// Spec: §7.8 (Author attestation) — checkAssigned checks every record of a
-// selected ID, each copy apart, as a defense beside the duplicate refusal.
-func TestCheckAssigned_ChecksEveryCopy(t *testing.T) {
+// Spec: §7.8 (Author attestation) — checkAssigned checks the copy each
+// assignment renders, and a refusal under require fails the render.
+func TestCheckAssigned_ChecksEachAssignedCopy(t *testing.T) {
 	t.Parallel()
 	calls := 0
 	pass := func(context.Context) (attest.Result, error) { calls++; return attest.Result{}, nil }
@@ -198,15 +198,15 @@ func TestCheckAssigned_ChecksEveryCopy(t *testing.T) {
 		calls++
 		return attest.Result{}, attest.NewFailure(attest.CodeAttestationMissing, "", "none")
 	}
-	recs := []materialRecord{{ID: "a", check: fail}, {ID: "a", check: pass}, {ID: "b", check: pass}}
-	_, err := checkAssigned(context.Background(), recs, []assigned{{record: Record{ID: "a"}}})
+	assignments := []assigned{{source: materialRecord{ID: "a", check: fail}}, {source: materialRecord{ID: "b", check: pass}}}
+	_, err := checkAssigned(context.Background(), assignments)
 	if fl, ok := attest.FailureOf(err); !ok || fl.Code != attest.CodeAttestationMissing || calls != 1 {
 		t.Fatalf("err = %v after %d checks", err, calls)
 	}
 	calls = 0
-	recs[0].check = pass
-	if _, err := checkAssigned(context.Background(), recs, []assigned{{record: Record{ID: "a"}}}); err != nil || calls != 2 {
-		t.Fatalf("err = %v after %d checks, want both copies checked", err, calls)
+	assignments[0].source.check = pass
+	if _, err := checkAssigned(context.Background(), append(assignments, assigned{source: materialRecord{ID: "c"}})); err != nil || calls != 2 {
+		t.Fatalf("err = %v after %d checks, want both checked copies", err, calls)
 	}
 }
 

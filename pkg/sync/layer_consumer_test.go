@@ -667,9 +667,55 @@ func TestRender_QualifiedPluginInclude(t *testing.T) {
 	}
 }
 
-// Spec: §7.8, §7.5.1 (Layer-qualified includes) — a plugin exclude with a
-// qualifier is config.invalid before any request, and two qualified plugin
-// includes that select two layers for one ID refuse the render.
+// Spec: §7.8 (Plugin composition), §7.5.1 (Layer-qualified includes) — each
+// plugin's includes resolve independently: a plugin with an unqualified
+// include renders the serving copy of an ID that another plugin's qualified
+// include names in another layer, whichever plugin is declared first, and the
+// plugin that the ID is assigned to renders the copy its own includes select.
+func TestRender_PluginIncludesResolveIndependently(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name    string
+		plugins []PluginFilter
+		want    string
+	}{
+		{"unqualified plugin first", []PluginFilter{
+			{Name: "wide", Include: []string{"finance/**"}},
+			{Name: "pinned", Include: []string{"finance/ap/pay-invoice@layer:team-finance"}},
+		}, "Body of alice-personal"},
+		{"qualified plugin first", []PluginFilter{
+			{Name: "pinned", Include: []string{"finance/ap/pay-invoice@layer:team-finance"}},
+			{Name: "wide", Include: []string{"finance/**"}},
+		}, "Body of team-finance"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			stub := payInvoiceCopies()
+			workdir := t.TempDir()
+			res, err := Render(t.Context(), RenderOptions{OutputID: "acme", Registry: stub.start(t), Workdir: workdir,
+				Harnesses: []string{"claude-code"}, Delivery: neverDelivery, Plugins: c.plugins})
+			if err != nil {
+				t.Fatalf("Render: %v", err)
+			}
+			path := renderedPath(t, res, "pay-invoice")
+			if !strings.Contains(path, "/"+c.plugins[0].Name+"/") {
+				t.Errorf("pay-invoice rendered at %s, want under the first plugin %s", path, c.plugins[0].Name)
+			}
+			body, err := os.ReadFile(filepath.Join(workdir, path))
+			if err != nil || !strings.Contains(string(body), c.want) {
+				t.Errorf("rendered %q (%v), want %q", body, err, c.want)
+			}
+			// finance/close is selected by the wide plugin alone, from its
+			// serving copy.
+			renderedPath(t, res, "close")
+		})
+	}
+}
+
+// Spec: §7.8 (Plugin composition), §7.5.1 (Layer-qualified includes) — a
+// plugin exclude with a qualifier is config.invalid before any request, two
+// qualified includes of one plugin that select two layers for one ID refuse
+// the render, and qualified includes of two plugins do not.
 func TestRender_QualifiedPluginRefusals(t *testing.T) {
 	t.Parallel()
 	stub := payInvoiceCopies()
@@ -687,11 +733,18 @@ func TestRender_QualifiedPluginRefusals(t *testing.T) {
 	_, err = Render(t.Context(), RenderOptions{OutputID: "acme", Registry: url, Workdir: t.TempDir(),
 		Harnesses: []string{"claude-code"}, Delivery: neverDelivery,
 		Plugins: []PluginFilter{
+			{Name: "a", Include: []string{"finance/**@layer:team-finance", "finance/ap/*@layer:alice-personal"}},
+		}})
+	if !errors.As(err, &se) || !strings.Contains(err.Error(), "finance/ap/pay-invoice") || !strings.Contains(err.Error(), `plugin "a"`) {
+		t.Fatalf("two layers for one ID in one plugin err = %v, want a ScopeError naming the plugin and the ID", err)
+	}
+	if _, err = Render(t.Context(), RenderOptions{OutputID: "acme", Registry: url, Workdir: t.TempDir(),
+		Harnesses: []string{"claude-code"}, Delivery: neverDelivery,
+		Plugins: []PluginFilter{
 			{Name: "a", Include: []string{"finance/**@layer:team-finance"}},
 			{Name: "b", Include: []string{"finance/ap/*@layer:alice-personal"}},
-		}})
-	if !errors.As(err, &se) || !strings.Contains(err.Error(), "finance/ap/pay-invoice") {
-		t.Fatalf("two layers for one ID err = %v, want a ScopeError naming the ID", err)
+		}}); err != nil {
+		t.Fatalf("two layers for one ID in two plugins err = %v, want the render to pass", err)
 	}
 	out := ResolvedOutput{ID: "acme", Harnesses: []string{"claude-code"},
 		Plugins: []PluginFilter{{Name: "p", Include: []string{"finance/**"}, Exclude: []string{"finance/close@layer:team-finance"}}}}
