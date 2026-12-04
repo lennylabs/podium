@@ -36,6 +36,30 @@ describe("client version floor (§7.2.3)", () => {
     expect(e.retryable).toBe(false);
   });
 
+  // spec: §7.2.3, §7.6, §4.6 (Layer-qualified reads) — a refused load that
+  // names one layer's copy, and a refused batch load with a layer pin,
+  // reject with ClientVersionUnsupported, and each request carried its layer.
+  it("raises ClientVersionUnsupported from layer-qualified loads", async () => {
+    const seen: string[] = [];
+    const fetcher: typeof fetch = async (input, init) => {
+      seen.push(`${String(input)} ${typeof init?.body === "string" ? init.body : ""}`);
+      return new Response(JSON.stringify(refusal), { status: 400 });
+    };
+    const c = new Client({ registry: "http://reg", fetcher });
+    const single = await c.loadArtifact("team/x", undefined, { layer: "team-finance" }).then(
+      () => undefined,
+      (e: unknown) => e,
+    );
+    expect(single).toBeInstanceOf(ClientVersionUnsupported);
+    expect(seen.at(-1)).toContain("layer=team-finance");
+    const batch = await c.loadArtifacts(["team/x"], { layerPins: { "team/x": "team-finance" } }).then(
+      () => undefined,
+      (e: unknown) => e,
+    );
+    expect(batch).toBeInstanceOf(ClientVersionUnsupported);
+    expect(seen.at(-1)).toContain('"layer_pins":{"team/x":"team-finance"}');
+  });
+
   // spec: §7.2.3, §7.6 — the event stream raises the same error: a refused
   // subscribe() rejects with ClientVersionUnsupported, and another refusal
   // of the stream keeps the envelope's code.
