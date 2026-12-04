@@ -217,6 +217,16 @@ func TestLayerConsumers_MCP_E2E(t *testing.T) {
 	if got := rpcResult(t, res.Stdout, 3); got["code"] != "registry.not_found" {
 		t.Errorf("load from a layer without the copy = %v, want registry.not_found", got)
 	}
+	// Spec: §5 (Layer in load_artifact) — a layer argument that is not a
+	// string is refused rather than sent as its printed form.
+	typed := mcpExec(t, env,
+		toolCall(1, "load_artifact", map[string]any{"id": "finance/secret/ledger", "layer": 5}),
+		toolCall(2, "load_artifact", map[string]any{"id": "finance/secret/ledger", "layer": []string{"restricted"}}))
+	for id := 1; id <= 2; id++ {
+		if got := rpcResult(t, typed.Stdout, id); got["code"] != "registry.invalid_argument" {
+			t.Errorf("non-string layer call %d = %v, want registry.invalid_argument", id, got)
+		}
+	}
 	bad := mcpExec(t, append(env, "PODIUM_REQUIRE_LAYER_VERIFICATION=yes"), toolCall(1, "load_artifact", map[string]any{"id": "x"}))
 	if bad.Exit != 2 || !strings.Contains(bad.Stderr, "layer verification setting must be true | false") {
 		t.Errorf("invalid setting exit=%d stderr=%s, want a refused start", bad.Exit, bad.Stderr)

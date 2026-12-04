@@ -179,6 +179,28 @@ func TestLoadArtifact_LayerArgument(t *testing.T) {
 	}
 }
 
+// Spec: §5 (Layer in load_artifact) — a layer argument that is not a string
+// is refused with registry.invalid_argument before any request, rather than
+// sent as its printed form; a null layer reads as absent.
+// Matrix: §6.10 (registry.invalid_argument)
+func TestLoadArtifact_NonStringLayerRefused(t *testing.T) {
+	t.Parallel()
+	stub := twoCopies()
+	s := newCopyBridge(t, stub, "")
+	for _, v := range []any{5, float64(5), true, []any{"team-finance"}, map[string]any{"id": "team-finance"}} {
+		out := envelope(t, s.loadArtifact(map[string]any{"id": "team/x", "layer": v}))
+		if out["code"] != "registry.invalid_argument" {
+			t.Errorf("layer %#v = %v, want registry.invalid_argument", v, out)
+		}
+	}
+	if n := len(stub.seen()); n != 0 {
+		t.Errorf("the refused loads sent %d requests, want none", n)
+	}
+	if out := envelope(t, s.loadArtifact(map[string]any{"id": "team/x", "layer": nil})); out["layer"] != "alice-personal" {
+		t.Errorf("a null layer = %v, want the serving copy", out)
+	}
+}
+
 // Spec: §4.7.10 (Record version negotiation, Layer verification setting),
 // §4.7.11 (Request binding) — against a registry before 0.8.0, a bare load
 // accepts the version 2 record under the default setting and refuses it when

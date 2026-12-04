@@ -1566,6 +1566,13 @@ func (s *mcpServer) loadArtifact(args map[string]any) any {
 // loadRequested serves one load_artifact call with normalized arguments.
 func (s *mcpServer) loadRequested(args map[string]any) any {
 	id, version := argsIDAndVersion(args)
+	// Spec: §5 (Layer in load_artifact) — the layer argument is a string. A
+	// number, a boolean, an array, or an object is refused before any
+	// request rather than sent as its printed form, which would name a
+	// layer the caller never asked for.
+	if err := checkLayerArg(args); err != nil {
+		return errorResult(err.Error())
+	}
 	// §4.7.11 Well-formed requests: a requested ID that breaks the rule is
 	// refused before any request, under every mode. No overlay package
 	// breaks it, so the overlay serves no such ID either.
@@ -1741,16 +1748,28 @@ func (s *mcpServer) loadRequest(id, pin string, args map[string]any) *attest.Req
 
 // argLayer returns the layer argument of a load_artifact call, empty when
 // absent. The value is a raw layer ID, so it is not trimmed: a layer ID may
-// hold white space, and the binding compares the value sent.
+// hold white space, and the binding compares the value sent. A value that is
+// not a string reads as empty; checkLayerArg refuses it before any caller
+// reads the argument.
 func argLayer(args map[string]any) string {
+	s, _ := args["layer"].(string)
+	return s
+}
+
+// checkLayerArg refuses a layer argument that is present and is neither a
+// string nor null, with registry.invalid_argument, as the registry refuses a
+// version argument it cannot read.
+//
+// Spec: §5 (Layer in load_artifact)
+func checkLayerArg(args map[string]any) error {
 	v, ok := args["layer"]
 	if !ok || v == nil {
-		return ""
+		return nil
 	}
-	if s, ok := v.(string); ok {
-		return s
+	if _, ok := v.(string); !ok {
+		return fmt.Errorf("registry.invalid_argument: the layer argument must be a string, got %T", v)
 	}
-	return fmt.Sprintf("%v", v)
+	return nil
 }
 
 // layerRefOf returns the §4.2 layer reference of a layer a request names,
