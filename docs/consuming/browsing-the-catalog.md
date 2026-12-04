@@ -136,9 +136,13 @@ that `load_domain` returns, the subdomains as tiles in the order `load_domain`
 lists them, and one table of the domain's artifacts. A tile names its
 subdomain and carries no artifact count. The header states the listing's two
 counts, as in "3 here · 22 in all", or one count where the two are equal. The table reads the [domain listing](../reference/http-api#domain-listing)
-with the reader's identity, 25 rows at a time, and **Show the next 25** below
-the table adds the next page. The page lists artifacts nowhere else, so the
-capped notable list does not appear.
+with the reader's identity, 25 rows at a time. When the reader scrolls to
+within one screen of the last row, the table reads the next page and adds its
+rows, so it grows as the reader scrolls. It reads one page at a time, and a line
+under the last row states that a page is loading. A next page that fails to
+load is stated under the rows, which stay, with **Try again**. When a page adds
+rows, a screen reader is told how many artifacts the table shows. The page lists
+artifacts nowhere else, so the capped notable list does not appear.
 
 - A segmented control above the table chooses **This domain**, the artifacts of
   the domain's own direct set, or **Including subdomains**, every artifact of

@@ -153,7 +153,7 @@ design:
 | the domain's keywords | Author-supplied and optional, so the header has to read as finished when a domain declares none. |
 | the child domains | Always present and possibly empty, so a domain with no children still needs a treatment. The page draws them as tiles above the table on every domain page, in the order the response lists them. |
 | the listing's two counts | `direct_count` and `subtree_count` count the domain's direct set and its subtree set, whatever the filter and the page. The header states them beside the domain name as "N here · M in all", or as one figure where they are equal, and the segmented control above the table states them again; where they are equal the page draws no control. |
-| the listing's artifacts | One page of the set the address chooses, possibly empty, so a domain that is pure navigation needs its own state inside the table. The page reads 25 rows at a time and states how many of `matched` it shows. |
+| the listing's artifacts | One page of the set the address chooses, possibly empty, so a domain that is pure navigation needs its own state inside the table. The page reads 25 rows at a time, reads the next page as the reader scrolls to within a screen of the last row, and states how many of `matched` it shows. |
 
 The `load_domain` response also carries a capped notable list and a rendering
 note. The page draws neither: the table is where the domain's artifacts are
@@ -212,10 +212,24 @@ when empty. Several carry design consequences:
 Every column header orders the table by the listing's sort key for that column
 in either direction, and the filter sends its text as the listing's `query`.
 The registry orders and filters the whole set, so a change of the choice, the
-order, or the filter reads the table from its first page with no cursor, and the
-control below the table reads the next page with the response's cursor. A
-refused or failed listing read is stated in place of the table as a sentence and
-its §6.10 code, and the tiles stay on the page.
+order, or the filter reads the table from its first page with no cursor, and a
+page read for the old query that is still in flight is dropped on its return.
+The table grows as the reader scrolls: a sentinel under the last row, watched
+with a root margin of one viewport, reads the next page with the response's
+cursor when it comes within a screen of the viewport, and no control reads it.
+A browser without IntersectionObserver runs the same check from passive scroll
+and resize listeners.
+One page is read at a time, and a line under the last row states the read in
+flight. A failed next-page read is stated under the rows, which stay, with
+"Try again", and the table does not read that page again on its own. Pressed
+from the keyboard, "Try again" moves focus to the link of the first row its page
+adds, or back to itself when the retry fails again, so the reader keeps their
+place in the table. A first
+page too short to fill the screen leaves the sentinel in reach, so the table
+keeps reading until the sentinel leaves the margin or the list ends. When a page
+adds rows, a polite live region announces the shown count, and "Showing N of M"
+stays under the table. A refused or failed first read is stated in place of the
+table as a sentence and its §6.10 code, and the tiles stay on the page.
 
 The directory hierarchy nests to arbitrary depth, and one `load_domain` response
 does not. The rendered subtree is capped by the configured depth ceiling and

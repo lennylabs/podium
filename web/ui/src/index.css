@@ -1413,12 +1413,6 @@ a.version-notice-latest {
   font-size: 12.5px;
 }
 
-/* The layer mark sits in the compact table's identifier cell after the link,
-   so it takes the gap the outcome badge beside the link takes. */
-.artifact-rows .artifact-layer {
-  margin-left: 8px;
-}
-
 /* A domain that nests nothing states it in one line where the label and the
    grid would have stood. The top margin matches the section label it replaces
    and collapses into the next section's own, so the line takes a section's
@@ -5441,8 +5435,12 @@ a.info-link:focus-visible {
   margin: 0;
 }
 
-.section-count {
+/* The count after a section label is set in the faint tone the boards draw,
+   one step quieter than the label it follows. */
+.section-head .section-count {
   font-size: 11px;
+  font-weight: 400;
+  color: var(--faint);
 }
 
 /* The controls that close the row sit on its right edge. The subdomain row
@@ -6425,7 +6423,7 @@ button.stat-open {
   gap: 9px;
 }
 
-.section-count {
+.section-link .section-count {
   margin-left: auto;
   font-size: 10.5px;
   font-weight: 500;
@@ -8683,10 +8681,6 @@ button.cluster-row-selected:hover {
   color: var(--ink);
 }
 
-.domain-table .artifact-rows td.mono > .badge {
-  margin-left: 6px;
-}
-
 /* The artifact's name takes its own width up to 32 characters, so a name
    such as close-calendar stays on one line rather than breaking at its hyphen
    when the Domain column narrows the table, and a longer name breaks within
@@ -8705,6 +8699,40 @@ button.cluster-row-selected:hover {
   overflow-wrap: anywhere;
 }
 
+/* The Artifact column holds a name at its 32-character cap with the cell's
+   padding around it. The Description column asks for the whole remaining
+   width, and without a floor the table layout shrank this column to its
+   longest unbreakable word, so the name broke at its hyphens and
+   `from <layer>` stood one word to a line. With the floor the name keeps its
+   line, and `from <layer>` follows it on the same line or the next. */
+.domain-table .artifact-rows td.artifact-cell {
+  min-width: 34ch;
+}
+
+/* The name and its marks wrap as one line with the gap between items alone,
+   so a mark that wraps to its own line starts at the name's left edge rather
+   than one gap in. The marks' own leading margins stand down here. */
+.domain-table .artifact-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 8px;
+  row-gap: 2px;
+}
+
+.domain-table .artifact-line > * {
+  margin-left: 0;
+}
+
+/* `from <layer>` moves as one unit: it sits beside the name where it fits and
+   below it where it does not, and it breaks inside itself only for a layer
+   ID too long for the column. */
+.domain-table .artifact-rows .artifact-layer {
+  display: inline-block;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
 .domain-table .artifact-rows td.description-cell {
   width: 100%;
   max-width: 0;
@@ -8714,8 +8742,14 @@ button.cluster-row-selected:hover {
   max-width: none;
 }
 
+/* The sentinel under the last row takes no space: the observer that watches
+   it reads the next page as it comes within a screen of the viewport. */
+.table-sentinel {
+  height: 1px;
+}
+
 /* What closes the table: how many of the matched artifacts it shows, and the
-   control that reads the next page beside it. */
+   line that states a page read in flight or a failed one beside it. */
 .table-foot {
   display: flex;
   align-items: center;

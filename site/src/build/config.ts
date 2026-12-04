@@ -65,7 +65,7 @@ export function loadConfig(overrides: Partial<SiteConfig> = {}): SiteConfig {
     // JSON-RPC errors of MCP resource requests then took the merged index to
     // 311,586 bytes (304.3kB), and the budget became 308kB. The figure is
     // the CI toolchain's (Node 20). A Node linked against an older zlib
-    // compresses the same index to about 318kB, so a local check can fail
+    // compresses the same index to about 310.5kB, so a local check can fail
     // where CI passes; run the site check under Node 20.
     // Raising the limit is the remedy for growth: splitting the index per
     // section was tried in #362 and dropped, because MiniSearch scores BM25

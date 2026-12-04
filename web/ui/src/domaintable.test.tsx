@@ -68,10 +68,83 @@ function lastListing(): URLSearchParams {
   return all[all.length - 1];
 }
 
+/** cursorReads is the cursor of every next-page read the page issued. */
+function cursorReads(): string[] {
+  return listings()
+    .map((q) => q.get('cursor'))
+    .filter((c): c is string => c !== null);
+}
+
+/** inReach is whether the sentinel under the last row lies within the
+ * observer's root margin, which a test sets in place of scrolling. jsdom has
+ * no IntersectionObserver and no layout. */
+let inReach = false;
+
+/** FakeObserver stands in for IntersectionObserver. Like a browser's, it
+ * reports the target's state on its first callback after observe, and a test
+ * reports later changes through reach and leave. */
+class FakeObserver {
+  static live = new Set<FakeObserver>();
+  static built: FakeObserver[] = [];
+  readonly options: IntersectionObserverInit | undefined;
+  private readonly callback: IntersectionObserverCallback;
+  private target: Element | null = null;
+
+  constructor(callback: IntersectionObserverCallback, options?: IntersectionObserverInit) {
+    this.callback = callback;
+    this.options = options;
+    FakeObserver.built.push(this);
+  }
+
+  observe(target: Element): void {
+    this.target = target;
+    FakeObserver.live.add(this);
+    queueMicrotask(() => {
+      this.report();
+    });
+  }
+
+  unobserve(): void {
+    FakeObserver.live.delete(this);
+  }
+
+  disconnect(): void {
+    FakeObserver.live.delete(this);
+  }
+
+  takeRecords(): IntersectionObserverEntry[] {
+    return [];
+  }
+
+  report(): void {
+    if (!FakeObserver.live.has(this) || this.target === null) {
+      return;
+    }
+    const entry = { isIntersecting: inReach, target: this.target } as IntersectionObserverEntry;
+    this.callback([entry], this as unknown as IntersectionObserver);
+  }
+}
+
+/** reach brings the sentinel within the margin, as scrolling to within a
+ * screen of the last row does. */
+async function reach(): Promise<void> {
+  inReach = true;
+  await act(async () => {
+    for (const observer of [...FakeObserver.live]) {
+      observer.report();
+    }
+    await Promise.resolve();
+  });
+}
+
 beforeEach(() => {
   requests = [];
   invalidateDomainReads();
   window.history.replaceState(null, '', '#/');
+  inReach = false;
+  FakeObserver.live.clear();
+  FakeObserver.built = [];
+  vi.stubGlobal('IntersectionObserver', FakeObserver);
 });
 
 afterEach(() => {
@@ -266,6 +339,9 @@ describe('the domain table', () => {
     await openPage(domainHref('finance/ap', true));
     const name = await within(table()).findByRole('link', { name: 'pay-invoice' });
     expect(name.className).toContain('artifact-name');
+    // Spec: §13.10 — the cell carries the floor that holds the 32-character
+    // name and its layer mark (index.css, layout.test.ts).
+    expect((name.closest('td') as HTMLElement).className).toContain('artifact-cell');
     // The name takes its own width up to 32 characters, which keeps a name of
     // normal length on one line and lets a longer one break within the bound.
     const style = window.getComputedStyle(name);
@@ -313,10 +389,11 @@ describe('the domain table', () => {
     await within(table()).findByRole('link', { name: 'a01' });
   });
 
-  // Spec: §13.10 — the table reads 25 rows at a time, a control below it
-  // reads the next page with the response's cursor and adds its rows, and the
-  // table states how many of the matched artifacts it shows.
-  it('reads the next page with the cursor and states how many of matched it shows', async () => {
+  // Spec: §13.10 — the table reads 25 rows at a time, and when the reader
+  // scrolls to within one screen of its last row it reads the next page with
+  // the response's cursor and adds its rows, offering no control that reads
+  // the next page. It states how many of the matched artifacts it shows.
+  it('reads the next page when the reader scrolls to within a screen of the last row', async () => {
     const rows = artifactsOf('big', 30);
     stubRegistry({
       '/v1/load_domain': { body: { path: 'big', subdomains: [], notable: [] } },
@@ -328,15 +405,299 @@ describe('the domain table', () => {
     await within(table()).findByRole('link', { name: 'a24' });
     expect(within(table()).getAllByRole('link')).toHaveLength(25);
     expect(screen.getByTestId('domain-table-count').textContent).toBe('Showing 25 of 30');
-    fireEvent.click(screen.getByRole('button', { name: 'Show the next 5' }));
+    expect(screen.queryByRole('button', { name: /^Show the next/ })).toBeNull();
+    // The sentinel is out of reach, so nothing more is read.
+    await waitFor(() => {
+      expect(FakeObserver.live.size).toBe(1);
+    });
+    expect([...FakeObserver.live][0].options?.rootMargin).toBe('0px 0px 100% 0px');
+    expect(cursorReads()).toEqual([]);
+    await reach();
     await within(table()).findByRole('link', { name: 'a29' });
-    expect(lastListing().get('cursor')).toBe('25');
+    expect(cursorReads()).toEqual(['25']);
     expect(lastListing().get('limit')).toBe('25');
     expect(within(table()).getAllByRole('link')).toHaveLength(30);
     expect(screen.getByTestId('domain-table-count').textContent).toBe('Showing 30 of 30');
-    expect(screen.queryByRole('button', { name: /^Show the next/ })).toBeNull();
+    // The list ended, so the sentinel and its observer are gone.
+    expect(screen.queryByTestId('domain-table-sentinel')).toBeNull();
+    expect(FakeObserver.live.size).toBe(0);
   });
 
+  // Spec: §13.10 — the table reads one page at a time: while a page read is in
+  // flight it states below its last row that it is loading and starts no
+  // other read.
+  it('reads one page at a time and states the read in flight', async () => {
+    const rows = artifactsOf('big', 60);
+    const answer = listingAnswer('big', rows, rows);
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    stubRegistry({
+      '/v1/load_domain': { body: { path: 'big', subdomains: [], notable: [] } },
+      '/v1/catalog': { body: { ids: rows.map((r) => r.id) } },
+      '/v1/domain_artifacts': answer,
+      '/v1/usage': usageEmpty,
+    });
+    const fetchStub = globalThis.fetch as unknown as ReturnType<typeof vi.fn>;
+    const plain = fetchStub.getMockImplementation() as (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+    // sent records each next-page read as it leaves, before its answer.
+    const sent: string[] = [];
+    fetchStub.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), 'http://registry.test');
+      const cursor = url.searchParams.get('cursor');
+      if (cursor !== null) {
+        sent.push(cursor);
+      }
+      return cursor === '25' ? held.then(() => plain(input, init)) : plain(input, init);
+    });
+    await openPage(domainHref('big'));
+    await within(table()).findByRole('link', { name: 'a24' });
+    await waitFor(() => {
+      expect(FakeObserver.live.size).toBe(1);
+    });
+    const observer = [...FakeObserver.live][0];
+    inReach = true;
+    await act(async () => {
+      observer.report();
+      observer.report();
+      observer.report();
+      await Promise.resolve();
+    });
+    const loading = await screen.findByTestId('domain-table-loading');
+    expect(loading.textContent).toBe('Loading more artifacts…');
+    expect(loading.getAttribute('role')).toBe('status');
+    // The line stands below the last row.
+    expect(table().compareDocumentPosition(loading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    await reach();
+    expect(sent).toEqual(['25']);
+    // No observer watches while the read is in flight.
+    expect(FakeObserver.live.size).toBe(0);
+    inReach = false;
+    await act(async () => {
+      release();
+      await held;
+    });
+    await within(table()).findByRole('link', { name: 'a49' });
+    expect(screen.queryByTestId('domain-table-loading')).toBeNull();
+    expect(sent).toEqual(['25']);
+  });
+
+  // Spec: §13.10 — a first page too short to fill the screen leaves the
+  // sentinel in reach, so the table keeps reading until it leaves the margin
+  // or the list ends, one page at a time, and stops there.
+  it('keeps filling a short first page until the list ends, and then stops', async () => {
+    const rows = artifactsOf('big', 60);
+    stubRegistry({
+      '/v1/load_domain': { body: { path: 'big', subdomains: [], notable: [] } },
+      '/v1/catalog': { body: { ids: rows.map((r) => r.id) } },
+      '/v1/domain_artifacts': listingAnswer('big', rows, rows),
+      '/v1/usage': usageEmpty,
+    });
+    inReach = true;
+    await openPage(domainHref('big'));
+    await within(table()).findByRole('link', { name: 'a59' });
+    expect(cursorReads()).toEqual(['25', '50']);
+    expect(screen.getByTestId('domain-table-count').textContent).toBe('Showing 60 of 60');
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(cursorReads()).toEqual(['25', '50']);
+  });
+
+  // Spec: §13.10 — the fill stops once the sentinel leaves the margin, and a
+  // page whose cursor is the one it was read with ends the list rather than
+  // reading that page again in a loop.
+  it('stops filling when the sentinel leaves the margin and on a repeated cursor', async () => {
+    const rows = artifactsOf('big', 90);
+    const answer = listingAnswer('big', rows, rows);
+    let pages = 0;
+    stubRegistry({
+      '/v1/load_domain': { body: { path: 'big', subdomains: [], notable: [] } },
+      '/v1/catalog': { body: { ids: rows.map((r) => r.id) } },
+      '/v1/domain_artifacts': (url) => {
+        if (url.searchParams.has('cursor')) {
+          pages += 1;
+          // The second page pushes the sentinel out of reach.
+          inReach = false;
+        }
+        return answer(url);
+      },
+      '/v1/usage': usageEmpty,
+    });
+    inReach = true;
+    await openPage(domainHref('big'));
+    await within(table()).findByRole('link', { name: 'a49' });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(pages).toBe(1);
+    cleanup();
+    requests = [];
+    const stuck = listingAnswer('big', rows, rows);
+    stubRegistry({
+      '/v1/load_domain': { body: { path: 'big', subdomains: [], notable: [] } },
+      '/v1/catalog': { body: { ids: rows.map((r) => r.id) } },
+      '/v1/domain_artifacts': (url) => {
+        const stub = stuck(url);
+        const cursor = url.searchParams.get('cursor');
+        if (cursor !== null) {
+          (stub.body as { next_cursor: string | null }).next_cursor = cursor;
+        }
+        return stub;
+      },
+      '/v1/usage': usageEmpty,
+    });
+    inReach = true;
+    await openPage(domainHref('big'));
+    await within(table()).findByRole('link', { name: 'a49' });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(cursorReads()).toEqual(['25']);
+    expect(screen.queryByTestId('domain-table-sentinel')).toBeNull();
+  });
+
+  // Spec: §13.10 — without IntersectionObserver the table still grows as the
+  // reader scrolls, with no next-page control: passive scroll and resize
+  // listeners run the same within-one-screen check, once at once as well, so
+  // a short first page fills.
+  it('grows on scroll without IntersectionObserver', async () => {
+    vi.stubGlobal('IntersectionObserver', undefined);
+    const rows = artifactsOf('big', 60);
+    stubRegistry({
+      '/v1/load_domain': { body: { path: 'big', subdomains: [], notable: [] } },
+      '/v1/catalog': { body: { ids: rows.map((r) => r.id) } },
+      '/v1/domain_artifacts': listingAnswer('big', rows, rows),
+      '/v1/usage': usageEmpty,
+    });
+    let sentinelTop = 5000;
+    const rect = HTMLElement.prototype.getBoundingClientRect;
+    const spy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.dataset.testid === 'domain-table-sentinel') {
+        return { top: sentinelTop, bottom: sentinelTop + 1, left: 0, right: 0, width: 0, height: 1, x: 0, y: sentinelTop, toJSON: () => ({}) } as DOMRect;
+      }
+      return rect.call(this);
+    });
+    try {
+      await openPage(domainHref('big'));
+      await within(table()).findByRole('link', { name: 'a24' });
+      await act(async () => {
+        window.dispatchEvent(new Event('scroll'));
+        await Promise.resolve();
+      });
+      // The sentinel lies more than a screen below the viewport.
+      expect(cursorReads()).toEqual([]);
+      expect(screen.queryByRole('button', { name: /^Show/ })).toBeNull();
+      sentinelTop = window.innerHeight + 100;
+      await act(async () => {
+        window.dispatchEvent(new Event('scroll'));
+        await Promise.resolve();
+      });
+      await within(table()).findByRole('link', { name: 'a59' });
+      // The sentinel stayed in reach, so the table read on to the end, one
+      // page at a time, and stopped there.
+      expect(cursorReads()).toEqual(['25', '50']);
+      expect(screen.getByTestId('domain-table-count').textContent).toBe('Showing 60 of 60');
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  // Spec: §13.10 — "Try again" pressed from the keyboard keeps the reader's
+  // place: when its page arrives, focus moves to the link of the first row the
+  // page added; when the retry fails again, focus returns to the control. A
+  // pointer press leaves focus alone.
+  it('moves focus after a keyboard "Try again" to the first added row, or back to the control', async () => {
+    const rows = artifactsOf('big', 30);
+    let failures = 2;
+    const answer = listingAnswer('big', rows, rows);
+    stubRegistry({
+      '/v1/load_domain': { body: { path: 'big', subdomains: [], notable: [] } },
+      '/v1/catalog': { body: { ids: rows.map((r) => r.id) } },
+      '/v1/domain_artifacts': (url) => {
+        if (url.searchParams.has('cursor') && failures > 0) {
+          failures -= 1;
+          return { status: 503, body: { code: 'registry.unavailable', message: 'down' } };
+        }
+        return answer(url);
+      },
+      '/v1/usage': usageEmpty,
+    });
+    await openPage(domainHref('big'));
+    await within(table()).findByRole('link', { name: 'a24' });
+    await reach();
+    inReach = false;
+    const first = await screen.findByRole('button', { name: 'Try again' });
+    first.focus();
+    // A keyboard activation fires a click whose detail is 0.
+    await act(async () => {
+      fireEvent.click(first, { detail: 0 });
+    });
+    const again = await screen.findByRole('button', { name: 'Try again' });
+    await waitFor(() => {
+      expect(document.activeElement).toBe(again);
+    });
+    await act(async () => {
+      fireEvent.click(again, { detail: 0 });
+    });
+    const added = await within(table()).findByRole('link', { name: 'a25' });
+    await waitFor(() => {
+      expect(document.activeElement).toBe(added);
+    });
+  });
+
+  it('leaves focus alone after a pointer "Try again"', async () => {
+    const rows = artifactsOf('big', 30);
+    let failures = 1;
+    const answer = listingAnswer('big', rows, rows);
+    stubRegistry({
+      '/v1/load_domain': { body: { path: 'big', subdomains: [], notable: [] } },
+      '/v1/catalog': { body: { ids: rows.map((r) => r.id) } },
+      '/v1/domain_artifacts': (url) => {
+        if (url.searchParams.has('cursor') && failures > 0) {
+          failures -= 1;
+          return { status: 503, body: { code: 'registry.unavailable', message: 'down' } };
+        }
+        return answer(url);
+      },
+      '/v1/usage': usageEmpty,
+    });
+    await openPage(domainHref('big'));
+    await within(table()).findByRole('link', { name: 'a24' });
+    await reach();
+    inReach = false;
+    const button = await screen.findByRole('button', { name: 'Try again' });
+    await act(async () => {
+      fireEvent.click(button, { detail: 1 });
+    });
+    const added = await within(table()).findByRole('link', { name: 'a25' });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(document.activeElement).not.toBe(added);
+  });
+
+  // Spec: §13.10 — when a page adds rows, the page announces the number of
+  // artifacts the table shows to assistive technology.
+  it('announces the shown count through a polite live region when a page adds rows', async () => {
+    const rows = artifactsOf('big', 30);
+    stubRegistry({
+      '/v1/load_domain': { body: { path: 'big', subdomains: [], notable: [] } },
+      '/v1/catalog': { body: { ids: rows.map((r) => r.id) } },
+      '/v1/domain_artifacts': listingAnswer('big', rows, rows),
+      '/v1/usage': usageEmpty,
+    });
+    await openPage(domainHref('big'));
+    await within(table()).findByRole('link', { name: 'a24' });
+    const region = screen.getByTestId('domain-table-announcement');
+    expect(region.getAttribute('role')).toBe('status');
+    expect(region.getAttribute('aria-live')).toBe('polite');
+    expect(region.textContent).toBe('');
+    await reach();
+    await within(table()).findByRole('link', { name: 'a29' });
+    expect(region.textContent).toBe('Showing 30 of 30 artifacts.');
+  });
   // Spec: §13.10 — each column header orders the table by the listing's sort
   // key for that column, Artifact by id, in either order, and a change of the
   // order reads the table from its first page.
@@ -389,8 +750,9 @@ describe('the domain table', () => {
     });
     await openPage(domainHref('big'));
     await within(table()).findByRole('link', { name: 'a24' });
-    fireEvent.click(screen.getByRole('button', { name: 'Show the next 5' }));
+    await reach();
     await within(table()).findByRole('link', { name: 'a29' });
+    inReach = false;
     fireEvent.change(screen.getByLabelText('Filter by ID, name, or tag'), { target: { value: 'a2' } });
     await waitFor(() => {
       expect(lastListing().get('query')).toBe('a2');
@@ -485,8 +847,8 @@ describe('the domain table', () => {
     );
   });
 
-  // A next page that fails is stated under the rows already shown, and the
-  // control reads it again.
+  // Spec: §13.10 — a failed next-page read is stated below the rows the table
+  // already shows, which stay, with a control that reads that page again.
   it('states a failed next page and reads it again', async () => {
     const rows = artifactsOf('big', 30);
     let fail = true;
@@ -504,18 +866,29 @@ describe('the domain table', () => {
     });
     await openPage(domainHref('big'));
     await within(table()).findByRole('link', { name: 'a24' });
-    fireEvent.click(screen.getByRole('button', { name: 'Show the next 5' }));
-    expect((await screen.findByRole('alert')).textContent).toBe('The next artifacts did not load.');
+    await reach();
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toBe('The next artifacts did not load.');
+    expect(table().compareDocumentPosition(alert) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(within(table()).getAllByRole('link')).toHaveLength(25);
+    // A failed page is not read again on its own, though the sentinel stays
+    // in reach: the reader's control retries it.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(cursorReads()).toEqual(['25']);
     fail = false;
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     });
     await within(table()).findByRole('link', { name: 'a29' });
+    expect(cursorReads()).toEqual(['25', '25']);
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 
-  // A page asked for before the order changed belongs to a list no longer on
-  // screen, so it is dropped rather than appended.
+  // Spec: §13.10 — a change of the order reads the table from its first page,
+  // so a page read in flight for the old order is dropped rather than
+  // appended.
   it('drops a next page asked for before the order changed', async () => {
     const rows = artifactsOf('big', 30);
     const answer = listingAnswer('big', rows, rows);
@@ -537,7 +910,9 @@ describe('the domain table', () => {
     });
     await openPage(domainHref('big'));
     await within(table()).findByRole('link', { name: 'a24' });
-    fireEvent.click(screen.getByRole('button', { name: 'Show the next 5' }));
+    await reach();
+    expect(await screen.findByTestId('domain-table-loading')).toBeTruthy();
+    inReach = false;
     const typeHeader = within(table())
       .getAllByRole('columnheader')
       .find((h) => (h.textContent ?? '').startsWith('Type')) as HTMLElement;
@@ -551,5 +926,7 @@ describe('the domain table', () => {
       await held;
     });
     expect(within(table()).getAllByRole('link')).toHaveLength(25);
+    expect(screen.getByTestId('domain-table-count').textContent).toBe('Showing 25 of 30');
+    expect(screen.getByTestId('domain-table-announcement').textContent).toBe('');
   });
 });
