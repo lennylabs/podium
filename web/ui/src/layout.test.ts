@@ -2626,3 +2626,45 @@ describe("the attestation tab, the rail section, and the row marks", () => {
     expect(line).toContain("white-space: nowrap");
   });
 });
+
+// The usage tables are grids whose numeric columns have fixed widths. A table
+// narrower than those tracks left its first column no width: at 375px the
+// artifact identifier ran under the Layer column, and the columns past it were
+// clipped. Each table holds a minimum width of its fixed tracks, its gaps, its
+// padding, and a readable first column, and scrolls sideways inside its
+// region rather than clipping.
+//
+// Spec: §13.10 (Usage)
+describe("usage tables", () => {
+  /** trackSum returns the sum of the fixed pixel tracks of a grid template,
+   * which leaves out the flexible first column. */
+  function trackSum(template: string): number {
+    return [...template.matchAll(/(?:^|\s)(\d+)px/g)].reduce((sum, m) => sum + Number(m[1]), 0);
+  }
+
+  it.each([
+    ["usage-artifact-table", 6],
+    ["usage-layer-table", 5],
+  ])("keeps %s's first column readable and scrolls it sideways", (table, columns) => {
+    const region = document.createElement("div");
+    region.className = "usage-table-scroll";
+    const grid = document.createElement("div");
+    grid.className = `usage-table ${table}`;
+    const row = document.createElement("div");
+    row.className = "usage-row";
+    grid.appendChild(row);
+    region.appendChild(grid);
+    document.body.appendChild(region);
+    mounted.push(region);
+
+    expect(window.getComputedStyle(region).overflowX).toBe("auto");
+    expect(window.getComputedStyle(grid).overflow).not.toBe("hidden");
+    const rowStyle = window.getComputedStyle(row);
+    const fixed = trackSum(rowStyle.gridTemplateColumns);
+    const gaps = (columns - 1) * parseFloat(rowStyle.gap);
+    const padding = parseFloat(rowStyle.paddingLeft) + parseFloat(rowStyle.paddingRight);
+    const minWidth = parseFloat(window.getComputedStyle(grid).minWidth);
+    expect(fixed).toBeGreaterThan(0);
+    expect(minWidth - fixed - gaps - padding).toBeGreaterThanOrEqual(120);
+  });
+});

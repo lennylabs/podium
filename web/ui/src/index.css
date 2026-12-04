@@ -8030,8 +8030,22 @@ button.cluster-row-selected:hover {
   border-top: 1px solid var(--b2);
 }
 
+/* The usage tables are grids whose numeric columns have fixed widths, so a
+   column narrower than those tracks left the first column no width at all: at
+   375px the identifier ran under the Layer column and the columns past it were
+   clipped. Each table keeps a minimum width that holds its fixed tracks and a
+   readable first column, and scrolls sideways inside its card, a focusable
+   region, as the domain table does. */
+.usage-table-scroll {
+  overflow-x: auto;
+}
+
 .usage-artifact-table {
-  overflow: hidden;
+  min-width: 940px;
+}
+
+.usage-layer-table {
+  min-width: 760px;
 }
 
 .usage-artifact-table .usage-row {

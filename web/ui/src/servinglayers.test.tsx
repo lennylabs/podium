@@ -571,9 +571,11 @@ describe('the figures of the copy on screen', () => {
     expect(usageBodies()[0]).toMatchObject({ artifacts: [id] });
   });
 
-  // Spec: §13.10 (Usage), §8.7 — the rail counts the copy on screen with
-  // copy_layer, so its link opens the Usage page on that copy, and the page
-  // lists the figure the rail stated rather than the sum across layers.
+  // Spec: §13.10 (Usage), §8.7 — the usage page opens on one copy from an
+  // address that names the ID and a layer as <id>@layer:<layer-ref>, reads the
+  // report with artifacts set to the ID and copy_layer set to the layer,
+  // states which copy it counts, and offers a control that counts every layer
+  // again. The viewer's link names the layer whose figures the rail shows.
   it('links the rail to the Usage page on the copy it counts, and the page reads that copy', async () => {
     const daily = Array.from({ length: 30 }, (_, i) => ({
       start: `2026-11-${String(i + 1).padStart(2, '0')}`,
@@ -621,6 +623,12 @@ describe('the figures of the copy on screen', () => {
     expect(note.textContent).toContain('Counting the copy in org-defaults.');
     const list = await screen.findByRole('table', { name: 'Usage by artifact' });
     await within(list).findByText('org-defaults');
+    // The table scrolls sideways inside a focusable region, so a narrow
+    // viewport keeps every column readable.
+    const region = list.parentElement as HTMLElement;
+    expect(region.getAttribute('role')).toBe('region');
+    expect(region.tabIndex).toBe(0);
+    expect(region.classList.contains('usage-table-scroll')).toBe(true);
     const listReads = usageBodies().filter((body) => body.granularity === undefined);
     expect(listReads.length).toBeGreaterThan(0);
     for (const body of listReads) {

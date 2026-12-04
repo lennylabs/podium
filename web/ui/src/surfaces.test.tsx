@@ -19668,6 +19668,8 @@ describe("usage", () => {
       search_hits: 0,
     }));
 
+    // Spec: §13.10 (Usage) — the rail's link to the usage page names the
+    // layer whose figures the rail shows.
     it("states the artifact's last 30 days with its daily bars and a link to the usage page", async () => {
       stubRegistry({
         "/v1/ui/session": { body: posture({ public_mode: true }) },

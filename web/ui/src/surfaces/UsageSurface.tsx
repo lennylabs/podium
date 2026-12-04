@@ -265,41 +265,43 @@ function LayerUsage({ report }: { report: UsageReport }) {
         <span className="usage-disclosure-summary">{summary}</span>
       </button>
       {open && (
-        <div className="usage-table usage-layer-table" role="table" aria-label="Usage by layer">
-          <div className="usage-row usage-row-head" role="row">
-            <span role="columnheader">LAYER</span>
-            <span role="columnheader" title={usageHints.allLoads}>
-              SHARE OF ALL LOADS
-            </span>
-            <span role="columnheader" className="num" title={usageHints.loads}>
-              ON-DEMAND LOADS
-            </span>
-            <span role="columnheader" className="num" title={usageHints.syncs}>
-              PRELOADS
-            </span>
-            <span role="columnheader" className="num" title={usageHints.searchHits}>
-              SEARCH HITS
-            </span>
-          </div>
-          {layers.map((l, i) => (
-            <div key={l.layer} className="usage-row" role="row">
-              <span role="cell" className="mono usage-layer-name">
-                {l.layer}
+        <div className="usage-table-scroll" role="region" aria-label="Usage by layer, scrolls sideways" tabIndex={0}>
+          <div className="usage-table usage-layer-table" role="table" aria-label="Usage by layer">
+            <div className="usage-row usage-row-head" role="row">
+              <span role="columnheader">LAYER</span>
+              <span role="columnheader" title={usageHints.allLoads}>
+                SHARE OF ALL LOADS
               </span>
-              <span role="cell">
-                <ShareBar value={shares[i]} total={total} top={max > 0 && shares[i] === max} />
+              <span role="columnheader" className="num" title={usageHints.loads}>
+                ON-DEMAND LOADS
               </span>
-              <span role="cell" className="num strong">
-                {formatCount(l.loads)}
+              <span role="columnheader" className="num" title={usageHints.syncs}>
+                PRELOADS
               </span>
-              <span role="cell" className="num">
-                {formatCount(l.syncs)}
-              </span>
-              <span role="cell" className="num">
-                {formatCount(l.search_hits)}
+              <span role="columnheader" className="num" title={usageHints.searchHits}>
+                SEARCH HITS
               </span>
             </div>
-          ))}
+            {layers.map((l, i) => (
+              <div key={l.layer} className="usage-row" role="row">
+                <span role="cell" className="mono usage-layer-name">
+                  {l.layer}
+                </span>
+                <span role="cell">
+                  <ShareBar value={shares[i]} total={total} top={max > 0 && shares[i] === max} />
+                </span>
+                <span role="cell" className="num strong">
+                  {formatCount(l.loads)}
+                </span>
+                <span role="cell" className="num">
+                  {formatCount(l.syncs)}
+                </span>
+                <span role="cell" className="num">
+                  {formatCount(l.search_hits)}
+                </span>
+              </div>
+            ))}
+          </div>
         </div>
       )}
     </div>
@@ -545,36 +547,43 @@ function ArtifactUsage({
       )}
       {list.loading && first === null && list.error === null && <Loading label="Loading the artifact list." />}
       {first !== null && (
-        <div className="usage-card usage-table usage-artifact-table" role="table" aria-label="Usage by artifact">
-          <div className="usage-row usage-row-head" role="row">
-            <span role="columnheader">ARTIFACT</span>
-            <span role="columnheader">LAYER</span>
-            {columns.map((column) => (
-              <span
-                key={column.key}
-                role="columnheader"
-                className="num"
-                aria-sort={column.key === sort ? (order === 'desc' ? 'descending' : 'ascending') : 'none'}
-              >
-                <button
-                  type="button"
-                  className={column.key === sort ? 'usage-sort usage-sort-on' : 'usage-sort'}
-                  title={column.hint}
-                  onClick={() => {
-                    sortBy(column.key);
-                  }}
+        <div
+          className="usage-card usage-table-scroll"
+          role="region"
+          aria-label="Usage by artifact, scrolls sideways"
+          tabIndex={0}
+        >
+          <div className="usage-table usage-artifact-table" role="table" aria-label="Usage by artifact">
+            <div className="usage-row usage-row-head" role="row">
+              <span role="columnheader">ARTIFACT</span>
+              <span role="columnheader">LAYER</span>
+              {columns.map((column) => (
+                <span
+                  key={column.key}
+                  role="columnheader"
+                  className="num"
+                  aria-sort={column.key === sort ? (order === 'desc' ? 'descending' : 'ascending') : 'none'}
                 >
-                  {column.label}
-                  {column.key === sort ? (order === 'desc' ? ' ↓' : ' ↑') : ''}
-                </button>
-              </span>
-            ))}
+                  <button
+                    type="button"
+                    className={column.key === sort ? 'usage-sort usage-sort-on' : 'usage-sort'}
+                    title={column.hint}
+                    onClick={() => {
+                      sortBy(column.key);
+                    }}
+                  >
+                    {column.label}
+                    {column.key === sort ? (order === 'desc' ? ' ↓' : ' ↑') : ''}
+                  </button>
+                </span>
+              ))}
+            </div>
+            {rows.length === 0 ? (
+              <EmptyState scope="inline">No artifacts match.</EmptyState>
+            ) : (
+              rows.map((row) => <ArtifactUsageRow key={row.artifact_id} row={row} peak={peak} today={today} />)
+            )}
           </div>
-          {rows.length === 0 ? (
-            <EmptyState scope="inline">No artifacts match.</EmptyState>
-          ) : (
-            rows.map((row) => <ArtifactUsageRow key={row.artifact_id} row={row} peak={peak} today={today} />)
-          )}
         </div>
       )}
       {next !== null && first !== null && (
