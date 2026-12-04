@@ -131,10 +131,11 @@ func (GitLab) Verify(body []byte, signature, secret string) error {
 	return nil
 }
 
-// Bitbucket verifies Bitbucket Cloud webhook signatures. Bitbucket signs the
-// raw body with HMAC-SHA256 under the webhook secret and sends the result in
-// the X-Hub-Signature header as "sha256=<hex>", the WebSub method=signature
-// form.
+// Bitbucket verifies Bitbucket webhook signatures. Bitbucket Cloud, Server,
+// and Data Center sign the raw body with HMAC-SHA256 under the webhook secret
+// and send the result in the X-Hub-Signature header as "sha256=<hex>", the
+// WebSub method=signature form. Server and Data Center let an operator pick
+// another HMAC algorithm, whose method this provider refuses.
 type Bitbucket struct{}
 
 // ID returns "bitbucket".

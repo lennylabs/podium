@@ -189,7 +189,8 @@ func TestLayerEndpoint_GitProviderRefusals(t *testing.T) {
 // Bitbucket Cloud sends: HMAC-SHA256 of the raw body under the webhook secret,
 // as "sha256=<hex>" in X-Hub-Signature. The signature is computed here rather
 // than through webhook.Sign, so the arm pins the wire format. A bare hex
-// digest, which Bitbucket does not send, is refused.
+// digest, which Bitbucket does not send, is refused, and so is a valid
+// signature sent in X-Hub-Signature-256, a header Bitbucket does not use.
 // Matrix: §6.10 (ingest.webhook_invalid)
 func TestLayerEndpoint_BitbucketVerifiesTheFormatBitbucketSends(t *testing.T) {
 	t.Parallel()
@@ -214,6 +215,13 @@ func TestLayerEndpoint_BitbucketVerifiesTheFormatBitbucketSends(t *testing.T) {
 	st, out := h.post(t, "team-finance", payload, "X-Hub-Signature", digest)
 	if st != http.StatusUnauthorized || !strings.Contains(out, "ingest.webhook_invalid") {
 		t.Errorf("bare hex delivery = %d %s, want 401 ingest.webhook_invalid", st, out)
+	}
+	// Bitbucket sends X-Hub-Signature alone, so the registry reads no other
+	// header for a bitbucket layer: a valid signature in X-Hub-Signature-256
+	// is refused.
+	st, out = h.post(t, "team-finance", payload, "X-Hub-Signature-256", "sha256="+digest)
+	if st != http.StatusUnauthorized || !strings.Contains(out, "ingest.webhook_invalid") {
+		t.Errorf("valid signature in X-Hub-Signature-256 alone = %d %s, want 401 ingest.webhook_invalid", st, out)
 	}
 }
 
