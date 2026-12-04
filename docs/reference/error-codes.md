@@ -64,6 +64,14 @@ The envelope reaches each consumer as follows:
 
 For `registry.client_version_unsupported`, the MCP server's tool error carries the upgrade message alone as its text, so the host shows the notice, and the payload keeps the envelope.
 
+A failed `resources/list` or `resources/read` request to the MCP server is answered with a JSON-RPC error in place of a result, because an MCP resource result has no member that marks a failure. The error carries:
+
+- `code`: `-32002` (resource not found) for `registry.not_found`, `-32602` (invalid parameters) for `registry.invalid_argument`, which the MCP server also returns for parameters that do not decode and for a URI outside `podium://artifact/<id>`, and `-32603` (internal error) for every other code.
+- `message`: the envelope's `message`. For `registry.client_version_unsupported` this is the upgrade message with control characters removed.
+- `data`: the envelope, with `code`, `message`, `details`, `retryable`, `suggested_action`, and `trace_id` when the registry set one. A refused `resources/read` also carries the attestation notices in `data.attestation_warning`.
+
+A failure with no Podium code, such as a registry response the MCP server cannot decode, is answered with `-32603`, its text as `message`, and no `data`.
+
 ---
 
 ## Namespaces
