@@ -601,7 +601,7 @@ The registry-process providers (§6.3.3) add `auth.*` codes. `auth.token_expired
 }
 ```
 
-The MCP server under `oauth-device-code` (§6.3) reports `auth.token_expired` too when it cannot obtain or refresh a credential, as when the identity provider refuses the device authorization or the device code expires before the user approves it. That failure carries `retryable: false` and a `suggested_action` that names signing in again, which is the reauthentication the §6.9 row for `oauth-device-code` describes. The MCP server sends no request to the registry without a credential, so it does not report the failure as `network.registry_unreachable`.
+A `resources/list` or `resources/read` request (§6.1.1 *Resource requests*) of the MCP server under `oauth-device-code` (§6.3) that fails because the MCP server cannot obtain or refresh a credential, as when the identity provider refuses the device authorization or the device code expires before the user approves it, is reported as `auth.token_expired` too. That failure carries `retryable: false` and a `suggested_action` that names signing in again, which is the reauthentication the §6.9 row for `oauth-device-code` describes. The MCP server sends no request to the registry for that call, so it does not report the failure as `network.registry_unreachable`.
 
 `auth.untrusted_token` reports an `oidc-jwt` token that failed signature, `iss`, or `aud` verification, in either accepted credential location. `details.token_iss` carries the rejected token's issuer, distinct from the runtime code's `details.runtime_iss`:
 
