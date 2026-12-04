@@ -19,8 +19,10 @@ import "github.com/lennylabs/podium/pkg/audit"
 // absent. The review covers the same-ID copies of several layers: a request
 // that does not ask for a version 3 delivery record still receives version
 // 2, no wire member that a 0.7.0 client reads was removed, the new entity tag
-// changes only caching (a revalidation that a 0.7.0 client sends gets a full
-// response where 0.7.0 answered 304), and a 0.7.0 client never sends an @ in
+// changes only caching (a conditional GET that a 0.7.0 podium-mcp sends after
+// a failed HEAD, or for a cached record it cannot read, gets the full response
+// where 0.7.0 answered 304, and its HEAD revalidation, which compares
+// X-Podium-Content-Hash, is unaffected), and a 0.7.0 client never sends an @ in
 // id or an @layer: reference, the request forms that 0.8.0 answers
 // differently.
 //
