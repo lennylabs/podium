@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import base64
+import http.server
+import json
 import socket
 import threading
 import time
 import warnings
 
 import pytest
-from attest_helpers import key_policy_text
-from conftest import served
+from attest_helpers import digest, key_bundle, key_policy_text, statement
+from conftest import _start, _stop, served
 
 from podium import Client, ClientVersionUnsupported, RegistryError
 from podium import _attest_check as ac
@@ -139,15 +142,19 @@ def _raw_server(response: bytes, hold: float):
 
 
 # spec: §7.2.3, §4.7.11 — the body of a 400 is read inside the bundle fetch's
-# deadline: a registry that sends the headers of a 400 and then stalls ends
-# the fetch at the deadline as network.registry_unreachable.
+# deadline: a registry that sends the headers of a 400 and then stalls cannot
+# hold the fetch past the deadline.
 def test_refusal_body_is_read_inside_the_fetch_deadline():
     port = _raw_server(b"HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: 100000\r\n\r\n{", 3.0)
     fetch = ac.http_bundle_fetcher(f"http://127.0.0.1:{port}", dict, 1 << 20, 0.5)
     start = time.monotonic()
     with pytest.raises(RegistryError) as info:
         fetch("sha256:" + "c" * 64)
-    assert info.value.code == "network.registry_unreachable"
+    # The body read and the fetch deadline end at the same time: the fetch
+    # either reaches its deadline (unreachable) or finds the 400 body
+    # unreadable (invalid, fetch). Either way it ends within the deadline.
+    assert info.value.code in ("network.registry_unreachable", "materialize.attestation_invalid")
+    assert not isinstance(info.value, ClientVersionUnsupported)
     assert time.monotonic() - start < 2.5
 
 
@@ -164,15 +171,26 @@ def test_refusal_body_is_capped(stub_server):
     assert info.value.code == "materialize.attestation_invalid"
 
 
-# spec: §7.2.3, §4.7.11 — a 400 whose body the connection cuts short is a
-# transport failure: the fetch reports network.registry_unreachable rather
-# than letting http.client's IncompleteRead escape.
-def test_truncated_refusal_body_is_a_transport_failure():
-    port = _raw_server(b"HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: 1000\r\n\r\n{\"code\":", 0.0)
+# spec: §4.7.11 (Attestation check step 8), §7.2.3 — a 400 whose body the
+# connection cuts short, under its Content-Length or mid-chunk, carries no
+# readable refusal, so it is the 4xx answer step 8 names:
+# materialize.attestation_invalid with the constraint fetch, as in the Go
+# and TypeScript consumers.
+@pytest.mark.parametrize(
+    "response",
+    [
+        b"HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: 1000\r\n\r\n{\"code\":",
+        b"HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n40\r\n{\"code\":",
+    ],
+    ids=["content-length", "chunked"],
+)
+def test_truncated_refusal_body_is_invalid(response):
+    port = _raw_server(response, 0.0)
     fetch = ac.http_bundle_fetcher(f"http://127.0.0.1:{port}", dict, 1 << 20, 5.0)
     with pytest.raises(RegistryError) as info:
         fetch("sha256:" + "e" * 64)
-    assert info.value.code == "network.registry_unreachable"
+    assert info.value.code == "materialize.attestation_invalid"
+    assert info.value.details.get("constraint") == "fetch"
 
 
 # spec: §4.7.11 (Attestation check step 8) — a 200 bundle body cut short,
@@ -192,3 +210,60 @@ def test_truncated_bundle_body_is_a_transport_failure(response):
     with pytest.raises(RegistryError) as info:
         fetch("sha256:" + "f" * 64)
     assert info.value.code == "network.registry_unreachable"
+
+
+class _TwoReferenceRegistry(http.server.BaseHTTPRequestHandler):
+    """Serve a load whose record references two bundles: one 400 whose body
+    the connection cuts short, and one bundle that verifies."""
+
+    def log_message(self, format, *args):  # noqa: A002 - signature inherited
+        pass
+
+    def do_GET(self):  # noqa: N802 - signature inherited
+        path = self.path.split("?", 1)[0]
+        if path == self.server.truncated:  # type: ignore[attr-defined]
+            self.send_response(400)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", "1000")
+            self.end_headers()
+            self.wfile.write(b'{"code":')
+            self.close_connection = True
+            return
+        body = self.server.routes[path]  # type: ignore[attr-defined]
+        data = json.dumps(body).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+# spec: §4.7.11 (Attestation check step 8) — under require, a record with two
+# references, one of whose bundle fetches answers a 400 the connection cuts
+# short, is refused with materialize.attestation_invalid (fetch) although the
+# other reference verifies: the truncated 4xx stops the check, as in the Go
+# and TypeScript consumers.
+def test_truncated_400_stops_the_check_under_require(signing_key, tmp_path):
+    from test_attestation_client import _body, _signed_digest
+
+    body = _body()
+    good = key_bundle(signing_key, statement([("team/apply@1.0.0", _signed_digest(body))]))
+    good_digest = digest(good)
+    bad_digest = "sha256:" + "9" * 64
+    record = served(dict(body, attestations=[{"digest": bad_digest}, {"digest": good_digest}]))
+    server = _start(_TwoReferenceRegistry)
+    try:
+        server.truncated = f"/v1/attestations/{bad_digest}"
+        server.routes = {
+            "/v1/load_artifact": record,
+            f"/v1/attestations/{good_digest}": {"bundle": base64.b64encode(good).decode()},
+        }
+        policy = tmp_path / "policy.json"
+        policy.write_text(key_policy_text(signing_key.pem), encoding="utf-8")
+        client = Client(registry=f"http://127.0.0.1:{server.server_port}", verify_signatures="never", attestation_policy_file=str(policy))
+        with pytest.raises(RegistryError) as info:
+            client.load_artifact("team/apply")
+        assert info.value.code == "materialize.attestation_invalid"
+        assert info.value.details.get("constraint") == "fetch"
+    finally:
+        _stop(server)

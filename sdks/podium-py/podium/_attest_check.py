@@ -218,14 +218,14 @@ def http_bundle_fetcher(
                 # spec: §7.2.3 — the body of a 400, which can carry a client
                 # version refusal, is read here, inside the deadline, and up
                 # to the size the Go consumer reads.
-                # A body that cannot be read is a transport failure, as an
-                # unreadable bundle body is.
+                # A 400 body that cannot be read in full carries no readable
+                # refusal, so the answer stays the 4xx that step 8 makes
+                # invalid (fetch), as in the Go and TypeScript consumers.
                 if exc.code == 400:
                     try:
                         held["error_body"] = _read_bounded(exc, _REFUSAL_BODY_MAX + 1)
-                    except BaseException as read_exc:  # noqa: BLE001 - handed to the caller below
-                        held["error"] = read_exc
-                        return
+                    except BaseException:  # noqa: BLE001 - an unreadable body carries no refusal
+                        pass
                 held["error"] = exc
             except BaseException as exc:  # noqa: BLE001 - handed to the caller below
                 held["error"] = exc
