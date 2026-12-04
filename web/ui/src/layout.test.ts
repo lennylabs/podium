@@ -2646,10 +2646,35 @@ describe("usage tables", () => {
   // outside the element, so the region draws an outline inside its own edge
   // in the link tone, which paints above the table it scrolls.
   it("draws the focus ring of a scroll region inside its edge", () => {
-    const rule = ruleText(".usage-table-scroll:focus-visible");
+    const rule = ruleText(".usage-table-scroll:focus-visible, .table-scroll:focus-visible");
     expect(rule).toContain("outline: 2px solid var(--link)");
     expect(rule).toContain("outline-offset: -2px");
   });
+
+  // The table regions, the domain table's "Artifacts of this domain" among
+  // them, drew only the global field ring, a faint shadow that is hard to
+  // find around a box the size of a table. Each takes the usage regions'
+  // inset outline instead. jsdom matches no `:focus-visible`, so the case
+  // reads every rule whose selector list names the region's focus state.
+  //
+  // Spec: §13.10 (Domain browser)
+  it.each(["table-scroll", "usage-table-scroll"])(
+    "gives a .%s region the inset focus outline",
+    (className) => {
+      const named = `.${className}:focus-visible`;
+      const rules: string[] = [];
+      for (const sheet of Array.from(document.styleSheets)) {
+        for (const rule of Array.from(sheet.cssRules)) {
+          if (rule instanceof CSSStyleRule && rule.selectorText.split(",").map((part) => part.trim()).includes(named)) {
+            rules.push(rule.cssText);
+          }
+        }
+      }
+      const text = rules.join("\n");
+      expect(text).toContain("outline: 2px solid var(--link)");
+      expect(text).toContain("outline-offset: -2px");
+    },
+  );
 
   it.each([
     ["usage-artifact-table", 6],

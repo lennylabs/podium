@@ -345,7 +345,7 @@ Backed by `GET /v1/artifact_versions?id=&layer=&query=&cursor=`, the version lis
 |:--|:--|
 | Rows and cards | Hover raises background one step toward `chip`; no transform, no shadow change |
 | Buttons | Hover darkens the fill or border one step; active drops 1px |
-| Focus | 1px `acc` border plus `0 0 0 3px rgba(255,164,36,.16)` ring on fields and buttons. A checkbox, a radio, an outcome mark, and an info link take a 2px `link` outline instead (offset 2px, and 0 on the info link), because the accent reaches only 2:1 on the light ground. The Verified only switch keeps a 2px `acc` outline |
+| Focus | 1px `acc` border plus `0 0 0 3px rgba(255,164,36,.16)` ring on fields and buttons. A checkbox, a radio, an outcome mark, and an info link take a 2px `link` outline instead (offset 2px, and 0 on the info link), because the accent reaches only 2:1 on the light ground. The Verified only switch keeps a 2px `acc` outline. A region that scrolls a table sideways takes a 2px `link` outline set 2px inside its own edge in place of the field ring, which a card clips and which is hard to find around a box the size of a table: the domain table ("Artifacts of this domain"), the layer table ("Layers"), the recoverable layers ("Recoverable layers"), the coverage report ("Coverage by layer"), the usage tables ("Usage by layer" and "Usage by artifact"), and a table in a rendered body |
 | Checkbox and radio | 15px, a 1.5px `controlBd` border on a transparent fill (5px radius, or round). Checked, and a mixed checkbox, take the `acc` fill behind an `onAcc` tick, dash, or 5px dot |
 | Text caret | 1.5px `acc`, `blink 1.1s step-end infinite` |
 | Spinner | 2–3px ring, `acc` top, `spin 900ms linear infinite` |

@@ -8045,8 +8045,16 @@ button.cluster-row-selected:hover {
    that scrolls would see no ring. The region draws its ring as an outline set
    inside its own edge instead: an outline paints above the table's header and
    row grounds, which an inset shadow would sit beneath, and the card cannot
-   clip what lies within the region's box. */
-.usage-table-scroll:focus-visible {
+   clip what lies within the region's box.
+
+   Every other region that scrolls a table sideways takes the same ring: the
+   domain table, the layer table, the recoverable layers, the coverage report,
+   and a table in a rendered body. Left to the global rule, such a region drew
+   only the faint field ring meant for inputs, which is hard to find around a
+   box the size of a table, and the reader tabbing into the domain table could
+   not tell that it held focus (§13.10). */
+.usage-table-scroll:focus-visible,
+.table-scroll:focus-visible {
   outline: 2px solid var(--link);
   outline-offset: -2px;
 }
