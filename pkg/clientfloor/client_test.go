@@ -150,3 +150,27 @@ func TestTransport(t *testing.T) {
 	}
 	_ = resp.Body.Close()
 }
+
+// Spec: §7.2.3 — RefusalFromResponse returns the refusal a 400 body carries,
+// and nil for no response, another status, a body that is no refusal, and a
+// body that fails to read; the error names the code and the message.
+func TestRefusalFromResponse(t *testing.T) {
+	t.Parallel()
+	resp := func(status int, body io.ReadCloser) *http.Response {
+		return &http.Response{StatusCode: status, Body: body}
+	}
+	ref := RefusalFromResponse(resp(400, io.NopCloser(strings.NewReader(`{"code":"registry.client_version_unsupported","message":"Update.\u0007"}`))))
+	if ref == nil || ref.Message != "Update." || ref.Error() != "registry.client_version_unsupported: Update." {
+		t.Fatalf("refusal = %+v", ref)
+	}
+	for name, r := range map[string]*http.Response{
+		"nil":         nil,
+		"status":      resp(403, io.NopCloser(strings.NewReader(`{"code":"registry.client_version_unsupported"}`))),
+		"other code":  resp(400, io.NopCloser(strings.NewReader(`{"code":"registry.invalid_argument"}`))),
+		"broken body": resp(400, &errBody{read: 1}),
+	} {
+		if got := RefusalFromResponse(r); got != nil {
+			t.Errorf("%s: refusal = %+v, want nil", name, got)
+		}
+	}
+}
