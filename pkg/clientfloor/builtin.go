@@ -16,7 +16,13 @@ import "github.com/lennylabs/podium/pkg/audit"
 //
 // 0.8.0: a review of the 0.8.0 changes against the 0.7.0 clients found
 // nothing that makes a 0.7.0 client fail or mis-verify, so every minimum is
-// absent.
+// absent. The review covers the same-ID copies of several layers: a request
+// that does not ask for a version 3 delivery record still receives version
+// 2, no wire member that a 0.7.0 client reads was removed, the new entity tag
+// changes only caching (a revalidation that a 0.7.0 client sends gets a full
+// response where 0.7.0 answered 304), and a 0.7.0 client never sends an @ in
+// id or an @layer: reference, the request forms that 0.8.0 answers
+// differently.
 //
 // Spec: §7.2.3
 var builtinMinimums = map[string]string{
