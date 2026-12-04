@@ -31,7 +31,8 @@ Check the embedded public-good Sigstore trusted root (spec §4.7.11) with `go ru
 
 1. Branch from `main`: `git checkout -b release/X.Y.Z`.
 2. Bump `internal/buildinfo/buildinfo.go` `Version` to `X.Y.Z`, and set `version` and `appVersion` in `deploy/helm/podium/Chart.yaml` to `X.Y.Z`. On a MINOR or MAJOR bump, also set the release series in the status lines of `README.md` and `docs/about/status.md` to `X.Y.x`.
-3. Add a `CHANGELOG.md` entry:
+3. Review the built-in client minimums in `pkg/clientfloor/builtin.go` against the release's breaking changes. For each of `cli`, `mcp`, and `sdk`, list the changes in the merged diff since the previous tag that make a client of an earlier release fail or behave wrongly against this registry: a removed or changed endpoint, a removed or changed wire member, a delivery-record or signature change, or a newly refused request. Set the built-in minimum of that client name to the oldest release that handles them, or leave it absent when nothing breaks. State the built-in minimums of the release in the release's section of `docs/deployment/operations/upgrade-notes.md`, including when they are unchanged. A raised minimum is a backward-incompatible change and needs its own `CHANGELOG.md` entry.
+4. Add a `CHANGELOG.md` entry:
    - Insert a `## [X.Y.Z] - YYYY-MM-DD` section below `## [Unreleased]`, dated the release day.
    - Update the `[Unreleased]` compare link to `compare/vX.Y.Z...HEAD`.
    - Add the `[X.Y.Z]: https://github.com/lennylabs/podium/releases/tag/vX.Y.Z` reference link.
@@ -43,7 +44,7 @@ Check the embedded public-good Sigstore trusted root (spec §4.7.11) with `go ru
      - Cite no spec sections, per the specification references rule in [`doc-style.md`](doc-style.md#specification-references). An entry names no section number, such as `(§7.3.1)` or `spec §4.7.11`, because the documentation site reproduces each released section. Where a reader needs more detail, link the documentation page or the upgrade notes section that carries it. This applies to the `[Unreleased]` entries a pull request adds as well as to the release summary.
      - Check the summary against the unreleased entries before committing: every dropped sentence is redundant with another entry, unobservable, or stated on a linked page. The upgrade notes keep the operational detail the summary leaves out.
    - Match the `## [X.Y.Z] - YYYY-MM-DD` header format exactly. The release workflow extracts this section verbatim as the GitHub Release body, so a malformed header drops the release notes.
-4. Clear the markers that name `X.Y.Z` as unreleased:
+5. Clear the markers that name `X.Y.Z` as unreleased:
    - Retitle the `## X.Y.Z (unreleased)` heading of `docs/deployment/operations/upgrade-notes.md` to `## X.Y.Z`, and delete the sentence under it that names the previous release as the current one.
    - Point every `docs/_redirects.yaml` entry that targets the old heading's anchor, such as `upgrade-notes#XYZ-unreleased`, at the new anchor, such as `upgrade-notes#XYZ`. The anchor drops the dots of the version.
    - Rewrite or delete any other note that describes `X.Y.Z` behavior as unreleased or as behavior on `main`.
@@ -55,9 +56,9 @@ Check the embedded public-good Sigstore trusted root (spec §4.7.11) with `go ru
    ```
 
    The matches in `docs/about/changelog.md` describe the `Unreleased` section of `CHANGELOG.md` and stay. Every other match is a marker to clear.
-5. Confirm `go build ./...`, `go test ./internal/buildinfo/`, and `go test ./test/chart/` pass.
-6. Commit as `chore(release): prep vX.Y.Z` with a DCO sign-off (`git commit -s`). The prep commit touches only `CHANGELOG.md`, `internal/buildinfo/buildinfo.go`, `deploy/helm/podium/Chart.yaml`, and the pages and redirects that step 4 changes, plus `README.md` and `docs/about/status.md` on a MINOR or MAJOR bump.
-7. Open a PR with base `main`. Let CI pass before merging, including `codecov/patch`, which reports separately from the test lanes and lands after them. See the Codecov section of [`test-coverage.md`](test-coverage.md) for how to read it.
+6. Confirm `go build ./...`, `go test ./internal/buildinfo/`, and `go test ./test/chart/` pass.
+7. Commit as `chore(release): prep vX.Y.Z` with a DCO sign-off (`git commit -s`). The prep commit touches only `CHANGELOG.md`, `internal/buildinfo/buildinfo.go`, `deploy/helm/podium/Chart.yaml`, `pkg/clientfloor/builtin.go` when step 3 changes a minimum, and the pages and redirects that steps 3 and 5 change, plus `README.md` and `docs/about/status.md` on a MINOR or MAJOR bump.
+8. Open a PR with base `main`. Let CI pass before merging, including `codecov/patch`, which reports separately from the test lanes and lands after them. See the Codecov section of [`test-coverage.md`](test-coverage.md) for how to read it.
 
 ## Tagging the release
 
@@ -100,6 +101,7 @@ When the release diff touches `pkg/sign` or the `SignatureProvider` contract, ru
 - The prep PR of a MINOR or MAJOR release, for the comparison re-check.
 - Every release, for the check of the embedded Sigstore trusted root.
 - A change to the `Version` constant in `internal/buildinfo/buildinfo.go`, to the version fields of `deploy/helm/podium/Chart.yaml`, or to the release series in the status lines of `README.md` and `docs/about/status.md`.
+- A change to the built-in client minimums in `pkg/clientfloor/builtin.go`.
 - A new `CHANGELOG.md` release section.
 - A documentation page or redirect that names the release being prepared as unreleased.
 - A `vX.Y.Z` tag push.
