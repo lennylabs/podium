@@ -577,7 +577,7 @@ A registry before 0.8.0 ignores the request for a version 3 record and serves ve
 
 ##### Record version floor
 
-A target whose lock records the top-level `delivery_record: 3` refuses every version 2 record. The lock gains the member when a run writes an artifact from a version 3 record, and every later run keeps it, a manual sync and a run whose view is empty included. A 0.8.0 registry serves version 3 to every request that asks for it, so on such a target a version 2 record means that a party on the network path removed the request header, that the target now reads another registry, or that the registry was restored to a release before 0.8.0.
+A target whose lock records the top-level `delivery_record: 3` refuses every version 2 record. The lock gains the member when a run writes an artifact from a version 3 record, and every later run keeps it, a manual sync and a run whose view is empty included. A release before 0.8.0 drops the member when it rewrites the lock, so the target holds no floor until a later run writes an artifact from a version 3 record again. A 0.8.0 registry serves version 3 to every request that asks for it, so on such a target a version 2 record means that a party on the network path removed the request header, that the target now reads another registry, or that the registry was restored to a release before 0.8.0.
 
 Within one materialization, which is a one-shot sync, one target of a `--config` run, one `--watch` cycle, one `podium sync override`, or one marketplace render, a version 2 record is also refused when another load of the same materialization received a version 3 record, whichever arrived first.
 
