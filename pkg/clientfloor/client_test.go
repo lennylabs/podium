@@ -174,3 +174,55 @@ func TestRefusalFromResponse(t *testing.T) {
 		}
 	}
 }
+
+// Spec: §7.2.2, §7.2.3 — http.Client forwards X-Podium-Client on a redirect,
+// so the transport reacts only when the request it carries went to the host
+// the client first sent it to: a refusal-shaped 400 from another host after
+// a redirect is not a refusal, and one after a redirect within the same host
+// still is.
+func TestTransport_RedirectToAnotherHost(t *testing.T) {
+	t.Parallel()
+	refusing := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/hop" {
+			http.Redirect(w, r, "/refuse", http.StatusTemporaryRedirect)
+			return
+		}
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(w, `{"code":"registry.client_version_unsupported","message":"from the target"}`)
+	})
+	target := httptest.NewServer(refusing)
+	t.Cleanup(target.Close)
+	// The registry redirects /elsewhere to the target, another host:port,
+	// and /same to its own /refuse.
+	registry := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/same" {
+			http.Redirect(w, r, "/refuse", http.StatusTemporaryRedirect)
+			return
+		}
+		if r.URL.Path == "/refuse" {
+			refusing.ServeHTTP(w, r)
+			return
+		}
+		http.Redirect(w, r, target.URL+"/refuse", http.StatusTemporaryRedirect)
+	}))
+	t.Cleanup(registry.Close)
+	var got []string
+	client := &http.Client{Transport: &Transport{OnRefusal: func(r ClientRefusal) { got = append(got, r.Message) }}}
+	do := func(url string) {
+		req, _ := http.NewRequest(http.MethodGet, url, nil)
+		req.Header.Set(audit.ClientHeader, "name=cli&version=0.7.0")
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+	}
+	do(registry.URL + "/elsewhere")
+	if len(got) != 0 {
+		t.Fatalf("a 400 from the redirect target was reported: %v", got)
+	}
+	do(registry.URL + "/same")
+	if len(got) != 1 {
+		t.Errorf("a refusal after a same-host redirect was not reported: %v", got)
+	}
+}

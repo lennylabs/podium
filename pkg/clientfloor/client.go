@@ -83,7 +83,8 @@ func ParseRefusal(body []byte) (ClientRefusal, bool) {
 // that carried X-Podium-Client is examined: a Podium client sends the header
 // on every request to the registry's control plane and on no other request
 // (§7.2.2), so a 400 from object storage, an identity provider, or any
-// other host, whatever its body, never ends a command. Only a 400 response
+// other host, whatever its body, never ends a command. A hop of a redirect
+// to another host is not examined either. Only a 400 response
 // is read, because the registry answers every refusal with 400; the
 // response is returned with its body intact when OnRefusal returns.
 //
@@ -106,6 +107,13 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if err != nil || resp.StatusCode != http.StatusBadRequest || t.OnRefusal == nil || req.Header.Get(audit.ClientHeader) == "" {
 		return resp, err
 	}
+	// http.Client forwards X-Podium-Client when it follows a redirect, and it
+	// calls RoundTrip once per hop, so the request of a hop on another host
+	// still carries the header. Only a hop on the host the client first sent
+	// the request to answers for the registry.
+	if originalRequest(req).URL.Host != req.URL.Host {
+		return resp, nil
+	}
 	head, readErr := io.ReadAll(io.LimitReader(resp.Body, maxRefusalBody))
 	resp.Body = readCloser{Reader: io.MultiReader(bytes.NewReader(head), resp.Body), closer: resp.Body}
 	if readErr != nil {
@@ -115,6 +123,15 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		t.OnRefusal(ref)
 	}
 	return resp, nil
+}
+
+// originalRequest follows the redirect chain that http.Client records in
+// Request.Response back to the request the client first sent.
+func originalRequest(req *http.Request) *http.Request {
+	for req.Response != nil && req.Response.Request != nil {
+		req = req.Response.Request
+	}
+	return req
 }
 
 // readCloser re-attaches the original body's Close to a reader that replays
