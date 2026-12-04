@@ -1324,6 +1324,34 @@ const DELIVERY_RECORD_HEADER = "X-Podium-Delivery-Record";
 // pinSubset returns the entries of pins whose ID is in chunk and whose value
 // is non-empty, or undefined when none is, so a batch request carries a pin
 // map only when one of its IDs has a pin.
+// checkPinKeys refuses a layerPins or versionPins key that names no ID of the
+// call with registry.invalid_argument naming the key, before any request.
+// The check runs against the IDs of the whole call, so a key whose ID falls
+// in another 50-ID chunk is valid. layerPins is checked first, and each
+// member's keys in sorted order, as the registry checks them. A mistyped key
+// would otherwise load another copy or version than the caller meant,
+// because each chunk's body carries only the pins of its own IDs.
+//
+// Spec: §7.6.2 (Wire format)
+function checkPinKeys(
+  ids: string[],
+  layerPins: Record<string, string> | undefined,
+  versionPins: Record<string, string> | undefined,
+): void {
+  const requested = new Set(ids);
+  for (const [member, pins] of [
+    ["layer_pins", layerPins],
+    ["version_pins", versionPins],
+  ] as const) {
+    const stray = Object.keys(pins ?? {})
+      .filter((k) => !requested.has(k))
+      .sort();
+    if (stray.length > 0) {
+      throw new RegistryError("registry.invalid_argument", `${member} key ${JSON.stringify(stray[0])} names no ID that ids lists`);
+    }
+  }
+}
+
 function pinSubset(pins: Record<string, string> | undefined, chunk: string[]): Record<string, string> | undefined {
   if (!pins) return undefined;
   const subset: Record<string, string> = {};
@@ -2226,6 +2254,7 @@ export class Client {
     // spec: §4.7.11 — every requested ID meets the well-formed rule before
     // the request is sent.
     for (const id of ids) checkRequestedID(id);
+    checkPinKeys(ids, opts.layerPins, opts.versionPins);
     // spec: §7.6.3 — resolve the §4.7.9 policy before the registry request.
     const verification = await this.verification();
     // §7.4 offline-only short-circuit before any network request.

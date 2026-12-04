@@ -696,8 +696,8 @@ POST /v1/artifacts:batchLoad
 |:--|:--|
 | `ids` | The artifact IDs to load. Hard cap: 50 IDs per batch. |
 | `session_id` | The session identifier, at most 256 bytes. A longer one is refused with `400 registry.invalid_argument`. |
-| `version_pins` | A map of artifact ID to the version to load. |
-| `layer_pins` | A map of artifact ID to the ID of the layer whose copy to load, as the `layer` parameter of [`load_artifact`](#layer-qualified-loads) names it. An ID the map does not name, or maps to an empty string, loads the copy of the caller's serving layer. An ID appears once in `ids`, so one batch loads one copy of an ID. |
+| `version_pins` | A map of artifact ID to the version to load. Each key is an ID that `ids` lists. |
+| `layer_pins` | A map of artifact ID to the ID of the layer whose copy to load, as the `layer` parameter of [`load_artifact`](#layer-qualified-loads) names it. An ID the map does not name, or maps to an empty string, loads the copy of the caller's serving layer. Each key is an ID that `ids` lists. An ID appears once in `ids`, so one batch loads one copy of an ID. |
 | `delivery_record` | `3` requests a version 3 [delivery record](#delivery-record-version) for every item. Every other value, and an absent member, selects version 2 without refusing the request. |
 
 **Response.** An array of per-item envelopes. Each item has its own `status` (`ok` or `error`) and either the manifest payload or an error envelope.
@@ -743,7 +743,7 @@ Each `ok` item carries `delivery_hash`, `delivery_signature`, and `artifact_revi
 
 An item that failed inside the registry, with `registry.unavailable`, `registry.unknown`, or an admission code, carries a fixed message and the `trace_id` of the batch request, under which the registry log records the cause.
 
-A request rejected as a whole, such as one with more than 50 IDs or with an empty `ids`, returns `400 registry.invalid_argument`.
+A request rejected as a whole, such as one with more than 50 IDs, with an empty `ids`, or with a `layer_pins` or `version_pins` key that `ids` does not list, returns `400 registry.invalid_argument`. The message of a stray pin key names the member and the key, so a mistyped ID fails rather than loading another copy or version than the one the caller meant.
 
 **Notes.**
 
