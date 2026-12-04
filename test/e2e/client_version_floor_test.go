@@ -116,6 +116,30 @@ func TestClientFloor_CLIPrintsTheMessageAndExits(t *testing.T) {
 	}
 }
 
+// Spec: §7.2.3, §4.6 (Layer-qualified reads) — the floor covers the reads
+// that name one layer's copy: podium verify of a layer-qualified reference
+// writes the rendered message alone on standard error and exits 1, and a
+// podium-mcp resources/read of an @layer: URI answers with the refusal as a
+// JSON-RPC error.
+func TestClientFloor_LayerQualifiedReads(t *testing.T) {
+	t.Parallel()
+	srv := floorRegistry(t)
+	want := floorWant() + "\n"
+	verify := runPodium(t, "", []string{"HOME=" + t.TempDir()}, "verify", "--registry", srv.BaseURL, "ts-style@layer:local")
+	if verify.Exit != 1 || verify.Stderr != want || verify.Stdout != "" {
+		t.Errorf("podium verify: exit=%d stdout=%q stderr=%q, want exit 1 and stderr %q", verify.Exit, verify.Stdout, verify.Stderr, want)
+	}
+	res := mcpExec(t, resourceErrorEnv(t, srv.BaseURL),
+		rpcReq{ID: 1, Method: "initialize", Params: map[string]any{"protocolVersion": "2024-11-05", "capabilities": map[string]any{}, "clientInfo": map[string]any{"name": "cursor", "version": "2.0"}}},
+		rpcReq{ID: 2, Method: "resources/read", Params: map[string]any{"uri": "podium://artifact/ts-style@layer:local"}},
+	)
+	cliWantExit(t, res, 0, "podium-mcp resources/read")
+	code, message, data := rpcResourceError(t, res.Stdout, 2)
+	if code != -32603 || message != floorWant() || data["code"] != "registry.client_version_unsupported" {
+		t.Errorf("resources/read: error = %d %q %v", code, message, data)
+	}
+}
+
 // Spec: §7.2.3 — a client removes the control characters of a message
 // whatever the registry sends, so a registry cannot write a terminal escape
 // sequence through the CLI.
