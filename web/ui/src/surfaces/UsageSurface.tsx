@@ -17,7 +17,7 @@ import { LayerLabel } from '../components/ArtifactRow';
 import { BreakdownBar, ShareBar, StatTile } from '../components/Usage';
 import { EmptyState, ErrorState, Loading, TypeBadge } from '../components/primitives';
 import type { Route } from '../route';
-import { artifactHref, replaceRoute, usageHref } from '../route';
+import { artifactHref, parseRoute, replaceRoute, usageHref } from '../route';
 import { plural } from '../similarity';
 import { breakdownParts, formatCount, relativeDay, usageHints } from '../usage';
 import { useAsync, useDebounced, useErrorReport } from '../useAsync';
@@ -89,8 +89,7 @@ export function UsageSurface({ route, onError }: { route: UsageRoute; onError: (
             key={opened}
             range={range}
             layers={report.layers.map((l) => l.layer)}
-            initialQuery={route.query}
-            initialCopy={route.copy}
+            opened={route}
             today={'days' in range ? report.to : new Date().toISOString().slice(0, 10)}
           />
         </>
@@ -106,7 +105,7 @@ type UsageRoute = Extract<Route, { name: 'usage' }>;
  * stays mounted, which keys the list so each one starts it over from what the
  * address names. The shell does not remount the page per address, because
  * the page holds its filter in the address as the reader types, and the list
- * seeds its filter and its copy from the route once. Without the key, a move
+ * seeds its filter and its copy once, as it mounts. Without the key, a move
  * from a copy's address to the sidebar's `#/usage` kept the copy and the ID,
  * stated the copy for an address that names none, and listed nothing, and a
  * move the other way left the list unfiltered (§13.10).
@@ -396,24 +395,24 @@ function useOverflows(ref: RefObject<HTMLElement | null>): boolean {
  * artifact viewer's rail counts the copy on screen. A change of the filter
  * or of the layer menu leaves the copy and lists by ID text again.
  *
- * The filter and the copy are seeded from the route at mount, and the page
- * keys the section on each address the reader opens, so `initialQuery` is
- * the ID the address names for as long as a copy is counted. */
+ * The filter and the copy are seeded at mount from the address, and the page
+ * keys the section on each address the reader opens. `opened` is the route
+ * the shell handed down, which stands where the address reads as no usage
+ * route. */
 function ArtifactUsage({
   range,
   layers,
-  initialQuery,
-  initialCopy,
+  opened,
   today,
 }: {
   range: UsageWindow;
   layers: string[];
-  initialQuery: string;
-  initialCopy: string;
+  opened: UsageRoute;
   today: string;
 }) {
-  const [filter, setFilter] = useState(initialQuery);
-  const [copy, setCopy] = useState(initialQuery === '' ? '' : initialCopy);
+  const [seed] = useState(() => addressedScope(opened));
+  const [filter, setFilter] = useState(seed.query);
+  const [copy, setCopy] = useState(seed.copy);
   const [type, setType] = useState('');
   const [layer, setLayer] = useState('');
   const [sort, setSort] = useState<SortKey>('loads');
@@ -435,7 +434,7 @@ function ArtifactUsage({
     copy !== ''
       ? {
           ...windowParams(range),
-          artifacts: [initialQuery],
+          artifacts: [seed.query],
           copy_layer: copy,
           types: type === '' ? undefined : [type],
           sort,
@@ -691,6 +690,22 @@ function ArtifactUsage({
       )}
     </section>
   );
+}
+
+/** addressedScope returns the filter and the copy the address names as the
+ * list mounts. The list writes the reader's filter, and leaving the copy,
+ * into the address with `replaceRoute`, which the shell's route does not
+ * follow. The list also mounts again after a failed summary read is retried,
+ * and a seed from the route would bring back the filter and the copy of the
+ * address the page opened on rather than the one the reader left in the
+ * address bar. A copy is counted only for a named ID, so no read names an
+ * empty artifact.
+ *
+ * Spec: §13.10 (Usage) */
+function addressedScope(opened: UsageRoute): { query: string; copy: string } {
+  const at = parseRoute(window.location.hash);
+  const scope = at !== null && at.name === 'usage' ? at : opened;
+  return { query: scope.query, copy: scope.query === '' ? '' : scope.copy };
 }
 
 /** unlisted returns the rows of a page whose artifact is not already listed.

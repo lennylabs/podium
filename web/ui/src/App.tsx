@@ -40,6 +40,7 @@ import {
   artifactDomain,
   domainHref,
   layersHref,
+  openAddress,
   routeKey,
   searchHref,
   similarityHref,
@@ -825,7 +826,15 @@ type SectionState = 'page' | 'containing' | false;
 /** SectionLink is one row of the sidebar's section navigation. The row for
  * the surface the reader is on is filled and carries `aria-current`, so the
  * shell states which of the §13.10 surfaces the page belongs to, in the
- * sidebar's own terms rather than only in the content beside it. */
+ * sidebar's own terms rather than only in the content beside it.
+ *
+ * A row followed while the address already holds its href is announced as
+ * the address change it is. The browser fires no `hashchange` for a link to
+ * the address it is on, and a surface that keeps state outside the address,
+ * or has not written a draft into it yet, would otherwise stay as it was: the
+ * usage list kept its Layer menu, or the filter typed within the debounce,
+ * under the `#/usage` the reader opened (§13.10). A click with a modifier
+ * key is left to the browser, which opens the row elsewhere. */
 function SectionLink({
   href,
   current,
@@ -846,6 +855,15 @@ function SectionLink({
   return (
     <a
       href={href}
+      onClick={(event) => {
+        const plain =
+          event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey;
+        if (!plain || window.location.hash !== href) {
+          return;
+        }
+        event.preventDefault();
+        openAddress(href);
+      }}
       className={current === false ? 'section-link' : 'section-link section-link-current'}
       // The containing row is not the page, so it takes the set-membership
       // marker rather than the page marker. A row claiming to be the page
