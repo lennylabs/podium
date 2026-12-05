@@ -5,8 +5,11 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/lennylabs/podium/pkg/identity"
 )
@@ -140,21 +143,50 @@ func TestPollOnce_MissingAccessTokenInOKResponse(t *testing.T) {
 	}
 }
 
-// Spec: §6.10 (auth.token_expired), §7.4 — a 4xx answer of the identity
-// provider to the device authorization, the token poll, or the refresh is a
-// *RefusalError; a 5xx answer is not, because it reports an unavailable
-// identity provider rather than a refusal.
-func TestDeviceCodeFlow_RefusalError(t *testing.T) {
+// Spec: §6.10 (auth.token_expired), §7.4 — an answer of the identity provider
+// to the device authorization, the token poll, or the refresh is a refusal
+// only when it is an OAuth error object whose code refuses. A 429, a 408, a
+// 5xx, temporarily_unavailable or server_error at any status, and a 4xx whose
+// body holds no OAuth error object, such as a proxy's page, are an
+// unavailable identity provider.
+func TestDeviceCodeFlow_AnswerClassification(t *testing.T) {
 	t.Parallel()
+	refused := func(err error) bool {
+		var r *identity.RefusalError
+		return errors.As(err, &r) || errors.Is(err, identity.ErrAccessDenied) || errors.Is(err, identity.ErrExpiredToken)
+	}
+	unavailable := func(err error) bool {
+		var u *identity.UnavailableError
+		return errors.As(err, &u)
+	}
+	oauth := func(code string) string { return `{"error":"` + code + `","error_description":"d"}` }
 	for _, c := range []struct {
 		status int
 		body   string
 		refuse bool
 	}{
-		{http.StatusBadRequest, `{"error":"invalid_client"}`, true},
-		{http.StatusUnauthorized, `not json`, true},
-		{http.StatusServiceUnavailable, `{"error":"temporarily_unavailable"}`, false},
-		{http.StatusBadGateway, `not json`, false},
+		{http.StatusBadRequest, oauth("access_denied"), true},
+		{http.StatusBadRequest, oauth("expired_token"), true},
+		{http.StatusBadRequest, oauth("invalid_grant"), true},
+		{http.StatusUnauthorized, oauth("invalid_client"), true},
+		{http.StatusBadRequest, oauth("unauthorized_client"), true},
+		{http.StatusBadRequest, oauth("invalid_request"), true},
+		{http.StatusBadRequest, oauth("invalid_scope"), true},
+		{http.StatusBadRequest, oauth("unsupported_grant_type"), true},
+		{http.StatusBadRequest, oauth("some_other_code"), true},
+		{http.StatusTooManyRequests, oauth("rate_limited"), false},
+		{http.StatusTooManyRequests, "slow down", false},
+		{http.StatusRequestTimeout, "", false},
+		{http.StatusProxyAuthRequired, "<html>proxy</html>", false},
+		{http.StatusForbidden, "<html>blocked</html>", false},
+		{http.StatusNotFound, "<html>not found</html>", false},
+		{http.StatusBadRequest, oauth("temporarily_unavailable"), false},
+		{http.StatusUnauthorized, oauth("server_error"), false},
+		{http.StatusBadRequest, "", false},
+		{http.StatusUnauthorized, "not json", false},
+		{http.StatusServiceUnavailable, oauth("temporarily_unavailable"), false},
+		{http.StatusInternalServerError, "", false},
+		{http.StatusBadGateway, oauth("invalid_client"), false},
 	} {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(c.status)
@@ -166,13 +198,67 @@ func TestDeviceCodeFlow_RefusalError(t *testing.T) {
 		_, rerr := flow.Refresh(context.Background(), "RT")
 		srv.Close()
 		for name, err := range map[string]error{"initiate": ierr, "poll": perr, "refresh": rerr} {
-			var refusal *identity.RefusalError
-			if got := errors.As(err, &refusal); got != c.refuse {
-				t.Errorf("%d %s %s: refusal = %v (%v), want %v", c.status, c.body, name, got, err, c.refuse)
+			if got := refused(err); got != c.refuse {
+				t.Errorf("%d %q %s: refused = %v (%v), want %v", c.status, c.body, name, got, err, c.refuse)
 			}
-			if c.refuse && refusal.Status != c.status {
-				t.Errorf("%d %s: Status = %d", c.status, name, refusal.Status)
+			if got := unavailable(err); got == c.refuse {
+				t.Errorf("%d %q %s: unavailable = %v (%v), want %v", c.status, c.body, name, got, err, !c.refuse)
 			}
 		}
+	}
+}
+
+// pollIdP answers the token endpoint with the answers in turn, repeating the
+// last one, and returns the number of polls it served.
+func pollIdP(t *testing.T, answers ...[2]string) (string, *atomic.Int32) {
+	t.Helper()
+	var n atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		i := int(n.Add(1)) - 1
+		if i >= len(answers) {
+			i = len(answers) - 1
+		}
+		status, _ := strconv.Atoi(answers[i][0])
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(answers[i][1]))
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL, &n
+}
+
+// Spec: §6.10, §7.4 — Poll polls again through an unavailable answer, so a
+// 5xx between pending answers does not end the sign-in, and a deadline is a
+// PollDeadlineError that unwraps to the context's error and names the last
+// poll's outcome.
+func TestPoll_RetriesUnavailableAndNamesTheLastOutcome(t *testing.T) {
+	t.Parallel()
+	pending := [2]string{"400", `{"error":"authorization_pending"}`}
+	down := [2]string{"503", `{"error":"temporarily_unavailable"}`}
+	token := [2]string{"200", `{"access_token":"AT"}`}
+	auth := &identity.DeviceAuth{DeviceCode: "DC", Interval: 10 * time.Millisecond}
+
+	url, n := pollIdP(t, pending, down, [2]string{"500", ""}, token)
+	tokens, err := identity.DeviceCodeFlow{TokenURL: url}.Poll(context.Background(), auth)
+	if err != nil || tokens.AccessToken != "AT" || n.Load() != 4 {
+		t.Fatalf("Poll = %v, %v after %d polls; want the token after 4", tokens, err, n.Load())
+	}
+	for name, last := range map[string][2]string{"pending": pending, "down": down} {
+		url, _ := pollIdP(t, last)
+		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+		_, err := identity.DeviceCodeFlow{TokenURL: url}.Poll(ctx, auth)
+		cancel()
+		var deadline *identity.PollDeadlineError
+		if !errors.As(err, &deadline) || !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "last poll") {
+			t.Fatalf("%s: Poll = %v, want a PollDeadlineError", name, err)
+		}
+		var unavailable *identity.UnavailableError
+		if gotPending := errors.Is(deadline.Last, identity.ErrAuthorizationPending); gotPending != (name == "pending") || errors.As(deadline.Last, &unavailable) == (name == "pending") {
+			t.Errorf("%s: last outcome = %v", name, deadline.Last)
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := (identity.DeviceCodeFlow{TokenURL: "http://127.0.0.1:1"}).Poll(ctx, auth); !errors.Is(err, context.Canceled) {
+		t.Errorf("Poll under a canceled context = %v", err)
 	}
 }

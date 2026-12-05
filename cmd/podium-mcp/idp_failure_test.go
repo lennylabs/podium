@@ -151,7 +151,8 @@ func TestIDPRefused(t *testing.T) {
 }
 
 // pollingIdP issues a device code at once and answers every token poll with
-// poll, an OAuth error code; an empty poll closes the connection instead.
+// poll, an OAuth error code; "5xx" answers 503 temporarily_unavailable, and
+// an empty poll closes the connection instead.
 // The refresh is refused, so every call runs the device flow.
 func pollingIdP(t *testing.T, poll string) string {
 	t.Helper()
@@ -163,6 +164,9 @@ func pollingIdP(t *testing.T, poll string) string {
 		case r.FormValue("grant_type") == "refresh_token":
 			w.WriteHeader(http.StatusBadRequest)
 			_, _ = io.WriteString(w, `{"error":"invalid_grant"}`)
+		case poll == "5xx":
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = io.WriteString(w, `{"error":"temporarily_unavailable"}`)
 		case poll == "":
 			conn, _, err := w.(http.Hijacker).Hijack()
 			if err == nil {
@@ -179,9 +183,11 @@ func pollingIdP(t *testing.T, poll string) string {
 
 // Spec: §6.10 (auth.token_expired), §7.4 — during the device flow, a sign-in
 // the user denies and a device code that expires before the user approves
-// it are refusals (auth.token_expired, no cache answer), and an identity
-// provider that drops the poll connection is a degraded network (the cached
-// copy with the offline status).
+// it are refusals (auth.token_expired, no cache answer). An identity
+// provider that drops the poll connection, or that answers 5xx until the
+// deadline, is a degraded network (the cached copy with the offline status):
+// a deadline counts as an expired device code only when the last poll found
+// the identity provider waiting for the user.
 func TestToolCall_DeviceFlowPollOutcomes(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -190,6 +196,7 @@ func TestToolCall_DeviceFlowPollOutcomes(t *testing.T) {
 		{"denied", "access_denied", "auth.token_expired", ""},
 		{"expired", "authorization_pending", "auth.token_expired", ""},
 		{"dropped", "", "", "offline"},
+		{"unavailable until the deadline", "5xx", "", "offline"},
 	} {
 		s := idpBridge(t, pollingIdP(t, c.poll))
 		s.deviceFlowWait = 300 * time.Millisecond
@@ -205,5 +212,103 @@ func TestToolCall_DeviceFlowPollOutcomes(t *testing.T) {
 		if !strings.Contains(elicit.String(), "WXYZ-1234") {
 			t.Errorf("%s: the device code was not elicited", c.name)
 		}
+	}
+}
+
+// Spec: §6.10 (auth.token_expired), §7.4 — an identity provider that answers
+// every request with an answer that is no refusal (a 429 with or without an
+// OAuth object, a 408, a proxy's 407 or 403 page, temporarily_unavailable at
+// 400, a 5xx) is unavailable: load_artifact falls back to the cached copy
+// with the offline status, as search_domains does. An OAuth code that
+// refuses, at 400 or 401, fails both with auth.token_expired.
+func TestToolCall_IdentityProviderAnswerClassification(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		status int
+		body   string
+		refuse bool
+	}{
+		{http.StatusTooManyRequests, `{"error":"rate_limited"}`, false},
+		{http.StatusTooManyRequests, "slow down", false},
+		{http.StatusRequestTimeout, "", false},
+		{http.StatusProxyAuthRequired, "<html>proxy</html>", false},
+		{http.StatusForbidden, "<html>blocked</html>", false},
+		{http.StatusBadRequest, `{"error":"temporarily_unavailable"}`, false},
+		{http.StatusServiceUnavailable, `{"error":"temporarily_unavailable"}`, false},
+		{http.StatusInternalServerError, "", false},
+		{http.StatusBadRequest, `{"error":"invalid_client"}`, true},
+		{http.StatusUnauthorized, `{"error":"invalid_client"}`, true},
+	} {
+		idp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(c.status)
+			_, _ = io.WriteString(w, c.body)
+		}))
+		s := idpBridge(t, idp.URL)
+		for _, tool := range []string{"load_artifact", "search_domains"} {
+			args := map[string]any{"id": "team/x"}
+			if tool == "search_domains" {
+				args = map[string]any{"query": "x"}
+			}
+			out := callToolRPC(t, s, tool, args)
+			if c.refuse {
+				if out["code"] != "auth.token_expired" || out["status"] != nil {
+					t.Errorf("%d %q %s = %v, want auth.token_expired", c.status, c.body, tool, out)
+				}
+				continue
+			}
+			if out["status"] != "offline" || out["code"] != nil {
+				t.Errorf("%d %q %s = %v, want the offline status", c.status, c.body, tool, out)
+			}
+			if tool == "load_artifact" && out["served_from_cache"] != true {
+				t.Errorf("%d %q: load_artifact = %v, want the cached copy", c.status, c.body, out)
+			}
+		}
+		idp.Close()
+	}
+}
+
+// refreshIdP serves the device authorization and a token endpoint that
+// answers the refresh with refresh, an HTTP status and a body; devices counts
+// the device authorizations.
+func refreshIdP(t *testing.T, status int, body string, devices *atomic.Int32) string {
+	t.Helper()
+	idp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/device") {
+			devices.Add(1)
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, `{"error":"access_denied"}`)
+			return
+		}
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, body)
+	}))
+	t.Cleanup(idp.Close)
+	return idp.URL
+}
+
+// Spec: §6.9 (oauth-device-code), §6.10, §7.4 — a refresh the identity
+// provider refuses starts the interactive device flow, while a refresh it
+// rate-limits, and a token endpoint the MCP server cannot reach while the
+// device endpoint answers, start none: the call falls back to the cache as
+// for an unreachable registry.
+func TestToolCall_RefreshOutcomes(t *testing.T) {
+	t.Parallel()
+	var devices atomic.Int32
+	refused := idpBridge(t, refreshIdP(t, http.StatusBadRequest, `{"error":"invalid_grant"}`, &devices))
+	if out := callToolRPC(t, refused, "load_artifact", map[string]any{"id": "team/x"}); out["code"] != "auth.token_expired" || devices.Load() != 1 {
+		t.Errorf("refused refresh = %v after %d device authorizations, want auth.token_expired after 1", out, devices.Load())
+	}
+
+	devices.Store(0)
+	limited := idpBridge(t, refreshIdP(t, http.StatusTooManyRequests, `{"error":"rate_limited"}`, &devices))
+	if out := callToolRPC(t, limited, "load_artifact", map[string]any{"id": "team/x"}); out["status"] != "offline" || devices.Load() != 0 {
+		t.Errorf("rate-limited refresh = %v after %d device authorizations, want offline after none", out, devices.Load())
+	}
+
+	devices.Store(0)
+	unreachable := idpBridge(t, refreshIdP(t, http.StatusOK, "", &devices))
+	unreachable.cfg.oauthTokenURL = "http://127.0.0.1:1/token"
+	if out := callToolRPC(t, unreachable, "load_artifact", map[string]any{"id": "team/x"}); out["status"] != "offline" || devices.Load() != 0 {
+		t.Errorf("unreachable refresh = %v after %d device authorizations, want offline after none", out, devices.Load())
 	}
 }

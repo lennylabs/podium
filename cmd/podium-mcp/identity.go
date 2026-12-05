@@ -172,9 +172,13 @@ func (s *mcpServer) runDeviceFlow(label string) (string, error) {
 	s.elicitDeviceCode(auth)
 	tokens, err := flow.Poll(ctx, auth)
 	if err != nil {
-		// The IdP answered every poll until the deadline: the user did not
-		// approve in time, which is the expiry of the device code.
-		if ctx.Err() != nil {
+		// The poll reached its deadline. When the last poll found the IdP
+		// waiting for the user, the user did not approve in time, which is
+		// the expiry of the device code. A last poll that failed to reach
+		// the IdP, or that it answered as unavailable, leaves the failure
+		// an unavailable IdP.
+		var deadline *identity.PollDeadlineError
+		if errors.As(err, &deadline) && (errors.Is(deadline.Last, identity.ErrAuthorizationPending) || errors.Is(deadline.Last, identity.ErrSlowDown)) {
 			return "", fmt.Errorf("device-code poll: %w", errDeviceCodeExpired)
 		}
 		return "", fmt.Errorf("device-code poll: %w", err)
@@ -189,11 +193,12 @@ func (s *mcpServer) runDeviceFlow(label string) (string, error) {
 }
 
 // idpRefused reports whether a failure to obtain a device-code credential is
-// an answer of the identity provider that it will not issue one: a refused
-// device authorization or refresh (a 4xx answer), a denied sign-in, or a
-// device code that expired before the user approved it. Every other failure,
-// such as a transport error, a timeout, or a 5xx answer, means the bridge did
-// not reach a working identity provider.
+// an answer of the identity provider that it will not issue one: an OAuth
+// error code that refuses the device authorization, the poll, or the refresh
+// (identity.RefusalError), a denied sign-in, or a device code that expired
+// before the user approved it. Every other failure, such as a transport
+// error, a timeout, a 5xx, 408, or 429 answer, temporarily_unavailable, or a
+// proxy's page, means the bridge did not reach a working identity provider.
 //
 // Spec: §6.10 (auth.token_expired), §7.4
 func idpRefused(err error) bool {

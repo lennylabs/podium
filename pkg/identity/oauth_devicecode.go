@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -89,27 +90,63 @@ var (
 	ErrExpiredToken = errors.New("device-code: expired_token")
 )
 
-// RefusalError is an answer of the identity provider that refuses the
-// request with a 4xx status, such as an unknown client, a refused device
-// authorization, or a revoked refresh token. It is distinct from a failure to
-// reach the identity provider and from a 5xx answer, which a caller treats as
-// an unavailable identity provider rather than a refusal (§6.10).
+// RefusalError is an answer of the identity provider that it will not issue
+// a credential: an OAuth error object (RFC 6749 §5.2, RFC 8628 §3.5) whose
+// code refuses the request, such as invalid_client, invalid_grant, or
+// access_denied. classifyAnswer decides which answers are refusals.
 type RefusalError struct {
 	// Status is the HTTP status of the answer.
 	Status int
-	msg    string
+	// Code is the OAuth error code of the answer.
+	Code string
+	msg  string
 }
 
 func (e *RefusalError) Error() string { return e.msg }
 
-// answerError is the error of an identity-provider answer with status that
-// issued no token: a *RefusalError for a 4xx status and a plain error
-// otherwise.
-func answerError(status int, msg string) error {
-	if status >= 400 && status < 500 {
-		return &RefusalError{Status: status, msg: msg}
+// UnavailableError is an answer of the identity provider that issued no
+// token without refusing: a 5xx, a 408 or 429, an OAuth temporarily_unavailable
+// or server_error code, or a 4xx without an OAuth error object, such as a
+// proxy's HTML page. The identity provider may issue the credential later, so
+// a caller treats it as an unavailable identity provider (§6.10, §7.4), and
+// Poll keeps polling through it.
+type UnavailableError struct {
+	// Status is the HTTP status of the answer.
+	Status int
+	// Code is the OAuth error code of the answer, empty when the body holds
+	// no OAuth error object.
+	Code string
+	msg  string
+}
+
+func (e *UnavailableError) Error() string { return e.msg }
+
+// classifyAnswer is the error of a non-200 identity-provider answer with
+// status whose body held the OAuth error code (empty when the body is no
+// OAuth error object). A code that refuses, at any 4xx status other than 408
+// and 429, is a *RefusalError. temporarily_unavailable and server_error at
+// any status, a 408, a 429, a 5xx, and a 4xx without an OAuth error object
+// are an *UnavailableError.
+//
+// Spec: §6.10 (auth.token_expired), §7.4
+func classifyAnswer(status int, code, msg string) error {
+	switch {
+	case code == "temporarily_unavailable" || code == "server_error",
+		status == http.StatusRequestTimeout || status == http.StatusTooManyRequests,
+		status >= 500, status < 400, code == "":
+		return &UnavailableError{Status: status, Code: code, msg: msg}
 	}
-	return errors.New(msg)
+	return &RefusalError{Status: status, Code: code, msg: msg}
+}
+
+// readEnvelope decodes an OAuth error object from body, returning a zero
+// envelope when the body holds none.
+func readEnvelope(body io.Reader) errorEnvelope {
+	var envelope errorEnvelope
+	if err := json.NewDecoder(io.LimitReader(body, 64<<10)).Decode(&envelope); err != nil {
+		return errorEnvelope{}
+	}
+	return envelope
 }
 
 // Initiate POSTs to the device authorization endpoint and returns the
@@ -141,9 +178,8 @@ func (f DeviceCodeFlow) Initiate(ctx context.Context) (*DeviceAuth, error) {
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		var envelope errorEnvelope
-		_ = json.NewDecoder(resp.Body).Decode(&envelope)
-		return nil, answerError(resp.StatusCode, fmt.Sprintf("device-code initiate: HTTP %d: %s",
+		envelope := readEnvelope(resp.Body)
+		return nil, classifyAnswer(resp.StatusCode, envelope.Error, fmt.Sprintf("device-code initiate: HTTP %d: %s",
 			resp.StatusCode, envelope.Error))
 	}
 	var raw struct {
@@ -225,11 +261,10 @@ func (f DeviceCodeFlow) PollOnce(ctx context.Context, auth *DeviceAuth) (*Tokens
 		}, nil
 	}
 
-	var envelope errorEnvelope
-	if err := json.NewDecoder(resp.Body).Decode(&envelope); err != nil {
-		return nil, answerError(resp.StatusCode, fmt.Sprintf("device-code token: HTTP %d", resp.StatusCode))
-	}
+	envelope := readEnvelope(resp.Body)
 	switch envelope.Error {
+	case "":
+		return nil, classifyAnswer(resp.StatusCode, "", fmt.Sprintf("device-code token: HTTP %d", resp.StatusCode))
 	case "authorization_pending":
 		return nil, ErrAuthorizationPending
 	case "slow_down":
@@ -239,7 +274,7 @@ func (f DeviceCodeFlow) PollOnce(ctx context.Context, auth *DeviceAuth) (*Tokens
 	case "expired_token":
 		return nil, ErrExpiredToken
 	default:
-		return nil, answerError(resp.StatusCode, fmt.Sprintf("device-code token: %s — %s", envelope.Error, envelope.Description))
+		return nil, classifyAnswer(resp.StatusCode, envelope.Error, fmt.Sprintf("device-code token: %s — %s", envelope.Error, envelope.Description))
 	}
 }
 
@@ -308,40 +343,69 @@ func (f DeviceCodeFlow) Refresh(ctx context.Context, refreshToken string) (*Toke
 		}, nil
 	}
 
-	var envelope errorEnvelope
-	if err := json.NewDecoder(resp.Body).Decode(&envelope); err != nil {
-		return nil, answerError(resp.StatusCode, fmt.Sprintf("device-code refresh: HTTP %d", resp.StatusCode))
+	envelope := readEnvelope(resp.Body)
+	err = classifyAnswer(resp.StatusCode, envelope.Error, fmt.Sprintf("device-code refresh: %s — %s", envelope.Error, envelope.Description))
+	if envelope.Error == "" {
+		err = classifyAnswer(resp.StatusCode, "", fmt.Sprintf("device-code refresh: HTTP %d", resp.StatusCode))
 	}
-	switch envelope.Error {
-	case "invalid_grant", "access_denied":
+	var refusal *RefusalError
+	if errors.As(err, &refusal) && (envelope.Error == "invalid_grant" || envelope.Error == "access_denied") {
 		return nil, ErrAccessDenied
-	default:
-		return nil, answerError(resp.StatusCode, fmt.Sprintf("device-code refresh: %s — %s", envelope.Error, envelope.Description))
 	}
+	return nil, err
 }
+
+// PollDeadlineError is Poll's failure when its context ends before the user
+// completes the flow. Last is the outcome of the last poll, nil when none
+// completed: ErrAuthorizationPending or ErrSlowDown when the identity
+// provider was waiting for the user, so the device code expired unapproved,
+// and a transport error or an *UnavailableError when it was not answering.
+// It unwraps to the context's error.
+type PollDeadlineError struct {
+	Err  error
+	Last error
+}
+
+func (e *PollDeadlineError) Error() string {
+	if e.Last == nil {
+		return e.Err.Error()
+	}
+	return fmt.Sprintf("%v (last poll: %v)", e.Err, e.Last)
+}
+
+func (e *PollDeadlineError) Unwrap() error { return e.Err }
 
 // Poll keeps requesting the token endpoint until the user completes
 // the flow, the device code expires, the user denies, or ctx is
 // canceled. Honors slow_down by adding 5s to the polling interval per
-// RFC 8628 §3.5.
+// RFC 8628 §3.5, and polls again after the interval through an
+// *UnavailableError answer, such as a 5xx, so a passing outage of the
+// identity provider does not end the user's sign-in. A context that ends
+// first is a *PollDeadlineError.
 func (f DeviceCodeFlow) Poll(ctx context.Context, auth *DeviceAuth) (*Tokens, error) {
 	interval := auth.Interval
+	var last error
 	for {
 		tokens, err := f.PollOnce(ctx, auth)
 		if err == nil {
 			return tokens, nil
 		}
+		var unavailable *UnavailableError
 		switch {
-		case errors.Is(err, ErrAuthorizationPending):
+		case errors.Is(err, ErrAuthorizationPending), errors.As(err, &unavailable):
 			// Wait the prescribed interval and retry.
 		case errors.Is(err, ErrSlowDown):
 			interval += 5 * time.Second
+		case ctx.Err() != nil:
+			// The request itself ran into the deadline.
+			return nil, &PollDeadlineError{Err: ctx.Err(), Last: last}
 		default:
 			return nil, err
 		}
+		last = err
 		select {
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			return nil, &PollDeadlineError{Err: ctx.Err(), Last: last}
 		case <-time.After(interval):
 		}
 	}
