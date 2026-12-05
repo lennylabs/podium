@@ -133,3 +133,34 @@ func TestAttestServing_EmptySubjectDigestRevealsNoHiddenVersion(t *testing.T) {
 		})
 	}
 }
+
+// Spec: §7.3.5 (Serving bundles), §4.7.11 (subject rules), §4.6 — a bundle
+// subject whose name breaks the subject name character rule names no served
+// version, as no verifier's match accepts such a name. A bundle that lists
+// one under the ID and package digest of a version in a layer the caller
+// cannot see, with a no-break space or a tab after the version, is answered
+// exactly as when no version of that ID exists.
+func TestAttestServing_InvalidSubjectNameRevealsNoHiddenVersion(t *testing.T) {
+	t.Parallel()
+	h := sh.New(t)
+	digest := strings.Repeat("ab", 32)
+	visible := `{"name":"pub/x@1.0.0","digest":{"sha256":"` + strings.Repeat("1", 64) + `"}}`
+	for name, subject := range map[string]string{
+		"no-break space after the version": `hid/y@1.0.0 `,
+		"tab after the version":            `hid/y@1.0.0\t`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			probe := h.DSSEBundle([]byte(`{"_type":"https://in-toto.io/Statement/v1","subject":[` + visible +
+				`,{"name":"` + subject + `","digest":{"sha256":"` + digest + `"}}],"predicateType":"` + asPredicateType + `","predicate":{}}`))
+			missing := serveProbe(t, probe, false, "")
+			if missing.status != http.StatusOK {
+				t.Fatalf("no hid/y version: status %d %s, want 200", missing.status, missing.body)
+			}
+			if got := serveProbe(t, probe, true, "sha256:"+digest); got != missing {
+				t.Errorf("hidden hid/y answers %d (%d bytes); a missing hid/y answers %d (%d bytes)",
+					got.status, got.contentLen, missing.status, missing.contentLen)
+			}
+		})
+	}
+}

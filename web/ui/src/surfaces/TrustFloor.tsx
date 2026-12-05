@@ -28,7 +28,7 @@ import type { LayerCapabilities } from '../session';
 import type { ReasonPart } from '../trustfloor';
 import { floorChangeHref, floorSetting, namesPositions, readFailure, reasonParts } from '../trustfloor';
 import { useAsync } from '../useAsync';
-import { mayTake, updateTarget } from './layerrights';
+import { mayChangeTrust, updateTarget } from './layerrights';
 import { UpdateLayerForm } from './UpdateLayerForm';
 
 /** TrustFloor is the page at #/admin/trust.
@@ -327,7 +327,7 @@ function InvalidLayer({
   readOnly: boolean;
   onUpdate: (layer: LayerRecord) => void;
 }) {
-  const updatable = !entry.declared && record !== undefined && mayTake('update', updateTarget(record), caps, subject);
+  const updatable = !entry.declared && record !== undefined && mayChangeTrust(updateTarget(record), caps, subject);
   const bootstrapped = (record?.visibility_source ?? '') !== '';
   return (
     <li className="floor-layer" data-testid="floor-layer">

@@ -188,8 +188,9 @@ func TestLoadDomain_OverlayNewSubdomain(t *testing.T) {
 	}
 }
 
-// spec: §4.5.2 — a workspace-local DOMAIN.md include: resolves over the merged
-// view (registry catalog ∪ overlay), pulling in both a registry artifact and an
+// spec: §4.5.2, §7.3.6 (Catalog read) — a workspace-local DOMAIN.md include:
+// resolves over the merged view (registry catalog ∪ overlay), pulling in both a
+// registry artifact, which carries the serving layer the catalog names, and an
 // overlay artifact.
 func TestLoadDomain_OverlayIncludeMergedView(t *testing.T) {
 	t.Parallel()
@@ -198,7 +199,7 @@ func TestLoadDomain_OverlayIncludeMergedView(t *testing.T) {
 		"subdomains": []map[string]any{},
 		"notable":    []map[string]any{},
 	}, []catalogEntry{
-		{ID: "finance/ap/registry-pay", Type: "skill", Summary: "registry pay"},
+		{ID: "finance/ap/registry-pay", Type: "skill", Summary: "registry pay", Layer: "team-finance"},
 		{ID: "other/unrelated", Type: "skill", Summary: "nope"},
 	})
 	srv.overlay = []filesystem.ArtifactRecord{{
@@ -210,8 +211,8 @@ func TestLoadDomain_OverlayIncludeMergedView(t *testing.T) {
 	}
 	resp := decodeDomain(t, srv.loadDomain(map[string]any{"path": "drafts"}))
 	got := notableIDs(resp)
-	if _, ok := got["finance/ap/registry-pay"]; !ok {
-		t.Errorf("merged-view include missed registry artifact: %+v", resp.Notable)
+	if e, ok := got["finance/ap/registry-pay"]; !ok || e.Layer != "team-finance" {
+		t.Errorf("merged-view include missed the registry artifact or its serving layer: %+v", resp.Notable)
 	}
 	if _, ok := got["finance/ap/overlay-pay"]; !ok {
 		t.Errorf("merged-view include missed overlay artifact: %+v", resp.Notable)

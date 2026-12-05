@@ -32,9 +32,11 @@ const (
 )
 
 // usageConfig is the §8.7 configuration from PODIUM_USAGE_FLUSH_INTERVAL,
-// PODIUM_USAGE_RETENTION_DAYS, and PODIUM_USAGE_MAX_CLIENT_KEYS. err holds the
-// first value that does not parse or is out of range; validate refuses the
-// start with it.
+// PODIUM_USAGE_RETENTION_DAYS, and PODIUM_USAGE_MAX_CLIENT_KEYS. Each
+// setting keeps the value as set and the refusal of a value that does not
+// parse or is out of range, so `podium config show --server` shows each
+// setting and marks an invalid one; err is the first refusal, which validate
+// refuses the start with.
 type usageConfig struct {
 	flushInterval time.Duration
 	// retentionEvery is how often the retention pass runs after the one at
@@ -43,40 +45,112 @@ type usageConfig struct {
 	retentionEvery time.Duration
 	retentionDays  int
 	maxClientKeys  int
-	err            error
+	// flush, retention, and maxKeys are the settings as set.
+	flush, retention, maxKeys usageSetting
+	err                       error
+}
+
+// usageSetting is one usage setting as set: its raw value, empty when unset
+// or blank, and the refusal of a value the registry cannot use.
+type usageSetting struct {
+	env, raw string
+	err      error
+}
+
+// source is the source `podium config show --server` prints for the setting.
+func (u usageSetting) source() string {
+	if u.raw == "" {
+		return "default"
+	}
+	return u.env
+}
+
+// display is the value `podium config show --server` prints: effective, or
+// the value as set marked invalid.
+func (u usageSetting) display(effective string) string {
+	if u.err != nil {
+		return u.raw + " (invalid)"
+	}
+	return effective
 }
 
 // usageConfigFromEnv reads the §13.12 usage settings through getenv. An unset
-// or blank value takes its default.
+// or blank value takes its default, and so does an invalid one, whose refusal
+// the setting carries.
 //
 // Spec: §8.7, §13.12
 func usageConfigFromEnv(getenv func(string) string) usageConfig {
-	c := usageConfig{flushInterval: defaultUsageFlushInterval, retentionDays: defaultUsageRetentionDays, maxClientKeys: core.DefaultUsageMaxClientKeys}
-	if raw := strings.TrimSpace(getenv("PODIUM_USAGE_FLUSH_INTERVAL")); raw != "" {
+	c := usageConfig{flushInterval: defaultUsageFlushInterval, retentionDays: defaultUsageRetentionDays, maxClientKeys: core.DefaultUsageMaxClientKeys,
+		flush:     usageSetting{env: "PODIUM_USAGE_FLUSH_INTERVAL"},
+		retention: usageSetting{env: "PODIUM_USAGE_RETENTION_DAYS"},
+		maxKeys:   usageSetting{env: "PODIUM_USAGE_MAX_CLIENT_KEYS"},
+	}
+	if raw := strings.TrimSpace(getenv(c.flush.env)); raw != "" {
+		c.flush.raw = raw
 		d, err := duration.Parse(raw)
 		if err != nil || d < minUsageFlushInterval {
-			c.err = fmt.Errorf("config.invalid: PODIUM_USAGE_FLUSH_INTERVAL must be a duration of at least 1s, got %q", raw)
-			return c
+			c.flush.err = fmt.Errorf("config.invalid: PODIUM_USAGE_FLUSH_INTERVAL must be a duration of at least 1s, got %q", raw)
+		} else {
+			c.flushInterval = d
 		}
-		c.flushInterval = d
 	}
-	if raw := strings.TrimSpace(getenv("PODIUM_USAGE_RETENTION_DAYS")); raw != "" {
+	if raw := strings.TrimSpace(getenv(c.retention.env)); raw != "" {
+		c.retention.raw = raw
 		n, err := strconv.Atoi(raw)
 		if err != nil || n < 1 {
-			c.err = fmt.Errorf("config.invalid: PODIUM_USAGE_RETENTION_DAYS must be a positive integer, got %q", raw)
-			return c
+			c.retention.err = fmt.Errorf("config.invalid: PODIUM_USAGE_RETENTION_DAYS must be a positive integer, got %q", raw)
+		} else {
+			c.retentionDays = n
 		}
-		c.retentionDays = n
 	}
-	if raw := strings.TrimSpace(getenv("PODIUM_USAGE_MAX_CLIENT_KEYS")); raw != "" {
+	if raw := strings.TrimSpace(getenv(c.maxKeys.env)); raw != "" {
+		c.maxKeys.raw = raw
 		n, err := strconv.Atoi(raw)
 		if err != nil || n < 1 || n > maxUsageClientKeys {
-			c.err = fmt.Errorf("config.invalid: PODIUM_USAGE_MAX_CLIENT_KEYS must be an integer from 1 to %d, got %q", maxUsageClientKeys, raw)
-			return c
+			c.maxKeys.err = fmt.Errorf("config.invalid: PODIUM_USAGE_MAX_CLIENT_KEYS must be an integer from 1 to %d, got %q", maxUsageClientKeys, raw)
+		} else {
+			c.maxClientKeys = n
 		}
-		c.maxClientKeys = n
+	}
+	if errs := c.errs(); len(errs) > 0 {
+		c.err = errs[0]
 	}
 	return c
+}
+
+// errs returns the refusal of each invalid usage setting, in the order
+// `podium config show --server` lists them.
+func (c usageConfig) errs() []error {
+	var out []error
+	for _, u := range []usageSetting{c.flush, c.retention, c.maxKeys} {
+		if u.err != nil {
+			out = append(out, u.err)
+		}
+	}
+	return out
+}
+
+// settings returns the rows `podium config show --server` prints for the
+// usage settings.
+//
+// Spec: §8.7, §13.12
+func (c usageConfig) settings() []Setting {
+	flush := c.flushInterval
+	if flush <= 0 {
+		flush = defaultUsageFlushInterval
+	}
+	days, keys := c.retentionDays, c.maxClientKeys
+	if days <= 0 {
+		days = defaultUsageRetentionDays
+	}
+	if keys <= 0 {
+		keys = core.DefaultUsageMaxClientKeys
+	}
+	return []Setting{
+		{"usage.flush_interval", c.flush.display(flush.String()), c.flush.source()},
+		{"usage.retention_days", c.retention.display(strconv.Itoa(days)), c.retention.source()},
+		{"usage.max_client_keys", c.maxKeys.display(strconv.Itoa(keys)), c.maxKeys.source()},
+	}
 }
 
 // startUsageCounts runs the §8.7 flush loop and retention pass until ctx is

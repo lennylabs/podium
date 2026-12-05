@@ -470,9 +470,31 @@ describe('the update control', () => {
     expect(within(entryOf('team-tools')).queryByRole('button')).toBeNull();
   });
 
-  // The update of the trust members names no filesystem path, so a local
-  // layer the caller owns keeps its control, as its Edit does on the panel.
-  it('stands on a local layer the caller owns', async () => {
+  // Spec: §13.10, §7.3.1 (Local-source authorization) — a policy change
+  // requests an ingest cycle that re-reads the stored source, so a local
+  // layer, or a git layer whose repository is on the file transport, carries
+  // no control for its owner who is no admin, while a git layer on a network
+  // repository does, and a tenant admin keeps it on every one of them.
+  it('is absent on a host-path layer the caller owns and is no admin of', async () => {
+    renderPage(
+      { body: floor([invalid('alice-local'), invalid('alice-file'), invalid('alice-net')]) },
+      {
+        body: {
+          layers: [
+            layerRecord('alice-local', { source_type: 'local', local_path: '/home/alice/layer', user_defined: true, owner: 'alice@acme.com' }),
+            layerRecord('alice-file', { source_type: 'git', repo: 'file:///srv/repos/alice.git', user_defined: true, owner: 'alice@acme.com' }),
+            layerRecord('alice-net', { source_type: 'git', repo: 'https://github.com/alice/layer.git', user_defined: true, owner: 'alice@acme.com' }),
+          ],
+        },
+      },
+      { caps: member },
+    );
+    await screen.findByRole('button', { name: 'Update policy of alice-net' });
+    expect(within(entryOf('alice-local')).queryByRole('button')).toBeNull();
+    expect(within(entryOf('alice-file')).queryByRole('button')).toBeNull();
+  });
+
+  it('stands on a local layer for a tenant admin', async () => {
     renderPage(
       { body: floor([invalid('alice-local')]) },
       {
@@ -487,7 +509,7 @@ describe('the update control', () => {
           ],
         },
       },
-      { caps: member },
+      { caps: { manage_any_layer: true } },
     );
     expect(await screen.findByRole('button', { name: 'Update policy of alice-local' })).toBeTruthy();
   });

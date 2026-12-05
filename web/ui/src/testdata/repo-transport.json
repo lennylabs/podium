@@ -1,0 +1,287 @@
+[
+  {
+    "input": "",
+    "reported": "",
+    "host_path": false
+  },
+  {
+    "input": " ",
+    "reported": " ",
+    "host_path": true
+  },
+  {
+    "input": "\t",
+    "reported": "\t",
+    "host_path": true
+  },
+  {
+    "input": "https://github.com/acme/layer.git",
+    "reported": "https://github.com/acme/layer.git",
+    "host_path": false
+  },
+  {
+    "input": "HTTPS://github.com/acme/layer.git",
+    "reported": "HTTPS://github.com/acme/layer.git",
+    "host_path": false
+  },
+  {
+    "input": "http://git.acme.com/layer.git",
+    "reported": "http://git.acme.com/layer.git",
+    "host_path": false
+  },
+  {
+    "input": "https://alice:token@github.com/acme/layer.git",
+    "reported": "https://github.com/acme/layer.git",
+    "host_path": false
+  },
+  {
+    "input": "ssh://git@github.com/acme/layer.git",
+    "reported": "ssh://github.com/acme/layer.git",
+    "host_path": false
+  },
+  {
+    "input": "SSH://git@github.com/acme/layer.git",
+    "reported": "ssh://github.com/acme/layer.git",
+    "host_path": false
+  },
+  {
+    "input": "git://git.acme.com/layer.git",
+    "reported": "git://git.acme.com/layer.git",
+    "host_path": false
+  },
+  {
+    "input": "git+ssh://git@github.com/acme/layer.git",
+    "reported": "git+ssh://github.com/acme/layer.git",
+    "host_path": false
+  },
+  {
+    "input": "foo://bar",
+    "reported": "foo://bar",
+    "host_path": false
+  },
+  {
+    "input": "file:///srv/repos/layer.git",
+    "reported": "file:///srv/repos/layer.git",
+    "host_path": true
+  },
+  {
+    "input": "FILE:///srv/repos/layer.git",
+    "reported": "FILE:///srv/repos/layer.git",
+    "host_path": true
+  },
+  {
+    "input": "file://host/x",
+    "reported": "file://host/x",
+    "host_path": true
+  },
+  {
+    "input": "file:/x",
+    "reported": "file:/x",
+    "host_path": false
+  },
+  {
+    "input": "file:relative",
+    "reported": "file:relative",
+    "host_path": false
+  },
+  {
+    "input": "git@github.com:acme/layer.git",
+    "reported": "git@github.com:acme/layer.git",
+    "host_path": false
+  },
+  {
+    "input": "github.com:acme/layer.git",
+    "reported": "github.com:acme/layer.git",
+    "host_path": false
+  },
+  {
+    "input": "host:22:path",
+    "reported": "host:22:path",
+    "host_path": false
+  },
+  {
+    "input": "git@[::1]:a/b",
+    "reported": "git@[::1]:a/b",
+    "host_path": false
+  },
+  {
+    "input": "@h:x",
+    "reported": "@h:x",
+    "host_path": false
+  },
+  {
+    "input": "/srv/repos/layer.git",
+    "reported": "/srv/repos/layer.git",
+    "host_path": true
+  },
+  {
+    "input": "./layer",
+    "reported": "./layer",
+    "host_path": true
+  },
+  {
+    "input": "layer",
+    "reported": "layer",
+    "host_path": true
+  },
+  {
+    "input": "~/repos/layer",
+    "reported": "~/repos/layer",
+    "host_path": true
+  },
+  {
+    "input": "//server/share",
+    "reported": "//server/share",
+    "host_path": true
+  },
+  {
+    "input": "\\\\server\\share",
+    "reported": "\\\\server\\share",
+    "host_path": true
+  },
+  {
+    "input": "C:\\repos",
+    "reported": "C:\\repos",
+    "host_path": true
+  },
+  {
+    "input": "/srv/repos@h:x",
+    "reported": "/srv/repos@h:x",
+    "host_path": true
+  },
+  {
+    "input": "a/b:c",
+    "reported": "a/b:c",
+    "host_path": true
+  },
+  {
+    "input": "u@h",
+    "reported": "u@h",
+    "host_path": true
+  },
+  {
+    "input": "h:",
+    "reported": "h:",
+    "host_path": true
+  },
+  {
+    "input": ":x",
+    "reported": ":x",
+    "host_path": true
+  },
+  {
+    "input": "://x",
+    "reported": "://x",
+    "host_path": true
+  },
+  {
+    "input": "host:",
+    "reported": "host:",
+    "host_path": true
+  },
+  {
+    "input": "github.com:",
+    "reported": "github.com:",
+    "host_path": true
+  },
+  {
+    "input": "host:\\path",
+    "reported": "host:\\path",
+    "host_path": true
+  },
+  {
+    "input": "git@host:\\x",
+    "reported": "git@host:\\x",
+    "host_path": true
+  },
+  {
+    "input": "my host:path",
+    "reported": "my host:path",
+    "host_path": true
+  },
+  {
+    "input": "host\t:path",
+    "reported": "host\t:path",
+    "host_path": true
+  },
+  {
+    "input": "user@my host:a/b",
+    "reported": "user@my host:a/b",
+    "host_path": true
+  },
+  {
+    "input": "git@github.com:a/b.git\n",
+    "reported": "git@github.com:a/b.git\n",
+    "host_path": true
+  },
+  {
+    "input": "C:/repos/layer",
+    "reported": "C:/repos/layer",
+    "host_path": false
+  },
+  {
+    "input": "c:repo",
+    "reported": "c:repo",
+    "host_path": false
+  },
+  {
+    "input": "a:b",
+    "reported": "a:b",
+    "host_path": false
+  },
+  {
+    "input": "h:/abs",
+    "reported": "h:/abs",
+    "host_path": false
+  },
+  {
+    "input": "[::1]:repo",
+    "reported": "[::1]:repo",
+    "host_path": false
+  },
+  {
+    "input": "file:///srv/%zz",
+    "reported": "[redacted]",
+    "host_path": true
+  },
+  {
+    "input": "https://[::1/x",
+    "reported": "[redacted]",
+    "host_path": true
+  },
+  {
+    "input": "https://h:abc/x",
+    "reported": "[redacted]",
+    "host_path": true
+  },
+  {
+    "input": "ssh://h:abc/x",
+    "reported": "[redacted]",
+    "host_path": true
+  },
+  {
+    "input": " https://github.com/a/b.git",
+    "reported": "[redacted]",
+    "host_path": true
+  },
+  {
+    "input": "ﬁle:///x",
+    "reported": "[redacted]",
+    "host_path": true
+  },
+  {
+    "input": "[redacted]",
+    "reported": "[redacted]",
+    "host_path": true
+  },
+  {
+    "input": "1abc://x",
+    "reported": "[redacted]",
+    "host_path": true
+  },
+  {
+    "input": "foo bar://x",
+    "reported": "[redacted]",
+    "host_path": true
+  }
+]

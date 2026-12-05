@@ -113,13 +113,45 @@ func (r *Registry) resolvedManifests(ctx context.Context, id layer.Identity, sel
 		}
 		layers = r.resolveLayers(ctx)
 	} else {
-		v, err := r.callerView(ctx, id)
-		if err != nil {
+		var err error
+		if rows, layers, err = r.callerRows(ctx, id, sel.artifactID); err != nil {
 			return resolution{}, err
 		}
-		rows, layers = v.rows, v.layers
 	}
 	return resolve(rows, resolutionRanks(layers, id), sel.artifactID), nil
+}
+
+// callerRows returns the caller's servable rows, narrowed by its read scope,
+// and the layers of its view. For one artifactID in a view that filters by
+// layer it reads only that ID's rows of the caller's visible layers, through
+// the per-layer key ranges, so the cost of a load does not grow with the rows
+// of the tenant's other IDs or of the layers the caller cannot see (§13.4 Key
+// migrations). Every other selection, and a view that bypasses layer
+// filtering, which admits the rows of a layer the list does not name, reads
+// the caller's whole view.
+//
+// Spec: §4.6 (Resolution order, Visibility), §6.3.1
+func (r *Registry) callerRows(ctx context.Context, id layer.Identity, artifactID string) ([]store.ManifestRecord, []layer.Layer, error) {
+	if artifactID != "" && !id.IsPublic {
+		resolved := r.resolveLayers(ctx)
+		if !r.unfiltered(resolved) {
+			layers := layer.EffectiveLayersWith(resolved, id, r.groupsFor(ctx))
+			ids := make([]string, len(layers))
+			for i, l := range layers {
+				ids[i] = l.ID
+			}
+			rows, err := r.store.ListManifestsInLayers(ctx, r.TenantFor(ctx), ids, artifactID)
+			if err != nil {
+				return nil, nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
+			}
+			return applyReadScope(r.servableRows(ctx, rows), layer.ParseScopes(id.Scopes)), layers, nil
+		}
+	}
+	v, err := r.callerView(ctx, id)
+	if err != nil {
+		return nil, nil, err
+	}
+	return v.rows, v.layers, nil
 }
 
 // overrideRows returns the rows a read under the §4.7.2 admin diagnostic

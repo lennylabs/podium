@@ -427,7 +427,7 @@ An operator on a deployment with no identity provider who needs to correct an `-
 
 ### Who may register a local-source layer
 
-Registering a layer whose source names a filesystem path on the registry host, patching that path, restoring such a layer, and reingesting one are authorized to a caller holding the tenant `admin` role. Any other caller is refused with `auth.forbidden` carrying `details.constraint: "local_source"`.
+Registering a layer whose source names a filesystem path on the registry host, patching that path, restoring such a layer, reingesting one, and changing its trust policy, which requests a reingest, are authorized to a caller holding the tenant `admin` role. Any other caller is refused with `auth.forbidden` carrying `details.constraint: "local_source"`.
 
 - A `--repo` value that resolves to the Git file transport names a host path as well and takes the same arm.
 - A deployment with no identity provider configured authenticates no caller. No caller can hold the `admin` role there, and each of these operations is admitted for every caller.
