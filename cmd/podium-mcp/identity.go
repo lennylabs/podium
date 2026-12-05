@@ -133,15 +133,14 @@ func (s *mcpServer) refreshAccessToken(label string) (string, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
+	// Refresh returns an error for an answer without an access token, so a
+	// returned token is never empty.
 	tokens, err := s.deviceFlow().Refresh(ctx, refresh)
 	if err != nil {
 		if idpRefused(err) {
 			return "", nil
 		}
 		return "", fmt.Errorf("token refresh: %w", err)
-	}
-	if tokens.AccessToken == "" {
-		return "", nil
 	}
 	_ = s.tokens.Save(label, tokens.AccessToken)
 	if tokens.RefreshToken != "" {
@@ -160,7 +159,11 @@ var errDeviceCodeExpired = errors.New("device-code: the sign-in was not complete
 // access and refresh tokens on success (§6.3 / §6.9).
 func (s *mcpServer) runDeviceFlow(label string) (string, error) {
 	flow := s.deviceFlow()
-	ctx, cancel := context.WithTimeout(context.Background(), deviceFlowMaxWait)
+	wait := deviceFlowMaxWait
+	if s.deviceFlowWait > 0 {
+		wait = s.deviceFlowWait
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), wait)
 	defer cancel()
 	auth, err := flow.Initiate(ctx)
 	if err != nil {

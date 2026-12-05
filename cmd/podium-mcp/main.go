@@ -659,6 +659,9 @@ type mcpServer struct {
 	// dispatchTool and is nil otherwise. reqCtx reads it with a Background
 	// fallback for the off-call paths (resource reads).
 	activeCtx context.Context
+	// deviceFlowWait replaces deviceFlowMaxWait when it is positive, so a
+	// test reaches the poll deadline without waiting ten minutes.
+	deviceFlowWait time.Duration
 	// callCred memoizes the credential failure of the request handle serves,
 	// so the request reaches the identity provider at most once for a
 	// failure. It is nil outside a request.

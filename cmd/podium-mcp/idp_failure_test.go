@@ -149,3 +149,61 @@ func TestIDPRefused(t *testing.T) {
 		t.Error("idpRefused(transport error) = true")
 	}
 }
+
+// pollingIdP issues a device code at once and answers every token poll with
+// poll, an OAuth error code; an empty poll closes the connection instead.
+// The refresh is refused, so every call runs the device flow.
+func pollingIdP(t *testing.T, poll string) string {
+	t.Helper()
+	idp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/device"):
+			_, _ = io.WriteString(w, `{"device_code":"DC","user_code":"WXYZ-1234","verification_uri":"http://idp/activate","interval":1,"expires_in":600}`)
+		case r.FormValue("grant_type") == "refresh_token":
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, `{"error":"invalid_grant"}`)
+		case poll == "":
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err == nil {
+				_ = conn.Close()
+			}
+		default:
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, `{"error":"`+poll+`"}`)
+		}
+	}))
+	t.Cleanup(idp.Close)
+	return idp.URL
+}
+
+// Spec: §6.10 (auth.token_expired), §7.4 — during the device flow, a sign-in
+// the user denies and a device code that expires before the user approves
+// it are refusals (auth.token_expired, no cache answer), and an identity
+// provider that drops the poll connection is a degraded network (the cached
+// copy with the offline status).
+func TestToolCall_DeviceFlowPollOutcomes(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name, poll, code, status string
+	}{
+		{"denied", "access_denied", "auth.token_expired", ""},
+		{"expired", "authorization_pending", "auth.token_expired", ""},
+		{"dropped", "", "", "offline"},
+	} {
+		s := idpBridge(t, pollingIdP(t, c.poll))
+		s.deviceFlowWait = 300 * time.Millisecond
+		var elicit strings.Builder
+		s.out = json.NewEncoder(&elicit)
+		out := callToolRPC(t, s, "load_artifact", map[string]any{"id": "team/x"})
+		for member, want := range map[string]string{"code": c.code, "status": c.status} {
+			got, has := out[member]
+			if (want == "" && has) || (want != "" && got != want) {
+				t.Errorf("%s: %s = %v, want %q (%v)", c.name, member, got, want, out)
+			}
+		}
+		if !strings.Contains(elicit.String(), "WXYZ-1234") {
+			t.Errorf("%s: the device code was not elicited", c.name)
+		}
+	}
+}
