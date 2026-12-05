@@ -258,6 +258,7 @@ rm -rf "$WORK"
 | S115 | The usage report survives an upgrade from 0.6.0, a rollback to 0.6.0, and a second upgrade on SQLite and on Postgres | standalone then standard | none | none | Postgres (Docker) |
 | S116 | Search ranks tied artifacts by stored loads, ignores syncs, and keeps the order across a restart | standalone | none | none | none |
 | S117 | The web UI's Usage page, list lines, and rail section render the usage report in both themes | standalone | none | none | none |
+| S160 | Request bodies over the configured limit are refused, and canonical IDs longer than 1024 characters are refused | standalone | none | none | none |
 
 ---
 
@@ -14043,6 +14044,116 @@ rm -rf "$WORK"
    ```
 
    **Expect.** The reingest prints an `artifact:` line for each artifact, no `removed:` line, and `exit=0`. The load prints `1.0.0`.
+
+**Cleanup.**
+
+```bash
+rm -rf "$WORK"
+```
+
+---
+## S160: Request bodies over the configured limit are refused, and canonical IDs longer than 1024 characters are refused
+
+**Goal.** Validate that `PODIUM_REQUEST_MAX_BODY_BYTES` refuses an invalid value at startup, that `podium config show --server` reports it, that a body over the configured limit gets `413 registry.request_too_large` on the bulk fetch, the usage report, and the inbound webhook route while a body under the limit is served, and that ingest and `podium lint` refuse an artifact whose canonical ID is longer than 1024 characters while one of exactly 1024 characters is accepted.
+
+**Covers.** The request body limit and its setting, the `registry.request_too_large` error code, the inbound webhook refusals, and the length rule for canonical IDs.
+
+**Why by hand.** The suites drive each route in process and the binary over a loopback port. This scenario reads the refusals the shipped binary returns to `curl`, and it reads the length rule through a Git-source layer and through `podium lint`.
+
+**Prerequisites.** `jq`, `curl`, `git`, and `awk`. The scenario binds 127.0.0.1:18530. Step 6 needs a file system that holds a path longer than 1024 bytes, such as a Linux file system. macOS refuses such a path, so a run on macOS records step 6 as skipped and runs it in a Linux shell or container against a Linux build of the same commit. Steps 1 to 5 run on macOS, because a Git-source layer reads its files from the repository's objects rather than from a checkout.
+
+**Steps.**
+
+1. Run the isolation block from "Per-scenario isolation" above. Start the registry with an invalid limit.
+
+   ```bash
+   PODIUM_REQUEST_MAX_BODY_BYTES=0 podium serve --standalone --no-embeddings --bind 127.0.0.1:18530 > "$WORK/bad.log" 2>&1; echo "exit=$?"
+   grep -o 'config.invalid: PODIUM_REQUEST_MAX_BODY_BYTES[^"]*"0"' "$WORK/bad.log"
+   ```
+
+   **Expect.** A non-zero `exit=` value, and one `config.invalid` line that names `PODIUM_REQUEST_MAX_BODY_BYTES` and quotes the value `"0"`. A start that reaches `podium-server listening on` with the invalid value is the defect.
+
+2. Read the setting through `podium config show --server`, unset, set, and invalid.
+
+   ```bash
+   podium config show --server | grep 'request.max_body_bytes'
+   PODIUM_REQUEST_MAX_BODY_BYTES=1024 podium config show --server | grep 'request.max_body_bytes'
+   PODIUM_REQUEST_MAX_BODY_BYTES=0 podium config show --server 2> "$WORK/show.err" | grep 'request.max_body_bytes'
+   grep -c 'warning: config.invalid: PODIUM_REQUEST_MAX_BODY_BYTES' "$WORK/show.err"
+   ```
+
+   **Expect.** The first line shows `4194304` from the `default` source. The second shows `1024` from the `PODIUM_REQUEST_MAX_BODY_BYTES` source. The third shows `0 (invalid)`, and the count of warning lines is `1`.
+
+3. Create a Git repository whose tree holds three agents: `ops/short`, one whose canonical ID has 1024 characters, and one whose ID has 1025 characters. The files are added to the index from blobs, so no path is written to the checkout. Serve with a limit of 1024 bytes, register the repository as the layer `team`, and reingest it.
+
+   ```bash
+   longid() { awk -v n="$1" 'BEGIN { s = "ops"; while (length(s) < n - 61) { s = s "/"; for (j = 0; j < 60; j++) s = s "a" } s = s "/"; while (length(s) < n) s = s "b"; print s }'; }
+   ID1024=$(longid 1024); ID1025=$(longid 1025)
+   echo "${#ID1024} ${#ID1025}"
+   mkdir -p "$WORK/repo" && cd "$WORK/repo" && git init -q -b main
+   for p in ops/short "$ID1024" "$ID1025"; do
+     BLOB=$(printf -- '---\ntype: agent\nversion: 1.0.0\ndescription: Agent at an ID of %s characters.\n---\n\nBody.\n' "${#p}" | git hash-object -w --stdin)
+     git update-index --add --cacheinfo "100644,$BLOB,$p/ARTIFACT.md"
+   done
+   git -c user.email=alice@acme.com -c user.name=alice commit -qm "three agents" && cd "$WORK"
+   PODIUM_REQUEST_MAX_BODY_BYTES=1024 podium serve --standalone --no-embeddings --bind 127.0.0.1:18530 > "$WORK/srv.log" 2>&1 &
+   SRV=$!
+   curl -s --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:18530/healthz
+   server_alive "$SRV" "$WORK/srv.log"
+   U=http://127.0.0.1:18530
+   podium layer register --registry "$U" --id team --repo "$WORK/repo" --ref main --public > /dev/null 2>&1; echo "register=$?"
+   curl -s -X POST "$U/v1/layers/reingest?id=team" | jq -c '[.rejected[] | {chars: (.artifact_id | length), code, reason, details}]'
+   curl -s "$U/v1/load_artifact?id=$ID1024" | jq -r '.id | length'
+   curl -s "$U/v1/load_artifact?id=$ID1025" | jq -r .code
+   ```
+
+   **Expect.** `1024 1025`, then `register=0`. The reingest lists one refusal: `chars` 1025, code `ingest.invalid_artifact`, a reason that gives the limit of 1024 characters and holds no part of the ID, and `details` of exactly `{"constraint":"id_length"}`. The 1024-character agent loads, and the load prints `1024`. The 1025-character ID was not stored, so its load prints `registry.not_found`.
+
+4. Send bodies over and under the 1024-byte limit to the bulk fetch and the usage report. The padding is JSON white space, so every oversized body would decode if the registry read it.
+
+   ```bash
+   PAD=$(head -c 2048 /dev/zero | tr '\0' ' ')
+   post() { curl -s -o "$WORK/resp.json" -w '%{http_code}\n' -X POST -H 'Content-Type: application/json' --data-binary "$2" "$U$1"; }
+   post /v1/artifacts:batchLoad '{"ids":["ops/short"]'"$PAD"'}'
+   jq -c '{code, message, details, retryable, suggested_action}' "$WORK/resp.json"
+   post /v1/artifacts:batchLoad '{"ids":["ops/short"]}'
+   jq -r '.[0].status' "$WORK/resp.json"
+   post /v1/usage '{"artifacts":["ops/short"]'"$PAD"'}'
+   jq -r .code "$WORK/resp.json"
+   post /v1/usage '{"artifacts":["ops/short"]}'
+   ```
+
+   **Expect.** The oversized batch prints `413` and the envelope `{"code":"registry.request_too_large","message":"The request body is larger than the registry's limit of 1024 bytes.","details":{"limit_bytes":1024},"retryable":false,"suggested_action":"Send a smaller request, such as a batch that names fewer IDs, or ask the registry operator to raise PODIUM_REQUEST_MAX_BODY_BYTES."}`. The batch under the limit prints `200` and `ok`, which shows the limit is the cause of the refusal. The oversized usage request prints `413` and `registry.request_too_large`, and the usage request under the limit prints `200`. A `400 registry.invalid_argument` for the oversized usage request means the body was cut short and parsed rather than refused.
+
+5. Send webhook deliveries over and under the limit to the layer `team` and to a layer that does not exist.
+
+   ```bash
+   post /v1/ingest/webhook/team '{"ref":"refs/heads/main"}'"$PAD"; cp "$WORK/resp.json" "$WORK/team.json"
+   post /v1/ingest/webhook/missing '{"ref":"refs/heads/main"}'"$PAD"
+   cmp -s "$WORK/team.json" "$WORK/resp.json" && echo same-body
+   jq -r .code "$WORK/resp.json"
+   curl -s -o "$WORK/resp.json" -w '%{http_code}\n' -X POST -H 'X-Hub-Signature-256: sha256=00' --data-binary '{"ref":"refs/heads/main"}' "$U/v1/ingest/webhook/team"
+   jq -r .code "$WORK/resp.json"
+   kill "$SRV"; wait "$SRV" 2>/dev/null
+   ```
+
+   **Expect.** Both oversized deliveries print `413`, then `same-body`, then `registry.request_too_large`: the refusal comes before the registry reads the named layer, so it is the same for an existing and a missing layer. The delivery under the limit with a wrong signature prints `401` and `ingest.webhook_invalid`, which shows that a body under the limit reaches signature verification.
+
+6. On a file system that holds a path longer than 1024 bytes, lint a filesystem registry that holds the 1024-character and the 1025-character agents.
+
+   ```bash
+   if mkdir -p "$WORK/lintreg/$ID1024" "$WORK/lintreg/$ID1025"; then
+     for p in "$ID1024" "$ID1025"; do
+       printf -- '---\ntype: agent\nversion: 1.0.0\ndescription: Agent at an ID of %s characters.\n---\n\nBody.\n' "${#p}" > "$WORK/lintreg/$p/ARTIFACT.md"
+     done
+     podium lint --registry "$WORK/lintreg" --json > "$WORK/lint.json"; echo "exit=$?"
+     jq -c '[.rejected[] | {chars: (.artifact_id | length), code, details}]' "$WORK/lint.json"
+   else
+     echo "SKIP: this file system cannot hold the paths"
+   fi
+   ```
+
+   **Expect.** On macOS the `mkdir` prints `File name too long` and `SKIP`; record the step as skipped and run it on Linux. On Linux, `exit=1` and one refused artifact: `{"chars":1025,"code":"ingest.invalid_artifact","details":{"constraint":"id_length"}}`. The 1024-character agent is not refused.
 
 **Cleanup.**
 
