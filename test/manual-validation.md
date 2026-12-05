@@ -788,12 +788,16 @@ the reason.
    curl -s --retry 60 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:8103/healthz
    server_alive "$SRV" "$WORK/srv.log"
    export PODIUM_REGISTRY=http://127.0.0.1:8103
+   grep 'hybrid search: ' "$WORK/srv.log"
    podium search --registry "$PODIUM_REGISTRY" "close the books for the month"
    ```
 
 **Expected.**
 
-- The server log shows embeddings enabled and Ollama calls during ingest.
+- The server log shows embeddings enabled with the line `hybrid search:
+  vector=sqlite-vec embedder=ollama dim=<n>`. The registry logs no line per
+  embedding call. The Ollama daemon's own request log records a `POST` to its
+  embedding endpoint for each artifact during ingest and one for the query.
 - The query `close the books for the month` returns the `reconcile` finance
   skill as the top result through vector similarity, even though it shares no
   salient keyword with the description.
@@ -2699,7 +2703,7 @@ export GIT_COMMITTER_NAME="podium-bot" GIT_COMMITTER_EMAIL="bot@acme.com"
    ```bash
    export REMOTE="$WORK/remote.git"
    git init --bare -b main "$REMOTE"
-   seed="$(mktemp -d)"; git -C "$seed" init -b main
+   seed="$(mktemp -d "$WORK/seed.XXXXXX")"; git -C "$seed" init -b main
    git -C "$seed" commit --allow-empty -m init
    git -C "$seed" remote add origin "$REMOTE"; git -C "$seed" push origin main
    ```
@@ -2763,7 +2767,7 @@ export GIT_COMMITTER_NAME="podium-bot" GIT_COMMITTER_EMAIL="bot@acme.com"
 8. Inspect the pushed repository by cloning the remote.
 
    ```bash
-   clone="$(mktemp -d)"; git clone -q "$REMOTE" "$clone"
+   clone="$(mktemp -d "$WORK/clone.XXXXXX")"; git clone -q "$REMOTE" "$clone"
    find "$clone" -name marketplace.json -o -name plugin.json | grep -v '/.git/' | sort
    ls -1 "$clone" | grep -v '^.git$'
    ```
