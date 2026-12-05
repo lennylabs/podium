@@ -1469,15 +1469,15 @@ func presentString(v string) *string {
 }
 
 // headerRecordVersion returns the delivery record version a load_artifact
-// request selects with the X-Podium-Delivery-Record header: version 3 for the
-// value 3 and version 2 for every other value, an absent header included.
+// request selects with the X-Podium-Delivery-Record header, which names the
+// highest version the client implements: version 3 for a value from 3 to
+// version.DeliveryRecordMax and version 2 for every other value, an absent
+// header included. The surrounding white space HTTP allows around a field
+// value is not part of it.
 //
 // Spec: §7.2 (Delivery record version), §4.7.10
 func headerRecordVersion(v string) int {
-	if strings.TrimSpace(v) == "3" {
-		return version.DeliveryRecordV3
-	}
-	return version.DeliveryRecordV2
+	return version.RequestedRecordVersion(strings.TrimSpace(v))
 }
 
 // ifNoneMatchHit reports whether an If-None-Match request header matches the

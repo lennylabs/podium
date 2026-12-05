@@ -19,7 +19,7 @@
 // no Node touchpoint today still runs where none exists (the CODE-8 runtime
 // boundary of proposal 0041).
 
-import { RegistryError } from "./errors.js";
+import { RECORD_VERSION_IMPLEMENTED, RECORD_VERSION_MAX, RecordVersionUnsupported, RegistryError } from "./errors.js";
 import type { LargeResourceLink } from "./index.js";
 
 // The §6.10 codes the delivery check raises.
@@ -414,22 +414,32 @@ export interface ParsedLoad {
 
 // readRecordVersion reads the delivery_record member that §4.7.10 step 2 reads
 // first, the port of pkg/version readRecordVersion: an absent or null member
-// is a version 2 record, the number 3 is a version 3 record, and any other
-// value, the string "3" and a boolean included, is refused. JSON.parse reads
-// 3.0 and 3e0 as the number 3, as Go compares the number by value.
+// is a version 2 record, the number 3 is a version 3 record, an integer above
+// 3 and at most 2147483647 is a record version this release does not
+// implement and throws RecordVersionUnsupported, the upgrade notice, and any
+// other value, the string "3" and a boolean included, is refused as
+// malformed. JSON.parse reads 3.0 and 3e0 as the number 3, as Go compares the
+// number by value.
 //
 // Spec: §4.7.10 (Record version negotiation, Verification procedure step 2)
 function readRecordVersion(m: Members): number {
   const v = m.get("delivery_record");
   if (v === undefined || v === null) return RECORD_V2;
   if (typeof v === "number" && v === RECORD_V3) return RECORD_V3;
+  if (typeof v === "number" && Number.isInteger(v) && v > RECORD_VERSION_IMPLEMENTED && v <= RECORD_VERSION_MAX) {
+    throw new RecordVersionUnsupported(v);
+  }
   throw malformed("delivery_record holds a value other than the number 3");
 }
 
 function readRecordMembers(m: Members): Served {
+  // Spec: §4.7.10 step 2 — delivery_record is read before every other
+  // member, so a record of a later version throws the upgrade notice
+  // whatever its other members hold.
+  const recordVersion = readRecordVersion(m);
   const record = Object.fromEntries(RECORD_FIELDS.map((name) => [name, optStr(m, name)])) as unknown as DeliveryRecord;
   record.resources = new Map();
-  record.record_version = readRecordVersion(m);
+  record.record_version = recordVersion;
   // A version 2 record frames no layer and no digest, so its layer and
   // content_digest members stay outside the record.
   const v3 = record.record_version === RECORD_V3;

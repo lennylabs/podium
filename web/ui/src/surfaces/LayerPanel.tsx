@@ -72,6 +72,7 @@ import { coverageHref, deletedLayersHref } from "../route";
 import { since } from "../time";
 import type { Async } from "../useAsync";
 import { useAsync, useReachReport } from "../useAsync";
+import { TableRegion } from "../components/TableRegion";
 
 /** RecoverableCount states how much the deleted-layer read found, beside the
  * link that opens it. A read that failed states that instead of a count: the
@@ -757,7 +758,7 @@ export function LayerPanel({
         // scrolls sideways inside its own container below that, so a narrow
         // viewport never squeezes a cell into one character to the line. The
         // container is focusable so a keyboard reaches the scroll it owns.
-        <div className="table-scroll" tabIndex={0} role="region" aria-label="Layers">
+        <TableRegion label="Layers">
           <table className="data-table layer-table">
             <thead>
               <tr>
@@ -869,7 +870,7 @@ export function LayerPanel({
               ))}
             </tbody>
           </table>
-        </div>
+        </TableRegion>
       )}
       {/* The live region is rendered on every state of the panel, empty until
           a move lands. A region mounted at the moment its text arrives is not

@@ -46,6 +46,7 @@ This page indexes registry problems by symptom and by error code, and links each
 | `materialize.signature_missing` | [Delivery signing keys](../../signing-and-attestation/registry/delivery-keys#loads-fail-with-materializesignature_missing) |
 | `materialize.signature_invalid` | [Delivery signing keys](../../signing-and-attestation/registry/delivery-keys#signing-failures), then [When to escalate](#when-to-escalate) |
 | `materialize.content_hash_mismatch` | [When to escalate](#when-to-escalate) |
+| `materialize.record_version_unsupported` | [Later record versions](../../reference/http-api#later-record-versions): update the client |
 | `materialize.stale_resolution` | [Stale `latest` protection](../../signing-and-attestation/consumers/deliveries#stale-latest-protection) |
 | `registry.read_only` | [Read-only mode](capacity#read-only-mode) |
 | `auth.token_expired` | [Operational issues](#operational-issues) and [Error codes](../../reference/error-codes#authtoken_expired-recovery) |

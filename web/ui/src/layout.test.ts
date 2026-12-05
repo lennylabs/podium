@@ -1396,6 +1396,29 @@ describe("layer table columns", () => {
     expect(floor).toBeGreaterThanOrEqual(860);
   });
 
+  // At a 1280px viewport the content column is the viewport less the sidebar
+  // and the content's side padding, 952px, and a 960px floor ran the table
+  // 8px past its container there. The floor fits that column with room for a
+  // classic 17px scrollbar, and the ground the pinned actions column takes
+  // while the table scrolls starts at the same width as the floor.
+  it("fits the table in the content column at a 1280px viewport", () => {
+    const shell = document.createElement("div");
+    shell.className = "app-body";
+    const content = document.createElement("main");
+    content.className = "content";
+    shell.appendChild(content);
+    document.body.appendChild(shell);
+    mounted.push(shell);
+    const sidebar = Number.parseFloat(window.getComputedStyle(shell).gridTemplateColumns);
+    const padding = window.getComputedStyle(content);
+    const column =
+      1280 - sidebar - Number.parseFloat(padding.paddingLeft) - Number.parseFloat(padding.paddingRight);
+    expect(column).toBe(952);
+    const floor = Number.parseFloat(window.getComputedStyle(layerTable().table).minWidth);
+    expect(floor).toBeLessThanOrEqual(column - 17);
+    expect(containerBlock("table-scroll", `(width < ${floor}px)`)).toContain(".layer-table td.row-actions");
+  });
+
   it("scrolls the table sideways inside its own container", () => {
     expect(styled("table-scroll").overflowX).toBe("auto");
   });
@@ -1464,13 +1487,13 @@ describe("layer table columns", () => {
     // The scroll container names itself so the cells inside it can ask how
     // wide it is.
     expect(ruleText(".table-scroll")).toContain("container: table-scroll / inline-size");
-    const block = containerBlock("table-scroll", "960px");
+    const block = containerBlock("table-scroll", "928px");
     expect(block).toContain("border-left: 1px solid var(--b2)");
     expect(block).toContain("background-color: var(--surf)");
     expect(block).toContain("background-color: var(--chip)");
   });
 
-  // The table's floor is 960px, so a container at least that wide holds every
+  // The table's floor is 928px, so a container at least that wide holds every
   // column and the pinned cell covers nothing. Drawn there as well, the rule
   // ran the full height of a table that does not scroll and the actions cells
   // sat on a ground of their own, so the table read as boxed off one column
@@ -2649,6 +2672,38 @@ describe("usage tables", () => {
     const rule = ruleText(".usage-table-scroll:focus-visible");
     expect(rule).toContain("outline: 2px solid var(--link)");
     expect(rule).toContain("outline-offset: -2px");
+    // The faint field ring is not drawn beside the outline.
+    expect(rule).toContain("box-shadow: none");
+  });
+
+  // The table regions, the domain table's "Artifacts of this domain" among
+  // them, drew only the global field ring, a faint shadow that is hard to
+  // find around a box the size of a table. The layer table and the
+  // recoverable layers pin columns with `position: sticky`, and a positioned
+  // cell paints over the outline of the container it scrolls in, so the ring
+  // is drawn by the frame around the region, on an overlay stacked above the
+  // pinned cells. jsdom performs no painting, so the case pins the
+  // declarations and the stacking order; the drawn ring is checked in a
+  // browser at a width where the table scrolls.
+  it("draws a table region's focus ring on an overlay above its pinned cells", () => {
+    const overlay = ruleText(".table-frame:has(> .table-scroll:focus-visible)::after");
+    expect(overlay).toContain("position: absolute");
+    expect(overlay).toContain("inset: 0");
+    expect(overlay).toContain("border: 2px solid var(--link)");
+    expect(overlay).toContain("pointer-events: none");
+    expect(ruleText(".table-frame")).toContain("position: relative");
+    const region = ruleText(".table-frame > .table-scroll:focus-visible");
+    expect(region).toContain("outline: none");
+    expect(region).toContain("box-shadow: none");
+    const above = Number(/z-index: (\d+)/.exec(overlay)?.[1]);
+    for (const pinned of [
+      ".layer-table th:last-child, .layer-table td.row-actions",
+      ".restore-table th:last-child, .restore-table td:last-child",
+    ]) {
+      const cell = ruleText(pinned);
+      expect(cell).toContain("position: sticky");
+      expect(above).toBeGreaterThan(Number(/z-index: (\d+)/.exec(cell)?.[1] ?? 0));
+    }
   });
 
   it.each([
@@ -2675,5 +2730,35 @@ describe("usage tables", () => {
     const minWidth = parseFloat(window.getComputedStyle(grid).minWidth);
     expect(fixed).toBeGreaterThan(0);
     expect(minWidth - fixed - gaps - padding).toBeGreaterThanOrEqual(120);
+  });
+});
+
+// The held page's refusal banner draws "Show latest" only where the address
+// names a version. Without it the banner ended on its last paragraph, whose
+// bottom margin stood inside the padding and left about twice the space under
+// the last line that stood above the title. The last child of a banner gives
+// up its bottom margin, and a paragraph followed by a control keeps the
+// margin that separates the two.
+describe("banner spacing", () => {
+  function banner(...tags: string[]): HTMLElement[] {
+    const box = document.createElement("div");
+    box.className = "banner banner-danger";
+    const children = tags.map((tag) => box.appendChild(document.createElement(tag)));
+    document.body.appendChild(box);
+    mounted.push(box);
+    return children;
+  }
+
+  it("draws no margin under the last paragraph of a banner without a control", () => {
+    const [title, still] = banner("p", "p");
+    title.className = "banner-title";
+    still.className = "quiet";
+    expect(window.getComputedStyle(still).marginBottom).toBe("0px");
+  });
+
+  it("keeps the space between a paragraph and the control that ends the banner", () => {
+    const [, still, button] = banner("p", "p", "button");
+    expect(window.getComputedStyle(still).marginBottom).not.toBe("0px");
+    expect(window.getComputedStyle(button).marginBottom).toBe("0px");
   });
 });

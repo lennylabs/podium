@@ -453,7 +453,7 @@ GET /v1/load_artifact?id={id}&layer={layer}&version={v}&session_id={uuid}&as_adm
 
 | Header | Description |
 |:--|:--|
-| `X-Podium-Delivery-Record` | `3` requests a version 3 delivery record, which names the serving layer and carries SHA-384 digests. Every other value, and an absent header, selects version 2. [Delivery record version](#delivery-record-version) describes both. |
+| `X-Podium-Delivery-Record` | The highest delivery record version the client implements, as a decimal integer with no sign and no leading zero. A value from `3` to `2147483647` selects a version 3 delivery record, which names the serving layer and carries SHA-384 digests. Every other value, and an absent header, selects version 2. [Delivery record version](#delivery-record-version) describes both. |
 | `If-None-Match` | The entity tag of a cached response, for [revalidation](#revalidation). |
 
 #### Copies in several layers
@@ -472,17 +472,37 @@ Layer IDs are not secret. Layer registration answers differently for a taken ID,
 
 #### Delivery record version
 
-The [delivery record](#verifying-a-response) exists in two versions. Version 3 also frames the serving layer, so a client that verifies a version 3 record knows which copy it received. Version 3 also frames SHA-384 digests: the content digest of the stored artifact and a content digest for each bundled resource, and its `delivery_hash` is a SHA-384 digest written `sha384:` followed by 96 lowercase hexadecimal digits. Version 2 frames no layer and no SHA-384 digest, and its `delivery_hash` is a SHA-256 digest written `sha256:` followed by 64 lowercase hexadecimal digits. A request selects the version:
+The [delivery record](#verifying-a-response) exists in two versions. Version 3 also frames the serving layer, so a client that verifies a version 3 record knows which copy it received. Version 3 also frames SHA-384 digests: the content digest of the stored artifact and a content digest for each bundled resource, and its `delivery_hash` is a SHA-384 digest written `sha384:` followed by 96 lowercase hexadecimal digits. Version 2 frames no layer and no SHA-384 digest, and its `delivery_hash` is a SHA-256 digest written `sha256:` followed by 64 lowercase hexadecimal digits. A request selects the version by naming the highest record version its client implements:
 
 | Request | Record version |
 |:--|:--|
-| `load_artifact` with `X-Podium-Delivery-Record: 3` | 3 |
-| `load_artifacts` whose body carries `"delivery_record": 3` | 3, for every item |
+| `load_artifact` whose `X-Podium-Delivery-Record` holds an integer from `3` to `2147483647`, such as `3` or `4` | 3 |
+| `load_artifacts` whose body carries `"delivery_record"` with an integer value from 3 to 2147483647, such as `3` or `4.0` | 3, for every item |
 | Every other request, including another header value or body value | 2 |
+
+A client of a later release that implements a later record version names that version, and this release answers it with version 3.
 
 A response, and each `ok` batch item, that carries a version 3 record carries `"delivery_record": 3` and the `content_digest` members. A response or item that carries a version 2 record carries no `delivery_record` member and no `content_digest` member, at the top level, in a link object, or in a batch reference. A party on the network path that removes the request header makes the registry serve version 2, which leaves the serving layer unattested.
 
 The consumers of this release, `podium-mcp`, `podium sync`, `podium verify`, and the language SDKs, send `X-Podium-Delivery-Record: 3` on every load, and the SDKs send `"delivery_record": 3` on every bulk load. They accept a version 2 record from a registry before 0.8.0, except on a load that names a layer explicitly, under the [layer verification setting](configuration#layer-verification-setting) set to `true`, and in a `podium sync` target whose lock records the [record version floor](cli#record-version-floor), each of which refuses it.
+
+#### Later record versions
+
+A record version fixes its serialization, the digest algorithm and tag of each value it carries, its members, and its signature format. A change to any of them is a new record version, so a registry of a later release keeps serving a client the version it names, or refuses the client with an upgrade notice. The consumers of this release refuse a record whose `delivery_record` holds an integer above 3 with `materialize.record_version_unsupported`, before they read any other member, under every signature policy:
+
+```json
+{
+  "code": "materialize.record_version_unsupported",
+  "message": "The registry served delivery record version 4, which this release of the Podium client does not implement; update the client.",
+  "details": { "served": 4, "implemented": 3 },
+  "retryable": false,
+  "suggested_action": "Update the client to a release that implements delivery record version 4."
+}
+```
+
+The consumer caches, returns, and writes nothing from such a record. Update the client to a release that implements the served version. A release of the registry that stops serving a record version raises its built-in [client version floor](#client-version-floor) for the clients that ask for that version, so their users read the floor's upgrade notice before any record.
+
+The registry can change how it computes `content_hash` and the content digest without a new record version, because a record carries both as strings and no consumer recomputes either from a response. Such a change rewrites the stored values at the registry's first start, and a `sha256:` pin that names a value from before the change then matches no version.
 
 #### Revalidation
 
@@ -628,10 +648,10 @@ When any inline resource is binary, the whole `resources` map is base64-encoded 
 
 #### Verifying a response
 
-A client that reads the HTTP API directly verifies a `load_artifact` response body, and each `ok` item of a `load_artifacts` response body, by the steps below. `podium-mcp`, server-source `podium sync`, and both language SDKs follow the same steps. A refusal in steps 1 to 6 is `materialize.content_hash_mismatch`.
+A client that reads the HTTP API directly verifies a `load_artifact` response body, and each `ok` item of a `load_artifacts` response body, by the steps below. `podium-mcp`, server-source `podium sync`, and both language SDKs follow the same steps. A refusal in steps 1 to 6 is `materialize.content_hash_mismatch`, apart from a record of a later version, which is `materialize.record_version_unsupported`.
 
 1. **JSON rule.** The body is valid UTF-8 JSON with no byte order mark, nests arrays and objects no deeper than 64 levels, and has an object at the top level, or an array of objects for a batch body. The top-level array or object is level 1. `NaN` and `Infinity` are not JSON and fail the rule. A `\u` escape of a UTF-16 surrogate is valid only as a high surrogate escape followed directly by a low surrogate escape. The depth and surrogate conditions apply to the whole text, including a member that a later member of the same name replaces. Of two members with one name, the later is used. A batch body that fails this rule refuses the whole call.
-2. **Members.** Read `delivery_record` first. Verify the body as a version 3 record when it holds the number 3 and as a version 2 record when it is absent, and refuse a body whose `delivery_record` holds any other value. Then read the record members by exact name:
+2. **Members.** Read `delivery_record` first. Verify the body as a version 3 record when it holds the number 3 and as a version 2 record when it is absent. Refuse a body whose `delivery_record` holds an integer from 4 to 2147483647 with `materialize.record_version_unsupported`, with `served` holding that integer and `implemented` holding 3, and refuse a body whose `delivery_record` holds any other value. Then read the record members by exact name:
    - For a version 3 record, `layer` and `content_digest` as strings.
    - `id`, `version`, `type`, `content_hash`, `sensitivity`, `artifact_revision`, `frontmatter`, `manifest_body`, `skill_raw`, `delivery_hash`, and `delivery_signature` as strings.
    - `resources` as an object of strings, with the boolean `resources_base64`.
@@ -701,7 +721,7 @@ POST /v1/artifacts:batchLoad
 | `session_id` | The session identifier, at most 256 bytes. A longer one is refused with `400 registry.invalid_argument`. |
 | `version_pins` | A map of artifact ID to the version to load. Each key is an ID that `ids` lists. |
 | `layer_pins` | A map of artifact ID to the ID of the layer whose copy to load, as the `layer` parameter of [`load_artifact`](#layer-qualified-loads) names it. An ID the map does not name, or maps to an empty string, loads the copy of the caller's serving layer. Each key is an ID that `ids` lists. An ID appears once in `ids`, so one batch loads one copy of an ID. |
-| `delivery_record` | `3` requests a version 3 [delivery record](#delivery-record-version) for every item. Every other value, and an absent member, selects version 2 without refusing the request. |
+| `delivery_record` | The highest [delivery record](#delivery-record-version) version the client implements. A number whose value is an integer from 3 to 2147483647 selects version 3 for every item. Every other value, and an absent member, selects version 2 without refusing the request. |
 
 **Response.** An array of per-item envelopes. Each item has its own `status` (`ok` or `error`) and either the manifest payload or an error envelope.
 

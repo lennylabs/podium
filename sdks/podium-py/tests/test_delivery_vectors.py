@@ -12,7 +12,7 @@ import base64
 import pytest
 from conftest import VECTORS
 
-from podium import RegistryError, _delivery
+from podium import RecordVersionUnsupported, RegistryError, _delivery
 
 _OK = "ok"
 _PUBLIC_KEYS = [base64.b64decode(VECTORS["public_key"])]
@@ -48,7 +48,22 @@ def _verify_response(body, fetched):
 def _expect_refusal(case, call):
     with pytest.raises(RegistryError) as exc:
         call()
-    assert exc.value.code == case["outcome"]
+    _check_refusal(case, exc.value)
+
+
+def _check_refusal(case, err):
+    """Assert err carries the case's code and, for a record version refusal,
+    the served and implemented versions (§4.7.10 step 2, §6.10)."""
+    assert err.code == case["outcome"]
+    served = case.get("served")
+    assert isinstance(err, RecordVersionUnsupported) == (served is not None)
+    if served is not None:
+        assert err.details == {"served": served, "implemented": 3}
+        assert err.retryable is False
+        assert str(err) == (
+            f"The registry served delivery record version {served}, which this "
+            "release of the Podium client does not implement; update the client."
+        )
 
 
 @_cases("responses")
@@ -86,7 +101,7 @@ def test_batch_vectors(case):
                     lambda: _delivery.check_delivery(entry.served, _delivery.Verification(_delivery.POLICY_NEVER)),
                 )
             else:
-                assert entry.error.code == want["outcome"]
+                _check_refusal(want, entry.error)
             continue
         assert entry.error is None, entry.error
         _delivery.check_delivery(entry.served, _delivery.Verification(_delivery.POLICY_NEVER))

@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/lennylabs/podium/pkg/version"
@@ -105,4 +106,38 @@ func deliveryRecordOf(fields map[string]any) version.DeliveryRecord {
 		}
 	}
 	return rec
+}
+
+// LaterRecordVersion is the delivery record version that a registry stub of a
+// later release serves, one above the highest version this build implements.
+const LaterRecordVersion = version.DeliveryRecordImplemented + 1
+
+// LaterReleaseRecord rewrites a sealed stub load_artifact response or batch
+// entry as a registry of a later release would serve it under a record
+// version this build does not implement: delivery_record names
+// LaterRecordVersion, delivery_hash carries a digest tag that no record
+// version of this build uses, and the record carries a member that no record
+// version of this build defines. A consumer of this build refuses it with
+// materialize.record_version_unsupported before it reads any other member,
+// so none of these values reaches a later step. It returns fields.
+//
+// Spec: §4.7.10 (Record version changes, Verification procedure step 2)
+func LaterReleaseRecord(fields map[string]any) map[string]any {
+	fields["delivery_record"] = LaterRecordVersion
+	fields["delivery_hash"] = "sha512:" + strings.Repeat("ab", 64)
+	fields["record_extensions"] = map[string]any{"signature_algorithm": "ml-dsa-87"}
+	return fields
+}
+
+// OtherSerializationContentHash returns a content_hash and a content digest
+// in the served forms, sha256: and sha384:, computed over a serialization of
+// the artifact's files other than the one this build computes. A registry
+// whose canonical serialization changed serves such values, and a stub that
+// seals a record with them shows that no consumer recomputes either value
+// from a response.
+//
+// Spec: §4.7.10 (Record version changes)
+func OtherSerializationContentHash(files ...string) (contentHash, contentDigest string) {
+	joined := []byte("podium/other-serialization\x00" + strings.Join(files, "\x00"))
+	return version.ResourceDigest(joined), version.ResourceContentDigest(joined)
 }

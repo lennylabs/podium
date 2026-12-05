@@ -975,6 +975,87 @@ describe('a held page', () => {
       expect(document.activeElement).toBe(within(viewer).getByRole('button', { name: /^Version / }));
     });
   });
+
+  // A held page under an address that names no version, which
+  // already shows the latest version, has no older-version notice and no pin
+  // to drop. The banner for a failed read offers "Try again", which reads the
+  // address on screen again, so the outage is recoverable without a reload.
+  it('retries a failed read on a held page that already shows the latest version', async () => {
+    const viewer = await openViewer(artifactHref(id, { version: '2.0.0' }), {
+      [loadURL('2.0.0')]: { body: copyOf('team-finance', '2.0.0') },
+      [loadURL()]: {
+        body: copyOf('team-finance', '2.0.0'),
+        later: {
+          status: 503,
+          body: { code: 'registry.unavailable', message: 'down', retryable: true },
+          later: { body: copyOf('team-finance', '2.0.0') },
+        },
+      },
+    });
+    await within(viewer).findByText('Pay invoice from team-finance at 2.0.0');
+    navigate(artifactHref(id));
+    const refused = await within(viewer).findByTestId('version-refused');
+    expect(within(viewer).queryByTestId('older-version')).toBeNull();
+    expect(within(refused).queryByRole('button', { name: 'Show latest' })).toBeNull();
+    // The control follows the line that states what the page still shows.
+    const still = within(refused).getByText('Still showing version 2.0.0.');
+    const again = within(refused).getByRole('button', { name: 'Try again' });
+    expect(still.compareDocumentPosition(again) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const reads = loads().filter((r) => r.url === loadURL()).length;
+    again.focus();
+    fireEvent.click(again);
+    await waitFor(() => {
+      expect(within(viewer).queryByTestId('version-refused')).toBeNull();
+    });
+    expect(loads().filter((r) => r.url === loadURL())).toHaveLength(reads + 1);
+    expect(window.location.hash).toBe(artifactHref(id));
+    expect(within(viewer).getByText('Pay invoice from team-finance at 2.0.0')).toBeTruthy();
+    // The read answered and removed the control, so the version control takes
+    // the focus, as it does after "Load the latest version".
+    await waitFor(() => {
+      expect(document.activeElement).toBe(within(viewer).getByRole('button', { name: /^Version / }));
+    });
+  });
+
+  // A pinned address's banner holds both controls in one row after the line
+  // that states what the page still shows, rather than one control above that
+  // line and the other below it.
+  it('puts "Try again" and "Show latest" in one row after the held version', async () => {
+    const viewer = await openViewer(artifactHref(id, { version: '1.0.0' }), {
+      [loadURL('1.0.0')]: {
+        body: copyOf('team-finance', '1.0.0'),
+        later: { status: 503, body: { code: 'registry.unavailable', message: 'down', retryable: true } },
+      },
+      [loadURL()]: { body: copyOf('team-finance', '2.0.0') },
+    });
+    await within(viewer).findByText('Pay invoice from team-finance at 1.0.0');
+    navigate(artifactHref(id, { version: '2.0.0' }));
+    navigate(artifactHref(id, { version: '1.0.0' }));
+    const refused = await within(viewer).findByTestId('version-refused');
+    const again = within(refused).getByRole('button', { name: 'Try again' });
+    const latest = within(refused).getByRole('button', { name: 'Show latest' });
+    expect(again.parentElement).toBe(latest.parentElement);
+    expect(again.parentElement?.className).toBe('banner-actions');
+    expect(refused.lastElementChild).toBe(again.parentElement);
+  });
+
+  // Where the older-version notice already offers "Load the
+  // latest version", which issues the same read, the banner offers no second
+  // control for it.
+  it('offers no second retry beside the read of the latest version', async () => {
+    const viewer = await openViewer(artifactHref(id, { version: '1.0.0' }), {
+      [loadURL('1.0.0')]: { body: copyOf('team-finance', '1.0.0') },
+      [loadURL()]: {
+        body: copyOf('team-finance', '2.0.0'),
+        later: { status: 503, body: { code: 'registry.unavailable', message: 'down', retryable: true } },
+      },
+    });
+    await within(viewer).findByTestId('older-version');
+    navigate(artifactHref(id));
+    const refused = await within(viewer).findByTestId('version-refused');
+    expect(within(viewer).getByRole('button', { name: 'Load the latest version' })).toBeTruthy();
+    expect(within(refused).queryByRole('button', { name: 'Try again' })).toBeNull();
+  });
 });
 
 // The serving-layer reads of #385 and the Attestations tab of #392 meet on one
