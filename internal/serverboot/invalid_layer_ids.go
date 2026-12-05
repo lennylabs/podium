@@ -3,6 +3,7 @@ package serverboot
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/lennylabs/podium/pkg/layer/layerid"
 	"github.com/lennylabs/podium/pkg/store"
@@ -54,8 +55,30 @@ func warnInvalidLayerIDs(ctx context.Context, st store.Store, tenantID string, l
 		if layerid.Valid(l.ID) {
 			continue
 		}
-		q := layerid.Quote(l.ID)
-		logf("warning: layer %s has an ID that breaks the layer ID rule (%s); the registry serves nothing from it; a tenant admin removes it with `podium layer unregister %s`", q, layerid.Rule, q)
+		logf("warning: layer %s has an ID that breaks the layer ID rule (%s); the registry serves nothing from it; a tenant admin removes it with `podium layer unregister %s`", layerid.Quote(l.ID), layerid.Rule, shellQuote(l.ID))
 	}
 	return nil
+}
+
+// shellQuote writes id as one POSIX shell word that a reader can paste into
+// the suggested command. An ID of printable ASCII characters is single-quoted,
+// with each ' written as '\''. Any other ID is written in the $'...' form that
+// bash and zsh read, with every control, non-ASCII, backslash, and quote
+// character escaped, so the warning line carries none of them raw.
+func shellQuote(id string) string {
+	printable := true
+	for i := 0; i < len(id); i++ {
+		if id[i] < 0x20 || id[i] > 0x7e {
+			printable = false
+			break
+		}
+	}
+	if printable {
+		return "'" + strings.ReplaceAll(id, "'", `'\''`) + "'"
+	}
+	q := layerid.Quote(id)
+	q = q[1 : len(q)-1]
+	q = strings.ReplaceAll(q, `\"`, `"`)
+	q = strings.ReplaceAll(q, "'", `\'`)
+	return "$'" + q + "'"
 }

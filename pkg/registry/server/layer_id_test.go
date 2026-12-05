@@ -2,6 +2,9 @@ package server_test
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -118,7 +121,7 @@ func seedInvalidLayers(t *testing.T, st store.Store) {
 		{TenantID: "t", ID: "Bob's", SourceType: "git", Repo: "https://github.com/bob/p.git", Ref: "main",
 			UserDefined: true, Owner: "bob", Users: []string{"bob"}, Order: 20, CreatedAt: now},
 		{TenantID: "t", ID: "team-finance", SourceType: "git", Repo: "https://github.com/acme/fin.git", Ref: "main",
-			Groups: []string{"acme-finance"}, Order: 30, CreatedAt: now},
+			Groups: []string{"acme-finance"}, Order: 30, CreatedAt: now, WebhookSecret: "s"},
 	} {
 		seedLayer(t, st, cfg)
 	}
@@ -209,16 +212,26 @@ func TestLayerWrites_InvalidStoredIDs(t *testing.T) {
 		}
 	}
 
-	// A delivery that names the layer is refused as one that names no layer.
-	req, _ := http.NewRequest(http.MethodPost, hooks+"/v1/ingest/webhook/"+url.PathEscape("Team Finance"), strings.NewReader(`{"ref":"refs/heads/main"}`))
-	req.Header.Set("X-Hub-Signature-256", "sha256="+strings.Repeat("0", 64))
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusUnauthorized {
-		t.Errorf("webhook delivery: %d, want 401", resp.StatusCode)
+	// A correctly signed delivery that names the layer is refused as one
+	// that names no layer, and the same delivery to a valid layer with the
+	// same secret is accepted.
+	for _, c := range []struct {
+		id   string
+		want int
+	}{{"Team Finance", http.StatusUnauthorized}, {"team-finance", http.StatusOK}} {
+		payload := `{"ref":"refs/heads/main"}`
+		mac := hmac.New(sha256.New, []byte("s"))
+		_, _ = mac.Write([]byte(payload))
+		req, _ := http.NewRequest(http.MethodPost, hooks+"/v1/ingest/webhook/"+url.PathEscape(c.id), strings.NewReader(payload))
+		req.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != c.want {
+			t.Errorf("signed webhook delivery to %q: %d, want %d", c.id, resp.StatusCode, c.want)
+		}
 	}
 
 	status, body = layerIDCall(t, "erin", http.MethodDelete, api+"/v1/layers?id="+q, nil)
@@ -230,6 +243,9 @@ func TestLayerWrites_InvalidStoredIDs(t *testing.T) {
 	}
 	status, body = layerIDCall(t, "erin", http.MethodPost, api+"/v1/layers/restore?id="+q, nil)
 	wantLayerIDRefusal(t, "restore", status, body)
+	if strings.Contains(string(body), "unregister") {
+		t.Errorf("the restore refusal of an unregistered layer suggests an unregister: %s", body)
+	}
 	status, body = layerIDCall(t, "bob", http.MethodDelete, api+"/v1/layers?id="+url.QueryEscape("Bob's"), nil)
 	if status/100 != 2 {
 		t.Errorf("owner unregister: %d %s", status, body)

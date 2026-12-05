@@ -2553,7 +2553,7 @@ func (e *LayerEndpoint) restore(w http.ResponseWriter, r *http.Request) {
 	}
 	// Spec: §7.3.1 (Layer IDs) — a restore of a layer whose ID breaks the
 	// rule would return a layer the registry serves nothing from.
-	if refuseStoredInvalidID(w, cfg) {
+	if refuseRestoreInvalidID(w, cfg) {
 		return
 	}
 	// spec: §7.3.1 — the local-source authorization rule, evaluated against

@@ -230,6 +230,10 @@ func startRefreshForStoredPolicies(ctx context.Context, st store.Store, tenants 
 			floor.Mode = layer.TrustModeRequire
 		}
 		for _, lc := range layers {
+			// A layer whose ID breaks the §4.6 rule runs no ingest cycle.
+			if !layerid.Valid(lc.ID) {
+				continue
+			}
 			if verifiesOnPublicGood(lc, floor.Mode, att.DefaultMode) {
 				att.OnPublicGood()
 				return

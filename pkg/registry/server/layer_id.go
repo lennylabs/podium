@@ -34,11 +34,25 @@ func refuseRegisteredID(w http.ResponseWriter, id string) bool {
 //
 // Spec: §7.3.1 (Layer IDs), §4.6 (Stored layers whose ID breaks the rule)
 func refuseStoredInvalidID(w http.ResponseWriter, cfg store.LayerConfig) bool {
+	return refuseInvalidID(w, cfg, "the registry serves nothing from it, and podium layer unregister removes it")
+}
+
+// refuseRestoreInvalidID writes the §7.3.1 refusal of a restore of a
+// soft-deleted layer whose ID breaks the §4.6 layer ID rule. The layer is
+// already unregistered, so the message names what happens to it rather than
+// the unregister.
+//
+// Spec: §7.3.1 (Layer IDs)
+func refuseRestoreInvalidID(w http.ResponseWriter, cfg store.LayerConfig) bool {
+	return refuseInvalidID(w, cfg, "a restore would return a layer the registry serves nothing from, and the layer is erased when its recovery window ends")
+}
+
+func refuseInvalidID(w http.ResponseWriter, cfg store.LayerConfig, consequence string) bool {
 	if layerid.Valid(cfg.ID) {
 		return false
 	}
 	writeErrorDetails(w, http.StatusBadRequest, "registry.invalid_argument",
-		"the layer's ID breaks the layer ID rule ("+layerid.Rule+"); the registry serves nothing from it, and podium layer unregister removes it",
+		"the layer's ID breaks the layer ID rule ("+layerid.Rule+"); "+consequence,
 		map[string]any{"constraint": layerIDConstraint})
 	return true
 }
