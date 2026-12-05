@@ -791,7 +791,7 @@ func (r *Registry) LoadDomain(ctx context.Context, id layer.Identity, path strin
 	// §4.5.5 visibility-aware count: a listed child whose canonical
 	// descendants plus the members a DOMAIN.md in its subtree pulls in via
 	// include: number fewer than fold_below_artifacts folds.
-	folded := tree.foldedSubdomains(path, knobs.foldBelow)
+	folded := tree.foldedSubdomains(path, knobs.foldBelow, knobs.exclude)
 	// §4.5.3: the tree's child domains leave out every unlisted subtree.
 	for _, name := range tree.childNames(path) {
 		childPath := joinPath(path, name)
@@ -1036,28 +1036,6 @@ func curatedDomainPaths(merged map[string]*manifest.Domain, resolveImports func(
 		}
 	}
 	return out
-}
-
-// subtreeMemberCount is the §4.5.5 visibility-aware count for the subtree
-// rooted at subtreePath: the distinct canonical artifacts in records,
-// unioned with every artifact pulled in by a DOMAIN.md include: (after
-// exclude:) anywhere in the subtree. Imported members count toward the
-// fold_below_artifacts decision so a domain whose members arrive only
-// through include: is not treated as sparse.
-func subtreeMemberCount(records []store.ManifestRecord, subtreePath string, merged map[string]*manifest.Domain, resolveImports func(include, exclude []string) []string) int {
-	seen := map[string]bool{}
-	for _, m := range records {
-		seen[m.ArtifactID] = true
-	}
-	for p, dom := range merged {
-		if dom == nil || !inPrefix(p, subtreePath) {
-			continue
-		}
-		for _, id := range resolveImports(dom.Include, dom.Exclude) {
-			seen[id] = true
-		}
-	}
-	return len(seen)
 }
 
 // resolveImports expands the §4.5.2 include/exclude globs against the

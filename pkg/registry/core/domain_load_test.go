@@ -317,3 +317,54 @@ func TestLoadDomain_SubdomainsAreTheDomainsThatExist(t *testing.T) {
 		t.Errorf("the import-only finance/featured: %v", err)
 	}
 }
+
+// Spec: §4.5.5 (Visibility-aware counts, Folding mechanics) — the count a
+// subdomain's fold compares is the number of artifacts folding surfaces in
+// the parent's leaf set, and a subdomain whose subtree set holds an artifact
+// folding would not surface does not fold. Under fold_below_artifacts 2:
+// sparse, with one artifact of its own and two more under an unlisted folder
+// that no listed domain imports, folds and surfaces its one artifact; picks,
+// whose artifacts all arrive through include:, and mixed, with one artifact of
+// its own and one import from outside, stay subdomains; pruned, whose own
+// exclude: drops one of its two artifacts, folds and surfaces the other.
+func TestLoadDomain_FoldCountsWhatFoldingSurfaces(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	reg := dlRegistry(t, []string{
+		"ops/run/a", "ops/run/b",
+		"finance/sparse/x", "finance/sparse/hid/y", "finance/sparse/hid/z",
+		"finance/mixed/m",
+		"finance/pruned/keep", "finance/pruned/drop",
+	}, map[string]string{
+		"L1\x00finance":            "---\ndiscovery:\n  fold_below_artifacts: 2\n---\n",
+		"L1\x00finance/sparse/hid": "---\nunlisted: true\n---\n",
+		"L1\x00finance/picks":      "---\ninclude: [\"ops/run/a\"]\n---\n",
+		"L1\x00finance/mixed":      "---\ninclude: [\"ops/run/b\"]\n---\n",
+		"L1\x00finance/pruned":     "---\nexclude: [\"finance/pruned/drop\"]\n---\n",
+	})
+	res, err := reg.LoadDomain(ctx, publicID, "finance", core.LoadDomainOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := subPaths(res.Subdomains), "finance/mixed finance/picks"; got != want {
+		t.Errorf("subdomains = %s, want %s", got, want)
+	}
+	var folded []string
+	for _, n := range res.Notable {
+		folded = append(folded, n.ID+"<"+n.FoldedFrom+">")
+	}
+	if got, want := strings.Join(folded, " "), "finance/pruned/keep<pruned> finance/sparse/x<sparse>"; got != want {
+		t.Errorf("notable = %s, want %s", got, want)
+	}
+	listing, err := reg.DomainListing(ctx, publicID, core.DomainListingQuery{Path: "finance"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var listed []string
+	for _, a := range listing.Artifacts {
+		listed = append(listed, a.ID)
+	}
+	if got, want := strings.Join(listed, " "), "finance/pruned/keep finance/sparse/x"; got != want {
+		t.Errorf("direct set = %s, want %s", got, want)
+	}
+}

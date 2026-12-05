@@ -216,18 +216,33 @@ func (t *domainTree) childNames(path string) []string {
 }
 
 // foldedSubdomains returns the set of immediate subdomains of path that
-// §4.5.5 fold_below_artifacts collapses into its leaf set: each listed child
-// whose visibility-aware count is below foldBelow.
+// §4.5.5 fold_below_artifacts collapses into its leaf set. A child folds when
+// the artifacts folding would surface, those foldedFrom returns under
+// exclude, the merged exclude: of path, number fewer than foldBelow, and its
+// subtree set holds no other artifact that exclude leaves in: an artifact
+// that a DOMAIN.md of the subtree imports from outside the child would not
+// surface, so a child that holds one stays a subdomain and folding hides no
+// artifact of the subtree.
 //
 // Spec: §4.5.5 (Folding mechanics, Visibility-aware counts)
-func (t *domainTree) foldedSubdomains(path string, foldBelow int) map[string]bool {
+func (t *domainTree) foldedSubdomains(path string, foldBelow int, exclude []string) map[string]bool {
 	out := map[string]bool{}
 	if foldBelow <= 0 {
 		return out
 	}
 	for _, name := range t.childNames(path) {
 		child := joinPath(path, name)
-		if subtreeMemberCount(manifestsUnder(t.visible, child), child, t.merged, t.resolve) < foldBelow {
+		surfaced, hidden := 0, false
+		for id := range t.subtreeHolders(child) {
+			switch {
+			case domainpkg.MatchAny(exclude, id):
+			case inPrefix(id, child) && id != child:
+				surfaced++
+			default:
+				hidden = true
+			}
+		}
+		if !hidden && surfaced < foldBelow {
 			out[child] = true
 		}
 	}
@@ -270,7 +285,7 @@ func (t *domainTree) directSet(path string, knobs domainKnobs) []setMember {
 		seen[id] = true
 		out = append(out, setMember{id: id})
 	}
-	folded := t.foldedSubdomains(path, knobs.foldBelow)
+	folded := t.foldedSubdomains(path, knobs.foldBelow, knobs.exclude)
 	subs := make([]string, 0, len(folded))
 	for s := range folded {
 		subs = append(subs, s)
