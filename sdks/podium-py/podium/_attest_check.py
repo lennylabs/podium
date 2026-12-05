@@ -222,6 +222,9 @@ def http_bundle_fetcher(
                 # refusal, so the answer stays the 4xx that step 8 makes
                 # invalid (fetch), as in the Go and TypeScript consumers.
                 if exc.code == 400:
+                    # The status is known before the body is read, so a
+                    # deadline that passes during the read still finds it.
+                    held["refused_status"] = exc.code
                     try:
                         held["error_body"] = _read_bounded(exc, _REFUSAL_BODY_MAX + 1)
                     except BaseException:  # noqa: BLE001 - an unreadable body carries no refusal
@@ -244,6 +247,13 @@ def http_bundle_fetcher(
                     sock.shutdown(socket.SHUT_RDWR)  # type: ignore[attr-defined]
                 except OSError:
                     pass
+            # spec: §4.7.11 step 8 — the status of a 4xx answer other than 404
+            # decides the outcome, so a 400 whose body is still being read for
+            # a refusal at the deadline carries no refusal and is invalid.
+            if "refused_status" in held:
+                raise fail(
+                    CODE_ATTESTATION_INVALID, C_FETCH, f"the registry answered the bundle fetch with {held['refused_status']}"
+                )
             raise fail(CODE_REGISTRY_UNREACHABLE, "", "the bundle fetch reached its deadline")
         try:
             if "error" in held:

@@ -231,3 +231,37 @@ func TestHTTPBundleSource_DefaultTimeout(t *testing.T) {
 		t.Fatal("no default timeout")
 	}
 }
+
+// Spec: §4.7.11 (Attestation check, step 8) — the status of a 4xx answer
+// other than 404 decides the outcome: a 400 whose body stalls past the fetch
+// deadline, or whose connection ends before its body does, is
+// materialize.attestation_invalid with the constraint fetch, as a 400 whose
+// body is read in full is.
+func TestHTTPBundleSource_UnreadableRefusalBody(t *testing.T) {
+	t.Parallel()
+	release := make(chan struct{})
+	stalled := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", "100")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"code":`))
+		w.(http.Flusher).Flush()
+		<-release
+	}))
+	t.Cleanup(func() { close(release); stalled.Close() })
+	truncated := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", "100")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"code":`))
+		w.(http.Flusher).Flush()
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err == nil {
+			_ = conn.Close()
+		}
+	}))
+	t.Cleanup(truncated.Close)
+	d := "sha256:" + strings.Repeat("a", 64)
+	for name, url := range map[string]string{"stalled": stalled.URL, "truncated": truncated.URL} {
+		_, err := attest.HTTPBundleSource{BaseURL: url, Timeout: 200 * time.Millisecond}.Bundle(context.Background(), d)
+		t.Run(name, func(t *testing.T) { wantFailure(t, err, attest.CodeAttestationInvalid, attest.ConstraintFetch) })
+	}
+}
