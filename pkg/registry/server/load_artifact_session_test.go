@@ -23,7 +23,7 @@ func putVersion(t *testing.T, st store.Store, id, version string, at time.Time) 
 	t.Helper()
 	rec := storetest.Seal(t, store.ManifestRecord{
 		TenantID: "default", ArtifactID: id, Version: version,
-		Type: "skill", Layer: "L", IngestedAt: at,
+		Type: "skill", Layer: "l", IngestedAt: at,
 	}, nil, nil)
 	if err := st.PutManifest(context.Background(), rec); err != nil {
 		t.Fatalf("PutManifest %s@%s: %v", id, version, err)
@@ -64,7 +64,7 @@ func TestLoadArtifact_SessionPinsLatest(t *testing.T) {
 	putVersion(t, st, "team/a", "1.0.0", t0)
 
 	reg := core.New(st, "default", []layer.Layer{
-		{ID: "L", Precedence: 1, Visibility: layer.Visibility{Public: true}},
+		{ID: "l", Precedence: 1, Visibility: layer.Visibility{Public: true}},
 	})
 	ts := httptest.NewServer(server.New(reg).Handler())
 	t.Cleanup(ts.Close)

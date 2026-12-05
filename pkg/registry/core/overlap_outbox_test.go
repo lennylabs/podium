@@ -32,12 +32,12 @@ func (r *readCountingIndex) StoredVector(ctx context.Context, tenant, layerID, i
 // Any other failure is still counted and logged.
 func TestComputeOverlapAtWrite(t *testing.T) {
 	logs := captureLog(t)
-	f := newOverlapFixture(t, []layer.Layer{publicLayer("L")})
+	f := newOverlapFixture(t, []layer.Layer{publicLayer("l")})
 	idx := &readCountingIndex{failingIndex: f.idx}
 	f.reg.WithVectorSearch(idx, overlapEmbedder{table: overlapVectors, model: "m1"})
-	f.put("a", "1.0.0", "L", "alpha", "", false)
-	f.put("b", "1.0.0", "L", "bravo", "", true)
-	key := vector.RowKey{Layer: "L", ArtifactID: "a", Version: "1.0.0"}
+	f.put("a", "1.0.0", "l", "alpha", "", false)
+	f.put("b", "1.0.0", "l", "bravo", "", true)
+	key := vector.RowKey{Layer: "l", ArtifactID: "a", Version: "1.0.0"}
 
 	res, err := f.reg.ComputeOverlapAtWrite(f.ctx, []OverlapWrite{{Key: key, Vector: overlapVectors["alpha"], Model: "m1"}})
 	if err != nil || res.Computed != 1 || res.Failed != 0 || len(res.Unreadable) != 0 || idx.reads != 0 {
@@ -92,12 +92,12 @@ type outboxOnlyStore struct{ store.Store }
 // unwritten one as failed.
 func TestRefreshOverlap_SkipsUnwrittenVectors(t *testing.T) {
 	t.Parallel()
-	f := newOverlapFixture(t, []layer.Layer{publicLayer("L")})
-	f.put("a", "1.0.0", "L", "alpha", "", true)
-	f.put("b", "1.0.0", "L", "bravo", "", true)
+	f := newOverlapFixture(t, []layer.Layer{publicLayer("l")})
+	f.put("a", "1.0.0", "l", "alpha", "", true)
+	f.put("b", "1.0.0", "l", "bravo", "", true)
 	pend := func(id, ver, desc string) {
 		m := store.ManifestRecord{TenantID: "t", ArtifactID: id, Version: ver, ContentHash: "sha256:" + id + ver,
-			Type: "agent", Description: desc, Layer: "L", IngestedAt: overlapNow,
+			Type: "agent", Description: desc, Layer: "l", IngestedAt: overlapNow,
 			Frontmatter: []byte("---\ntype: agent\nversion: " + ver + "\ndescription: " + desc + "\n---\n")}
 		p := store.VectorPending{TenantID: "t", ArtifactID: id, Version: ver, Text: desc, EnqueuedAt: overlapNow, NextRetryAt: overlapNow.Add(time.Hour)}
 		if err := f.st.PutManifestWithVectorPending(f.ctx, m, p, ""); err != nil {
@@ -106,7 +106,7 @@ func TestRefreshOverlap_SkipsUnwrittenVectors(t *testing.T) {
 	}
 	pend("c", "1.0.0", "charlie")
 	pend("d", "0.9.0", "delta")
-	f.put("d", "1.0.0", "L", "delta", "", true)
+	f.put("d", "1.0.0", "l", "delta", "", true)
 
 	res, err := f.reg.RefreshOverlap(f.ctx)
 	if err != nil || res != (OverlapSweepResult{OverlapComputeResult: OverlapComputeResult{Computed: 3}, Pending: 1}) {
@@ -131,10 +131,10 @@ func TestRefreshOverlap_SkipsUnwrittenVectors(t *testing.T) {
 		t.Errorf("RefreshOverlap with a failing outbox listing = %v, want the listing error", err)
 	}
 
-	if err := storetest.MarkPendingDone(f.ctx, f.st, "t", "L", "c", "1.0.0"); err != nil {
+	if err := storetest.MarkPendingDone(f.ctx, f.st, "t", "l", "c", "1.0.0"); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.reg.embedAndUpsert(f.ctx, store.ManifestRecord{TenantID: "t", Layer: "L", ArtifactID: "c", Version: "1.0.0", Type: "agent", Description: "charlie"}); err != nil {
+	if err := f.reg.embedAndUpsert(f.ctx, store.ManifestRecord{TenantID: "t", Layer: "l", ArtifactID: "c", Version: "1.0.0", Type: "agent", Description: "charlie"}); err != nil {
 		t.Fatal(err)
 	}
 	if res, err := f.reg.RefreshOverlap(f.ctx); err != nil || res != (OverlapSweepResult{OverlapComputeResult: OverlapComputeResult{Computed: 1}}) {

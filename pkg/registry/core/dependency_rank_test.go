@@ -38,9 +38,9 @@ func TestSearchArtifacts_DependencyRerank(t *testing.T) {
 	fsys["consumer/one/ARTIFACT.md"] = &fstest.MapFile{Data: []byte(agentManifest("routes tickets"))}
 	fsys["consumer/two/ARTIFACT.md"] = &fstest.MapFile{Data: []byte(agentManifest("files reports"))}
 	st := seedDepStore(t, fsys)
-	putDep(t, st, store.DependencyEdge{From: "consumer/one", To: "tools/bbb", Kind: "delegates_to", Layer: "L"})
-	putDep(t, st, store.DependencyEdge{From: "consumer/two", To: "tools/bbb", Kind: "delegates_to", Layer: "L"})
-	putDep(t, st, store.DependencyEdge{From: "consumer/two", To: "tools/bbb", Kind: "mcpServers", Layer: "L"})
+	putDep(t, st, store.DependencyEdge{From: "consumer/one", To: "tools/bbb", Kind: "delegates_to", Layer: "l"})
+	putDep(t, st, store.DependencyEdge{From: "consumer/two", To: "tools/bbb", Kind: "delegates_to", Layer: "l"})
+	putDep(t, st, store.DependencyEdge{From: "consumer/two", To: "tools/bbb", Kind: "mcpServers", Layer: "l"})
 	reg := core.New(st, tenant, depPublicLayers())
 	res, err = reg.SearchArtifacts(ctx, publicID, core.SearchArtifactsOptions{Query: "helper"})
 	if err != nil {
@@ -57,14 +57,14 @@ func seedDepStore(t *testing.T, fsys fstest.MapFS) *store.Memory {
 	if err := st.CreateTenant(context.Background(), store.Tenant{ID: tenant}); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
-	if _, err := ingest.Ingest(context.Background(), st, ingest.Request{TenantID: tenant, LayerID: "L", Files: fsys}); err != nil {
+	if _, err := ingest.Ingest(context.Background(), st, ingest.Request{TenantID: tenant, LayerID: "l", Files: fsys}); err != nil {
 		t.Fatalf("Ingest: %v", err)
 	}
 	return st
 }
 
 func depPublicLayers() []layer.Layer {
-	return []layer.Layer{{ID: "L", Visibility: layer.Visibility{Public: true}, Precedence: 1}}
+	return []layer.Layer{{ID: "l", Visibility: layer.Visibility{Public: true}, Precedence: 1}}
 }
 
 func putDep(t *testing.T, st *store.Memory, e store.DependencyEdge) {
@@ -107,8 +107,8 @@ func TestSearchArtifacts_DependencyReadNamesOnlyRankedIDs(t *testing.T) {
 			"other/unranked/ARTIFACT.md": &fstest.MapFile{Data: []byte(agentManifest("files reports"))},
 		}
 		st := &targetRecorder{Memory: seedDepStore(t, fsys), everything: everything}
-		putDep(t, st.Memory, store.DependencyEdge{From: "consumer/one", To: "tools/bbb", Kind: "delegates_to", Layer: "L"})
-		putDep(t, st.Memory, store.DependencyEdge{From: "consumer/one", To: "other/unranked", Kind: "delegates_to", Layer: "L"})
+		putDep(t, st.Memory, store.DependencyEdge{From: "consumer/one", To: "tools/bbb", Kind: "delegates_to", Layer: "l"})
+		putDep(t, st.Memory, store.DependencyEdge{From: "consumer/one", To: "other/unranked", Kind: "delegates_to", Layer: "l"})
 		res, err := core.New(st, tenant, depPublicLayers()).SearchArtifacts(ctx, publicID, core.SearchArtifactsOptions{Query: "helper"})
 		if err != nil {
 			t.Fatalf("SearchArtifacts: %v", err)

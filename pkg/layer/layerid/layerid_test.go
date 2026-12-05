@@ -76,7 +76,7 @@ func TestDerive(t *testing.T) {
 func TestQuote(t *testing.T) {
 	t.Parallel()
 	got := layerid.Quote("a\nb\u202ec")
-	if strings.ContainsAny(got, "\n‮") {
+	if strings.ContainsAny(got, "\n\u202e") {
 		t.Fatalf("Quote left a raw control or bidi character: %q", got)
 	}
 	if got != `"a\nb\u202ec"` {

@@ -30,12 +30,12 @@ func newETagServer(t *testing.T) (*httptest.Server, string) {
 	at := time.Now().UTC()
 	hash := putVersion(t, st, "team/a", "1.0.0", at)
 	reg := core.New(st, "default", []layer.Layer{
-		{ID: "L", Precedence: 1, Visibility: layer.Visibility{Public: true}},
+		{ID: "l", Precedence: 1, Visibility: layer.Visibility{Public: true}},
 	})
 	ts := httptest.NewServer(server.New(reg).Handler())
 	t.Cleanup(ts.Close)
 	// Spec: §7.2 (Response caching) — the tag of a version 2 response.
-	return ts, testharness.EntityTag(hash, "L", version.FormatArtifactRevision(at), version.DeliveryRecordV2)
+	return ts, testharness.EntityTag(hash, "l", version.FormatArtifactRevision(at), version.DeliveryRecordV2)
 }
 
 func TestLoadArtifact_GETSetsETag(t *testing.T) {

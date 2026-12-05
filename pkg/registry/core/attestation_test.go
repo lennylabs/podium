@@ -74,7 +74,7 @@ func attFixture(t *testing.T, layers ...store.LayerConfig) (*attStore, string) {
 		}
 	}
 	at := time.Date(2026, 11, 27, 9, 0, 0, 0, time.UTC)
-	m := storetest.Seal(t, store.ManifestRecord{TenantID: "t", ArtifactID: "a/x", Version: "1.0.0", Type: "agent", Layer: "L",
+	m := storetest.Seal(t, store.ManifestRecord{TenantID: "t", ArtifactID: "a/x", Version: "1.0.0", Type: "agent", Layer: "l",
 		AttestationOutcome: store.OutcomeVerified, AttestationEvaluatedAt: &at}, nil, nil)
 	if err := st.PutManifest(ctx, m); err != nil {
 		t.Fatal(err)
@@ -82,7 +82,7 @@ func attFixture(t *testing.T, layers ...store.LayerConfig) (*attStore, string) {
 	digest := "sha256:ab0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcd"
 	if _, err := st.WriteAttestations(ctx, "t", "", "", store.AttestationWrites{
 		Bundles: []store.StoredAttestation{{Digest: digest, Bundle: []byte("bundle"), AttestedAt: at, StoredAt: at}},
-		Versions: []store.VersionAttestations{{Layer: "L", ArtifactID: "a/x", Version: "1.0.0", Links: []store.AttestationLink{{
+		Versions: []store.VersionAttestations{{Layer: "l", ArtifactID: "a/x", Version: "1.0.0", Links: []store.AttestationLink{{
 			PredicateType: "p", Instance: "github", SignerIssuer: "iss", SignerIdentity: "id", Digest: digest,
 			Verdict: store.VerdictVerified, VerifiedUnder: "k", LinkedAt: at}}}},
 	}); err != nil {
@@ -101,7 +101,7 @@ func TestAttestationServing_ReadFailures(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st, digest := attFixture(t)
-	reg := core.New(st, "t", []layer.Layer{{ID: "L", Visibility: layer.Visibility{Public: true}}}).
+	reg := core.New(st, "t", []layer.Layer{{ID: "l", Visibility: layer.Visibility{Public: true}}}).
 		WithAttestationPolicyCheck(func(context.Context, store.LayerConfig) (string, error) { return "", nil })
 	id := layer.Identity{IsPublic: true}
 	res, err := reg.LoadArtifact(ctx, id, "a/x", core.LoadArtifactOptions{})

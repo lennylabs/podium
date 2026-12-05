@@ -105,7 +105,7 @@ func TestIngest_EdgeWriteSupersededOrFailed(t *testing.T) {
 			if err := inner.CreateTenant(ctx, store.Tenant{ID: "t"}); err != nil {
 				t.Fatal(err)
 			}
-			if err := inner.PutLayerConfig(ctx, store.LayerConfig{TenantID: "t", ID: "L", SourceType: "local", Organization: true}); err != nil {
+			if err := inner.PutLayerConfig(ctx, store.LayerConfig{TenantID: "t", ID: "l", SourceType: "local", Organization: true}); err != nil {
 				t.Fatal(err)
 			}
 			dir := t.TempDir()
@@ -117,7 +117,7 @@ func TestIngest_EdgeWriteSupersededOrFailed(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(pkg, "ARTIFACT.md"), []byte(agent), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			res, err := ingestClaimed(t, edgeWriteFault{Store: inner, err: tc.err}, "L", dir, nil)
+			res, err := ingestClaimed(t, edgeWriteFault{Store: inner, err: tc.err}, "l", dir, nil)
 			if got := fmt.Sprintf("superseded=%v err=%v", res != nil && res.Superseded, err != nil); got != tc.want {
 				t.Errorf("got %s, want %s", got, tc.want)
 			}

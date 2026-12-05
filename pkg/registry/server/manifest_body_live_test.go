@@ -70,13 +70,13 @@ func TestManifestBody_LivePresignedOverS3(t *testing.T) {
 	}
 	if err := st.PutManifest(t.Context(), storetest.Seal(t, store.ManifestRecord{
 		TenantID: "default", ArtifactID: "finance/glossary", Version: "1.0.0",
-		ContentHash: "sha256:c", Type: "agent", Layer: "L",
+		ContentHash: "sha256:c", Type: "agent", Layer: "l",
 		Frontmatter: doc, Body: []byte(body),
 	}, nil, nil)); err != nil {
 		t.Fatalf("PutManifest: %v", err)
 	}
 	reg := core.New(st, "default", []layer.Layer{
-		{ID: "L", Precedence: 1, Visibility: layer.Visibility{Public: true}},
+		{ID: "l", Precedence: 1, Visibility: layer.Visibility{Public: true}},
 	})
 	// S3 presigns its own URLs, so the baseURL is unused.
 	srv := server.New(reg, server.WithObjectStore(s3, "", time.Hour))

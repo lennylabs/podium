@@ -18,7 +18,7 @@ func newRegistryWithStore(t *testing.T) (*core.Registry, store.Store) {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	reg := core.New(st, "t", []layer.Layer{
-		{ID: "L", Visibility: layer.Visibility{Public: true}, Precedence: 1},
+		{ID: "l", Visibility: layer.Visibility{Public: true}, Precedence: 1},
 	})
 	return reg, st
 }
@@ -27,7 +27,7 @@ func putVersion(t *testing.T, st store.Store, id, version string) {
 	t.Helper()
 	if err := st.PutManifest(context.Background(), storetest.Seal(t, store.ManifestRecord{
 		TenantID: "t", ArtifactID: id, Version: version,
-		ContentHash: "sha256:" + version, Type: "agent", Layer: "L",
+		ContentHash: "sha256:" + version, Type: "agent", Layer: "l",
 	}, nil, nil)); err != nil {
 		t.Fatalf("PutManifest %s@%s: %v", id, version, err)
 	}

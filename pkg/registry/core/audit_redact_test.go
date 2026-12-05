@@ -23,7 +23,7 @@ func setupRegistryWithRedactManifest(t *testing.T, redactKey string) (*core.Regi
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	if _, err := ingest.Ingest(context.Background(), st, ingest.Request{
-		TenantID: "t", LayerID: "L", Files: fstest.MapFS{
+		TenantID: "t", LayerID: "l", Files: fstest.MapFS{
 			"finance/x/ARTIFACT.md": &fstest.MapFile{Data: []byte(redactManifest("variance", redactKey))},
 		},
 	}); err != nil {
@@ -31,7 +31,7 @@ func setupRegistryWithRedactManifest(t *testing.T, redactKey string) (*core.Regi
 	}
 	rec := &recorder{}
 	reg := core.New(st, "t", []layer.Layer{
-		{ID: "L", Visibility: layer.Visibility{Public: true}, Precedence: 1},
+		{ID: "l", Visibility: layer.Visibility{Public: true}, Precedence: 1},
 	}).WithAudit(rec.emit)
 	return reg, rec
 }

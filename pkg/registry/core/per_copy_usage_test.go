@@ -24,17 +24,17 @@ func copyUsageRegistry(t *testing.T, layers []layer.Layer) *core.Registry {
 		t.Fatal(err)
 	}
 	for _, m := range []store.ManifestRecord{
-		{TenantID: "t", ArtifactID: "x", Version: "1.0.0", Layer: "L", Type: "agent", IngestedAt: now},
-		{TenantID: "t", ArtifactID: "x", Version: "2.0.0", Layer: "M", Type: "rule", IngestedAt: now},
-		{TenantID: "t", ArtifactID: "y", Version: "1.0.0", Layer: "M", Type: "agent", IngestedAt: now},
+		{TenantID: "t", ArtifactID: "x", Version: "1.0.0", Layer: "l", Type: "agent", IngestedAt: now},
+		{TenantID: "t", ArtifactID: "x", Version: "2.0.0", Layer: "m", Type: "rule", IngestedAt: now},
+		{TenantID: "t", ArtifactID: "y", Version: "1.0.0", Layer: "m", Type: "agent", IngestedAt: now},
 	} {
 		if err := st.PutManifest(ctx, m); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if err := st.AddUsageCounts(ctx, "t", []store.UsageCount{
-		{Day: "2026-11-20", Layer: "L", ArtifactID: "x", Client: "mcp", Harness: "claude-code", Loads: 3},
-		{Day: "2026-11-20", Layer: "M", ArtifactID: "x", Client: "mcp", Harness: "claude-code", Loads: 4},
+		{Day: "2026-11-20", Layer: "l", ArtifactID: "x", Client: "mcp", Harness: "claude-code", Loads: 3},
+		{Day: "2026-11-20", Layer: "m", ArtifactID: "x", Client: "mcp", Harness: "claude-code", Loads: 4},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -62,12 +62,12 @@ func copyUsageSummary(t *testing.T, reg *core.Registry, id layer.Identity, q cor
 func TestUsageReport_CopyLayerOnARegistryWithoutALayerList(t *testing.T) {
 	t.Parallel()
 	reg := copyUsageRegistry(t, nil)
-	got := copyUsageSummary(t, reg, layer.Identity{}, core.UsageQuery{ArtifactIDs: []string{"x"}, CopyLayer: "L"})
-	if want := "layers=[L] totals=3 x@L/agent=3"; got != want {
+	got := copyUsageSummary(t, reg, layer.Identity{}, core.UsageQuery{ArtifactIDs: []string{"x"}, CopyLayer: "l"})
+	if want := "layers=[l] totals=3 x@l/agent=3"; got != want {
 		t.Errorf("copy_layer L = %s, want %s", got, want)
 	}
 	got = copyUsageSummary(t, reg, layer.Identity{}, core.UsageQuery{ArtifactIDs: []string{"x"}})
-	if want := "layers=[M] totals=4 x@M/rule=4"; got != want {
+	if want := "layers=[m] totals=4 x@m/rule=4"; got != want {
 		t.Errorf("without copy_layer = %s, want %s", got, want)
 	}
 }
@@ -77,10 +77,10 @@ func TestUsageReport_CopyLayerOnARegistryWithoutALayerList(t *testing.T) {
 // as a layer parameter naming it does.
 func TestUsageReport_CopyLayerOutsideTheLayerList(t *testing.T) {
 	t.Parallel()
-	reg := copyUsageRegistry(t, []layer.Layer{{ID: "M", Visibility: layer.Visibility{Public: true}}})
+	reg := copyUsageRegistry(t, []layer.Layer{{ID: "m", Visibility: layer.Visibility{Public: true}}})
 	public := layer.Identity{IsPublic: true}
-	copyLayer := copyUsageSummary(t, reg, public, core.UsageQuery{ArtifactIDs: []string{"x"}, CopyLayer: "L"})
-	named := copyUsageSummary(t, reg, public, core.UsageQuery{ArtifactIDs: []string{"x"}, LayerIDs: []string{"L"}})
+	copyLayer := copyUsageSummary(t, reg, public, core.UsageQuery{ArtifactIDs: []string{"x"}, CopyLayer: "l"})
+	named := copyUsageSummary(t, reg, public, core.UsageQuery{ArtifactIDs: []string{"x"}, LayerIDs: []string{"l"}})
 	if want := "layers=[] totals=0"; copyLayer != want || named != want {
 		t.Errorf("copy_layer L = %s and layer L = %s, want %s for both", copyLayer, named, want)
 	}

@@ -16,9 +16,9 @@ func (f *overlapFixture) writeOwnedModel(model string, peers map[string]float64)
 	f.t.Helper()
 	recs := make([]store.OverlapRecord, 0, len(peers))
 	for peer, sim := range peers {
-		recs = append(recs, store.OverlapRecord{OwnerLayer: "L", Owner: "a", OwnerVersion: "1.0.0", PeerLayer: "L", Peer: peer, PeerVersion: "1.0.0", Similarity: sim, ModelID: model, ComputedAt: overlapNow})
+		recs = append(recs, store.OverlapRecord{OwnerLayer: "l", Owner: "a", OwnerVersion: "1.0.0", PeerLayer: "l", Peer: peer, PeerVersion: "1.0.0", Similarity: sim, ModelID: model, ComputedAt: overlapNow})
 	}
-	comp := store.OverlapComputation{Layer: "L", ArtifactID: "a", Version: "1.0.0", ModelID: model, ComputedAt: overlapNow}
+	comp := store.OverlapComputation{Layer: "l", ArtifactID: "a", Version: "1.0.0", ModelID: model, ComputedAt: overlapNow}
 	if err := f.st.ReplaceOverlapRecords(f.ctx, "t", comp, recs); err != nil {
 		f.t.Fatalf("ReplaceOverlapRecords: %v", err)
 	}
@@ -64,7 +64,7 @@ func TestCatalogOverlap_ComputedAndTotal(t *testing.T) {
 		t.Errorf("off: computed/total = %v/%v (%v), want null", r.SemanticOverlap.Computed, r.SemanticOverlap.Total, err)
 	}
 	failing := &faultyOverlapStore{Memory: f.st, failRuns: true}
-	broken := New(failing, "t", []layer.Layer{publicLayer("L")}).WithVectorSearch(f.idx, overlapEmbedder{model: "m1"}).
+	broken := New(failing, "t", []layer.Layer{publicLayer("l")}).WithVectorSearch(f.idx, overlapEmbedder{model: "m1"}).
 		WithOverlapChecks(lint.Thresholds{}, lint.SemanticConfig{Enabled: true})
 	if _, err := broken.CatalogOverlap(f.ctx, alice, OverlapQuery{}); !errors.Is(err, ErrUnavailable) {
 		t.Errorf("CatalogOverlap with a failing computation listing = %v, want ErrUnavailable", err)
@@ -94,10 +94,10 @@ func TestCatalogOverlap_ModelAwareDefaultThreshold(t *testing.T) {
 		{name: "explicit override", model: "text-embedding-3-small", embedder: true, set: 0.95, want: 0.95},
 	}
 	for _, tc := range cases {
-		f := newOverlapFixture(t, []layer.Layer{publicLayer("L")})
-		f.put("a", "1.0.0", "L", "alpha", "", false)
-		f.put("at", "1.0.0", "L", "bravo", "", false)
-		f.put("below", "1.0.0", "L", "charlie", "", false)
+		f := newOverlapFixture(t, []layer.Layer{publicLayer("l")})
+		f.put("a", "1.0.0", "l", "alpha", "", false)
+		f.put("at", "1.0.0", "l", "bravo", "", false)
+		f.put("below", "1.0.0", "l", "charlie", "", false)
 		if tc.embedder {
 			f.reg.WithVectorSearch(f.idx, overlapEmbedder{table: overlapVectors, model: tc.model})
 		} else {

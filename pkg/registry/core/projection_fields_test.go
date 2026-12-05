@@ -49,10 +49,10 @@ func sqliteProjectionRegistry(t *testing.T) (*core.Registry, *textCaptureEmbedde
 	}
 	for _, m := range []store.ManifestRecord{
 		{TenantID: "t", ArtifactID: "greet", Version: "1.0.0", ContentHash: "sha256:greet", Type: "skill",
-			Name: "greet", Description: "Greet the user.", WhenToUse: []string{"Use when a zorblax report is due."}, Layer: "L",
+			Name: "greet", Description: "Greet the user.", WhenToUse: []string{"Use when a zorblax report is due."}, Layer: "l",
 			SkillRaw: []byte("---\nname: greet\ndescription: Greet the user.\nwhen_to_use: Use when a zorblax report is due.\n---\n\nbody\n")},
 		{TenantID: "t", ArtifactID: "pay", Version: "1.0.0", ContentHash: "sha256:pay", Type: "agent",
-			Name: "payer", Description: "Pay invoices.", WhenToUse: []string{"After a quuxite approval."}, Layer: "L",
+			Name: "payer", Description: "Pay invoices.", WhenToUse: []string{"After a quuxite approval."}, Layer: "l",
 			Frontmatter: []byte("---\ntype: agent\nversion: 1.0.0\nname: payer\ndescription: Pay invoices.\nwhen_to_use:\n  - After a quuxite approval.\n---\n\nbody\n")},
 	} {
 		if err := st.PutManifest(ctx, m); err != nil {
@@ -60,7 +60,7 @@ func sqliteProjectionRegistry(t *testing.T) (*core.Registry, *textCaptureEmbedde
 		}
 	}
 	e := &textCaptureEmbedder{}
-	reg := core.New(st, "t", []layer.Layer{{ID: "L", Visibility: layer.Visibility{Public: true}}}).
+	reg := core.New(st, "t", []layer.Layer{{ID: "l", Visibility: layer.Visibility{Public: true}}}).
 		WithVectorSearch(vector.NewMemory(4), e)
 	return reg, e
 }

@@ -161,7 +161,7 @@ func newDFFixture(t *testing.T) *dfFixture {
 	}
 	st := store.NewMemory()
 	reg := core.New(st, "default", []layer.Layer{
-		{ID: "L", Precedence: 1, Visibility: layer.Visibility{Public: true}},
+		{ID: "l", Precedence: 1, Visibility: layer.Visibility{Public: true}},
 	})
 	srv := server.New(reg, server.WithDeliverySigner(sign.RegistryManagedKey{PrivateKey: priv, PublicKey: pub}))
 	proxy := &replayProxy{next: srv.Handler()}
@@ -190,7 +190,7 @@ func (f *dfFixture) put(t *testing.T, v string, offset int, deprecated bool) str
 	fm += "---\n\nbody " + v + "\n"
 	at := dfBase.Add(time.Duration(offset) * time.Second)
 	rec := storetest.Seal(t, store.ManifestRecord{
-		TenantID: "default", ArtifactID: dfArtifact, Version: v, Layer: "L",
+		TenantID: "default", ArtifactID: dfArtifact, Version: v, Layer: "l",
 		Type: "agent", Deprecated: deprecated, IngestedAt: at, Frontmatter: []byte(fm),
 	}, nil, nil)
 	if err := f.st.PutManifest(context.Background(), rec); err != nil {

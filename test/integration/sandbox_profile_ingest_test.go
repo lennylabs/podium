@@ -31,7 +31,7 @@ func TestSandboxProfileIngestGate(t *testing.T) {
 		if err := st.CreateTenant(context.Background(), store.Tenant{ID: "t"}); err != nil {
 			t.Fatalf("CreateTenant: %v", err)
 		}
-		lc := store.LayerConfig{ID: "L", TenantID: "t", SourceType: "local", LocalPath: dir}
+		lc := store.LayerConfig{ID: "l", TenantID: "t", SourceType: "local", LocalPath: dir}
 		if err := st.PutLayerConfig(context.Background(), lc); err != nil {
 			t.Fatalf("PutLayerConfig: %v", err)
 		}

@@ -41,7 +41,7 @@ func TestReembed_ModelVersioningTagsRestrictsAndPurges(t *testing.T) {
 	}
 	if err := st.PutManifest(ctx, store.ManifestRecord{
 		TenantID: "t", ArtifactID: "alpha", Version: "1.0.0",
-		ContentHash: "sha256:1", Type: "skill", Description: "alpha skill", Layer: "L",
+		ContentHash: "sha256:1", Type: "skill", Description: "alpha skill", Layer: "l",
 	}); err != nil {
 		t.Fatalf("PutManifest: %v", err)
 	}
@@ -49,7 +49,7 @@ func TestReembed_ModelVersioningTagsRestrictsAndPurges(t *testing.T) {
 	dim := 4
 	v := vector.NewMemory(dim)
 	var events []core.AuditEvent
-	reg := core.New(st, "t", []layer.Layer{{ID: "L", Visibility: layer.Visibility{Public: true}}}).
+	reg := core.New(st, "t", []layer.Layer{{ID: "l", Visibility: layer.Visibility{Public: true}}}).
 		WithVectorSearch(v, modelEmbedder{dim: dim, model: "v1"}).
 		WithAudit(func(_ context.Context, e core.AuditEvent) { events = append(events, e) })
 
@@ -70,7 +70,7 @@ func TestReembed_ModelVersioningTagsRestrictsAndPurges(t *testing.T) {
 
 	// A stale row from the old model, with no live manifest, must be purged on
 	// the next full pass under the new model.
-	if err := v.PutModel(ctx, "t", "L", "ghost", "1.0.0", q, "v1"); err != nil {
+	if err := v.PutModel(ctx, "t", "l", "ghost", "1.0.0", q, "v1"); err != nil {
 		t.Fatalf("seed ghost: %v", err)
 	}
 	reg = reg.WithVectorSearch(v, modelEmbedder{dim: dim, model: "v2"})

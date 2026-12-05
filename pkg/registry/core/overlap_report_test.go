@@ -18,15 +18,15 @@ import (
 func reportFixture(t *testing.T) *overlapFixture {
 	t.Helper()
 	f := newOverlapFixture(t, []layer.Layer{
-		publicLayer("L"),
-		{ID: "R", Visibility: layer.Visibility{Groups: []string{"eng"}}},
+		publicLayer("l"),
+		{ID: "r", Visibility: layer.Visibility{Groups: []string{"eng"}}},
 	})
-	f.put("a", "1.0.0", "L", "alpha reconciles vendor invoices at month end", "", false)
-	f.put("b", "1.0.0", "L", "bravo reconciles vendor invoices at month end", "", false)
-	f.put("s", "1.0.0", "L", "suppressed sibling of alpha", "lint_suppress:\n  - lint.semantic_overlap\n", false)
-	f.put("old", "1.0.0", "L", "older release of a thing", "", false)
-	f.put("old", "2.0.0", "L", "newer release of a thing", "", false)
-	f.put("h", "1.0.0", "R", "hidden twin of alpha", "", false)
+	f.put("a", "1.0.0", "l", "alpha reconciles vendor invoices at month end", "", false)
+	f.put("b", "1.0.0", "l", "bravo reconciles vendor invoices at month end", "", false)
+	f.put("s", "1.0.0", "l", "suppressed sibling of alpha", "lint_suppress:\n  - lint.semantic_overlap\n", false)
+	f.put("old", "1.0.0", "l", "older release of a thing", "", false)
+	f.put("old", "2.0.0", "l", "newer release of a thing", "", false)
+	f.put("h", "1.0.0", "r", "hidden twin of alpha", "", false)
 	f.writeOwned("a", "1.0.0", overlapNow, map[string]float64{"b": 0.90, "h": 0.97, "s": 0.86, "old": 0.99})
 	return f
 }
@@ -183,13 +183,13 @@ func TestCatalogOverlap_Off(t *testing.T) {
 func TestIngestSemanticOverlap_NamesOnlyEligibleLayers(t *testing.T) {
 	t.Parallel()
 	f := newOverlapFixture(t, []layer.Layer{
-		publicLayer("L"),
-		{ID: "R", Visibility: layer.Visibility{Groups: []string{"eng"}}},
+		publicLayer("l"),
+		{ID: "r", Visibility: layer.Visibility{Groups: []string{"eng"}}},
 	})
-	f.put("a", "1.0.0", "L", "alpha", "", true)
-	f.put("b", "1.0.0", "L", "bravo", "", true)
-	f.put("h", "1.0.0", "R", "delta", "", true)
-	diags := f.reg.IngestSemanticOverlap(f.ctx, "L", []vector.RowKey{{Layer: "L", ArtifactID: "a", Version: "1.0.0"}})
+	f.put("a", "1.0.0", "l", "alpha", "", true)
+	f.put("b", "1.0.0", "l", "bravo", "", true)
+	f.put("h", "1.0.0", "r", "delta", "", true)
+	diags := f.reg.IngestSemanticOverlap(f.ctx, "l", []vector.RowKey{{Layer: "l", ArtifactID: "a", Version: "1.0.0"}})
 	if len(diags) != 1 || diags[0].ArtifactID != "a" || peerIDsLint(diags[0]) != "b" {
 		t.Fatalf("ingest diagnostics = %+v, want one for a naming b and not the restricted h", diags)
 	}
@@ -197,18 +197,18 @@ func TestIngestSemanticOverlap_NamesOnlyEligibleLayers(t *testing.T) {
 		t.Errorf("records = %+v, want (a, b) and (a, h) stored whatever the layer", recs)
 	}
 	f.idx.fail = true
-	if diags := f.reg.IngestSemanticOverlap(f.ctx, "L", []vector.RowKey{{Layer: "L", ArtifactID: "a", Version: "1.0.0"}}); len(diags) != 0 {
+	if diags := f.reg.IngestSemanticOverlap(f.ctx, "l", []vector.RowKey{{Layer: "l", ArtifactID: "a", Version: "1.0.0"}}); len(diags) != 0 {
 		t.Errorf("failed computation reported %+v", diags)
 	}
-	if diags := f.reg.IngestSemanticOverlap(f.ctx, "L", nil); diags != nil {
+	if diags := f.reg.IngestSemanticOverlap(f.ctx, "l", nil); diags != nil {
 		t.Errorf("an empty cycle reported %+v", diags)
 	}
 	f.idx.fail = false
-	if diags := f.reg.IngestSemanticOverlap(f.ctx, "L", []vector.RowKey{{Layer: "L", ArtifactID: "a", Version: "0.9.0"}}); diags != nil {
+	if diags := f.reg.IngestSemanticOverlap(f.ctx, "l", []vector.RowKey{{Layer: "l", ArtifactID: "a", Version: "0.9.0"}}); diags != nil {
 		t.Errorf("a version that is not served reported %+v", diags)
 	}
 	f.reg.WithOverlapChecks(lint.Thresholds{}, lint.SemanticConfig{})
-	if diags := f.reg.IngestSemanticOverlap(f.ctx, "L", []vector.RowKey{{Layer: "L", ArtifactID: "a", Version: "1.0.0"}}); diags != nil {
+	if diags := f.reg.IngestSemanticOverlap(f.ctx, "l", []vector.RowKey{{Layer: "l", ArtifactID: "a", Version: "1.0.0"}}); diags != nil {
 		t.Errorf("the check off reported %+v", diags)
 	}
 }
@@ -227,13 +227,13 @@ func peerIDsLint(d lint.Diagnostic) string {
 // same records.
 func TestIngestSemanticOverlap_WebhookNamesOnlyIngestedLayer(t *testing.T) {
 	t.Parallel()
-	f := newOverlapFixture(t, []layer.Layer{publicLayer("L"), publicLayer("P")})
-	f.put("a", "1.0.0", "L", "alpha", "", true)
-	f.put("d", "1.0.0", "L", "delta", "", true)
-	f.put("b", "1.0.0", "P", "bravo", "", true)
-	key := []vector.RowKey{{Layer: "L", ArtifactID: "a", Version: "1.0.0"}}
-	manual := f.reg.IngestSemanticOverlap(f.ctx, "L", key)
-	hooked := f.reg.IngestSemanticOverlap(ContextWithWebhookTrigger(f.ctx), "L", key)
+	f := newOverlapFixture(t, []layer.Layer{publicLayer("l"), publicLayer("p")})
+	f.put("a", "1.0.0", "l", "alpha", "", true)
+	f.put("d", "1.0.0", "l", "delta", "", true)
+	f.put("b", "1.0.0", "p", "bravo", "", true)
+	key := []vector.RowKey{{Layer: "l", ArtifactID: "a", Version: "1.0.0"}}
+	manual := f.reg.IngestSemanticOverlap(f.ctx, "l", key)
+	hooked := f.reg.IngestSemanticOverlap(ContextWithWebhookTrigger(f.ctx), "l", key)
 	if len(manual) != 1 || peerIDsLint(manual[0]) != "b,d" || len(hooked) != 1 || peerIDsLint(hooked[0]) != "d" {
 		t.Errorf("manual = %+v, webhook = %+v; want b,d and d alone", manual, hooked)
 	}

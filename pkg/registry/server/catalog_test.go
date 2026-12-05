@@ -20,7 +20,7 @@ func catalogFixture(t *testing.T) *httptest.Server {
 	put := func(id, typ, desc string) {
 		if err := st.PutManifest(t.Context(), store.ManifestRecord{
 			TenantID: "default", ArtifactID: id, Version: "1.0.0", ContentHash: "sha256:" + id,
-			Type: typ, Description: desc, Layer: "L",
+			Type: typ, Description: desc, Layer: "l",
 		}); err != nil {
 			t.Fatalf("PutManifest: %v", err)
 		}
@@ -29,7 +29,7 @@ func catalogFixture(t *testing.T) *httptest.Server {
 	put("finance/close/run", "agent", "close the books")
 	put("other/thing", "skill", "unrelated")
 	reg := core.New(st, "default", []layer.Layer{
-		{ID: "L", Precedence: 1, Visibility: layer.Visibility{Public: true}},
+		{ID: "l", Precedence: 1, Visibility: layer.Visibility{Public: true}},
 	})
 	ts := httptest.NewServer(server.New(reg).Handler())
 	t.Cleanup(ts.Close)

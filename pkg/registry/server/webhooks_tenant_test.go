@@ -381,13 +381,13 @@ func TestWebhookTenant_DeliveryIsolation(t *testing.T) {
 	f.create(t, bobAdmin, tenantB, "/b")
 
 	ctx := context.Background()
-	f.srv.PublishEvent(ctx, core.EventScope{TenantID: tenantA, Layers: []string{"L"}},
-		"layer.config_changed", map[string]any{"layer": "L", "marker": "event-A"})
+	f.srv.PublishEvent(ctx, core.EventScope{TenantID: tenantA, Layers: []string{"l"}},
+		"layer.config_changed", map[string]any{"layer": "l", "marker": "event-A"})
 	if !pollUntil(t, func() bool { return len(f.sink.markers("/a")) == 1 }) {
 		t.Fatalf("A receiver deliveries = %v, want [event-A]", f.sink.markers("/a"))
 	}
-	f.srv.PublishEvent(ctx, core.EventScope{TenantID: tenantB, Layers: []string{"L"}},
-		"layer.config_changed", map[string]any{"layer": "L", "marker": "event-B"})
+	f.srv.PublishEvent(ctx, core.EventScope{TenantID: tenantB, Layers: []string{"l"}},
+		"layer.config_changed", map[string]any{"layer": "l", "marker": "event-B"})
 	if !pollUntil(t, func() bool { return len(f.sink.markers("/b")) == 1 }) {
 		t.Fatalf("B receiver deliveries = %v, want [event-B]", f.sink.markers("/b"))
 	}
@@ -475,8 +475,8 @@ func TestWebhookTenant_SingleTenantKeysOnBoundTenant(t *testing.T) {
 	if rec.TenantID != bound {
 		t.Errorf("TenantID = %q, want %q", rec.TenantID, bound)
 	}
-	f.srv.PublishEvent(context.Background(), core.EventScope{TenantID: bound, Layers: []string{"L"}},
-		"layer.config_changed", map[string]any{"layer": "L", "marker": "event-T"})
+	f.srv.PublishEvent(context.Background(), core.EventScope{TenantID: bound, Layers: []string{"l"}},
+		"layer.config_changed", map[string]any{"layer": "l", "marker": "event-T"})
 	if !pollUntil(t, func() bool { return len(f.sink.markers("/t")) == 1 }) {
 		t.Fatalf("T receiver deliveries = %v, want [event-T]", f.sink.markers("/t"))
 	}

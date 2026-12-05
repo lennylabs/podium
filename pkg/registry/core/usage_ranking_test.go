@@ -47,7 +47,7 @@ func (s *countingStore) SumUsageLoads(ctx context.Context, tenantID, fromDay, to
 	return rows, err
 }
 
-// rankingFixture is a registry over one public layer "L" with the §3.3
+// rankingFixture is a registry over one public layer "l" with the §3.3
 // ranking and a usage counter wired on a frozen clock.
 type rankingFixture struct {
 	st      *countingStore
@@ -63,11 +63,11 @@ func newRankingFixture(t *testing.T, fsys fstest.MapFS) *rankingFixture {
 	if err := f.st.CreateTenant(ctx, store.Tenant{ID: tenant}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ingest.Ingest(ctx, f.st, ingest.Request{TenantID: tenant, LayerID: "L", Files: fsys}); err != nil {
+	if _, err := ingest.Ingest(ctx, f.st, ingest.Request{TenantID: tenant, LayerID: "l", Files: fsys}); err != nil {
 		t.Fatal(err)
 	}
 	f.counter = core.NewUsageCounter(f.clock)
-	f.reg = core.New(f.st, tenant, []layer.Layer{{ID: "L", Visibility: layer.Visibility{Public: true}, Precedence: 1}}).
+	f.reg = core.New(f.st, tenant, []layer.Layer{{ID: "l", Visibility: layer.Visibility{Public: true}, Precedence: 1}}).
 		WithUsageCounts(f.counter).
 		WithUsageRanking(core.NewUsageRanking(f.clock, time.Minute, 365))
 	return f
@@ -115,11 +115,11 @@ func TestSearchArtifacts_RerankByStoredLoads(t *testing.T) {
 	if got := f.search(t, "helper"); !reflect.DeepEqual(got, []string{"tools/aaa", "tools/bbb"}) {
 		t.Fatalf("control order = %v, want the alphabetical tie", got)
 	}
-	f.store(t, 29, store.UsageCount{Layer: "L", ArtifactID: "tools/bbb", Loads: 2})
+	f.store(t, 29, store.UsageCount{Layer: "l", ArtifactID: "tools/bbb", Loads: 2})
 	f.store(t, 1,
-		store.UsageCount{Layer: "L", ArtifactID: "tools/aaa", Client: "sync", Syncs: 50, SearchHits: 50},
+		store.UsageCount{Layer: "l", ArtifactID: "tools/aaa", Client: "sync", Syncs: 50, SearchHits: 50},
 		store.UsageCount{Layer: "hidden", ArtifactID: "tools/aaa", Loads: 40})
-	f.store(t, 30, store.UsageCount{Layer: "L", ArtifactID: "tools/aaa", Loads: 90})
+	f.store(t, 30, store.UsageCount{Layer: "l", ArtifactID: "tools/aaa", Loads: 90})
 	f.clock.Advance(time.Minute)
 	if got := f.search(t, "helper"); !reflect.DeepEqual(got, []string{"tools/bbb", "tools/aaa"}) {
 		t.Errorf("reranked order = %v, want tools/bbb first on its 2 loads in the window", got)
@@ -167,11 +167,11 @@ func TestUsageRanking_UnflushedLoadsCountAtOnce(t *testing.T) {
 func TestUsageRanking_RefreshesOncePerIntervalAndKeepsCountsOnFailure(t *testing.T) {
 	t.Parallel()
 	f := newRankingFixture(t, tiedHelpers)
-	f.store(t, 0, store.UsageCount{Layer: "L", ArtifactID: "tools/bbb", Loads: 1})
+	f.store(t, 0, store.UsageCount{Layer: "l", ArtifactID: "tools/bbb", Loads: 1})
 	if got := f.search(t, "helper"); got[0] != "tools/bbb" || f.st.reads.Load() != 1 {
 		t.Fatalf("first search = %v after %d reads, want tools/bbb first after one read", got, f.st.reads.Load())
 	}
-	f.store(t, 0, store.UsageCount{Layer: "L", ArtifactID: "tools/aaa", Loads: 5})
+	f.store(t, 0, store.UsageCount{Layer: "l", ArtifactID: "tools/aaa", Loads: 5})
 	f.clock.Advance(59 * time.Second)
 	if got := f.search(t, "helper"); got[0] != "tools/bbb" || f.st.reads.Load() != 1 {
 		t.Errorf("search within the interval = %v after %d reads, want the cached order and no new read", got, f.st.reads.Load())
@@ -229,7 +229,7 @@ func TestUsageRanking_FlushKeepsLoadsUntilTheStoreIsRead(t *testing.T) {
 	}
 	// Another replica's 3 loads of tools/aaa reach the store. After the next
 	// read, tools/bbb counts its 2 stored loads once and ranks second.
-	f.store(t, 0, store.UsageCount{Layer: "L", ArtifactID: "tools/aaa", Loads: 3})
+	f.store(t, 0, store.UsageCount{Layer: "l", ArtifactID: "tools/aaa", Loads: 3})
 	f.clock.Advance(time.Minute)
 	if got := f.search(t, "helper"); got[0] != "tools/aaa" || f.st.reads.Load() != 2 {
 		t.Errorf("search after the read = %v after %d reads, want tools/aaa first with the flushed loads counted once", got, f.st.reads.Load())

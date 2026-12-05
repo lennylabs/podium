@@ -327,10 +327,9 @@ func TestLayerEndpoint_AdminAuthRequired(t *testing.T) {
 }
 
 // Spec: §14.10 — the advertised webhook URL is the URL the ingest endpoint
-// answers on. A layer id is an operator-chosen string that may contain a space
-// or a slash, so register percent-escapes it into a single path segment; the
-// unescaped form produces a request the {id} route never matches.
-func TestLayerEndpoint_RegisterGitLayer_WebhookURLEscapesLayerID(t *testing.T) {
+// answers on. The §4.6 layer ID rule admits only characters a path segment
+// carries as written, so the URL names the layer ID as it is.
+func TestLayerEndpoint_RegisterGitLayer_WebhookURLNamesLayerID(t *testing.T) {
 	t.Parallel()
 	st := store.NewMemory()
 	if err := st.CreateTenant(context.Background(), store.Tenant{ID: "t"}); err != nil {
@@ -343,14 +342,14 @@ func TestLayerEndpoint_RegisterGitLayer_WebhookURLEscapesLayerID(t *testing.T) {
 	defer ingest.Close()
 
 	_, body := mustPost(t, api.URL, "/v1/layers", map[string]any{
-		"id": "team space/layer", "source_type": "git",
+		"id": "team-space.layer_2", "source_type": "git",
 		"repo": "https://github.com/acme/artifacts.git", "ref": "main",
 	})
 	var got server.LayerRegisterResponse
 	if err := json.Unmarshal(body, &got); err != nil {
 		t.Fatalf("unmarshal: %v\n%s", err, body)
 	}
-	if want := "/v1/ingest/webhook/team%20space%2Flayer"; got.WebhookURL != want {
+	if want := "/v1/ingest/webhook/team-space.layer_2"; got.WebhookURL != want {
 		t.Fatalf("WebhookURL = %q, want %q", got.WebhookURL, want)
 	}
 

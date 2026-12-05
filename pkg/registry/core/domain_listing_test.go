@@ -50,7 +50,7 @@ func seedListing(t *testing.T, st store.Store, w listingWorld) *core.Registry {
 	for _, r := range w.rows {
 		lay := r.layer
 		if lay == "" {
-			lay = "L1"
+			lay = "l1"
 		}
 		ver := r.version
 		if ver == "" {
@@ -80,7 +80,7 @@ func seedListing(t *testing.T, st store.Store, w listingWorld) *core.Registry {
 	}
 	layers := w.layers
 	if layers == nil {
-		layers = []layer.Layer{{ID: "L1", Visibility: layer.Visibility{Public: true}, Precedence: 1}}
+		layers = []layer.Layer{{ID: "l1", Visibility: layer.Visibility{Public: true}, Precedence: 1}}
 	}
 	return core.New(st, "t", layers)
 }
@@ -680,8 +680,8 @@ func TestDomainListing_StoreBackends(t *testing.T) {
 			counter := core.NewUsageCounter(clock.NewFrozen(listingBase.Add(10 * 24 * time.Hour)))
 			reg = reg.WithUsageCounts(counter)
 			if err := st.AddUsageCounts(context.Background(), "t", []store.UsageCount{
-				{Day: "2026-11-05", Layer: "L1", ArtifactID: "x/big/b4", Client: "mcp", Harness: "claude-code", Loads: 7},
-				{Day: "2026-11-06", Layer: "L1", ArtifactID: "x/s/keep", Client: "mcp", Harness: "claude-code", Loads: 2},
+				{Day: "2026-11-05", Layer: "l1", ArtifactID: "x/big/b4", Client: "mcp", Harness: "claude-code", Loads: 7},
+				{Day: "2026-11-06", Layer: "l1", ArtifactID: "x/s/keep", Client: "mcp", Harness: "claude-code", Loads: 2},
 			}); err != nil {
 				t.Fatal(err)
 			}

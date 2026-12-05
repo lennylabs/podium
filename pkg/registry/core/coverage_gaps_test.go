@@ -475,7 +475,7 @@ func TestUpsertVector_EmptyTextIsNoOp(t *testing.T) {
 	pv := newPlainVec()
 	e := &gapEmbedder{dim: 8}
 	reg := New(store.NewMemory(), "t", nil).WithVectorSearch(pv, e)
-	if err := reg.upsertVector(context.Background(), "t", "L", "a", "1.0.0", ""); err != nil {
+	if err := reg.upsertVector(context.Background(), "t", "l", "a", "1.0.0", ""); err != nil {
 		t.Fatalf("upsertVector: %v", err)
 	}
 	if e.calls != 0 {
@@ -492,7 +492,7 @@ func TestUpsertVector_SelfEmbedRoutesText(t *testing.T) {
 	t.Parallel()
 	se := newGapSelfEmbed()
 	reg := New(store.NewMemory(), "t", nil).WithVectorSearch(se, nil)
-	if err := reg.upsertVector(context.Background(), "t", "L", "a", "1.0.0", "raw text"); err != nil {
+	if err := reg.upsertVector(context.Background(), "t", "l", "a", "1.0.0", "raw text"); err != nil {
 		t.Fatalf("upsertVector: %v", err)
 	}
 	if se.texts["a@1.0.0"] != "raw text" {
@@ -506,7 +506,7 @@ func TestUpsertVector_SelfEmbedErrorPropagates(t *testing.T) {
 	se := newGapSelfEmbed()
 	se.err = errors.New("inference down")
 	reg := New(store.NewMemory(), "t", nil).WithVectorSearch(se, nil)
-	if err := reg.upsertVector(context.Background(), "t", "L", "a", "1.0.0", "x"); err == nil {
+	if err := reg.upsertVector(context.Background(), "t", "l", "a", "1.0.0", "x"); err == nil {
 		t.Error("expected error when PutText fails")
 	}
 }
@@ -518,7 +518,7 @@ func TestUpsertVector_PrecomputedPutBranch(t *testing.T) {
 	pv := newPlainVec()
 	e := &gapEmbedder{dim: 8}
 	reg := New(store.NewMemory(), "t", nil).WithVectorSearch(pv, e)
-	if err := reg.upsertVector(context.Background(), "t", "L", "a", "1.0.0", "text"); err != nil {
+	if err := reg.upsertVector(context.Background(), "t", "l", "a", "1.0.0", "text"); err != nil {
 		t.Fatalf("upsertVector: %v", err)
 	}
 	if _, ok := pv.puts["a@1.0.0"]; !ok {
@@ -536,7 +536,7 @@ func TestUpsertVector_ModelVersionedPutBranch(t *testing.T) {
 	v := vector.NewMemory(8)
 	e := &gapEmbedder{dim: 8}
 	reg := New(store.NewMemory(), "t", nil).WithVectorSearch(v, e)
-	if err := reg.upsertVector(context.Background(), "t", "L", "a", "1.0.0", "text"); err != nil {
+	if err := reg.upsertVector(context.Background(), "t", "l", "a", "1.0.0", "text"); err != nil {
 		t.Fatalf("upsertVector: %v", err)
 	}
 	probe := make([]float32, 8)
@@ -563,7 +563,7 @@ func TestUpsertVector_EmbedErrorPropagates(t *testing.T) {
 	t.Parallel()
 	e := &gapEmbedder{dim: 8, err: errors.New("embedder unavailable")}
 	reg := New(store.NewMemory(), "t", nil).WithVectorSearch(newPlainVec(), e)
-	if err := reg.upsertVector(context.Background(), "t", "L", "a", "1.0.0", "text"); err == nil {
+	if err := reg.upsertVector(context.Background(), "t", "l", "a", "1.0.0", "text"); err == nil {
 		t.Error("expected error when embedder fails")
 	}
 }
@@ -575,7 +575,7 @@ func TestUpsertVector_WrongVectorCountRejected(t *testing.T) {
 	e := &gapEmbedder{dim: 8, count: 2} // returns 2 vectors for 1 text
 	pv := newPlainVec()
 	reg := New(store.NewMemory(), "t", nil).WithVectorSearch(pv, e)
-	if err := reg.upsertVector(context.Background(), "t", "L", "a", "1.0.0", "text"); err == nil {
+	if err := reg.upsertVector(context.Background(), "t", "l", "a", "1.0.0", "text"); err == nil {
 		t.Error("expected error when embedder returns the wrong vector count")
 	}
 	if len(pv.puts) != 0 {
@@ -591,7 +591,7 @@ func TestUpsertVector_WrongVectorCountRejected(t *testing.T) {
 func TestPreviewScope_TenantLookupFailureMapsToUnavailable(t *testing.T) {
 	t.Parallel()
 	st := gapFailingStore{Store: gapMemStore(t), tenantErr: errors.New("simulated db outage")}
-	reg := New(st, "t", []layer.Layer{{ID: "L", Visibility: layer.Visibility{Public: true}}})
+	reg := New(st, "t", []layer.Layer{{ID: "l", Visibility: layer.Visibility{Public: true}}})
 	_, err := reg.PreviewScope(context.Background(), layer.Identity{IsPublic: true})
 	if !errors.Is(err, ErrUnavailable) {
 		t.Errorf("got %v, want ErrUnavailable", err)

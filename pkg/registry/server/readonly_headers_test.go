@@ -23,7 +23,7 @@ func TestServer_ReadOnlyHeadersOnReadEndpoints(t *testing.T) {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	reg := core.New(st, "default", []layer.Layer{
-		{ID: "L", Precedence: 1, Visibility: layer.Visibility{Public: true}},
+		{ID: "l", Precedence: 1, Visibility: layer.Visibility{Public: true}},
 	})
 	mode := server.NewModeTracker()
 	srv := server.New(reg, server.WithMode(mode))
@@ -62,7 +62,7 @@ func TestServer_ReadOnlyHeadersOnLoadArtifact(t *testing.T) {
 	st := store.NewMemory()
 	_ = st.CreateTenant(context.Background(), store.Tenant{ID: "default"})
 	reg := core.New(st, "default", []layer.Layer{
-		{ID: "L", Precedence: 1, Visibility: layer.Visibility{Public: true}},
+		{ID: "l", Precedence: 1, Visibility: layer.Visibility{Public: true}},
 	})
 	mode := server.NewModeTracker()
 	mode.Set(server.ModeReadOnly)

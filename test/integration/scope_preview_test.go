@@ -122,12 +122,12 @@ func TestScopePreview_SQLiteTenantGateDisabled(t *testing.T) {
 	}
 	if err := st.PutManifest(ctx, store.ManifestRecord{
 		TenantID: "default", ArtifactID: "finance/x", Version: "1.0.0",
-		ContentHash: "sha256:x", Type: "skill", Layer: "L",
+		ContentHash: "sha256:x", Type: "skill", Layer: "l",
 	}); err != nil {
 		t.Fatalf("PutManifest: %v", err)
 	}
 
-	reg := core.New(st, "default", []layer.Layer{{ID: "L", Precedence: 1, Visibility: layer.Visibility{Public: true}}})
+	reg := core.New(st, "default", []layer.Layer{{ID: "l", Precedence: 1, Visibility: layer.Visibility{Public: true}}})
 	ts := httptest.NewServer(server.New(reg).Handler())
 	t.Cleanup(ts.Close)
 

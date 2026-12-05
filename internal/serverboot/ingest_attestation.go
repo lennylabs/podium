@@ -15,6 +15,7 @@ import (
 	"github.com/lennylabs/podium/pkg/attest"
 	"github.com/lennylabs/podium/pkg/audit"
 	"github.com/lennylabs/podium/pkg/layer"
+	"github.com/lennylabs/podium/pkg/layer/layerid"
 	"github.com/lennylabs/podium/pkg/registry/ingest"
 	"github.com/lennylabs/podium/pkg/sign"
 	"github.com/lennylabs/podium/pkg/store"
@@ -80,6 +81,11 @@ func layerRoots(raw json.RawMessage) (map[string]string, error) {
 		return nil, fmt.Errorf("layer_roots: %w", err)
 	}
 	for id, root := range roots {
+		// Spec: §4.6 (Layer IDs) — a key that breaks the layer ID rule names
+		// no layer, so it refuses the start that reads the file.
+		if !layerid.Valid(id) {
+			return nil, fmt.Errorf("layer_roots[%q]: %s", id, layerid.Rule)
+		}
 		if err := layer.CheckTrustPolicy(store.LayerConfig{SourceType: "local", TrustLayerRoot: root}, nil, ""); err != nil {
 			return nil, fmt.Errorf("layer_roots[%q]: %w", id, err)
 		}

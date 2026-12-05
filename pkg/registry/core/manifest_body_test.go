@@ -81,13 +81,13 @@ func TestResolveResourceOwner_SkillBodyKeyedOnSkillRaw(t *testing.T) {
 	skill := largeSkillRaw()
 	if err := st.PutManifest(context.Background(), store.ManifestRecord{
 		TenantID: tenantID, ArtifactID: "team/run", Version: "1.0.0",
-		ContentHash: "sha256:m", Type: "skill", Layer: "L",
+		ContentHash: "sha256:m", Type: "skill", Layer: "l",
 		Frontmatter: front, SkillRaw: skill, Body: []byte("step line\n"),
 	}); err != nil {
 		t.Fatalf("PutManifest: %v", err)
 	}
 	reg := core.New(st, tenantID, []layer.Layer{
-		{ID: "L", Precedence: 1, Visibility: layer.Visibility{Public: true}},
+		{ID: "l", Precedence: 1, Visibility: layer.Visibility{Public: true}},
 	})
 	pub := layer.Identity{IsPublic: true}
 

@@ -157,7 +157,7 @@ func TestReingestPipeline_SQLiteLocalSource(t *testing.T) {
 	layerDir := t.TempDir()
 	writeArtifact(t, filepath.Join(layerDir, "alpha"), "alpha artifact")
 	if err := st.PutLayerConfig(ctx, store.LayerConfig{
-		TenantID: "t", ID: "L", SourceType: "local", LocalPath: layerDir,
+		TenantID: "t", ID: "l", SourceType: "local", LocalPath: layerDir,
 	}); err != nil {
 		t.Fatalf("PutLayerConfig: %v", err)
 	}
@@ -167,7 +167,7 @@ func TestReingestPipeline_SQLiteLocalSource(t *testing.T) {
 	ts := httptest.NewServer(endpoint.Handler())
 	t.Cleanup(ts.Close)
 
-	resp, err := http.Post(ts.URL+"/v1/layers/reingest?id=L", "application/json", nil)
+	resp, err := http.Post(ts.URL+"/v1/layers/reingest?id=l", "application/json", nil)
 	if err != nil {
 		t.Fatalf("reingest: %v", err)
 	}
@@ -177,7 +177,7 @@ func TestReingestPipeline_SQLiteLocalSource(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || m["accepted"] != float64(1) {
 		t.Fatalf("reingest status=%d body=%v", resp.StatusCode, m)
 	}
-	got, err := st.GetLayerConfig(ctx, "t", "L")
+	got, err := st.GetLayerConfig(ctx, "t", "l")
 	if err != nil {
 		t.Fatalf("GetLayerConfig: %v", err)
 	}
@@ -202,7 +202,7 @@ func TestReingestPipeline_FreezeAndBreakGlass(t *testing.T) {
 	layerDir := t.TempDir()
 	writeArtifact(t, filepath.Join(layerDir, "alpha"), "alpha artifact")
 	if err := st.PutLayerConfig(ctx, store.LayerConfig{
-		TenantID: "t", ID: "L", SourceType: "local", LocalPath: layerDir,
+		TenantID: "t", ID: "l", SourceType: "local", LocalPath: layerDir,
 	}); err != nil {
 		t.Fatalf("PutLayerConfig: %v", err)
 	}
@@ -216,7 +216,7 @@ func TestReingestPipeline_FreezeAndBreakGlass(t *testing.T) {
 	t.Cleanup(ts.Close)
 
 	// Plain reingest → frozen.
-	resp, err := http.Post(ts.URL+"/v1/layers/reingest?id=L", "application/json", nil)
+	resp, err := http.Post(ts.URL+"/v1/layers/reingest?id=l", "application/json", nil)
 	if err != nil {
 		t.Fatalf("reingest: %v", err)
 	}
@@ -231,7 +231,7 @@ func TestReingestPipeline_FreezeAndBreakGlass(t *testing.T) {
 		"break_glass": true, "justification": "incident",
 		"approvers": []string{"alice@acme.com", "bob@acme.com"},
 	})
-	resp2, err := http.Post(ts.URL+"/v1/layers/reingest?id=L", "application/json", bytes.NewReader(body))
+	resp2, err := http.Post(ts.URL+"/v1/layers/reingest?id=l", "application/json", bytes.NewReader(body))
 	if err != nil {
 		t.Fatalf("break-glass reingest: %v", err)
 	}
@@ -289,7 +289,7 @@ func localReingest(t *testing.T, layerDir string) (store.Store, func() (int, map
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	if err := st.PutLayerConfig(ctx, store.LayerConfig{
-		TenantID: "t", ID: "L", SourceType: "local", LocalPath: layerDir,
+		TenantID: "t", ID: "l", SourceType: "local", LocalPath: layerDir,
 	}); err != nil {
 		t.Fatalf("PutLayerConfig: %v", err)
 	}
@@ -299,7 +299,7 @@ func localReingest(t *testing.T, layerDir string) (store.Store, func() (int, map
 	t.Cleanup(ts.Close)
 	return st, func() (int, map[string]any) {
 		t.Helper()
-		resp, err := http.Post(ts.URL+"/v1/layers/reingest?id=L", "application/json", nil)
+		resp, err := http.Post(ts.URL+"/v1/layers/reingest?id=l", "application/json", nil)
 		if err != nil {
 			t.Fatalf("reingest: %v", err)
 		}

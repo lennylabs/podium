@@ -81,7 +81,7 @@ func seManifestStore(t *testing.T, ids ...string) store.Store {
 	for _, id := range ids {
 		if err := st.PutManifest(context.Background(), store.ManifestRecord{
 			TenantID: "t", ArtifactID: id, Version: "1.0.0",
-			ContentHash: "sha256:" + id, Type: "skill", Name: id, Description: id + " skill", Layer: "L",
+			ContentHash: "sha256:" + id, Type: "skill", Name: id, Description: id + " skill", Layer: "l",
 		}); err != nil {
 			t.Fatalf("PutManifest: %v", err)
 		}
@@ -96,7 +96,7 @@ func TestSelfEmbedding_ReembedAndSearch(t *testing.T) {
 	t.Parallel()
 	st := seManifestStore(t, "alpha", "beta", "gamma")
 	v := newSelfEmbedVec()
-	reg := core.New(st, "t", []layer.Layer{{ID: "L", Visibility: layer.Visibility{Public: true}}}).
+	reg := core.New(st, "t", []layer.Layer{{ID: "l", Visibility: layer.Visibility{Public: true}}}).
 		WithVectorSearch(v, nil) // nil embedder: the backend self-embeds
 
 	r, err := reg.Reembed(context.Background(), core.ReembedOptions{})
@@ -134,7 +134,7 @@ func TestSelfEmbedding_ReembedAndSearch(t *testing.T) {
 func TestSelfEmbedding_NilEmbedderNonSelfEmbeddingDegrades(t *testing.T) {
 	t.Parallel()
 	st := seManifestStore(t, "x")
-	reg := core.New(st, "t", []layer.Layer{{ID: "L", Visibility: layer.Visibility{Public: true}}}).
+	reg := core.New(st, "t", []layer.Layer{{ID: "l", Visibility: layer.Visibility{Public: true}}}).
 		WithVectorSearch(vector.NewMemory(8), nil) // memory cannot self-embed
 	res, err := reg.SearchArtifacts(context.Background(), publicID, core.SearchArtifactsOptions{
 		Query: "x", TopK: 5,
@@ -152,7 +152,7 @@ func TestSelfEmbedding_NilEmbedderNonSelfEmbeddingDegrades(t *testing.T) {
 func TestSelfEmbedding_ReembedRequiresVectorPath(t *testing.T) {
 	t.Parallel()
 	st := seManifestStore(t, "x")
-	reg := core.New(st, "t", []layer.Layer{{ID: "L", Visibility: layer.Visibility{Public: true}}}).
+	reg := core.New(st, "t", []layer.Layer{{ID: "l", Visibility: layer.Visibility{Public: true}}}).
 		WithVectorSearch(vector.NewMemory(8), nil)
 	if _, err := reg.Reembed(context.Background(), core.ReembedOptions{}); err == nil {
 		t.Error("Reembed = nil error; want 'vector search not configured' without an embedder or self-embedding backend")

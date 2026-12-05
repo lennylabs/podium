@@ -58,7 +58,7 @@ func TestDataPlane_IngestToLoadArtifactRoundTrip(t *testing.T) {
 	}
 	if _, err := ingest.Ingest(ctx, st, ingest.Request{
 		TenantID:    "default",
-		LayerID:     "L",
+		LayerID:     "l",
 		Files:       files,
 		Linter:      lint.NewIngestLinter(true),
 		ResourcePut: objStore.Put,
@@ -69,7 +69,7 @@ func TestDataPlane_IngestToLoadArtifactRoundTrip(t *testing.T) {
 	// Spec: §13.4 — admission reads the large body ingest moved to object
 	// storage, from the same object store the server presigns against.
 	reg := core.New(st, "default", []layer.Layer{
-		{ID: "L", Precedence: 1, Visibility: layer.Visibility{Public: true}},
+		{ID: "l", Precedence: 1, Visibility: layer.Visibility{Public: true}},
 	}).WithAdmission(nil, objStore, objectstore.DefaultReadTimeout)
 	srv := server.New(reg, server.WithObjectStore(objStore, "placeholder", time.Hour))
 	ts := httptest.NewServer(srv.Handler())
@@ -152,7 +152,7 @@ func TestDataPlane_NoObjectStoreServesResourcesInline(t *testing.T) {
 	// ResourcePut omitted: no object store, the standalone-without-storage mode.
 	if _, err := ingest.Ingest(ctx, st, ingest.Request{
 		TenantID: "default",
-		LayerID:  "L",
+		LayerID:  "l",
 		Files:    files,
 		Linter:   lint.NewIngestLinter(true),
 	}); err != nil {
@@ -160,7 +160,7 @@ func TestDataPlane_NoObjectStoreServesResourcesInline(t *testing.T) {
 	}
 
 	reg := core.New(st, "default", []layer.Layer{
-		{ID: "L", Precedence: 1, Visibility: layer.Visibility{Public: true}},
+		{ID: "l", Precedence: 1, Visibility: layer.Visibility{Public: true}},
 	})
 	srv := server.New(reg) // no WithObjectStore
 	ts := httptest.NewServer(srv.Handler())

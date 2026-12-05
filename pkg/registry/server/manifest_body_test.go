@@ -42,12 +42,12 @@ func manifestBodyServer(t *testing.T, rec store.ManifestRecord, withStore bool) 
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	rec.TenantID = "default"
-	rec.Layer = "L"
+	rec.Layer = "l"
 	if err := st.PutManifest(t.Context(), storetest.Seal(t, rec, nil, nil)); err != nil {
 		t.Fatalf("PutManifest: %v", err)
 	}
 	reg := core.New(st, "default", []layer.Layer{
-		{ID: "L", Precedence: 1, Visibility: layer.Visibility{Public: true}},
+		{ID: "l", Precedence: 1, Visibility: layer.Visibility{Public: true}},
 	})
 	var opts []server.Option
 	var objStore *objectstore.Filesystem

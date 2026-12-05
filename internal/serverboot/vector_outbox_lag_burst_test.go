@@ -187,7 +187,7 @@ func TestVectorOutbox_LagSignalUnderBurstThenDrains(t *testing.T) {
 	}
 	res, err := ingest.Ingest(ctx, st, ingest.Request{
 		TenantID: "default",
-		LayerID:  "L",
+		LayerID:  "l",
 		Files:    burstFixture(burst),
 		Embedder: embedOne,
 		VectorPut: func(c context.Context, tid, layerID, id, ver string, v []float32) error {
@@ -195,7 +195,7 @@ func TestVectorOutbox_LagSignalUnderBurstThenDrains(t *testing.T) {
 		},
 		DomainVectorPut: func(c context.Context, tid, layerID, p string, v []float32) error {
 			if v == nil {
-				return vec.Delete(c, tid, "L", p, core.DomainVectorVersion(layerID))
+				return vec.Delete(c, tid, "l", p, core.DomainVectorVersion(layerID))
 			}
 			return vec.Put(c, tid, layerID, p, core.DomainVectorVersion(layerID), v)
 		},
@@ -287,7 +287,7 @@ func TestVectorOutbox_LagSignalUnderBurstThenDrains(t *testing.T) {
 	// configured backend, search is not degraded and the discriminating artifact
 	// ranks first for its matching query.
 	reg := core.New(st, "default", []layer.Layer{
-		{ID: "L", Visibility: layer.Visibility{Public: true}, Precedence: 1},
+		{ID: "l", Visibility: layer.Visibility{Public: true}, Precedence: 1},
 	}).WithVectorSearch(vec, emb)
 	sr, err := reg.SearchArtifacts(ctx, layer.Identity{IsPublic: true}, core.SearchArtifactsOptions{
 		Query: "invoice reconciliation vendor payments", TopK: 10,

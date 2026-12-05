@@ -30,9 +30,9 @@ func arRegistry(t *testing.T, parentAt, childAt time.Time) *core.Registry {
 		at    time.Time
 		files fstest.MapFS
 	}{
-		{"L1", parentAt, fstest.MapFS{"shared/parent/ARTIFACT.md": arFile(
+		{"l1", parentAt, fstest.MapFS{"shared/parent/ARTIFACT.md": arFile(
 			"---\ntype: agent\nversion: 1.2.0\ndescription: parent\n---\n\nparent body\n")}},
-		{"L2", childAt, fstest.MapFS{"finance/child/ARTIFACT.md": arFile(
+		{"l2", childAt, fstest.MapFS{"finance/child/ARTIFACT.md": arFile(
 			"---\ntype: agent\nversion: 2.0.0\ndescription: child\n---\n\nchild body\n")}},
 	} {
 		res, err := ingest.Ingest(context.Background(), st, ingest.Request{
@@ -43,8 +43,8 @@ func arRegistry(t *testing.T, parentAt, childAt time.Time) *core.Registry {
 		}
 	}
 	return core.New(st, "t", []layer.Layer{
-		{ID: "L1", Precedence: 1, Visibility: layer.Visibility{Public: true}},
-		{ID: "L2", Precedence: 2, Visibility: layer.Visibility{Public: true}},
+		{ID: "l1", Precedence: 1, Visibility: layer.Visibility{Public: true}},
+		{ID: "l2", Precedence: 2, Visibility: layer.Visibility{Public: true}},
 	})
 }
 

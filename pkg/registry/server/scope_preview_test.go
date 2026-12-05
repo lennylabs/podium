@@ -24,12 +24,12 @@ func scopePreviewServer(t *testing.T, flag *bool) *httptest.Server {
 	}
 	if err := st.PutManifest(context.Background(), store.ManifestRecord{
 		TenantID: "default", ArtifactID: "finance/run", Version: "1.0.0",
-		ContentHash: "sha256:c", Type: "skill", Layer: "L",
+		ContentHash: "sha256:c", Type: "skill", Layer: "l",
 	}); err != nil {
 		t.Fatalf("PutManifest: %v", err)
 	}
 	reg := core.New(st, "default", []layer.Layer{
-		{ID: "L", Precedence: 1, Visibility: layer.Visibility{Public: true}},
+		{ID: "l", Precedence: 1, Visibility: layer.Visibility{Public: true}},
 	})
 	ts := httptest.NewServer(server.New(reg).Handler())
 	t.Cleanup(ts.Close)

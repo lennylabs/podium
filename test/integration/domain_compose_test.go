@@ -40,12 +40,12 @@ func TestDomainComposition_IngestToLoadDomain(t *testing.T) {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	if _, err := ingest.Ingest(ctx, st, ingest.Request{
-		TenantID: "t", LayerID: "L", Files: os.DirFS(dir),
+		TenantID: "t", LayerID: "l", Files: os.DirFS(dir),
 	}); err != nil {
 		t.Fatalf("Ingest: %v", err)
 	}
 	reg := core.New(st, "t", []layer.Layer{
-		{ID: "L", Visibility: layer.Visibility{Public: true}, Precedence: 1},
+		{ID: "l", Visibility: layer.Visibility{Public: true}, Precedence: 1},
 	})
 	id := layer.Identity{IsPublic: true}
 
@@ -116,10 +116,10 @@ func TestDomainComposition_AllowPerDomainOverridesGate(t *testing.T) {
 	if err := st.CreateTenant(ctx, store.Tenant{ID: "t"}); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
-	if _, err := ingest.Ingest(ctx, st, ingest.Request{TenantID: "t", LayerID: "L", Files: os.DirFS(dir)}); err != nil {
+	if _, err := ingest.Ingest(ctx, st, ingest.Request{TenantID: "t", LayerID: "l", Files: os.DirFS(dir)}); err != nil {
 		t.Fatalf("Ingest: %v", err)
 	}
-	layers := []layer.Layer{{ID: "L", Visibility: layer.Visibility{Public: true}, Precedence: 1}}
+	layers := []layer.Layer{{ID: "l", Visibility: layer.Visibility{Public: true}, Precedence: 1}}
 	id := layer.Identity{IsPublic: true}
 	tenant := core.DiscoveryDefaults{NotableCount: 3}
 
@@ -171,10 +171,10 @@ func TestDomainComposition_ImportedMembersPreserveDomain(t *testing.T) {
 	if err := st.CreateTenant(ctx, store.Tenant{ID: "t"}); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
-	if _, err := ingest.Ingest(ctx, st, ingest.Request{TenantID: "t", LayerID: "L", Files: os.DirFS(dir)}); err != nil {
+	if _, err := ingest.Ingest(ctx, st, ingest.Request{TenantID: "t", LayerID: "l", Files: os.DirFS(dir)}); err != nil {
 		t.Fatalf("Ingest: %v", err)
 	}
-	reg := core.New(st, "t", []layer.Layer{{ID: "L", Visibility: layer.Visibility{Public: true}, Precedence: 1}})
+	reg := core.New(st, "t", []layer.Layer{{ID: "l", Visibility: layer.Visibility{Public: true}, Precedence: 1}})
 	res, err := reg.LoadDomain(ctx, layer.Identity{IsPublic: true}, "finance", core.LoadDomainOptions{Depth: 1})
 	if err != nil {
 		t.Fatalf("LoadDomain: %v", err)

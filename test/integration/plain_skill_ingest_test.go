@@ -166,7 +166,7 @@ func (e *psEnv) rows(t *testing.T, id string) []store.ManifestRecord {
 // row returns the non-deleted stored row id@v.
 func (e *psEnv) row(t *testing.T, id, v string) store.ManifestRecord {
 	t.Helper()
-	m, err := e.st.GetManifest(context.Background(), psTenant, "L", id, v)
+	m, err := e.st.GetManifest(context.Background(), psTenant, "l", id, v)
 	if err != nil {
 		t.Fatalf("GetManifest %s@%s: %v", id, v, err)
 	}
@@ -225,20 +225,20 @@ func TestPlainSkillIngest_AssignsVersionsAndServesTheSynthesizedDocument(t *test
 	for _, f := range ingestConvergenceStores(t) {
 		t.Run(f.name, func(t *testing.T) {
 			t.Parallel()
-			e := newPSEnv(t, f, "L")
+			e := newPSEnv(t, f, "l")
 			first, changed := psSkill("first", ""), psSkill("changed", "")
 
-			wantAccepted(t, e.ingest(t, "L", psFS("x", first, "")), "x", "0.0.0-auto.0")
-			wantIdempotent(t, e.ingest(t, "L", psFS("x", first, "")), "x", "0.0.0-auto.0")
+			wantAccepted(t, e.ingest(t, "l", psFS("x", first, "")), "x", "0.0.0-auto.0")
+			wantIdempotent(t, e.ingest(t, "l", psFS("x", first, "")), "x", "0.0.0-auto.0")
 			if fm := e.row(t, "x", "0.0.0-auto.0").Frontmatter; len(fm) != 0 {
 				t.Errorf("stored Frontmatter = %q, want empty", fm)
 			}
 			e.wantServedPlain(t, "x", "0.0.0-auto.0", "first")
 
-			wantAccepted(t, e.ingest(t, "L", psFS("x", changed, "")), "x", "0.0.0-auto.1")
+			wantAccepted(t, e.ingest(t, "l", psFS("x", changed, "")), "x", "0.0.0-auto.1")
 
 			// A revert to the first bytes would give them a second version.
-			wantRejected(t, e.ingest(t, "L", psFS("x", first, "")), "x", layer.InvalidArtifactCode, psDuplicateDetails)
+			wantRejected(t, e.ingest(t, "l", psFS("x", first, "")), "x", layer.InvalidArtifactCode, psDuplicateDetails)
 			if n := len(e.rows(t, "x")); n != 2 {
 				t.Errorf("stored rows = %d after the refused revert, want 2", n)
 			}
@@ -253,8 +253,8 @@ func TestPlainSkillIngest_AssignsVersionsAndServesTheSynthesizedDocument(t *test
 
 			// An authored version, then a revert to the bytes of an assigned
 			// one, is refused, and latest keeps serving the authored version.
-			wantAccepted(t, e.ingest(t, "L", psFS("x", psSkill("authored", "1.0.0"), "")), "x", "1.0.0")
-			wantRejected(t, e.ingest(t, "L", psFS("x", changed, "")), "x", layer.InvalidArtifactCode, psDuplicateDetails)
+			wantAccepted(t, e.ingest(t, "l", psFS("x", psSkill("authored", "1.0.0"), "")), "x", "1.0.0")
+			wantRejected(t, e.ingest(t, "l", psFS("x", changed, "")), "x", layer.InvalidArtifactCode, psDuplicateDetails)
 			if status, got := e.load(t, "x", ""); status != http.StatusOK || got.Version != "1.0.0" {
 				t.Errorf("latest = %d %q, want 200 at 1.0.0", status, got.Version)
 			}
@@ -262,10 +262,10 @@ func TestPlainSkillIngest_AssignsVersionsAndServesTheSynthesizedDocument(t *test
 			// A tombstoned row's N counts toward the next assignment.
 			deleted := time.Now().UTC()
 			e.putRow(t, storetest.Seal(t, store.ManifestRecord{
-				TenantID: psTenant, ArtifactID: "x", Version: "0.0.0-auto.5", Layer: "L", Type: "skill",
+				TenantID: psTenant, ArtifactID: "x", Version: "0.0.0-auto.5", Layer: "l", Type: "skill",
 				SkillRaw: []byte(psSkill("tombstoned", "")), IngestedAt: deleted, DeletedAt: &deleted,
 			}, nil, nil))
-			wantAccepted(t, e.ingest(t, "L", psFS("x", psSkill("after the tombstone", ""), "")), "x", "0.0.0-auto.6")
+			wantAccepted(t, e.ingest(t, "l", psFS("x", psSkill("after the tombstone", ""), "")), "x", "0.0.0-auto.6")
 		})
 	}
 }
@@ -288,20 +288,20 @@ func TestPlainSkillIngest_ReregisteredLayerRestoresTombstonedContent(t *testing.
 	for _, f := range ingestConvergenceStores(t) {
 		t.Run(f.name, func(t *testing.T) {
 			t.Parallel()
-			e := newPSEnv(t, f, "L")
+			e := newPSEnv(t, f, "l")
 			ctx := context.Background()
 			skill := psSkill("kept", "")
-			wantAccepted(t, e.ingest(t, "L", psFS("x", skill, "")), "x", "0.0.0-auto.0")
-			if err := e.st.DeleteLayerConfig(ctx, psTenant, "L"); err != nil {
+			wantAccepted(t, e.ingest(t, "l", psFS("x", skill, "")), "x", "0.0.0-auto.0")
+			if err := e.st.DeleteLayerConfig(ctx, psTenant, "l"); err != nil {
 				t.Fatalf("DeleteLayerConfig: %v", err)
 			}
-			e.register(t, "L", 1)
+			e.register(t, "l", 1)
 
-			wantAccepted(t, e.ingest(t, "L", psFS("x", skill, "")), "x", "0.0.0-auto.0")
+			wantAccepted(t, e.ingest(t, "l", psFS("x", skill, "")), "x", "0.0.0-auto.0")
 			if rows := e.rows(t, "x"); len(rows) != 1 || rows[0].DeletedAt != nil {
 				t.Errorf("rows = %+v, want the one row, restored", rows)
 			}
-			wantAccepted(t, e.ingest(t, "L", psFS("x", psSkill("changed", ""), "")), "x", "0.0.0-auto.1")
+			wantAccepted(t, e.ingest(t, "l", psFS("x", psSkill("changed", ""), "")), "x", "0.0.0-auto.1")
 		})
 	}
 }
@@ -319,9 +319,9 @@ func TestPlainSkillIngest_SoftDeletedCrossLayerRowAndPurge(t *testing.T) {
 			held := psSkill("held by L", "")
 			setup := func(t *testing.T) *psEnv {
 				t.Helper()
-				e := newPSEnv(t, f, "L", "M")
-				wantAccepted(t, e.ingest(t, "L", psFS("x", held, "")), "x", "0.0.0-auto.0")
-				if err := e.st.DeleteLayerConfig(context.Background(), psTenant, "L"); err != nil {
+				e := newPSEnv(t, f, "l", "m")
+				wantAccepted(t, e.ingest(t, "l", psFS("x", held, "")), "x", "0.0.0-auto.0")
+				if err := e.st.DeleteLayerConfig(context.Background(), psTenant, "l"); err != nil {
 					t.Fatalf("DeleteLayerConfig: %v", err)
 				}
 				return e
@@ -329,11 +329,11 @@ func TestPlainSkillIngest_SoftDeletedCrossLayerRowAndPurge(t *testing.T) {
 
 			t.Run("other bytes take the layer's first N", func(t *testing.T) {
 				e := setup(t)
-				wantAccepted(t, e.ingest(t, "M", psFS("x", psSkill("M's own", ""), "")), "x", "0.0.0-auto.0")
+				wantAccepted(t, e.ingest(t, "m", psFS("x", psSkill("M's own", ""), "")), "x", "0.0.0-auto.0")
 			})
 			t.Run("held bytes are no duplicate of another layer", func(t *testing.T) {
 				e := setup(t)
-				wantAccepted(t, e.ingest(t, "M", psFS("x", held, "")), "x", "0.0.0-auto.0")
+				wantAccepted(t, e.ingest(t, "m", psFS("x", held, "")), "x", "0.0.0-auto.0")
 				e.wantServedPlain(t, "x", "0.0.0-auto.0", "held by L")
 			})
 			t.Run("after the purge", func(t *testing.T) {
@@ -341,7 +341,7 @@ func TestPlainSkillIngest_SoftDeletedCrossLayerRowAndPurge(t *testing.T) {
 				if _, err := storetest.PurgeExpired(context.Background(), e.st, time.Now().Add(time.Hour)); err != nil {
 					t.Fatalf("PurgeExpired: %v", err)
 				}
-				wantAccepted(t, e.ingest(t, "M", psFS("x", held, "")), "x", "0.0.0-auto.0")
+				wantAccepted(t, e.ingest(t, "m", psFS("x", held, "")), "x", "0.0.0-auto.0")
 				e.wantServedPlain(t, "x", "0.0.0-auto.0", "held by L")
 			})
 		})
@@ -361,7 +361,7 @@ func TestPlainSkillIngest_ConcurrentIngestsCommitDistinctVersions(t *testing.T) 
 		}
 		t.Run(f.name, func(t *testing.T) {
 			t.Parallel()
-			e := newPSEnv(t, f, "L")
+			e := newPSEnv(t, f, "l")
 			results := make([]*ingest.Result, 2)
 			errs := make([]error, 2)
 			ready := make(chan struct{})
@@ -372,7 +372,7 @@ func TestPlainSkillIngest_ConcurrentIngestsCommitDistinctVersions(t *testing.T) 
 					defer wg.Done()
 					<-ready
 					results[i], errs[i] = ingest.Ingest(context.Background(), e.st, ingest.Request{
-						TenantID: psTenant, LayerID: "L",
+						TenantID: psTenant, LayerID: "l",
 						Files: psFS("x", psSkill("racer "+string(rune('a'+i)), ""), ""),
 					})
 				}()
@@ -433,12 +433,12 @@ func TestPlainSkillIngest_RemovedArtifactManifestConflicts(t *testing.T) {
 	for _, f := range ingestConvergenceStores(t) {
 		t.Run(f.name, func(t *testing.T) {
 			t.Parallel()
-			e := newPSEnv(t, f, "L")
+			e := newPSEnv(t, f, "l")
 			const authored = "---\ntype: skill\nversion: 1.0.0\n---\n"
 			skill := psNamedSkill("y", "both files", "1.0.0")
-			wantAccepted(t, e.ingest(t, "L", psFS("y", skill, authored)), "y", "1.0.0")
+			wantAccepted(t, e.ingest(t, "l", psFS("y", skill, authored)), "y", "1.0.0")
 
-			res := e.ingest(t, "L", psFS("y", skill, ""))
+			res := e.ingest(t, "l", psFS("y", skill, ""))
 			if len(res.Conflicts) != 1 || res.Conflicts[0].ArtifactID != "y" || res.Conflicts[0].Version != "1.0.0" || res.Accepted != 0 {
 				t.Errorf("reingest = %+v, want one conflict on y@1.0.0", res)
 			}
@@ -470,10 +470,10 @@ func TestPlainSkillIngest_MetadataFieldsReachColumns(t *testing.T) {
 	for _, f := range ingestConvergenceStores(t) {
 		t.Run(f.name, func(t *testing.T) {
 			t.Parallel()
-			e := newPSEnv(t, f, "L")
+			e := newPSEnv(t, f, "l")
 			var embedded []string
 			res, err := ingest.Ingest(context.Background(), e.st, ingest.Request{
-				TenantID: psTenant, LayerID: "L",
+				TenantID: psTenant, LayerID: "l",
 				Files: psFS("x", psMetadataSkill("x", "1.0.0", "medium", true), ""),
 				Embedder: func(_ context.Context, text string) ([]float32, error) {
 					embedded = append(embedded, text)
@@ -509,9 +509,9 @@ func TestPlainSkillIngest_PublicModeRefusesMetadataSensitivity(t *testing.T) {
 	for _, f := range ingestConvergenceStores(t) {
 		t.Run(f.name, func(t *testing.T) {
 			t.Parallel()
-			e := newPSEnv(t, f, "L")
+			e := newPSEnv(t, f, "l")
 			res, err := ingest.Ingest(context.Background(), e.st, ingest.Request{
-				TenantID: psTenant, LayerID: "L", RejectAtOrAbove: manifest.SensitivityMedium,
+				TenantID: psTenant, LayerID: "l", RejectAtOrAbove: manifest.SensitivityMedium,
 				Files: psFS("x", psMetadataSkill("x", "1.0.0", "high", false), ""),
 			})
 			if err != nil {
@@ -555,9 +555,9 @@ func TestPlainSkillIngest_NestedMetadataAccepted(t *testing.T) {
 	for _, f := range ingestConvergenceStores(t) {
 		t.Run(f.name, func(t *testing.T) {
 			t.Parallel()
-			e := newPSEnv(t, f, "L")
+			e := newPSEnv(t, f, "l")
 			res, err := ingest.Ingest(context.Background(), e.st, ingest.Request{
-				TenantID: psTenant, LayerID: "L", Files: psLayerWith(psNestedMetadataSkill),
+				TenantID: psTenant, LayerID: "l", Files: psLayerWith(psNestedMetadataSkill),
 			})
 			if err != nil {
 				t.Fatalf("Ingest: %v", err)
@@ -595,9 +595,9 @@ func TestPlainSkillIngest_MappingDescriptionRefused(t *testing.T) {
 	for _, f := range ingestConvergenceStores(t) {
 		t.Run(f.name, func(t *testing.T) {
 			t.Parallel()
-			e := newPSEnv(t, f, "L")
+			e := newPSEnv(t, f, "l")
 			res, err := ingest.Ingest(context.Background(), e.st, ingest.Request{
-				TenantID: psTenant, LayerID: "L", Files: psLayerWith(psMappingDescriptionSkill),
+				TenantID: psTenant, LayerID: "l", Files: psLayerWith(psMappingDescriptionSkill),
 			})
 			if err != nil {
 				t.Fatalf("Ingest err = %v, want the malformed skill refused on its own", err)
@@ -630,7 +630,7 @@ func TestPlainSkillIngest_MetadataDeprecatedFiresEvent(t *testing.T) {
 	for _, f := range ingestConvergenceStores(t) {
 		t.Run(f.name, func(t *testing.T) {
 			t.Parallel()
-			e := newPSEnv(t, f, "L")
+			e := newPSEnv(t, f, "l")
 			var events []string
 			emit := func(_ context.Context, _ core.EventScope, eventType string, data map[string]any) {
 				events = append(events, fmt.Sprintf("%s@%v", eventType, data["version"]))
@@ -640,7 +640,7 @@ func TestPlainSkillIngest_MetadataDeprecatedFiresEvent(t *testing.T) {
 				psMetadataSkill("x", "1.1.0", "low", true),
 			} {
 				if _, err := ingest.Ingest(context.Background(), e.st, ingest.Request{
-					TenantID: psTenant, LayerID: "L", Files: psFS("x", skill, ""), PublishEvent: emit,
+					TenantID: psTenant, LayerID: "l", Files: psFS("x", skill, ""), PublishEvent: emit,
 				}); err != nil {
 					t.Fatalf("Ingest: %v", err)
 				}
@@ -724,12 +724,12 @@ func TestPlainSkillIngest_EarlierReleaseRowKeepsStoredColumns(t *testing.T) {
 	for _, f := range ingestConvergenceStores(t) {
 		t.Run(f.name, func(t *testing.T) {
 			t.Parallel()
-			e := newPSEnv(t, f, "L", "M")
+			e := newPSEnv(t, f, "l", "m")
 			at := time.Now().UTC().Add(-time.Hour)
 			notes := psEarlierNotes("1.0.0")
-			e.seedEarlierRow(t, "notes", "1.0.0", "L", notes, at)
-			e.seedEarlierRow(t, "old", "1.0.0", "M", psEarlierSkill("old", "1.0.0", ""), at)
-			e.seedEarlierRow(t, "old", "1.1.0", "M", psEarlierSkill("old", "1.1.0", "  deprecated: \"true\"\n"), at.Add(time.Minute))
+			e.seedEarlierRow(t, "notes", "1.0.0", "l", notes, at)
+			e.seedEarlierRow(t, "old", "1.0.0", "m", psEarlierSkill("old", "1.0.0", ""), at)
+			e.seedEarlierRow(t, "old", "1.1.0", "m", psEarlierSkill("old", "1.1.0", "  deprecated: \"true\"\n"), at.Add(time.Minute))
 
 			if _, ok := psDescriptor(e.search(t, "notes"), "notes"); ok {
 				t.Error("tag filter notes returned notes, want the stored empty tags to govern search")
@@ -754,12 +754,12 @@ func TestPlainSkillIngest_EarlierReleaseRowKeepsStoredColumns(t *testing.T) {
 					status, got.Version, got.DeprecationWarning)
 			}
 
-			wantIdempotent(t, e.ingest(t, "L", psFS("notes", notes, "")), "notes", "1.0.0")
+			wantIdempotent(t, e.ingest(t, "l", psFS("notes", notes, "")), "notes", "1.0.0")
 			if m := e.row(t, "notes", "1.0.0"); len(m.Tags) != 0 || m.Sensitivity != "" {
 				t.Errorf("notes@1.0.0 after the identical re-ingest: tags %v sensitivity %q, want the stored empty columns", m.Tags, m.Sensitivity)
 			}
 
-			wantAccepted(t, e.ingest(t, "L", psFS("notes", psEarlierNotes("1.0.1"), "")), "notes", "1.0.1")
+			wantAccepted(t, e.ingest(t, "l", psFS("notes", psEarlierNotes("1.0.1"), "")), "notes", "1.0.1")
 			if m := e.row(t, "notes", "1.0.1"); !reflect.DeepEqual(m.Tags, []string{"release", "notes"}) || m.Sensitivity != "medium" {
 				t.Errorf("notes@1.0.1 columns: tags %v sensitivity %q, want the resolved [release notes] and medium", m.Tags, m.Sensitivity)
 			}

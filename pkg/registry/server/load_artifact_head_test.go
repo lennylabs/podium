@@ -29,7 +29,7 @@ func TestLoadArtifact_HeadReturnsContentHash(t *testing.T) {
 	hash := putVersion(t, st, "team/a", "1.0.0", at)
 
 	reg := core.New(st, "default", []layer.Layer{
-		{ID: "L", Precedence: 1, Visibility: layer.Visibility{Public: true}},
+		{ID: "l", Precedence: 1, Visibility: layer.Visibility{Public: true}},
 	})
 	ts := httptest.NewServer(server.New(reg).Handler())
 	t.Cleanup(ts.Close)
@@ -51,7 +51,7 @@ func TestLoadArtifact_HeadReturnsContentHash(t *testing.T) {
 	}
 	// Spec: §7.2 — the entity tag names the content hash, the layer, and the
 	// ingest time of the served version.
-	if got, want := resp.Header.Get("ETag"), testharness.EntityTag(hash, "L", version.FormatArtifactRevision(at), version.DeliveryRecordV2); got != want {
+	if got, want := resp.Header.Get("ETag"), testharness.EntityTag(hash, "l", version.FormatArtifactRevision(at), version.DeliveryRecordV2); got != want {
 		t.Errorf("ETag = %q, want %s", got, want)
 	}
 	if got := resp.Header.Get("X-Podium-Version"); got != "1.0.0" {
@@ -71,7 +71,7 @@ func TestLoadArtifact_HeadUnknownArtifact(t *testing.T) {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	reg := core.New(st, "default", []layer.Layer{
-		{ID: "L", Precedence: 1, Visibility: layer.Visibility{Public: true}},
+		{ID: "l", Precedence: 1, Visibility: layer.Visibility{Public: true}},
 	})
 	ts := httptest.NewServer(server.New(reg).Handler())
 	t.Cleanup(ts.Close)

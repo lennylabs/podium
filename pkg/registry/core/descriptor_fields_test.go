@@ -15,7 +15,7 @@ func TestSearchArtifacts_SensitivityOwnValue(t *testing.T) {
 	body := "---\ntype: agent\nversion: 1.0.0\ndescription: solo\nsensitivity: medium\n---\n\nbody\n"
 	reg := setupRegistry(t, fstest.MapFS{
 		"finance/solo/ARTIFACT.md": &fstest.MapFile{Data: []byte(body)},
-	}, "L1")
+	}, "l1")
 	res, err := reg.SearchArtifacts(context.Background(), publicID, core.SearchArtifactsOptions{})
 	if err != nil {
 		t.Fatalf("SearchArtifacts: %v", err)
@@ -42,7 +42,7 @@ func TestLoadDomain_NotableEntryCarriesNeitherFrontmatterNorSensitivity(t *testi
 	body := "---\ntype: agent\nversion: 1.0.0\ndescription: domain summary\nsensitivity: high\n---\n\nbody\n"
 	reg := setupRegistry(t, fstest.MapFS{
 		"finance/child/ARTIFACT.md": &fstest.MapFile{Data: []byte(body)},
-	}, "L1")
+	}, "l1")
 	got, err := reg.LoadDomain(context.Background(), publicID, "finance", core.LoadDomainOptions{})
 	if err != nil {
 		t.Fatalf("LoadDomain: %v", err)

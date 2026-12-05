@@ -17,7 +17,7 @@ import (
 func versionHistoryRegistry(t *testing.T) *core.Registry {
 	t.Helper()
 	return core.New(versionHistoryStore(t), "t", []layer.Layer{
-		{ID: "L", Precedence: 1, Visibility: layer.Visibility{Public: true}},
+		{ID: "l", Precedence: 1, Visibility: layer.Visibility{Public: true}},
 	})
 }
 
@@ -32,7 +32,7 @@ func versionHistoryStore(t *testing.T) *store.Memory {
 	for _, v := range []string{"0.1.0", "0.2.0", "0.3.0", "0.4.0"} {
 		if err := st.PutManifest(context.Background(), store.ManifestRecord{
 			TenantID: tenant, ArtifactID: "finance/ap/pay-invoice", Version: v,
-			ContentHash: "sha256:" + v, Type: "skill", Layer: "L",
+			ContentHash: "sha256:" + v, Type: "skill", Layer: "l",
 			Description: "pay an untrusted invoice",
 		}); err != nil {
 			t.Fatalf("PutManifest %s: %v", v, err)
@@ -83,11 +83,11 @@ func TestSearchArtifacts_VersionHistoryCountsOnceUnderUsageRerank(t *testing.T) 
 	st := versionHistoryStore(t)
 	now := clock.NewFrozen(time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC))
 	if err := st.AddUsageCounts(context.Background(), "t", []store.UsageCount{{
-		Day: "2026-11-18", Layer: "L", ArtifactID: "finance/ap/pay-invoice", Client: "mcp", Harness: "none", Loads: 1,
+		Day: "2026-11-18", Layer: "l", ArtifactID: "finance/ap/pay-invoice", Client: "mcp", Harness: "none", Loads: 1,
 	}}); err != nil {
 		t.Fatal(err)
 	}
-	reg := core.New(st, "t", []layer.Layer{{ID: "L", Precedence: 1, Visibility: layer.Visibility{Public: true}}}).
+	reg := core.New(st, "t", []layer.Layer{{ID: "l", Precedence: 1, Visibility: layer.Visibility{Public: true}}}).
 		WithUsageRanking(core.NewUsageRanking(now, time.Minute, 365))
 
 	res, err := reg.SearchArtifacts(context.Background(), layer.Identity{IsPublic: true},

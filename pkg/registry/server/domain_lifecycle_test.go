@@ -165,7 +165,7 @@ func TestDomain_RecordRemovedFromSourceIsRemoved(t *testing.T) {
 	for name, st := range lifecycleStores(t) {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
-			if err := st.PutLayerConfig(ctx, store.LayerConfig{TenantID: "t", ID: "L", Order: 1, Organization: true, SourceType: "local"}); err != nil {
+			if err := st.PutLayerConfig(ctx, store.LayerConfig{TenantID: "t", ID: "l", Order: 1, Organization: true, SourceType: "local"}); err != nil {
 				t.Fatal(err)
 			}
 			dir := t.TempDir()
@@ -175,7 +175,7 @@ func TestDomain_RecordRemovedFromSourceIsRemoved(t *testing.T) {
 			dave := layer.Identity{Sub: "dave", IsAuthenticated: true}
 			var got []string
 			cycle := func(step string) {
-				if _, err := ingestClaimed(t, st, "L", dir, nil); err != nil {
+				if _, err := ingestClaimed(t, st, "l", dir, nil); err != nil {
 					t.Fatalf("%s: %v", step, err)
 				}
 				got = append(got, step+"="+domainDescription(domainRegistry(t, st), dave, "hr"))
@@ -224,19 +224,19 @@ func TestDomain_RemovalSupersededOrFailed(t *testing.T) {
 			if err := inner.CreateTenant(ctx, store.Tenant{ID: "t"}); err != nil {
 				t.Fatal(err)
 			}
-			if err := inner.PutLayerConfig(ctx, store.LayerConfig{TenantID: "t", ID: "L", SourceType: "local", Organization: true}); err != nil {
+			if err := inner.PutLayerConfig(ctx, store.LayerConfig{TenantID: "t", ID: "l", SourceType: "local", Organization: true}); err != nil {
 				t.Fatal(err)
 			}
 			dir := t.TempDir()
 			writeTree(t, dir, map[string]string{"hr/DOMAIN.md": "---\ndescription: HR\n---\n"})
 			writeSkills(t, dir, "hr/onboard")
-			if _, err := ingestClaimed(t, inner, "L", dir, nil); err != nil {
+			if _, err := ingestClaimed(t, inner, "l", dir, nil); err != nil {
 				t.Fatal(err)
 			}
 			if err := os.Remove(filepath.Join(dir, "hr", "DOMAIN.md")); err != nil {
 				t.Fatal(err)
 			}
-			res, err := ingestClaimed(t, domainRemovalFault{Store: inner, err: tc.err}, "L", dir, nil)
+			res, err := ingestClaimed(t, domainRemovalFault{Store: inner, err: tc.err}, "l", dir, nil)
 			if got := fmt.Sprintf("superseded=%v err=%v", res != nil && res.Superseded, err != nil); got != tc.want {
 				t.Errorf("got %s, want %s", got, tc.want)
 			}

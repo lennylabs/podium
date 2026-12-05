@@ -24,7 +24,7 @@ func TestLoadDomain_IncludeCacheInvalidatesOnIngest(t *testing.T) {
 	put := func(id string) {
 		if err := st.PutManifest(ctx, store.ManifestRecord{
 			TenantID: "t", ArtifactID: id, Version: "1.0.0",
-			ContentHash: "sha256:" + id, Type: "skill", Layer: "L1",
+			ContentHash: "sha256:" + id, Type: "skill", Layer: "l1",
 		}); err != nil {
 			t.Fatalf("PutManifest %s: %v", id, err)
 		}
@@ -32,14 +32,14 @@ func TestLoadDomain_IncludeCacheInvalidatesOnIngest(t *testing.T) {
 	put("_shared/regex/iban")
 	// finance/hub imports the _shared/regex subtree via a bounded glob.
 	if err := st.PutDomain(ctx, store.DomainRecord{
-		TenantID: "t", Layer: "L1", Path: "finance/hub",
+		TenantID: "t", Layer: "l1", Path: "finance/hub",
 		Raw: []byte("---\nname: hub\ninclude:\n  - _shared/regex/**\n---\n"),
 	}, ""); err != nil {
 		t.Fatalf("PutDomain: %v", err)
 	}
 
 	reg := core.New(st, "t", []layer.Layer{
-		{ID: "L1", Visibility: layer.Visibility{Public: true}, Precedence: 1},
+		{ID: "l1", Visibility: layer.Visibility{Public: true}, Precedence: 1},
 	})
 	id := layer.Identity{IsPublic: true}
 

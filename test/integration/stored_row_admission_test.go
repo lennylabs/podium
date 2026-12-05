@@ -98,7 +98,7 @@ func newAdmEnv(t *testing.T, signing bool) *admEnv {
 	// default deadline: a short real-clock deadline turns a read delayed on a
 	// loaded machine into registry.unavailable.
 	reg := core.New(st, "default", []layer.Layer{
-		{ID: "L", Precedence: 1, Visibility: layer.Visibility{Public: true}},
+		{ID: "l", Precedence: 1, Visibility: layer.Visibility{Public: true}},
 	}).WithAdmission(signer, e.objects, objectstore.DefaultReadTimeout).WithAudit(e.emit)
 	srv := server.New(reg,
 		server.WithObjectStore(e.objects, "placeholder", time.Hour),
@@ -166,7 +166,7 @@ func admEnvManifest(ver, extra string) []byte {
 func (e *admEnv) row(t *testing.T, id string, signer sign.Provider, resources ...store.ResourceRef) store.ManifestRecord {
 	t.Helper()
 	return storetest.Seal(t, store.ManifestRecord{
-		TenantID: "default", ArtifactID: id, Version: "1.0.0", Type: "agent", Layer: "L",
+		TenantID: "default", ArtifactID: id, Version: "1.0.0", Type: "agent", Layer: "l",
 		Frontmatter: admEnvManifest("1.0.0", ""), Resources: resources,
 		IngestedAt: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
 	}, e.objects, signer)
@@ -302,7 +302,7 @@ func TestLoadArtifact_InadmissibleRowAnswersItsCode(t *testing.T) {
 func admIngested(t *testing.T, e *admEnv) store.ManifestRecord {
 	t.Helper()
 	if _, err := ingest.Ingest(context.Background(), e.st, ingest.Request{
-		TenantID: "default", LayerID: "L",
+		TenantID: "default", LayerID: "l",
 		Files: fstest.MapFS{
 			"ops/run/ARTIFACT.md": &fstest.MapFile{Data: admEnvManifest("1.0.0", "")},
 			"ops/run/notes.txt":   &fstest.MapFile{Data: []byte("small notes")},
@@ -313,7 +313,7 @@ func admIngested(t *testing.T, e *admEnv) store.ManifestRecord {
 	}); err != nil {
 		t.Fatalf("Ingest: %v", err)
 	}
-	rec, err := e.st.GetManifest(context.Background(), "default", "L", "ops/run", "1.0.0")
+	rec, err := e.st.GetManifest(context.Background(), "default", "l", "ops/run", "1.0.0")
 	if err != nil {
 		t.Fatalf("GetManifest: %v", err)
 	}

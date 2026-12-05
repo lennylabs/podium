@@ -51,7 +51,7 @@ func TestIngest_ProseURLHeadValidated(t *testing.T) {
 	}
 	res, err := ingest.Ingest(ctx, st, ingest.Request{
 		TenantID: "t",
-		LayerID:  "L",
+		LayerID:  "l",
 		Files:    files,
 		// The wired client is what the server and CLI now supply by default.
 		Linter: &lint.Linter{HTTPClient: ts.Client()},
@@ -107,7 +107,7 @@ func TestIngest_ProseReferenceResolvesAgainstCatalog(t *testing.T) {
 	}
 	res, err := ingest.Ingest(ctx, st, ingest.Request{
 		TenantID: "t",
-		LayerID:  "L",
+		LayerID:  "l",
 		Files:    files,
 		// Offline: artifact-reference resolution does not need the URL probe.
 		Linter: lint.NewIngestLinter(true),
@@ -167,7 +167,7 @@ func TestIngest_ProseURLRejectsNonOK2xx(t *testing.T) {
 	}
 	res, err := ingest.Ingest(ctx, st, ingest.Request{
 		TenantID: "t",
-		LayerID:  "L",
+		LayerID:  "l",
 		Files:    files,
 		Linter:   &lint.Linter{HTTPClient: ts.Client()},
 	})
@@ -220,7 +220,7 @@ func TestIngest_ProseURLOfflineSkipsProbe(t *testing.T) {
 	}
 	res, err := ingest.Ingest(ctx, st, ingest.Request{
 		TenantID: "t",
-		LayerID:  "L",
+		LayerID:  "l",
 		Files:    files,
 		Linter:   lint.NewIngestLinter(true), // offline
 	})

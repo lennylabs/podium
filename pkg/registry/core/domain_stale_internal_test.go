@@ -21,13 +21,13 @@ func (deleteFailingVec) Delete(context.Context, string, string, string, string) 
 // deletion error, joined with the embedding error when the embedding failed first.
 func TestEmbedAndUpsertDomain_ReportsDeleteFailure(t *testing.T) {
 	r := New(store.NewMemory(), "t", nil).WithVectorSearch(deleteFailingVec{vector.NewMemory(2)}, staticEmbedder{dim: 2})
-	err := r.embedAndUpsertDomain(context.Background(), store.DomainRecord{TenantID: "t", Layer: "L", Path: "p",
+	err := r.embedAndUpsertDomain(context.Background(), store.DomainRecord{TenantID: "t", Layer: "l", Path: "p",
 		Raw: []byte("---\nunlisted: false\n---\n")})
 	if err == nil || !strings.Contains(err.Error(), "vector delete: index down") {
 		t.Fatalf("embedAndUpsertDomain = %v, want the deletion error", err)
 	}
 	r = New(store.NewMemory(), "t", nil).WithVectorSearch(deleteFailingVec{vector.NewMemory(2)}, staticEmbedder{dim: 2, fail: true})
-	err = r.embedAndUpsertDomain(context.Background(), store.DomainRecord{TenantID: "t", Layer: "L", Path: "p",
+	err = r.embedAndUpsertDomain(context.Background(), store.DomainRecord{TenantID: "t", Layer: "l", Path: "p",
 		Raw: []byte("---\ndescription: text\n---\n")})
 	if err == nil || !strings.Contains(err.Error(), "embed") || !strings.Contains(err.Error(), "vector delete") {
 		t.Fatalf("embedAndUpsertDomain = %v, want the embedding and the deletion errors", err)

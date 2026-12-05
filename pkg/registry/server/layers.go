@@ -23,6 +23,7 @@ import (
 	"github.com/lennylabs/podium/internal/repourl"
 	"github.com/lennylabs/podium/pkg/audit"
 	"github.com/lennylabs/podium/pkg/layer"
+	"github.com/lennylabs/podium/pkg/layer/layerid"
 	"github.com/lennylabs/podium/pkg/layer/source"
 	"github.com/lennylabs/podium/pkg/layer/webhook"
 	"github.com/lennylabs/podium/pkg/registry/core"
@@ -244,10 +245,10 @@ func (e *LayerEndpoint) WithPublicBaseURL(u string) *LayerEndpoint {
 // tenant, which is the store key rather than the tenant name. A single-tenant
 // endpoint keeps the one-segment path.
 //
-// Each segment is percent-escaped as a single path segment. A layer id is an
-// operator-chosen string that may contain a space or a slash, and pasting the
-// unescaped form into a Git host produces a request the webhook route never
-// matches, so the advertised URL would 404 forever instead of ingesting.
+// Each segment is percent-escaped as a single path segment. The §4.6 layer ID
+// rule admits only characters a path segment carries as written, so the
+// escape leaves a layer ID as it is; it stays for the tenant ID, which no such
+// rule bounds, so a pasted URL always reaches the route.
 //
 // Spec: §7.3.1, §14.10 step 3 — "The CLI prints the webhook URL it would expect."
 func (e *LayerEndpoint) webhookURL(tenantID, layerID string) string {
@@ -446,7 +447,7 @@ func (e *LayerEndpoint) readableBy(r *http.Request, tenantID string, caller laye
 	out := make([]LayerObject, 0, len(configs))
 	whole := e.readsWholeList(r)
 	for _, c := range configs {
-		if whole || e.callerSees(r.Context(), tenantID, caller, c) {
+		if e.listedTo(r, tenantID, whole, caller, c) {
 			out = append(out, wireLayer(c))
 		}
 	}
@@ -502,7 +503,7 @@ func placeholderLayer(id string) store.LayerConfig {
 //
 // Spec: §7.3.1 (Write refusals for a layer the caller cannot see)
 func (e *LayerEndpoint) hiddenFromWriter(r *http.Request, tenantID string, cfg store.LayerConfig) bool {
-	return !e.readsWholeList(r) && !e.callerSees(r.Context(), tenantID, e.caller(r), cfg)
+	return !e.listedTo(r, tenantID, e.readsWholeList(r), e.caller(r), cfg)
 }
 
 // evaluateMissing runs the withheld-layer rule for an ID that names no layer
@@ -543,6 +544,9 @@ func reportedRepo(cfg store.LayerConfig) string {
 type LayerObject struct {
 	store.LayerConfig
 	RepoCredential *bool `json:"repo_credential,omitempty"`
+	// InvalidID is true on a layer whose ID breaks the §4.6 layer ID rule,
+	// which a release before the rule stored, and omitted on every other.
+	InvalidID bool `json:"invalid_id,omitempty"`
 }
 
 // wireLayer returns the layer object a response carries for cfg. The caller
@@ -560,7 +564,7 @@ type LayerObject struct {
 func wireLayer(cfg store.LayerConfig) LayerObject {
 	registered := cfg.CloneRepo()
 	cfg.Repo = reportedRepo(cfg)
-	obj := LayerObject{LayerConfig: cfg}
+	obj := LayerObject{LayerConfig: cfg, InvalidID: !layerid.Valid(cfg.ID)}
 	if credentialApplies(cfg.SourceType, registered) {
 		stored := repourl.CarriesURLCredential(registered)
 		obj.RepoCredential = &stored
@@ -1766,6 +1770,11 @@ func (e *LayerEndpoint) updateAttempt(w http.ResponseWriter, r *http.Request, te
 		writeError(w, http.StatusForbidden, "auth.forbidden", err.Error())
 		return false
 	}
+	// Spec: §7.3.1 (Layer IDs) — after the hidden-layer and authorization
+	// rules, so a caller that does not see the layer still reads 404.
+	if refuseStoredInvalidID(w, cfg) {
+		return false
+	}
 	// The body is unmarshalled twice: into the flat request for every member
 	// whose semantics are unchanged, and into a presence map for the §7.3.1
 	// visibility members, which need an absent key and a zero value apart.
@@ -2092,6 +2101,12 @@ func (e *LayerEndpoint) registerAttempt(w http.ResponseWriter, r *http.Request, 
 	if req.ID == "" || req.SourceType == "" {
 		writeError(w, http.StatusBadRequest, "registry.invalid_argument",
 			"id and source_type are required")
+		return false
+	}
+	// Spec: §7.3.1 (Layer IDs) — evaluated with the presence check, before
+	// the stored layer is read, so an ID that names a stored layer an earlier
+	// release admitted is refused as well.
+	if refuseRegisteredID(w, req.ID) {
 		return false
 	}
 	if !validForcePushPolicy(req.ForcePushPolicy) {
@@ -2536,6 +2551,11 @@ func (e *LayerEndpoint) restore(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "auth.forbidden", err.Error())
 		return
 	}
+	// Spec: §7.3.1 (Layer IDs) — a restore of a layer whose ID breaks the
+	// rule would return a layer the registry serves nothing from.
+	if refuseStoredInvalidID(w, cfg) {
+		return
+	}
 	// spec: §7.3.1 — the local-source authorization rule, evaluated against
 	// the tombstoned layer's stored source. A restore returns a layer whose
 	// next ingest re-reads that path, so it takes the same arm.
@@ -2679,6 +2699,10 @@ func (e *LayerEndpoint) reorderAttempt(w http.ResponseWriter, r *http.Request, t
 			writeError(w, http.StatusForbidden, "auth.forbidden", err.Error())
 			return false
 		}
+		// Spec: §7.3.1 (Layer IDs) — evaluated in request order.
+		if refuseStoredInvalidID(w, l) {
+			return false
+		}
 	}
 	// Spec: §7.3.1 (Declared layers) — the next start restores a declared
 	// layer's position, so a reorder that would move one is refused before
@@ -2807,6 +2831,11 @@ func (e *LayerEndpoint) reingest(w http.ResponseWriter, r *http.Request) {
 	// nor the break-glass freeze bypass (§4.7.2).
 	if err := e.authorizeLayerWrite(r, cfg); err != nil {
 		writeError(w, http.StatusForbidden, "auth.forbidden", err.Error())
+		return
+	}
+	// Spec: §7.3.1 (Layer IDs), §4.6 — no ingest cycle runs for a layer
+	// whose ID breaks the rule.
+	if refuseStoredInvalidID(w, cfg) {
 		return
 	}
 	// spec: §7.3.1 — the local-source authorization rule. A reingest

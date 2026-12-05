@@ -21,16 +21,16 @@ func TestSearchArtifacts_DeprecatedExcludedByDefault(t *testing.T) {
 	}
 	for _, m := range []store.ManifestRecord{
 		{TenantID: tenant, ArtifactID: "x/live", Version: "1.0.0", ContentHash: "sha256:1",
-			Type: "skill", Layer: "L"},
+			Type: "skill", Layer: "l"},
 		{TenantID: tenant, ArtifactID: "x/old", Version: "1.0.0", ContentHash: "sha256:2",
-			Type: "skill", Layer: "L", Deprecated: true},
+			Type: "skill", Layer: "l", Deprecated: true},
 	} {
 		if err := st.PutManifest(context.Background(), m); err != nil {
 			t.Fatalf("PutManifest %s: %v", m.ArtifactID, err)
 		}
 	}
 	reg := core.New(st, tenant, []layer.Layer{
-		{ID: "L", Precedence: 1, Visibility: layer.Visibility{Public: true}},
+		{ID: "l", Precedence: 1, Visibility: layer.Visibility{Public: true}},
 	})
 
 	res, err := reg.SearchArtifacts(context.Background(), layer.Identity{IsPublic: true},
@@ -70,13 +70,13 @@ func TestLoadArtifact_DeprecatedReturnsWarning(t *testing.T) {
 	_ = st.CreateTenant(context.Background(), store.Tenant{ID: tenant})
 	if err := st.PutManifest(context.Background(), storetest.Seal(t, store.ManifestRecord{
 		TenantID: tenant, ArtifactID: "x/old", Version: "1.0.0",
-		ContentHash: "sha256:dep", Type: "skill", Layer: "L",
+		ContentHash: "sha256:dep", Type: "skill", Layer: "l",
 		Deprecated: true, ReplacedBy: "x/new",
 	}, nil, nil)); err != nil {
 		t.Fatalf("PutManifest: %v", err)
 	}
 	reg := core.New(st, tenant, []layer.Layer{
-		{ID: "L", Precedence: 1, Visibility: layer.Visibility{Public: true}},
+		{ID: "l", Precedence: 1, Visibility: layer.Visibility{Public: true}},
 	})
 	got, err := reg.LoadArtifact(context.Background(), layer.Identity{IsPublic: true},
 		"x/old", core.LoadArtifactOptions{})
@@ -103,10 +103,10 @@ func TestLoadArtifact_LiveArtifactHasNoWarning(t *testing.T) {
 	_ = st.CreateTenant(context.Background(), store.Tenant{ID: tenant})
 	_ = st.PutManifest(context.Background(), storetest.Seal(t, store.ManifestRecord{
 		TenantID: tenant, ArtifactID: "x/live", Version: "1.0.0",
-		ContentHash: "sha256:a", Type: "skill", Layer: "L",
+		ContentHash: "sha256:a", Type: "skill", Layer: "l",
 	}, nil, nil))
 	reg := core.New(st, tenant, []layer.Layer{
-		{ID: "L", Precedence: 1, Visibility: layer.Visibility{Public: true}},
+		{ID: "l", Precedence: 1, Visibility: layer.Visibility{Public: true}},
 	})
 	got, err := reg.LoadArtifact(context.Background(), layer.Identity{IsPublic: true},
 		"x/live", core.LoadArtifactOptions{})

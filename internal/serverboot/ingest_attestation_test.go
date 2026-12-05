@@ -57,6 +57,8 @@ func TestResolveBootstrapRequirements(t *testing.T) {
 		"no signer":    write(`{"trust_requirements":[{"signers":[]}]}`),
 		"bad root":     write(emailRequirement + `,"layer_roots":{"one":"/abs"}}`),
 		"root type":    write(emailRequirement + `,"layer_roots":{"one":1}}`),
+		"invalid key":  write(emailRequirement + `,"layer_roots":{"Team Finance":"skills/team"}}`),
+		"reserved key": write(emailRequirement + `,"layer_roots":{"overlay":"skills/team"}}`),
 		"unknown inst": write(strings.Replace(emailRequirement, "github", "staging", 1) + `}`),
 	} {
 		if b := resolveBootstrapRequirements(path, known); b.err == nil || !strings.HasPrefix(b.err.Error(), "config.invalid_layer_trust: "+layerTrustRequirementsFileEnv) {
@@ -182,15 +184,15 @@ func TestTrustPolicyChangeHook(t *testing.T) {
 	}
 	at := time.Date(2026, 11, 27, 9, 0, 0, 0, time.UTC)
 	if err := st.PutManifest(ctx, store.ManifestRecord{TenantID: "t", ArtifactID: "a/x", Version: "1.0.0", ContentHash: "sha256:x",
-		Type: "agent", Layer: "L", AttestationOutcome: store.OutcomeVerified}); err != nil {
+		Type: "agent", Layer: "l", AttestationOutcome: store.OutcomeVerified}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.WriteAttestations(ctx, "t", "", "", store.AttestationWrites{Versions: []store.VersionAttestations{{Layer: "L", ArtifactID: "a/x", Version: "1.0.0",
+	if _, err := st.WriteAttestations(ctx, "t", "", "", store.AttestationWrites{Versions: []store.VersionAttestations{{Layer: "l", ArtifactID: "a/x", Version: "1.0.0",
 		Links: []store.AttestationLink{{PredicateType: "p", Instance: "github", Digest: "sha256:d", Verdict: store.VerdictVerified, VerifiedUnder: "k", LinkedAt: at}}}}}); err != nil {
 		t.Fatal(err)
 	}
 	sink := &recordingSink{}
-	lc := store.LayerConfig{TenantID: "t", ID: "L", SourceType: "local", TrustMode: "none"}
+	lc := store.LayerConfig{TenantID: "t", ID: "l", SourceType: "local", TrustMode: "none"}
 	trustPolicyChangeHook(st, &ingest.AttestationConfig{}, sink, nil, nil)(ctx, lc, "alice")
 	events := sink.events
 	if len(events) != 1 || events[0].Type != audit.EventLayerAttestationLinksDowngraded || events[0].Caller != "alice" || events[0].Context["cause"] != "policy_change" {
@@ -226,9 +228,9 @@ func TestReingestQueue(t *testing.T) {
 		return errors.New("source down")
 	})
 	st := store.NewMemory()
-	trustPolicyChangeHook(st, &ingest.AttestationConfig{}, nil, nil, q.request)(ctx, store.LayerConfig{TenantID: "t", ID: "L", TrustMode: "none"}, "alice")
+	trustPolicyChangeHook(st, &ingest.AttestationConfig{}, nil, nil, q.request)(ctx, store.LayerConfig{TenantID: "t", ID: "l", TrustMode: "none"}, "alice")
 	for _, mode := range []string{"warn", "require", "none"} {
-		q.request(store.LayerConfig{TenantID: "t", ID: "L", TrustMode: mode})
+		q.request(store.LayerConfig{TenantID: "t", ID: "l", TrustMode: mode})
 	}
 	close(release)
 	if !q.wait(5 * time.Second) {
@@ -267,7 +269,7 @@ func TestReevaluateAtStart(t *testing.T) {
 	if err := st.CreateTenant(ctx, store.Tenant{ID: "t"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.PutLayerConfig(ctx, store.LayerConfig{TenantID: "t", ID: "L", SourceType: "local", LocalPath: "/x", TrustMode: "none"}); err != nil {
+	if err := st.PutLayerConfig(ctx, store.LayerConfig{TenantID: "t", ID: "l", SourceType: "local", LocalPath: "/x", TrustMode: "none"}); err != nil {
 		t.Fatal(err)
 	}
 	att := &ingest.AttestationConfig{}

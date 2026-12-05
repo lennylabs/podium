@@ -32,15 +32,15 @@ func newDeprecationServer(t *testing.T) (*httptest.Server, string) {
 	live := putVersion(t, st, "team/a", "1.0.0", now.Add(-time.Hour))
 	rec := storetest.Seal(t, store.ManifestRecord{
 		TenantID: "default", ArtifactID: "team/a", Version: "2.0.0",
-		Type: "skill", Layer: "L", IngestedAt: now, Deprecated: true, ReplacedBy: "team/b",
+		Type: "skill", Layer: "l", IngestedAt: now, Deprecated: true, ReplacedBy: "team/b",
 	}, nil, nil)
 	if err := st.PutManifest(context.Background(), rec); err != nil {
 		t.Fatal(err)
 	}
-	reg := core.New(st, "default", []layer.Layer{{ID: "L", Precedence: 1, Visibility: layer.Visibility{Public: true}}})
+	reg := core.New(st, "default", []layer.Layer{{ID: "l", Precedence: 1, Visibility: layer.Visibility{Public: true}}})
 	ts := httptest.NewServer(server.New(reg).Handler())
 	t.Cleanup(ts.Close)
-	return ts, testharness.EntityTag(live, "L", version.FormatArtifactRevision(now.Add(-time.Hour)), version.DeliveryRecordV2)
+	return ts, testharness.EntityTag(live, "l", version.FormatArtifactRevision(now.Add(-time.Hour)), version.DeliveryRecordV2)
 }
 
 func doLoad(t *testing.T, method, url, ifNoneMatch string) (*http.Response, map[string]any) {
@@ -100,13 +100,13 @@ func TestLoadArtifact_HeadWarningMatchesGetOnSQLite(t *testing.T) {
 	}
 	fm := []byte("---\ntype: rule\nversion: 1.0.0\ndescription: d\ndeprecated: true\nreplaced_by: team/y\n---\n")
 	rec := storetest.Seal(t, store.ManifestRecord{
-		TenantID: "default", ArtifactID: "team/x", Version: "1.0.0", Type: "rule", Layer: "L",
+		TenantID: "default", ArtifactID: "team/x", Version: "1.0.0", Type: "rule", Layer: "l",
 		Frontmatter: fm, Body: []byte("body\n"), Deprecated: true, ReplacedBy: "team/y",
 	}, nil, nil)
 	if err := st.PutManifest(context.Background(), rec); err != nil {
 		t.Fatal(err)
 	}
-	reg := core.New(st, "default", []layer.Layer{{ID: "L", Precedence: 1, Visibility: layer.Visibility{Public: true}}})
+	reg := core.New(st, "default", []layer.Layer{{ID: "l", Precedence: 1, Visibility: layer.Visibility{Public: true}}})
 	ts := httptest.NewServer(server.New(reg).Handler())
 	t.Cleanup(ts.Close)
 

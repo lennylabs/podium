@@ -646,7 +646,7 @@ func TestInternalFailure_ObjectStoreHidesItsError(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := st.PutManifest(t.Context(), storetest.Seal(t, store.ManifestRecord{
-		TenantID: "default", Layer: "L", ArtifactID: "finance/glossary", Version: "1.0.0", ContentHash: "sha256:c",
+		TenantID: "default", Layer: "l", ArtifactID: "finance/glossary", Version: "1.0.0", ContentHash: "sha256:c",
 		Type: "agent", Frontmatter: mbLargeAgentDoc(), Body: []byte("glossary line\n"),
 	}, nil, nil)); err != nil {
 		t.Fatal(err)
@@ -658,7 +658,7 @@ func TestInternalFailure_ObjectStoreHidesItsError(t *testing.T) {
 	bodyFS.BaseURL = "http://objects.test"
 	bodyObjects := &brokenObjects{Provider: bodyFS}
 	bodyObjects.broken.Store(true)
-	bodyReg := core.New(st, "default", []layer.Layer{{ID: "L", Precedence: 1, Visibility: layer.Visibility{Public: true}}})
+	bodyReg := core.New(st, "default", []layer.Layer{{ID: "l", Precedence: 1, Visibility: layer.Visibility{Public: true}}})
 	bodyTS := httptest.NewServer(server.New(bodyReg, server.WithObjectStore(bodyObjects, "http://objects.test", time.Hour)).Handler())
 	t.Cleanup(bodyTS.Close)
 	status, raw = call(t, http.MethodGet, bodyTS.URL+"/v1/load_artifact?id=finance/glossary", "", nil)

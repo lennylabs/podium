@@ -24,7 +24,7 @@ func dlRegistry(t *testing.T, ids []string, domains map[string]string) *core.Reg
 	for _, id := range ids {
 		if err := st.PutManifest(context.Background(), store.ManifestRecord{
 			TenantID: "t", ArtifactID: id, Version: "1.0.0",
-			ContentHash: "sha256:" + id, Type: "skill", Layer: "L1",
+			ContentHash: "sha256:" + id, Type: "skill", Layer: "l1",
 		}); err != nil {
 			t.Fatalf("PutManifest %s: %v", id, err)
 		}
@@ -38,8 +38,8 @@ func dlRegistry(t *testing.T, ids []string, domains map[string]string) *core.Reg
 		}
 	}
 	return core.New(st, "t", []layer.Layer{
-		{ID: "L1", Visibility: layer.Visibility{Public: true}, Precedence: 1},
-		{ID: "L2", Visibility: layer.Visibility{Public: true}, Precedence: 2},
+		{ID: "l1", Visibility: layer.Visibility{Public: true}, Precedence: 1},
+		{ID: "l2", Visibility: layer.Visibility{Public: true}, Precedence: 2},
 	})
 }
 

@@ -228,13 +228,13 @@ func TestBatchLoad_StrayPinKeysAreRefused(t *testing.T) {
 		body map[string]any
 		want string
 	}{
-		{map[string]any{"ids": []string{"team/a"}, "layer_pins": map[string]string{"team/b": "L"}},
+		{map[string]any{"ids": []string{"team/a"}, "layer_pins": map[string]string{"team/b": "l"}},
 			`layer_pins key \"team/b\" names no ID that ids lists`},
-		{map[string]any{"ids": []string{"team/a"}, "layer_pins": map[string]string{"team/a": "L", "z": "L", "team/x": ""}},
+		{map[string]any{"ids": []string{"team/a"}, "layer_pins": map[string]string{"team/a": "l", "z": "l", "team/x": ""}},
 			`layer_pins key \"team/x\"`},
 		{map[string]any{"ids": []string{"team/a"}, "version_pins": map[string]string{"team/ab": "1.0.0"}},
 			`version_pins key \"team/ab\" names no ID that ids lists`},
-		{map[string]any{"ids": []string{"team/a"}, "version_pins": map[string]string{"v": "1.0.0"}, "layer_pins": map[string]string{"l": "L"}},
+		{map[string]any{"ids": []string{"team/a"}, "version_pins": map[string]string{"v": "1.0.0"}, "layer_pins": map[string]string{"l": "l"}},
 			`layer_pins key \"l\"`},
 	}
 	for _, c := range cases {
@@ -249,7 +249,7 @@ func TestBatchLoad_StrayPinKeysAreRefused(t *testing.T) {
 		}
 	}
 	body, err := json.Marshal(map[string]any{"ids": []string{"team/a"},
-		"layer_pins": map[string]string{"team/a": "L"}, "version_pins": map[string]string{"team/a": "1.0.0"}})
+		"layer_pins": map[string]string{"team/a": "l"}, "version_pins": map[string]string{"team/a": "1.0.0"}})
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
 	}

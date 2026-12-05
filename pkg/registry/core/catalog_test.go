@@ -27,13 +27,13 @@ func TestCatalog_ScopeAndDescriptors(t *testing.T) {
 	put := func(id, typ, desc string) {
 		_ = st.PutManifest(context.Background(), store.ManifestRecord{
 			TenantID: tenant, ArtifactID: id, Version: "1.0.0", ContentHash: "sha256:" + id,
-			Type: typ, Description: desc, Layer: "L",
+			Type: typ, Description: desc, Layer: "l",
 		})
 	}
 	put("finance/ap/pay", "skill", "pay vendors")
 	put("finance/close/run", "agent", "close the books")
 	put("other/thing", "skill", "unrelated")
-	reg := core.New(st, tenant, []layer.Layer{{ID: "L", Visibility: layer.Visibility{Public: true}, Precedence: 1}})
+	reg := core.New(st, tenant, []layer.Layer{{ID: "l", Visibility: layer.Visibility{Public: true}, Precedence: 1}})
 
 	scoped, err := reg.Catalog(context.Background(), publicID, "finance")
 	if err != nil {
@@ -66,10 +66,10 @@ func TestCatalog_LatestVersionOnly(t *testing.T) {
 	for _, v := range []string{"1.0.0", "2.0.0"} {
 		_ = st.PutManifest(context.Background(), store.ManifestRecord{
 			TenantID: tenant, ArtifactID: "finance/x", Version: v, ContentHash: "sha256:" + v,
-			Type: "agent", Description: "v" + v, Layer: "L",
+			Type: "agent", Description: "v" + v, Layer: "l",
 		})
 	}
-	reg := core.New(st, tenant, []layer.Layer{{ID: "L", Visibility: layer.Visibility{Public: true}, Precedence: 1}})
+	reg := core.New(st, tenant, []layer.Layer{{ID: "l", Visibility: layer.Visibility{Public: true}, Precedence: 1}})
 	entries, err := reg.Catalog(context.Background(), publicID, "finance")
 	if err != nil {
 		t.Fatalf("Catalog: %v", err)

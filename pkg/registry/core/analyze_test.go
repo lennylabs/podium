@@ -21,7 +21,7 @@ func nestedAnalyzeRegistry(t *testing.T) *core.Registry {
 	put := func(id string, tags []string) {
 		if err := st.PutManifest(context.Background(), store.ManifestRecord{
 			TenantID: "t", ArtifactID: id, Version: "1.0.0",
-			ContentHash: "sha256:" + id, Type: "skill", Layer: "L",
+			ContentHash: "sha256:" + id, Type: "skill", Layer: "l",
 			Tags: tags,
 		}); err != nil {
 			t.Fatalf("PutManifest %s: %v", id, err)
@@ -33,7 +33,7 @@ func nestedAnalyzeRegistry(t *testing.T) *core.Registry {
 	put("finance/cap-markets/gamma", []string{"finance", "ops"})
 	put("a/b/c/d/leaf", []string{"deep"})
 	return core.New(st, "t", []layer.Layer{
-		{ID: "L", Visibility: layer.Visibility{Public: true}},
+		{ID: "l", Visibility: layer.Visibility{Public: true}},
 	})
 }
 

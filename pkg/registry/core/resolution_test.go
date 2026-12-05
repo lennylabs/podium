@@ -246,17 +246,17 @@ func TestResolution_EqualOrdersRankByLayerID(t *testing.T) {
 	if err := st.CreateTenant(ctx, store.Tenant{ID: resTenant}); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
-	resLayer(t, st, store.LayerConfig{ID: "Zeta", Order: 5, Organization: true})
+	resLayer(t, st, store.LayerConfig{ID: "zeta", Order: 5, Organization: true})
 	resLayer(t, st, store.LayerConfig{ID: "alpha", Order: 5, Organization: true})
 	resLayer(t, st, store.LayerConfig{ID: "beta", Order: 4, Organization: true})
-	resRow(t, st, "Zeta", resID, "1.0.0", 3)
+	resRow(t, st, "zeta", resID, "1.0.0", 3)
 	resRow(t, st, "alpha", resID, "2.0.0", 1)
 	resRow(t, st, "beta", resID, "3.0.0", 9)
 	reg, err := core.New(st, resTenant, nil).WithLayerRows(ctx, resTenant)
 	if err != nil {
 		t.Fatalf("WithLayerRows: %v", err)
 	}
-	if got, want := resServed(t, reg, "carol", core.LoadArtifactOptions{}), "alpha 2.0.0 [Zeta,beta]"; got != want {
+	if got, want := resServed(t, reg, "carol", core.LoadArtifactOptions{}), "zeta 1.0.0 [alpha,beta]"; got != want {
 		t.Errorf("served %q, want %q", got, want)
 	}
 }

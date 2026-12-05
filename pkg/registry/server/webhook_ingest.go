@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 
+	"github.com/lennylabs/podium/pkg/layer/layerid"
 	"github.com/lennylabs/podium/pkg/layer/webhook"
 	"github.com/lennylabs/podium/pkg/registry/core"
 	"github.com/lennylabs/podium/pkg/store"
@@ -152,7 +153,8 @@ func (e *LayerEndpoint) handleWebhook(w http.ResponseWriter, r *http.Request) {
 // could select one, and requires that tenant to be provisioned and active. A
 // deactivated tenant's rows persist, so the layer read alone would still find
 // its layer; an unknown and an inactive tenant report found=false, as a
-// delivery naming no layer does. A store failure is returned as an error.
+// delivery naming no layer does, and so does a layer whose ID breaks the §4.6
+// layer ID rule. A store failure is returned as an error.
 //
 // Spec: §7.3.1 (Inbound webhook refusals)
 func (e *LayerEndpoint) webhookLayer(r *http.Request, id string) (cfg store.LayerConfig, found bool, err error) {
@@ -174,6 +176,12 @@ func (e *LayerEndpoint) webhookLayer(r *http.Request, id string) (cfg store.Laye
 	}
 	if err != nil {
 		return store.LayerConfig{}, false, err
+	}
+	// Spec: §4.6 (Stored layers whose ID breaks the rule) — no ingest cycle
+	// runs for such a layer, so a delivery that names it is refused as one
+	// that names no layer.
+	if !layerid.Valid(cfg.ID) {
+		return store.LayerConfig{}, false, nil
 	}
 	return cfg, true, nil
 }

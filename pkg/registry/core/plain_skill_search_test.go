@@ -38,7 +38,7 @@ func TestSearch_PlainSkillMetadataTagsFilter(t *testing.T) {
 			"  tags: \"release, notes\"\n  sensitivity: medium\n")},
 		"ops/old/SKILL.md": &fstest.MapFile{Data: plainSearchSkill("old",
 			"  tags: release\n  deprecated: \"true\"\n  replaced_by: ops/notes\n")},
-	}, "L1")
+	}, "l1")
 	ctx := context.Background()
 
 	res, err := reg.SearchArtifacts(ctx, publicID, core.SearchArtifactsOptions{Tags: []string{"notes"}})
