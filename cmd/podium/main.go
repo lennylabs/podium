@@ -14,6 +14,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
@@ -1352,13 +1353,18 @@ func runLint(ctx context.Context, stdout, stderr io.Writer, registry string, off
 	// artifact, and the remaining artifacts are linted, as ingest does, so
 	// lint names every refused artifact and every diagnostic of the rest. The
 	// walk calls OnDrop and OnShadow synchronously, so neither slice needs a
-	// lock.
+	// lock. OnLayer collects every layer's records, so the catalog
+	// advisories also run over each overridden copy (§7.3.1).
 	var drops []layer.Drop
 	var shadows []filesystem.Shadow
+	var walked []filesystem.ArtifactRecord
 	records, err := reg.Walk(filesystem.WalkOptions{
 		CollisionPolicy: filesystem.CollisionPolicyDefault,
 		OnDrop:          func(d layer.Drop) { drops = append(drops, d) },
 		OnShadow:        func(s filesystem.Shadow) { shadows = append(shadows, s) },
+		OnLayer: func(_ filesystem.Layer, recs []filesystem.ArtifactRecord, _ fs.FS) {
+			walked = append(walked, recs...)
+		},
 	})
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
@@ -1367,6 +1373,7 @@ func runLint(ctx context.Context, stdout, stderr io.Writer, registry string, off
 
 	linter := lint.NewIngestLinter(offline)
 	linter.IncludeAdvisories = true
+	linter.OverriddenCopies = lint.OverriddenCopies(walked, shadows)
 	diags := linter.Lint(ctx, reg, records)
 	// A rule returns no error, so a cancelled near-duplicate pass returns
 	// fewer diagnostics rather than failing. Reporting them would present an

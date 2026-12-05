@@ -111,10 +111,14 @@ func sortedUnique(ids []uint32) []uint32 {
 	return slices.Compact(ids)
 }
 
-// tokenSet is one compared unit: owner identifies the artifact (a record
-// index), and tokens is sorted and deduplicated.
+// tokenSet is one compared unit: owner identifies the artifact, so two sets
+// of one owner never name each other, record is the index of the record that
+// holds the unit, and tokens is sorted and deduplicated. The copies of one
+// canonical ID are one artifact (§7.3.1), so they share an owner while each
+// keeps its own record.
 type tokenSet struct {
 	owner  int
+	record int
 	tokens []uint32
 }
 
