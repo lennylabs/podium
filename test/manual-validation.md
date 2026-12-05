@@ -6958,16 +6958,21 @@ diff -r -x sync.lock "$WORK/fs-codex" "$WORK/srv-codex" && echo "IDENTICAL codex
 
 ```bash
 for h in cc codex; do
-  diff <(grep -v -e '^target:' -e '^last_synced_at:' "$WORK/fs-$h/.podium/sync.lock") \
-       <(grep -v -e '^target:' -e '^last_synced_at:' "$WORK/srv-$h/.podium/sync.lock") \
+  echo "$h delivery_record: fs=$(grep -c '^delivery_record:' "$WORK/fs-$h/.podium/sync.lock") srv=$(grep '^delivery_record:' "$WORK/srv-$h/.podium/sync.lock")"
+  diff <(grep -v -e '^target:' -e '^last_synced_at:' -e '^delivery_record:' "$WORK/fs-$h/.podium/sync.lock") \
+       <(grep -v -e '^target:' -e '^last_synced_at:' -e '^delivery_record:' "$WORK/srv-$h/.podium/sync.lock") \
     && echo "LOCKS IDENTICAL $h"
   grep -e '^    - id:' -e 'materialized_path:' "$WORK/fs-$h/.podium/sync.lock"
 done
 ```
 
-   **Expect.** `LOCKS IDENTICAL cc` and `LOCKS IDENTICAL codex`. Each lock
-   carries four entries in ascending `id` order, and both hooks carry an entry
-   of their own against the shared `materialized_path`
+   **Expect.** `cc delivery_record: fs=0 srv=delivery_record: 3` and the same
+   line for `codex`: a server-source sync that writes an artifact from a
+   version 3 delivery record records the top-level `delivery_record: 3`, and a
+   target that only a filesystem source served records none, so the comparison
+   leaves that member out. Then `LOCKS IDENTICAL cc` and `LOCKS IDENTICAL
+   codex`. Each lock carries four entries in ascending `id` order, and both
+   hooks carry an entry of their own against the shared `materialized_path`
    (`.claude/settings.json` under `claude-code`, `.codex/config.toml` under
    `codex`), as do both rules against `AGENTS.md` under `codex`. A lock whose
    entries are in layer order rather than ascending `id` order, or which
@@ -7106,14 +7111,15 @@ one algorithm and read by another, which no in-process test constructs.
    LOAD='{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"load_artifact","arguments":{"id":"close-reporting/variance"}}}'
    printf '%s\n%s\n' "$INIT" "$LOAD" | podium-mcp 2>/dev/null \
      | tail -1 | grep -o '"content_hash":"[^"]*"' | tail -1
-   head -n 3 "$WORK/srv.log"
+   head -n 2 "$WORK/srv.log"
+   grep 'rehash: ' "$WORK/srv.log"
    ```
 
    **Expect.** The first two lines of the server log are the standalone
    bootstrap's `standalone: wrote .../sync.yaml (defaults.registry: ...)` and
-   `standalone: wrote .../registry.yaml`, and the third reports the rewrite
-   over an empty store, `rehash: 0 rewritten, 0 already migrated, ...`. Each
-   line carries a timestamp prefix. The load prints
+   `standalone: wrote .../registry.yaml`, and the `grep` prints one line that
+   reports the rewrite over an empty store, `rehash: 0 rewritten, 0 already
+   migrated, ...`. Each line carries a timestamp prefix. The load prints
    one `content_hash`, of the form
    `"content_hash":"sha256:4e48811607d696dc8e97a071b696e2de25bd7f37cfcfa962007b58ef8511f3eb"`.
    Record the value as the served hash; the digest covers the scaffolded
@@ -7171,14 +7177,17 @@ one algorithm and read by another, which no in-process test constructs.
    rm -rf "$PODIUM_CACHE_DIR"
    printf '%s\n%s\n' "$INIT" "$LOAD" | podium-mcp 2>/dev/null | tail -1 \
      | python3 -c 'import sys,json; print(json.load(sys.stdin)["result"]["structuredContent"]["error"])'
+   grep 'close-reporting/variance@0.1.0' "$WORK/srv2.log" | grep -c 'trace_id='
    ```
 
    **Expect.** `grep -c rehash` prints `0`, because the marker is set. The
-   printed error begins with `materialize.content_hash_mismatch`, names
-   `close-reporting/variance`, and contains no `sha256:` digest, and
-   `$WORK/srv2.log` records the admission refusal with the artifact ID and its
-   version. A successful load here means the registry is not checking
-   stored-row admission.
+   printed error begins with `materialize.content_hash_mismatch` and carries
+   the fixed message the registry sets for that code, which names no artifact
+   and contains no `sha256:` digest, such as `The registry refused a stored row
+   whose bytes do not reproduce its stored content hash.`. The last count is
+   `1` or more: `$WORK/srv2.log` records the admission refusal with the
+   artifact ID, its version, and the request's trace ID. A successful load here
+   means the registry is not checking stored-row admission.
 
 6. Migrate the store and confirm the target rewrites the copied rows. The
    scenario's own server is stopped for the whole step, because no registry
@@ -7201,7 +7210,7 @@ one algorithm and read by another, which no in-process test constructs.
    podium admin migrate-to-standard --target-store=sqlite \
      --target-sqlite "$WORK/target.db" --target-objects "$WORK/target-objects" \
      --source-sqlite "$WORK/podium.db" --source-objects "$WORK/objects"
-   sqlite3 "$WORK/target.db" "select count(*) from data_migrations;"
+   sqlite3 "$WORK/target.db" "select count(*) from data_migrations where name='content-hash-framing';"
    PODIUM_SQLITE_PATH="$WORK/target.db" PODIUM_FILESYSTEM_ROOT="$WORK/target-objects" \
      podium serve --standalone --no-embeddings --layer-path "$WORK/reg2" \
      --bind 127.0.0.1:8128 > "$WORK/target2.log" 2>&1 &
@@ -7217,9 +7226,8 @@ one algorithm and read by another, which no in-process test constructs.
 
    **Expect.** The command reports `manifests: 1` in its source plan, then
    `metadata migration complete (0 admin grant(s) preserved)` and `object
-   migration complete (4 blob(s))`. `select count(*) from data_migrations`
-   prints `0`, which is the
-   cleared marker. The target's start then logs
+   migration complete (4 blob(s))`. The `content-hash-framing` count prints
+   `0`, which is the cleared marker. The target's start then logs
    `rehash: 1 rewritten, 1 already migrated, 0 signature_unverified, 0
    unreproducible, 0 body_missing, 0 body_unavailable (0 unread), 0 in
    conflict, 0 in error, 0 event(s) not appended`: the copied row is the
@@ -7768,10 +7776,12 @@ the edits run against the SQLite file a deployment holds.
    ```
 
    **Expect.** The `curl` and the empty-cache loads print
-   `materialize.content_hash_mismatch`, each naming only the artifact. The
-   warm-cache load prints `loaded`: the default `always-revalidate` bridge sends
-   a HEAD, the registry answers the unchanged stored hash without admission,
-   and the bridge serves the copy it fetched through the first, admitted load.
+   `materialize.content_hash_mismatch`, each with the fixed message the
+   registry sets for that code, which names no artifact and carries no
+   `sha256:` digest. The warm-cache load prints `loaded`: the default
+   `always-revalidate` bridge sends a HEAD, the registry answers the unchanged
+   stored hash without admission, and the bridge serves the copy it fetched
+   through the first, admitted load.
 
 5. Clear the stored `signature` and repeat the three loads. Restore the row.
 
