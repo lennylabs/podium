@@ -205,7 +205,7 @@ A layer that 0.7.0 stored under an ID that breaks the rule stays stored, and 0.8
 1. Run `podium layer list` as a tenant admin. Each such layer carries `invalid_id: true`.
 2. For each one, register a layer with the same source under an ID that meets the rule. For a `git` layer, register the new webhook URL on the Git host, because the URL names the layer ID. The new layer ingests the content again.
 3. Update each `sync.yaml` `include`, `podium sync override` toggle, `layer_roots` key, and saved reference that named the old ID.
-4. Run `podium layer unregister <old-id>`, quoting the ID for the shell. The unregister soft-deletes the old layer, and its rows are erased when the recovery window ends.
+4. Run `podium layer unregister <old-id>`, quoting the ID for the shell. The start warning prints this command with the ID already quoted, in the `$'...'` form where the ID holds a control or non-ASCII character. The unregister soft-deletes the old layer, and its rows are erased when the recovery window ends.
 
 A layer of a `--layer-path` directory whose derived ID differs from the stored one appears twice after the upgrade: the start registers the derived ID and ingests the directory again, and the row stored under the old ID is a layer that breaks the rule. Unregister the old row with step 4.
 

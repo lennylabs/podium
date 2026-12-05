@@ -162,6 +162,7 @@ A layer ID appears in layer-qualified references, URLs, the `X-Podium-Layer` res
 - A `registry.yaml` layer whose `id` breaks the rule refuses the start with `config.invalid`, and the message names the entry's position in the list.
 - A layer whose ID comes from a directory name, which is the single layer of a `--layer-path` directory and each layer of a [filesystem registry](../modes/local#layers-and-their-order), takes the ID derived from that name. The derivation lowercases each ASCII letter, replaces each run of other characters that the rule does not admit with one `-`, removes the leading and trailing characters that are not letters or digits, and cuts the result to 64 characters. `My Skills` derives `my-skills`, `.agents` derives `agents`, and `Team_Finance` derives `team_finance`. A directory name that derives no ID, such as `日本`, one that derives `overlay`, and two layer directories that derive the same ID, such as `team a` and `team-a`, refuse the start with `config.invalid`, and a filesystem-source `podium sync` exits with status 2 and `config.invalid`.
 - A [layer-qualified reference](../../reference/cli#layer-qualified-includes) whose layer breaks the rule is refused as malformed. A `layer` parameter or a `layer_pins` value that breaks the rule is answered as a layer that does not exist.
+- `podium lint` refuses no directory name. A layer whose directory name derives no ID, derives `overlay`, or derives the ID of another layer directory keeps its directory name in lint's report, so lint runs on the workspace overlay.
 - A `layer_roots` key that breaks the rule refuses the start that reads the requirements file, and in `sync.yaml` it makes the consumer trust policy fail to load with `config.attestation_policy_unavailable`.
 
 ### Layers stored before the rule
@@ -172,7 +173,8 @@ A registry before 0.8.0 accepted any non-empty layer ID, so a store can hold a l
 - No ingest runs for it. A webhook delivery that names it is refused, and a reingest is refused.
 - `GET /v1/layers` and `podium layer list` return it with `invalid_id: true` to a tenant admin and to the owner of a user-defined layer, and to no other caller. The web UI's layer panel marks the row and offers Unregister as its one action.
 - An update, a reorder, a reingest, and a restore of the layer are refused with `registry.invalid_argument` and `details.constraint: "layer_id"`. `podium layer unregister <id>` removes it by its stored ID.
-- Each start logs one warning per such layer, with the ID quoted and each control character escaped, until the layer is unregistered.
+- Each start logs one warning per such layer, with the ID quoted and each control character escaped, and the `podium layer unregister` command that removes it, until the layer is unregistered. The trust and visibility warnings of the start name no such layer.
+- A restore of such a layer is refused, and the web UI's Recently unregistered list offers none.
 
 The registry renames no layer. To keep the content, register a layer with the same source under an ID that meets the rule, which ingests the content again, and update each reference, `include` entry, and `layer_roots` key that named the old ID. [Upgrade notes](../operations/upgrade-notes) list the steps.
 
