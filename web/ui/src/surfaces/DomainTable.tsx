@@ -239,9 +239,7 @@ export function DomainTable({
                     type="button"
                     className="button"
                     ref={retry.button}
-                    onPointerDown={retry.pointerDown}
-                    onKeyDown={retry.keyDown}
-                    onBlur={retry.blur}
+                    onPointerUp={retry.pointerUp}
                     onClick={retry.press}
                   >
                     Try again
@@ -374,13 +372,16 @@ interface Pages {
  * again. A page that adds no row moves focus to the table's scroll region. A
  * pointer press leaves focus where the pointer put it.
  *
- * The press is a pointer press only when a pointer went down on the control
- * before the click. The click's `detail` does not tell the two apart: a
- * keyboard activation carries 0, but an assistive tool that activates the
- * control sends a full click with a detail of 1 and no pointer before it, and
- * read from `detail` that reader lost their place as a pointer would. A key
- * that activates the control clears a pointer that went down earlier without
- * pressing it.
+ * The click's `detail` does not tell the two apart: a keyboard activation
+ * carries 0, but an assistive tool that activates the control sends a full
+ * click with a detail of 1, and read from `detail` that reader lost their
+ * place as a pointer would. Where the browser delivers the click as a pointer
+ * event, its `pointerType` names the input, and it is empty for a key and for
+ * an assistive activation. Where it does not, the press is a pointer press
+ * only when a pointer was released on the control in the same task as the
+ * click, which is how a browser dispatches a pointer's click. A pointer that
+ * went down on the control and was cancelled, as a swipe that starts on it
+ * is, or released elsewhere, leaves nothing that outlives the task.
  *
  * Spec: §13.10 (Domain browser) */
 function useRetryFocus(paged: Pages) {
@@ -402,22 +403,15 @@ function useRetryFocus(paged: Pages) {
     setTarget(null);
   }, [target, paged.moreFailed, paged.rows.length]);
   const pointer = useRef(false);
-  const pointerDown = () => {
+  const pointerUp = () => {
     pointer.current = true;
-  };
-  const keyDown = (event: React.KeyboardEvent<HTMLButtonElement>) => {
-    if (event.key === 'Enter' || event.key === ' ') {
+    window.setTimeout(() => {
       pointer.current = false;
-    }
+    }, 0);
   };
-  // A pointer that went down on the control and was released elsewhere
-  // pressed nothing, and it leaves the control holding focus. Focus leaving
-  // the control ends that pointer's claim on the next press.
-  const blur = () => {
-    pointer.current = false;
-  };
-  const press = () => {
-    const keyboard = !pointer.current;
+  const press = (event: React.MouseEvent<HTMLButtonElement>) => {
+    const type: unknown = (event.nativeEvent as Partial<PointerEvent>).pointerType;
+    const keyboard = typeof type === 'string' ? type === '' : !pointer.current;
     pointer.current = false;
     paged.showMore(
       keyboard
@@ -427,7 +421,7 @@ function useRetryFocus(paged: Pages) {
         : undefined,
     );
   };
-  return { button, table, press, pointerDown, keyDown, blur };
+  return { button, table, press, pointerUp };
 }
 
 /** useReach reads the next page when the sentinel under the last row comes

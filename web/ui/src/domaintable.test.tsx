@@ -647,7 +647,18 @@ describe('the domain table', () => {
     });
   });
 
-  it('leaves focus alone after a pointer "Try again"', async () => {
+  it.each([
+    ['a pointer released on the control', (button: HTMLElement) => {
+      fireEvent.pointerDown(button);
+      fireEvent.pointerUp(button);
+      fireEvent.click(button, { detail: 1 });
+    }],
+    ['a click that names a mouse as its pointer', (button: HTMLElement) => {
+      const click = new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 });
+      Object.defineProperty(click, 'pointerType', { value: 'mouse' });
+      fireEvent(button, click);
+    }],
+  ])('leaves focus alone after "Try again" pressed by %s', async (_name, activate) => {
     const rows = artifactsOf('big', 30);
     let failures = 1;
     const answer = listingAnswer('big', rows, rows);
@@ -669,8 +680,7 @@ describe('the domain table', () => {
     inReach = false;
     const button = await screen.findByRole('button', { name: 'Try again' });
     await act(async () => {
-      fireEvent.pointerDown(button);
-      fireEvent.click(button, { detail: 1 });
+      activate(button);
     });
     const added = await within(table()).findByRole('link', { name: 'a25' });
     await act(async () => {
@@ -680,23 +690,38 @@ describe('the domain table', () => {
   });
 
 
-  // Spec: §13.10 — an assistive tool that activates "Try again" sends a full
-  // click, whose detail is 1 as a pointer's is, with no pointer pressed on the
-  // control before it, and a key that activates the control after a pointer
-  // went down on it is a keyboard press. Both keep the reader's place.
+  // An assistive tool that activates "Try again" sends a full click, whose
+  // detail is 1 as a pointer's is, with no pointer released on the control.
+  // A touch swipe that starts on the control ends in pointercancel, and a
+  // mouse press released outside it ends with no pointerup on it; neither
+  // leaves a pointer press behind for a later assistive click. A click the
+  // browser delivers as a pointer event names its input, and an empty
+  // pointerType is a key or an assistive activation.
   it.each([
     ['an assistive full click', (button: HTMLElement) => {
       fireEvent.click(button, { detail: 1 });
     }],
-    ['a key after a pointer went down', (button: HTMLElement) => {
-      fireEvent.pointerDown(button);
-      fireEvent.keyDown(button, { key: 'Enter' });
+    ['an assistive click after a touch swipe that started on the control', async (button: HTMLElement) => {
+      fireEvent.pointerDown(button, { pointerType: 'touch' });
+      fireEvent.pointerCancel(button, { pointerType: 'touch' });
+      await new Promise((resolve) => setTimeout(resolve, 0));
       fireEvent.click(button, { detail: 1 });
     }],
-    ['a full click after a pointer left the control', (button: HTMLElement) => {
-      fireEvent.pointerDown(button);
-      fireEvent.blur(button);
+    ['an assistive click after a mouse press released outside the control', async (button: HTMLElement) => {
+      fireEvent.pointerDown(button, { pointerType: 'mouse' });
+      fireEvent.pointerUp(document.body, { pointerType: 'mouse' });
+      await new Promise((resolve) => setTimeout(resolve, 0));
       fireEvent.click(button, { detail: 1 });
+    }],
+    ['an assistive click a task after a pointer was released on the control', async (button: HTMLElement) => {
+      fireEvent.pointerUp(button, { pointerType: 'mouse' });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      fireEvent.click(button, { detail: 1 });
+    }],
+    ['a click whose pointerType is empty', (button: HTMLElement) => {
+      const click = new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 });
+      Object.defineProperty(click, 'pointerType', { value: '' });
+      fireEvent(button, click);
     }],
   ])('moves focus to the first added row after %s on "Try again"', async (_name, activate) => {
     const rows = artifactsOf('big', 30);
@@ -721,7 +746,7 @@ describe('the domain table', () => {
     const button = await screen.findByRole('button', { name: 'Try again' });
     button.focus();
     await act(async () => {
-      activate(button);
+      await activate(button);
     });
     const added = await within(table()).findByRole('link', { name: 'a25' });
     await waitFor(() => {
