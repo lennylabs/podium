@@ -1388,7 +1388,7 @@ func (s *Server) handleLoadArtifact(w http.ResponseWriter, r *http.Request) {
 	resp.DeliveryHash, resp.DeliverySignature = deliveryHash, deliverySig
 	// §7.2 data plane: each resource's source follows where admission read
 	// its bytes (see attachResources).
-	if err := s.attachResources(r.Context(), &resp, res.Resources, resourceDigests); err != nil {
+	if err := s.attachResources(r.Context(), &resp, res.Resources, resourceDigests, res.AdmittedInline); err != nil {
 		writeUnavailable(w, r, err)
 		return
 	}
@@ -1503,16 +1503,19 @@ func ifNoneMatchHit(ifNoneMatch, etag string) bool {
 //     bytes and read no object under it.
 //   - Inline nil and above objectstore.InlineCutoff: a presigned link to the
 //     object admission read.
-//   - Inline nil and at or below the cutoff: the object, read again for
-//     inline delivery.
+//   - Inline nil and at or below the cutoff: the body admission read and
+//     bound (admitted, keyed by path). The object is not read again, so a
+//     body that changed in object storage after the check is never served
+//     beside a record that frames the admitted digests.
 //
-// A server with no object store answers an object-held ref with an error
-// rather than serving bytes. digests holds the resource content digests a
-// version 3 record frames, keyed by path, and is nil for a version 2 record;
-// each link carries its path's value as content_digest.
+// A server with no object store answers a presigned ref with an error, and a
+// small object-held ref that admission did not read is refused rather than
+// read unchecked. digests holds the resource content digests a version 3
+// record frames, keyed by path, and is nil for a version 2 record; each link
+// carries its path's value as content_digest.
 //
 // Spec: §4.1, §7.2, §13.4.
-func (s *Server) attachResources(ctx context.Context, resp *LoadArtifactResponse, refs []store.ResourceRef, digests map[string]string) error {
+func (s *Server) attachResources(ctx context.Context, resp *LoadArtifactResponse, refs []store.ResourceRef, digests map[string]string, admitted map[string][]byte) error {
 	for _, ref := range refs {
 		if ref.Inline == nil && ref.Size > objectstore.InlineCutoff {
 			link, err := s.presignResource(ctx, ref)
@@ -1526,7 +1529,7 @@ func (s *Server) attachResources(ctx context.Context, resp *LoadArtifactResponse
 			resp.LargeResources[ref.Path] = link
 			continue
 		}
-		body, err := s.inlineBytes(ctx, ref)
+		body, err := inlineBytes(ref, admitted)
 		if err != nil {
 			return err
 		}
@@ -1637,20 +1640,20 @@ func (s *Server) presignResource(ctx context.Context, ref store.ResourceRef) (La
 }
 
 // inlineBytes returns a small resource's bytes for inline delivery: the
-// copy ingest stored on the record when present, otherwise an
-// object-store read by content hash.
-func (s *Server) inlineBytes(ctx context.Context, ref store.ResourceRef) ([]byte, error) {
+// copy ingest stored on the record when present, otherwise the body §13.4
+// admission read from object storage and bound to the ref. A ref with
+// neither fails the load, which keeps the registry from serving bytes it did
+// not check.
+//
+// Spec: §7.2 (data plane), §13.4
+func inlineBytes(ref store.ResourceRef, admitted map[string][]byte) ([]byte, error) {
 	if ref.Inline != nil {
 		return ref.Inline, nil
 	}
-	if s.objectStore == nil {
-		return nil, fmt.Errorf("no object store configured for resource %s", ref.Path)
+	if body, ok := admitted[ref.Path]; ok {
+		return body, nil
 	}
-	body, err := s.objectStore.Get(ctx, resourceKey(ref))
-	if err != nil {
-		return nil, fmt.Errorf("read resource %s: %w", ref.Path, err)
-	}
-	return body, nil
+	return nil, fmt.Errorf("resource %s: admission read no body to serve inline", ref.Path)
 }
 
 // resourceKey is the object-store key for a resource: the content hash
