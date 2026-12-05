@@ -4,7 +4,7 @@ Project-wide rule for keeping `test/manual-validation.md` current with what user
 
 ## Top-level principle
 
-A pull request that adds, modifies, or removes a user surface adds a manual validation scenario for it, or updates the scenario that already covers it, in the same pull request. A change that leaves every user surface as it was needs no scenario. The automated suites cover changes that alter no user surface, which keeps the document a release checklist.
+A pull request that adds, modifies, or removes a user surface adds, updates, or removes the manual validation steps that cover it in the same pull request, as *When a scenario is needed* describes. A change that leaves every user surface as it was needs no scenario. The automated suites cover changes that alter no user surface, which keeps the document a release checklist.
 
 ## What counts as a user surface
 
@@ -34,9 +34,9 @@ A scenario is not needed for:
 - a refactor, a performance change, or an internal change that leaves every user surface as it was;
 - a fix that restores the specified or documented behavior of an existing surface. When a scenario's expected result states the defective behavior, the fix corrects that expected result under *Changing an expected result*;
 - a test-only change, a CI change that alters no published artifact, a documentation-only change, or a spec-only change;
-- a change whose observable result no person reads directly, such as a log line no one reads.
+- a change whose observable result neither a person nor a consuming tool reads, such as a debug log line.
 
-A small change to an existing surface gets a step in an existing scenario rather than a new scenario. A scenario covers what a person checks by hand before a release, including what an automated test cannot see, and it does not repeat an automated test at the same level. The `## Manual validation` section of a proposal written under the `change-proposal` skill applies this rule.
+A small change to an existing surface gets a step in an existing scenario rather than a new scenario. A scenario covers what a person checks by hand before a release. A step that only restates an automated test's assertion, without reaching output that test does not read, is unneeded. The `change-proposal` skill stages scenarios under its own criteria, and where they differ, this rule governs at review.
 
 ## Changing an expected result
 
@@ -60,7 +60,7 @@ The adversarial reviewer under [`merging-pull-requests.md`](merging-pull-request
 
 ## Pull request description
 
-A pull request that changes code under `pkg/`, `cmd/`, `internal/`, `sdks/`, `web/`, or `deploy/`, or the release workflow, names the scenarios and steps it adds or changes, or states in one sentence why none were needed, for example "No manual validation: the change restores the behavior that S12 step 4 already expects."
+A pull request that changes code under `pkg/`, `cmd/`, `internal/`, `sdks/`, `web/`, or `deploy/`, the root `Dockerfile` or `docker-compose.yml`, or the release workflow names the scenarios and steps it adds or changes, or states in one sentence why none were needed, for example "No manual validation: the change restores the behavior that S12 step 4 already expects."
 
 ## Where this rule applies
 
