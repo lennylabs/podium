@@ -108,7 +108,7 @@ The procedure below deploys the registry on Kubernetes with the Helm chart.
 - The `podium` CLI, which generates the signing key and administers the registry.
 
 > [!IMPORTANT]
-> A store that a v0.4.0 registry wrote needs the stored-row migration before any pod of this release serves it. Follow [Upgrading the chart from v0.4.0](../operations/upgrade-notes#upgrading-the-chart-from-v040) instead of step 2 for such a store.
+> A store that a v0.4.0 registry wrote needs the stored-row migration and the per-layer key migration before any pod of this release serves it. Follow [Upgrading the chart from v0.4.0](../operations/upgrade-notes#upgrading-the-chart-from-v040) instead of step 2 for such a store.
 
 ### 1. Provision dependencies and the IdP
 

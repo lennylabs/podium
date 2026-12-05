@@ -424,3 +424,34 @@ func TestStartupConfig_BrowserFlowDisabledReachesNoConjunct(t *testing.T) {
 		})
 	}
 }
+
+// Spec: §13.12, §13.10 — the refusals that name the identity provider name the
+// setting it came from: registry.yaml:identity_provider.type when the caller
+// records that source, and PODIUM_IDENTITY_PROVIDER when it records none.
+func TestStartupConfig_RefusalsNameTheIdentityProviderSource(t *testing.T) {
+	t.Parallel()
+	const file = "registry.yaml:identity_provider.type"
+	browser := browserFlowConfig()
+	browser.IdentityProvider = "trusted-headers"
+	browser.IdentityProviderSource = file
+	external := server.StartupConfig{IdentityProvider: server.ExternalIdentityProvider, IdentityProviderSource: file, Bind: "0.0.0.0:8080"}
+	for _, tc := range []struct {
+		cfg  server.StartupConfig
+		want string
+	}{
+		{browser, "the browser flow requires " + file + "=oidc-jwt"},
+		{external, file + "=external verifies no caller"},
+	} {
+		err := tc.cfg.Validate()
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("Validate() = %v, want it to contain %q", err, tc.want)
+		}
+		if err != nil && strings.Contains(err.Error(), "PODIUM_IDENTITY_PROVIDER") {
+			t.Errorf("Validate() = %v, names the variable for a value the file set", err)
+		}
+	}
+	browser.IdentityProviderSource = ""
+	if err := browser.Validate(); err == nil || !strings.Contains(err.Error(), "PODIUM_IDENTITY_PROVIDER=oidc-jwt") {
+		t.Errorf("Validate() with no recorded source = %v, want PODIUM_IDENTITY_PROVIDER", err)
+	}
+}
