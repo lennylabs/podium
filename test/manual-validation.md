@@ -9111,8 +9111,11 @@ not show the operator's terminal: that the message names the path or the
    echo "exit=$?"
    ```
 
-   **Expect.** `exit=1`, and the output contains `config.audit_anchor_key_shared`,
-   a 16-character hexadecimal `key_id`, and both key paths. The output does not
+   **Expect.** `exit=1`, and the output contains `config.audit_anchor_key_shared`
+   and names `$PODIUM_SIGN_KEY_PATH` for both variables. Both variables name the
+   same file, so the configuration alone decides the refusal, which comes
+   before the registry reads either key and names the file in place of a
+   `key_id` (§13.12, `PODIUM_AUDIT_SIGNING_KEY_PATH`). The output does not
    contain the `private:` value from `$PODIUM_SIGN_KEY_PATH`.
 
 5. An anchor key file with no `private:` line is refused while anchoring is
@@ -9159,8 +9162,9 @@ not show the operator's terminal: that the message names the path or the
 
 - Steps 2 and 3 exit 1 with `config.scim_store_unavailable`. A wrong build
   prints `warning: SCIM persistence disabled` and starts.
-- Step 4 exits 1 with `config.audit_anchor_key_shared` and a `key_id`. A wrong
-  build starts and anchors with the registry key.
+- Step 4 exits 1 with `config.audit_anchor_key_shared`, naming the shared file
+  rather than a `key_id`. A wrong build starts and anchors with the registry
+  key.
 - Step 5 exits 1 with `config.audit_anchor_key_unavailable`. A wrong build
   prints `warning: audit anchor disabled (signer)` and starts unanchored.
 - Step 6 starts and leaves the key file unchanged. A wrong build refuses or
