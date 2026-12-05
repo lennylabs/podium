@@ -126,6 +126,10 @@ func TestOpen_RefusesUnusableConfiguration(t *testing.T) {
 			if s != nil {
 				t.Fatalf("Open returned a stream with its error")
 			}
+			// CheckConfig makes the same refusal without opening anything.
+			if cerr := CheckConfig(tc.value, tc.opts); cerr == nil || cerr.Error() != err.Error() {
+				t.Errorf("CheckConfig(%q) = %v, want Open's error %q", tc.value, cerr, err)
+			}
 			msg := err.Error()
 			for _, w := range tc.want {
 				if !strings.Contains(msg, w) {
@@ -329,5 +333,19 @@ func TestOpenOptions_NonPositiveQueueBoundTakesDefault(t *testing.T) {
 	}
 	if got := (OpenOptions{QueueMaxBytes: 5}).withDefaults().QueueMaxBytes; got != 5 {
 		t.Errorf("QueueMaxBytes 5 resolved to %d", got)
+	}
+}
+
+// Spec: §8.3, §13.12 — CheckConfig accepts a usable list and creates none of
+// the files it names, so a start that a later configuration check refuses
+// leaves no audit file behind.
+func TestCheckConfig_AcceptsUsableListAndWritesNothing(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "sub", "audit.log")
+	if err := CheckConfig(path+",https://h.acme.com/x,stdout", OpenOptions{}); err != nil {
+		t.Fatalf("CheckConfig = %v, want nil", err)
+	}
+	if _, err := os.Stat(filepath.Dir(path)); !os.IsNotExist(err) {
+		t.Errorf("CheckConfig created %s: %v", filepath.Dir(path), err)
 	}
 }

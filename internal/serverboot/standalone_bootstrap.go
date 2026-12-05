@@ -8,32 +8,40 @@ import (
 	"strings"
 )
 
+// standaloneStrictRefusal refuses a zero-flag start under --strict /
+// PODIUM_NO_AUTOSTANDALONE: no registry.yaml, no PODIUM_CONFIG_FILE, no
+// --standalone, no --layer-path, and no server PODIUM_* env. §13.10 makes a
+// missing config a hard error then, rather than a cue to auto-bootstrap. The
+// configuration alone decides it, so run makes it before the listener binds
+// (§13.12). A standard (Postgres) deployment is never a zero-flag start.
+//
+// Spec: §13.10, §13.12
+func standaloneStrictRefusal(cfg *Config) error {
+	if cfg.storeType == "postgres" || hasExplicitServerConfig() || !isTrue(envValue("PODIUM_NO_AUTOSTANDALONE")) {
+		return nil
+	}
+	return fmt.Errorf("no server configuration found at ~/.podium/registry.yaml and no PODIUM_* server settings are set; --strict (or PODIUM_NO_AUTOSTANDALONE) requires explicit setup. Run `podium serve` without --strict to auto-bootstrap a standalone deployment, or pass --config / --layer-path")
+}
+
 // standaloneStartup applies the §13.10 zero-flag standalone policy before the
-// server opens its backends. When the operator provided no explicit
-// configuration, it refuses to start under --strict / PODIUM_NO_AUTOSTANDALONE,
-// otherwise emits the documented first-run notice and writes the standalone
-// default files. With explicit configuration it writes any missing default
-// files (unless suppressed) and stays quiet. A non-nil error aborts startup.
-func standaloneStartup(cfg *Config) error {
+// server opens its backends, once standaloneStrictRefusal has passed. When
+// the operator provided no explicit configuration, it emits the documented
+// first-run notice and writes the standalone default files. With explicit
+// configuration it writes any missing default files (unless suppressed) and
+// stays quiet.
+func standaloneStartup(cfg *Config) {
 	// A standard (Postgres) deployment is never a zero-flag standalone first run.
 	if cfg.storeType == "postgres" {
-		return nil
+		return
 	}
 	if hasExplicitServerConfig() {
 		bootstrapStandaloneFiles(cfg)
-		return nil
-	}
-	// Zero-flag: no registry.yaml, no PODIUM_CONFIG_FILE, no --standalone, no
-	// --layer-path, no server PODIUM_* env. §13.10: --strict / PODIUM_NO_AUTOSTANDALONE
-	// makes a missing config a hard error rather than a cue to auto-bootstrap.
-	if isTrue(envValue("PODIUM_NO_AUTOSTANDALONE")) {
-		return fmt.Errorf("no server configuration found at ~/.podium/registry.yaml and no PODIUM_* server settings are set; --strict (or PODIUM_NO_AUTOSTANDALONE) requires explicit setup. Run `podium serve` without --strict to auto-bootstrap a standalone deployment, or pass --config / --layer-path")
+		return
 	}
 	fmt.Fprintf(os.Stderr,
 		"No config found at ~/.podium/registry.yaml. Starting in standalone mode at http://%s. Run `podium serve --strict` to require explicit setup.\n",
 		cfg.bind)
 	bootstrapStandaloneFiles(cfg)
-	return nil
 }
 
 // hasExplicitServerConfig reports whether the operator supplied server

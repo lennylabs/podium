@@ -308,22 +308,26 @@ func TestHasExplicitServerConfig_ServerEnvIsExplicit(t *testing.T) {
 }
 
 // Spec: §13.10 — a standard (Postgres) deployment is never a zero-flag standalone
-// first run; standaloneStartup returns nil and writes no standalone files.
+// first run; the strict refusal does not apply and standaloneStartup writes no
+// standalone files.
 func TestStandaloneStartup_PostgresReturnsNil(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	clearServerConfigEnv(t)
+	t.Setenv("PODIUM_NO_AUTOSTANDALONE", "1")
 
-	if err := standaloneStartup(&Config{storeType: "postgres", publicURL: "http://127.0.0.1:8080"}); err != nil {
-		t.Fatalf("standaloneStartup(postgres) = %v, want nil", err)
+	cfg := &Config{storeType: "postgres", publicURL: "http://127.0.0.1:8080"}
+	if err := standaloneStrictRefusal(cfg); err != nil {
+		t.Fatalf("standaloneStrictRefusal(postgres) = %v, want nil", err)
 	}
+	standaloneStartup(cfg)
 	if _, err := os.Stat(filepath.Join(home, ".podium", "sync.yaml")); !os.IsNotExist(err) {
 		t.Errorf("postgres startup wrote sync.yaml: err=%v", err)
 	}
 }
 
 // Spec: §13.10 — with explicit configuration present, standaloneStartup writes any
-// missing default files and returns nil without emitting the first-run notice.
+// missing default files without emitting the first-run notice.
 func TestStandaloneStartup_ExplicitConfigWritesDefaults(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -337,25 +341,24 @@ func TestStandaloneStartup_ExplicitConfigWritesDefaults(t *testing.T) {
 		publicURL: "http://127.0.0.1:8080",
 		storeType: "sqlite",
 	}
-	if err := standaloneStartup(cfg); err != nil {
-		t.Fatalf("standaloneStartup(explicit) = %v, want nil", err)
-	}
+	standaloneStartup(cfg)
 	if _, err := os.Stat(filepath.Join(home, ".podium", "sync.yaml")); err != nil {
 		t.Errorf("explicit-config startup did not write sync.yaml: err=%v", err)
 	}
 }
 
 // Spec: §13.10 — with no explicit configuration, --strict (PODIUM_NO_AUTOSTANDALONE)
-// makes a missing config a hard error rather than a cue to auto-bootstrap.
-func TestStandaloneStartup_NoAutostandaloneIsHardError(t *testing.T) {
+// makes a missing config a hard error rather than a cue to auto-bootstrap. The
+// refusal reads the configuration alone and writes nothing (§13.12).
+func TestStandaloneStrictRefusal_NoAutostandaloneIsHardError(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	clearServerConfigEnv(t)
 	t.Setenv("PODIUM_NO_AUTOSTANDALONE", "1")
 
-	err := standaloneStartup(&Config{bind: "127.0.0.1:8080", storeType: "sqlite", publicURL: "http://127.0.0.1:8080"})
+	err := standaloneStrictRefusal(&Config{bind: "127.0.0.1:8080", storeType: "sqlite", publicURL: "http://127.0.0.1:8080"})
 	if err == nil {
-		t.Fatal("standaloneStartup with --strict and no config = nil, want a hard error")
+		t.Fatal("standaloneStrictRefusal with --strict and no config = nil, want a hard error")
 	}
 	if _, statErr := os.Stat(filepath.Join(home, ".podium", "sync.yaml")); !os.IsNotExist(statErr) {
 		t.Errorf("hard-error path still wrote sync.yaml: err=%v", statErr)
@@ -374,9 +377,10 @@ func TestStandaloneStartup_ZeroFlagBootstraps(t *testing.T) {
 		publicURL: "http://127.0.0.1:8080",
 		storeType: "sqlite",
 	}
-	if err := standaloneStartup(cfg); err != nil {
-		t.Fatalf("standaloneStartup(zero-flag) = %v, want nil", err)
+	if err := standaloneStrictRefusal(cfg); err != nil {
+		t.Fatalf("standaloneStrictRefusal(zero-flag) = %v, want nil", err)
 	}
+	standaloneStartup(cfg)
 	if _, err := os.Stat(filepath.Join(home, ".podium", "sync.yaml")); err != nil {
 		t.Errorf("zero-flag startup did not write sync.yaml: err=%v", err)
 	}

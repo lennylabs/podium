@@ -1044,6 +1044,14 @@ func run(ctx context.Context, stop func()) error {
 	if err != nil {
 		return err
 	}
+	// Spec: §13.12 (Values the registry refuses) — every refusal the
+	// configuration alone decides is made here, before the listener binds,
+	// the standalone default files are written, the store opens, or a
+	// signing key is loaded or generated, so a refused start writes nothing.
+	pre, err := preflightStart(cfg)
+	if err != nil {
+		return err
+	}
 
 	// The listener is opened here, before anything reads the bind address,
 	// because a configured port of 0 resolves to an ephemeral one and every
@@ -1055,15 +1063,18 @@ func run(ctx context.Context, stop func()) error {
 	// below. The listener used to be opened inside http.Server.ListenAndServe
 	// at the end of this function, so every startup refusal this function
 	// performs was reported before a bind was attempted. Returning here instead
-	// would put a bind failure ahead of them, and an operator whose
-	// configuration is refused would read "address already in use" rather than
-	// the §6.10 code naming what is wrong with their configuration. The one
+	// would put a bind failure ahead of the refusals that need the store, and
+	// an operator whose start is refused would read "address already in use"
+	// rather than the §6.10 code naming what is wrong. The one
 	// exception is a start unmigratedStoreGoverned covers with no §13.4
 	// completion record: refuseUnrecordedIngest returns the bind failure
 	// before the bootstrap ingest and ahead of the later startup refusals,
 	// because ingesting without the record would leave rows that refuse every
 	// later start.
 	configuredBind := cfg.bind
+	if bootListenHook != nil {
+		bootListenHook(configuredBind)
+	}
 	ln, bindErr := net.Listen("tcp", configuredBind)
 	if bindErr == nil {
 		defer func() { _ = ln.Close() }()
@@ -1073,14 +1084,12 @@ func run(ctx context.Context, stop func()) error {
 		}
 	}
 
-	// §13.10 / §14.3 / §14.10: apply the zero-flag standalone policy — refuse to
-	// start under --strict when no config is present, otherwise emit the
-	// first-run notice and write the client and server default files so
+	// §13.10 / §14.3 / §14.10: apply the zero-flag standalone policy — emit
+	// the first-run notice and write the client and server default files so
 	// consumers resolve the registry from ~/.podium/sync.yaml without an extra
-	// env var. Existing files are preserved.
-	if err := standaloneStartup(cfg); err != nil {
-		return err
-	}
+	// env var. Existing files are preserved. preflightStart has already
+	// refused a zero-flag start under --strict.
+	standaloneStartup(cfg)
 
 	// §4.7.11: build the Sigstore instances before any ingest, with no
 	// network call and no write. Ingest verification starts the public-good
@@ -1200,14 +1209,6 @@ func run(ctx context.Context, stop func()) error {
 		resourcePut = objStore.Put
 	}
 
-	// §13.12 signing: refuse a start whose generated signing key would sit on
-	// storage with a different fate from the store it signs. It runs before
-	// the §13.4 refusal and the loader, so a refused start writes no key and
-	// rewrites no row.
-	if err := refuseUnpersistedSigningKey(cfg); err != nil {
-		return err
-	}
-
 	// §13.4: refuse a start that would generate a signing key while the
 	// content-hash rewrite below has not completed and a stored row carries a
 	// §4.7.9 signature. It runs ahead of the loader whatever the bind outcome,
@@ -1290,10 +1291,7 @@ func run(ctx context.Context, stop func()) error {
 	if err != nil {
 		return err
 	}
-	scrubber, err := cfg.piiRedaction.BuildScrubber()
-	if err != nil {
-		return fmt.Errorf("pii redaction config: %w", err)
-	}
+	scrubber := pre.scrubber
 
 	// §13.4: rewrite every stored §4.7.6 content hash from the bytes the
 	// registry holds, once per store, before the bootstrap ingest and before
@@ -1560,9 +1558,8 @@ func run(ctx context.Context, stop func()) error {
 	// directory lives in the metadata store, so every replica on the store
 	// serves it. A directory file of an earlier release at
 	// PODIUM_SCIM_STORE_PATH is imported (single-tenant) or moved aside
-	// (multi-tenant) here, after the bootstrap ingest, as the
-	// config.runtime_keys_unavailable refusal runs; a file the start cannot
-	// handle refuses it with config.scim_store_unavailable.
+	// (multi-tenant) here, after the bootstrap ingest; a file the start
+	// cannot handle refuses it with config.scim_store_unavailable.
 	//
 	// The folded userName keys are first recomputed when the running
 	// binary's Unicode version differs from the one the store recorded.
@@ -1651,10 +1648,8 @@ func run(ctx context.Context, stop func()) error {
 		webhookWorker.Backoff = bo
 		log.Printf("webhook retry backoff: %v", bo)
 	}
-	urlPolicy, err := webhookURLPolicy(envValue("PODIUM_WEBHOOK_ALLOWED_TARGETS"))
-	if err != nil {
-		return err
-	}
+	// preflightStart refused a malformed PODIUM_WEBHOOK_ALLOWED_TARGETS.
+	urlPolicy := pre.urlPolicy
 	webhookWorker.URLPolicy = urlPolicy
 	if allowed := urlPolicy.AllowedTargets(); len(allowed) > 0 {
 		log.Printf("webhook SSRF policy: https required, private targets rejected, allowlist %v", allowed)
@@ -1726,21 +1721,9 @@ func run(ctx context.Context, stop func()) error {
 		bootOpts = append(bootOpts, server.WithLatencyObserver(latencyObs))
 	}
 
-	// §6.3.2 runtime trust keys: the trusted key set comes from
-	// operator-supplied configuration read at startup, named by
-	// PODIUM_RUNTIME_KEYS_PATH. There is no request-time registration API, so
-	// an unreadable or unparseable file is a configuration failure rather
-	// than a degraded mode: it would silently narrow the trusted set and
-	// reject every runtime-signed call. Abort under every identity provider.
-	runtimeKeysPath := envValue("PODIUM_RUNTIME_KEYS_PATH")
-	var runtimeKeys identity.RuntimeKeyVerifierStore = identity.NewRuntimeKeyRegistry()
-	if runtimeKeysPath != "" {
-		persisted, err := identity.LoadFilePersistedRuntimeKeyRegistry(runtimeKeysPath)
-		if err != nil {
-			return fmt.Errorf("config.runtime_keys_unavailable: PODIUM_RUNTIME_KEYS_PATH=%q could not be read as a trusted runtime key set: %w", runtimeKeysPath, err)
-		}
-		runtimeKeys = persisted
-	}
+	// §6.3.2 runtime trust keys: preflightStart read the trusted key set
+	// named by PODIUM_RUNTIME_KEYS_PATH before the listener bound (§13.12).
+	runtimeKeysPath, runtimeKeys := pre.runtimeKeysPath, pre.runtimeKeys
 
 	// §6.3.2 injected-session-token: install the per-request verifier so the
 	// registry verifies the signed JWT on every meta-tool call, mapping the
@@ -1760,32 +1743,19 @@ func run(ctx context.Context, stop func()) error {
 	// every meta-tool call. The values that select no provider (the empty
 	// standalone default, "none", "external", and public mode) are absent from
 	// the registry and stay on the anonymous resolver; validate refuses every
-	// other unregistered value before this point.
+	// other unregistered value before this point. preflightStart built the
+	// provider and made the refusals of its configuration, including a
+	// registered provider with no request-time verifier.
 	verifierInstalled := false
-	providerSelected := false
 	// layerVerify is the request-time verifier the selected provider builds,
 	// before the §6.3.3 expected-organization gate. Nothing reads it after
 	// gateIdentityVerifier: the meta-tool server, the §7.3.1 layer endpoint,
 	// and the admin gate take the gated readings the gate returns. nil leaves
 	// all of them on the anonymous resolver.
 	var layerVerify func(*http.Request) (layer.Identity, error)
-	if prov, err := selectIdentityProvider(cfg); err != nil {
-		return fmt.Errorf("identity provider %q: %w", cfg.identityProvider, err)
-	} else if prov != nil {
-		providerSelected = true
+	if prov := pre.provider; prov != nil {
 		log.Printf("identity provider: %s (registered via identity.Default)", prov.ID())
 		if cfg.identityProvider == "injected-session-token" {
-			// §6.3.2: the verifier validates aud against this registry's
-			// endpoint on every call; refuse to start without it rather than
-			// accept tokens whose audience goes unchecked.
-			if err := injectedTokenAudienceGuard(cfg.identityProvider, cfg.identityProviderSource(), cfg.oauthAudiences); err != nil {
-				return err
-			}
-			// §6.3.2: a verifying registry over an empty key set rejects every
-			// call and can accept no first key, so refuse to start.
-			if err := runtimeKeyBootstrapGuard(cfg.identityProvider, cfg.identityProviderSource(), runtimeKeysPath, runtimeKeys); err != nil {
-				return err
-			}
 			issuers := make([]string, 0, len(runtimeKeys.All()))
 			for _, rk := range runtimeKeys.All() {
 				issuers = append(issuers, rk.Issuer)
@@ -1798,11 +1768,8 @@ func run(ctx context.Context, stop func()) error {
 		}
 		if cfg.identityProvider == "oidc-jwt" {
 			// §6.3.3: verify the caller's token against the issuer JWKS, in
-			// either accepted credential location.
-			// Refuse to start without an https issuer and a configured audience.
-			if err := oidcJWTConfigGuard(cfg.identityProvider, cfg.identityProviderSource(), cfg.settingName("identity_provider.issuer", "PODIUM_OAUTH_ISSUER"), cfg.oauthIssuer, cfg.oauthAudiences); err != nil {
-				return err
-			}
+			// either accepted credential location. preflightStart refused an
+			// issuer that is not https and an unset audience.
 			verifier := oidcVerifierFromConfig(cfg)
 			// §6.3.3: fail to start if the IdP discovery document or JWKS is
 			// unreachable at boot, rather than serve an unverifiable registry.
@@ -1858,8 +1825,8 @@ func run(ctx context.Context, stop func()) error {
 		// verified provider rejects an unknown org with auth.tenant_unknown;
 		// trusted-headers leaves it in no tenant (an empty view). validate
 		// refuses multi-tenant mode without a request-time verifier
-		// (config.multitenant_no_verifier), and identityVisibilityGuard refuses
-		// a registered provider without one before server.New, so every
+		// (config.multitenant_no_verifier), and preflightStart refuses a
+		// registered provider without one before the listener binds, so every
 		// multi-tenant registry that serves requests installs this router.
 		// WithTenantRouter also selects the §8.1 audit tenant-label rule.
 		rejectUnknownTenant := cfg.identityProvider != "trusted-headers"
@@ -1871,9 +1838,6 @@ func run(ctx context.Context, stop func()) error {
 		log.Printf("multi-tenant mode: routing requests by organization")
 	}
 
-	if err := identityVisibilityGuard(cfg.identityProvider, cfg.identityProviderSource(), providerSelected, cfg.publicMode, verifierInstalled); err != nil {
-		return err
-	}
 	// §13.10 Startup warning for unapplied visibility. It runs here, after
 	// the declared-layer and --layer-path seed above and once the verifier is
 	// known, so it reports the stored layers under the current configuration.

@@ -577,15 +577,18 @@ func TestRun_LateRefusalClosesTheAuditStream(t *testing.T) {
 	rcv := auditharness.NewReceiver(t)
 	t.Setenv("PODIUM_AUDIT_LOG_PATH", rcv.URL())
 	t.Setenv("PODIUM_AUDIT_ANCHOR_INTERVAL_SECONDS", "0")
-	keys := filepath.Join(f.home, "runtime-keys.json")
-	if err := os.WriteFile(keys, []byte("{not json"), 0o600); err != nil {
+	// A SCIM directory file of an earlier release that does not parse is
+	// refused after the rewrite: the import reads the store, so the refusal
+	// cannot move ahead of it as a configuration refusal does (§13.12).
+	legacy := filepath.Join(f.home, "scim.json")
+	if err := os.WriteFile(legacy, []byte("{not json"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PODIUM_RUNTIME_KEYS_PATH", keys)
+	t.Setenv("PODIUM_SCIM_STORE_PATH", legacy)
 
 	_, err := f.boot(t)
-	if err == nil || !strings.HasPrefix(err.Error(), "config.runtime_keys_unavailable") {
-		t.Fatalf("run = %v, want a config.runtime_keys_unavailable refusal", err)
+	if err == nil || !strings.HasPrefix(err.Error(), "config.scim_store_unavailable") {
+		t.Fatalf("run = %v, want a config.scim_store_unavailable refusal", err)
 	}
 	signed := 0
 	for _, rec := range rcv.Records(t) {

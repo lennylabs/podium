@@ -29,11 +29,21 @@ import (
 //
 // Spec: §8.3, §13.8, §13.12
 func openAuditStream(cfg *Config, obs audit.Observer) (*audit.Stream, error) {
-	queueMax, err := audit.ParseQueueMaxBytes(envValue("PODIUM_AUDIT_QUEUE_MAX_BYTES"))
+	opts, err := auditOpenOptions(obs)
 	if err != nil {
 		return nil, err
 	}
-	return audit.Open(context.Background(), cfg.auditLogPath, audit.OpenOptions{
+	return audit.Open(context.Background(), cfg.auditLogPath, opts)
+}
+
+// auditOpenOptions reads the §13.12 transport and queue settings of the
+// audit stream from the environment.
+func auditOpenOptions(obs audit.Observer) (audit.OpenOptions, error) {
+	queueMax, err := audit.ParseQueueMaxBytes(envValue("PODIUM_AUDIT_QUEUE_MAX_BYTES"))
+	if err != nil {
+		return audit.OpenOptions{}, err
+	}
+	return audit.OpenOptions{
 		Service:       "podium-registry",
 		TracingStdout: envValue("PODIUM_TRACING") == "stdout",
 		HeadersFile:   envValue("PODIUM_AUDIT_HEADERS_FILE"),
@@ -42,7 +52,25 @@ func openAuditStream(cfg *Config, obs audit.Observer) (*audit.Stream, error) {
 		KeyFile:       envValue("PODIUM_AUDIT_TLS_KEY_FILE"),
 		QueueMaxBytes: queueMax,
 		Observer:      obs,
-	})
+	}, nil
+}
+
+// auditConfigError makes the config.audit_sink_unavailable refusals that the
+// configuration decides, without opening the stream: the queue bound, the
+// destination list, and the headers and TLS files. openAuditStream still
+// refuses a file destination that cannot be opened for appending, because
+// opening it creates the file.
+//
+// Spec: §8.3, §13.12
+func auditConfigError(cfg *Config) error {
+	opts, err := auditOpenOptions(nil)
+	if err == nil {
+		err = audit.CheckConfig(cfg.auditLogPath, opts)
+	}
+	if err != nil {
+		return auditSinkUnavailable(err)
+	}
+	return nil
 }
 
 // auditSinkUnavailable builds the config.audit_sink_unavailable refusal of

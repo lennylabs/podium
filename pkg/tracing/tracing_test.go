@@ -62,3 +62,23 @@ func TestInit_RejectsUnknownMode(t *testing.T) {
 		t.Fatal("Init accepted an unknown PODIUM_TRACING value")
 	}
 }
+
+// Spec: §13.12 — CheckConfig refuses the PODIUM_TRACING values Init refuses,
+// with the same message, and accepts every value Init accepts.
+func TestCheckConfig_MatchesInit(t *testing.T) {
+	for _, mode := range []string{"", "  ", "off", "none", "false", "stdout", "otlp", "jaeger"} {
+		t.Setenv("PODIUM_TRACING", mode)
+		checkErr := CheckConfig()
+		shutdown, initErr := Init(context.Background(), "test")
+		if initErr == nil {
+			_ = shutdown(context.Background())
+		}
+		if (checkErr == nil) != (initErr == nil) {
+			t.Errorf("PODIUM_TRACING=%q: CheckConfig = %v, Init = %v", mode, checkErr, initErr)
+			continue
+		}
+		if checkErr != nil && checkErr.Error() != initErr.Error() {
+			t.Errorf("PODIUM_TRACING=%q: CheckConfig = %q, Init = %q", mode, checkErr, initErr)
+		}
+	}
+}

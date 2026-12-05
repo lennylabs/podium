@@ -60,13 +60,11 @@ type identityRemovalCheck struct {
 // a dropped environment variable or Helm value removed its provider.
 //
 // A provider the registry recognises but does not verify at request time,
-// such as oauth-device-code or an imported provider with no verifier, is
-// refused here with identityVisibilityGuard's config.identity_provider_unverified,
-// whether or not the store holds the record. Acknowledging a removal cannot
-// admit that start, so the removal code would send the operator to a remedy
-// that ends in the second refusal. The refusal comes before the bootstrap for
-// the same reason as the removal check. identityVisibilityGuard still runs
-// after the verifier phase as the backstop for the same condition.
+// such as oauth-device-code or an imported provider with no verifier, never
+// reaches this check: preflightStart refuses it with
+// config.identity_provider_unverified before the store opens, whether or not
+// the store holds the record, because acknowledging a removal cannot admit
+// that start.
 //
 // An unreadable record fails closed, because the start cannot tell whether it
 // drops verified identity.
@@ -75,9 +73,6 @@ type identityRemovalCheck struct {
 func refuseIdentityProviderRemoval(ctx context.Context, st identityRecordStore, cfg *Config) (identityRemovalCheck, error) {
 	if expectsRequestVerifier(cfg) {
 		return identityRemovalCheck{}, nil
-	}
-	if identity.Default.Has(cfg.identityProvider) && !cfg.publicMode {
-		return identityRemovalCheck{}, identityVisibilityGuard(cfg.identityProvider, cfg.identityProviderSource(), true, cfg.publicMode, false)
 	}
 	recorded, err := st.DataMigrationApplied(ctx, store.DeploymentMarkerVerifiedIdentity)
 	if err != nil {
