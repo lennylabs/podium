@@ -247,3 +247,15 @@ func TestWithoutUnits_PartialTOMLBlockKeepsItsText(t *testing.T) {
 		t.Fatal("a misled cut was kept")
 	}
 }
+
+// Spec: §13.11.3, §6.6.1 (Output units) — BlockEntries names the tables of
+// the block of one ID and nothing for an ID with no block in the file.
+func TestBlockEntries(t *testing.T) {
+	doc := []byte("# podium:begin:srv/a\n[mcp_servers.a]\ncommand = \"a\"\n# podium:end:srv/a\n")
+	if got := BlockEntries(doc, "c.toml", "srv/a"); len(got) != 1 || !slices.Equal(got[0].Name, []string{"mcp_servers", "a"}) {
+		t.Fatalf("srv/a = %+v", got)
+	}
+	if got := BlockEntries(doc, "c.toml", "srv/b"); got != nil {
+		t.Fatalf("srv/b = %+v", got)
+	}
+}
