@@ -217,7 +217,7 @@ func (c *Checker) applyRule(ctx context.Context, m RuleMatch, bundles []fetched,
 			n = res.Accepted[len(res.Accepted)-1].Requirement + 1
 		}
 		for _, a := range group {
-			a.AcceptedBundle.Requirement = n
+			a.Requirement = n
 			res.Accepted = append(res.Accepted, a.AcceptedBundle)
 		}
 	}

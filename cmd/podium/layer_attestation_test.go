@@ -50,7 +50,7 @@ func TestWriteAttestationNotes(t *testing.T) {
 			`(constraint "below_floor")`, "below the mode of the tenant trust floor", "GET /v1/layers/trust_floor",
 		},
 		`{"id":"L","attestation_status":"ingest.attestation_policy_invalid","attestation_details":{"constraint":"missing_required_type"}}`: {
-			"omits a type that the tenant trust floor requires", "--trust-require-type <type>",
+			"omits a type that the tenant trust floor requires", "--id <id> --trust-require-type <type>",
 		},
 		`{"id":"L","attestation_status":"ingest.attestation_policy_invalid","attestation_details":{"constraint":"signer_outside_floor"}}`: {
 			"matches no signer entry of the tenant trust floor",
