@@ -19,6 +19,9 @@ type errorCodeMeta struct {
 	// suggestedAction is the operator remediation hint. Empty when the
 	// code has no single actionable remediation.
 	suggestedAction string
+	// byConstraint replaces suggestedAction for an envelope whose
+	// details.constraint names a cause with a remediation of its own.
+	byConstraint map[string]string
 }
 
 // errorCodeRegistry maps a §6.10 namespaced code to its envelope
@@ -96,8 +99,16 @@ var errorCodeRegistry = map[string]errorCodeMeta{
 	"ingest.attestation_invalid": {
 		suggestedAction: "Rebuild the attestation directory within the limits, or rename the package directories the details list.",
 	},
+	// Spec: §4.7.11 (Tenant trust floor) — a policy that the tenant trust
+	// floor makes invalid is fixed against the floor, which the generic
+	// hint does not name.
 	"ingest.attestation_policy_invalid": {
 		suggestedAction: "Update the layer's trust policy with `podium layer update` so that it holds a requirement and names only configured Sigstore instances.",
+		byConstraint: map[string]string{
+			"below_floor":           floorPolicyAction,
+			"missing_required_type": floorPolicyAction,
+			"signer_outside_floor":  floorPolicyAction,
+		},
 	},
 	// The public-good root is stale until a refresh succeeds, which the
 	// registry retries on its own, so a later reingest can succeed without
@@ -166,6 +177,10 @@ var errorCodeRegistry = map[string]errorCodeMeta{
 	},
 }
 
+// floorPolicyAction is the suggested action of a layer trust policy that the
+// tenant trust floor makes invalid.
+const floorPolicyAction = "Update the layer's trust policy with `podium layer update` until it meets the tenant trust floor; a tenant admin lists every reason the floor makes it invalid with GET /v1/layers/trust_floor. A layer declared in registry.yaml takes its policy from the declaration, so change the declaration and restart the registry."
+
 // admissionCode returns the §6.10 code of a §13.4 stored-row admission
 // refusal: the sentinel's own text, which is the code it names. None of the
 // codes has a registry entry, so each is served retryable: false.
@@ -181,7 +196,8 @@ func admissionCode(err error) string {
 }
 
 // enrichEnvelope fills the retryable flag and suggested_action from the
-// per-code registry when the caller has not already set them. An
+// per-code registry when the caller has not already set them, taking the
+// action of the details' constraint where the code names one for it. An
 // explicitly-set retryable=true is never downgraded, and a caller-set
 // suggested_action wins over the default.
 func enrichEnvelope(e *ErrorResponse) {
@@ -192,7 +208,11 @@ func enrichEnvelope(e *ErrorResponse) {
 	if meta.retryable {
 		e.Retryable = true
 	}
-	if e.SuggestedAction == "" {
-		e.SuggestedAction = meta.suggestedAction
+	if e.SuggestedAction != "" {
+		return
+	}
+	e.SuggestedAction = meta.suggestedAction
+	if constraint, _ := e.Details["constraint"].(string); meta.byConstraint[constraint] != "" {
+		e.SuggestedAction = meta.byConstraint[constraint]
 	}
 }

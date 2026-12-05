@@ -44,6 +44,17 @@ func TestWriteAttestationNotes(t *testing.T) {
 		`{"id":"L","attestation_status":"ingest.attestation_policy_invalid","attestation_details":{"constraint":"no_requirements"}}`: {
 			"Update the policy with `podium layer update`.",
 		},
+		// Spec: §4.7.11 (Tenant trust floor). A policy the floor makes
+		// invalid gets the step that names the floor.
+		`{"id":"L","attestation_status":"ingest.attestation_policy_invalid","attestation_details":{"constraint":"below_floor"}}`: {
+			`(constraint "below_floor")`, "below the mode of the tenant trust floor", "GET /v1/layers/trust_floor",
+		},
+		`{"id":"L","attestation_status":"ingest.attestation_policy_invalid","attestation_details":{"constraint":"missing_required_type"}}`: {
+			"omits a type that the tenant trust floor requires", "--trust-require-type <type>",
+		},
+		`{"id":"L","attestation_status":"ingest.attestation_policy_invalid","attestation_details":{"constraint":"signer_outside_floor"}}`: {
+			"matches no signer entry of the tenant trust floor",
+		},
 		`{"id":"L","attestation_status":"ok","attestation_dropped":2}`:                        {"the last cycle dropped 2 artifacts; `podium layer reingest L`"},
 		`{"id":"L","trust_mode":"none","attestation_status":"ingest.attestation_root_stale"}`: {"no cycle updates its attestation record", "PODIUM_ATTESTATION_TRUSTED_ROOT_FILE"},
 		`{"id":"L","attestation_status":"ingest.source_unreachable","attestation_details":{"constraint":"fetch_deadline","operation":"lineage_query"}}`: {

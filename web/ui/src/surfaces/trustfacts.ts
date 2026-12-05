@@ -45,6 +45,12 @@ export const nextSteps: Record<string, string> = {
     'The attestation directory on the tracked ref, or the bundle entry the details name, cannot be read as a directory of regular files. Replace a directory, a dangling symbolic link, or a link to a directory with the bundle file, and run the signing workflow again.',
   'ingest.attestation_invalid|limits':
     "The attestation directory on the tracked ref exceeds the limits. Run the signing workflow with recover, which rebuilds the directory from that run's bundles.",
+  'ingest.attestation_policy_invalid|below_floor':
+    "The layer's trust mode is below the mode of the tenant trust floor. Raise it with `podium layer update --trust <mode>`. A tenant admin lists every reason the floor makes the policy invalid with `GET /v1/layers/trust_floor`. A layer declared in registry.yaml takes its policy from the declaration: change the declaration and restart the registry.",
+  'ingest.attestation_policy_invalid|missing_required_type':
+    "The layer's trust_require_types omits a type that the tenant trust floor requires. Pass every type the layer requires, the floor's types included, with `podium layer update --trust-require-type <type>`, because the values replace the stored list. A tenant admin lists every reason the floor makes the policy invalid with `GET /v1/layers/trust_floor`. A layer declared in registry.yaml takes its policy from the declaration: change the declaration and restart the registry.",
+  'ingest.attestation_policy_invalid|signer_outside_floor':
+    "A signer of the layer's trust policy matches no signer entry of the tenant trust floor, and a key-based signer matches none. Replace it with a signer the floor admits through `podium layer update`. A tenant admin lists every reason the floor makes the policy invalid with `GET /v1/layers/trust_floor`. A layer declared in registry.yaml takes its policy from the declaration: change the declaration and restart the registry.",
   'ingest.attestation_policy_invalid|':
     "The layer's trust policy does not meet the registry default, or names an instance the registry no longer configures. Update the policy with `podium layer update`.",
   'ingest.attestation_root_stale|':
