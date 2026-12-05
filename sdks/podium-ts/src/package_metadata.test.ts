@@ -36,7 +36,7 @@ const NODE_DOCS = [
 
 // SIGSTORE_NODE_RANGE is the engines range of the pinned @sigstore/verify,
 // @sigstore/bundle, and @sigstore/core releases, the narrowest of the four
-// (@sigstore/protobuf-specs 0.5.2 admits Node.js 20.5 and later), and
+// (@sigstore/protobuf-specs 0.5.2 declares `^18.17.0 || >=20.5.0`), and
 // SIGSTORE_NODE_PROSE is the way the documents state it. A new pin that
 // changes the range changes both, together with the engines field and the
 // documents.
@@ -73,8 +73,9 @@ describe("package metadata", () => {
     }
   });
 
-  // Spec: §7.6.3 — the package names the Node.js releases that its pinned
-  // Sigstore releases support, and every document names the same releases.
+  // Spec: §7.6.3 — the client verifies with the exact Sigstore releases the
+  // package names as optional peer dependencies. Those releases declare the
+  // Node.js range, so the engines field and every document name it too.
   it("names the Sigstore Node.js range in the engines field and in every document", () => {
     expect(pkg.engines?.node).toBe(SIGSTORE_NODE_RANGE);
     for (const name of ["@sigstore/verify", "@sigstore/bundle", "@sigstore/core"]) {

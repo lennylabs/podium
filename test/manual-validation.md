@@ -343,7 +343,7 @@ rm -rf "$WORK"
 | S145 | `podium sync` and `podium verify` check author attestations under a consumer policy, pin signers, and keep the overlay off `require` IDs | standalone | none | none | none |
 | S146 | Output ownership skips a contested skill directory and holds it until `podium output release`, and a marketplace render fails its target on a refused record | standalone | none | none | none |
 | S147 | `podium-mcp` checks author attestations on each load under `require` and `warn`, and refuses an uncached bundle offline | standalone | none | none | none |
-| S148 | The Python and TypeScript SDKs check author attestations under a consumer policy | standalone | none | none | none |
+| S148 | The Python and TypeScript SDKs check author attestations under a consumer policy | standalone | none | none | Python 3.10+, Node.js 22.22.2+, 24.15.0+, or 26+, package-index access for the SDK dependencies |
 | S149 | A filesystem-source sync checks a layer signed under a root, and the signer and verifier refuse malformed hashes and 0.7.0 keyless envelopes | solo | none | none | none |
 | S150 | A SQLite store that 0.7.0 wrote migrates its keys at the first start in the default layout, refuses elsewhere until `layer-keys migrate` runs, and a store from a newer release is refused | standalone | none | none | none |
 | S151 | A Postgres store that 0.7.0 wrote refuses this build until `layer-keys migrate` runs, and the rollback restores the backup | standard | none | none | Postgres (Docker) |
