@@ -12,10 +12,12 @@ import (
 // string that holds a character of the §4.2 control-character set is written
 // as a quoted string in which each such character is an escape sequence, so a
 // line feed in a refused ID cannot split the line and an escape sequence
-// cannot reach the operator's terminal. Every other character, a quote or a
-// backslash included, is written as itself, and a string that holds no such
-// character is returned unchanged, so the line for an ordinary ID stays as it
-// was.
+// cannot reach the operator's terminal. Inside the quotes a backslash and a
+// double quote are escaped too, so the quoted form reads back to exactly one
+// string: without that, a literal backslash followed by n would read as an
+// escaped line feed. Every other character is written as itself, and a string
+// that holds no such control character is returned unchanged, backslashes and
+// quotes included, so the line for an ordinary ID stays as it was.
 //
 // Spec: §4.2 (Refused IDs in command output)
 func escapeIDControl(s string) string {
@@ -33,9 +35,13 @@ func escapeIDControl(s string) string {
 			i++
 			continue
 		}
-		if manifest.IsIDControlCharacter(r) {
+		switch {
+		case manifest.IsIDControlCharacter(r):
 			b.WriteString(controlEscape(r))
-		} else {
+		case r == '\\' || r == '"':
+			b.WriteByte('\\')
+			b.WriteRune(r)
+		default:
 			b.WriteString(s[i : i+size])
 		}
 		i += size
