@@ -283,7 +283,7 @@ func TestLayerUpdate_MarkResetLocalSource(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if resp.StatusCode != c.want || (c.want == http.StatusForbidden && (!strings.Contains(string(body), "local_source") || stored.Mark == nil || stored.TrustMode != "")) {
+			if resp.StatusCode != c.want || (c.want == http.StatusForbidden && (!strings.Contains(string(body), "local_source") || !strings.Contains(string(body), "trust policy") || stored.Mark == nil || stored.TrustMode != "")) {
 				t.Fatalf("status %d, want %d: %s; stored record %+v", resp.StatusCode, c.want, body, stored.AttestationRecord)
 			}
 		})
@@ -341,15 +341,16 @@ func TestLayerUpdate_LocalResetWithACommitRefusedAsOnAReingest(t *testing.T) {
 	}
 }
 
-// fileRepo seeds a git layer whose repository is a file:// path on the
-// registry host, which the local-source rule reaches.
-// networkRepo makes cfg a git layer of a network repository.
+// networkRepo makes cfg a git layer of a network repository, which the
+// local-source rule does not reach.
 func networkRepo(cfg *store.LayerConfig) {
 	cfg.SourceType = "git"
 	cfg.Repo = "https://github.com/acme/own.git"
 	cfg.Ref = "main"
 }
 
+// fileRepo seeds a git layer whose repository is a file:// path on the
+// registry host, which the local-source rule reaches.
 func fileRepo(cfg *store.LayerConfig) {
 	cfg.SourceType = "git"
 	cfg.Repo = "file:///srv/repos/own.git"

@@ -368,3 +368,32 @@ func TestLoadDomain_FoldCountsWhatFoldingSurfaces(t *testing.T) {
 		t.Errorf("direct set = %s, want %s", got, want)
 	}
 }
+
+// Spec: §4.5.5 (Visibility-aware counts) — an artifact the parent's exclude:
+// matches neither counts toward a subdomain's fold nor keeps it from folding.
+// Under fold_below_artifacts 2 with the parent excluding finance/sub/drop and
+// ops/run/b: sub, whose second artifact the parent excludes, folds and
+// surfaces one artifact, and mixed, whose import from outside the parent
+// excludes, folds as well.
+func TestLoadDomain_FoldLeavesOutWhatTheParentExcludes(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	reg := dlRegistry(t, []string{"ops/run/b", "finance/sub/keep", "finance/sub/drop", "finance/mixed/m", "finance/big/x", "finance/big/y"}, map[string]string{
+		"L1\x00finance":       "---\nexclude: [\"finance/sub/drop\", \"ops/run/b\"]\ndiscovery:\n  fold_below_artifacts: 2\n---\n",
+		"L1\x00finance/mixed": "---\ninclude: [\"ops/run/b\"]\n---\n",
+	})
+	res, err := reg.LoadDomain(ctx, publicID, "finance", core.LoadDomainOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := subPaths(res.Subdomains), "finance/big"; got != want {
+		t.Errorf("subdomains = %s, want %s", got, want)
+	}
+	var folded []string
+	for _, n := range res.Notable {
+		folded = append(folded, n.ID+"<"+n.FoldedFrom+">")
+	}
+	if got, want := strings.Join(folded, " "), "finance/mixed/m<mixed> finance/sub/keep<sub>"; got != want {
+		t.Errorf("notable = %s, want %s", got, want)
+	}
+}
