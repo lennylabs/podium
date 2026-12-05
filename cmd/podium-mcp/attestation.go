@@ -66,7 +66,7 @@ func (s *mcpServer) newAttestationChecker() *attest.Checker {
 //
 // Spec: §4.7.11 (Attestation check, step 8), §7.3.5
 func (s *mcpServer) prepareBundleRequest(req *http.Request) {
-	if tok, err := s.bearerToken(); err == nil && tok != "" {
+	if tok, err := s.callBearerToken(); err == nil && tok != "" {
 		req.Header.Set("Authorization", "Bearer "+tok)
 	}
 	if s.cfg.tenantID != "" {

@@ -89,6 +89,29 @@ var (
 	ErrExpiredToken = errors.New("device-code: expired_token")
 )
 
+// RefusalError is an answer of the identity provider that refuses the
+// request with a 4xx status, such as an unknown client, a refused device
+// authorization, or a revoked refresh token. It is distinct from a failure to
+// reach the identity provider and from a 5xx answer, which a caller treats as
+// an unavailable identity provider rather than a refusal (§6.10).
+type RefusalError struct {
+	// Status is the HTTP status of the answer.
+	Status int
+	msg    string
+}
+
+func (e *RefusalError) Error() string { return e.msg }
+
+// answerError is the error of an identity-provider answer with status that
+// issued no token: a *RefusalError for a 4xx status and a plain error
+// otherwise.
+func answerError(status int, msg string) error {
+	if status >= 400 && status < 500 {
+		return &RefusalError{Status: status, msg: msg}
+	}
+	return errors.New(msg)
+}
+
 // Initiate POSTs to the device authorization endpoint and returns the
 // DeviceAuth payload. The caller surfaces VerificationURL and UserCode
 // to the user.
@@ -120,8 +143,8 @@ func (f DeviceCodeFlow) Initiate(ctx context.Context) (*DeviceAuth, error) {
 	if resp.StatusCode != http.StatusOK {
 		var envelope errorEnvelope
 		_ = json.NewDecoder(resp.Body).Decode(&envelope)
-		return nil, fmt.Errorf("device-code initiate: HTTP %d: %s",
-			resp.StatusCode, envelope.Error)
+		return nil, answerError(resp.StatusCode, fmt.Sprintf("device-code initiate: HTTP %d: %s",
+			resp.StatusCode, envelope.Error))
 	}
 	var raw struct {
 		DeviceCode              string `json:"device_code"`
@@ -204,7 +227,7 @@ func (f DeviceCodeFlow) PollOnce(ctx context.Context, auth *DeviceAuth) (*Tokens
 
 	var envelope errorEnvelope
 	if err := json.NewDecoder(resp.Body).Decode(&envelope); err != nil {
-		return nil, fmt.Errorf("device-code token: HTTP %d", resp.StatusCode)
+		return nil, answerError(resp.StatusCode, fmt.Sprintf("device-code token: HTTP %d", resp.StatusCode))
 	}
 	switch envelope.Error {
 	case "authorization_pending":
@@ -216,7 +239,7 @@ func (f DeviceCodeFlow) PollOnce(ctx context.Context, auth *DeviceAuth) (*Tokens
 	case "expired_token":
 		return nil, ErrExpiredToken
 	default:
-		return nil, fmt.Errorf("device-code token: %s — %s", envelope.Error, envelope.Description)
+		return nil, answerError(resp.StatusCode, fmt.Sprintf("device-code token: %s — %s", envelope.Error, envelope.Description))
 	}
 }
 
@@ -287,13 +310,13 @@ func (f DeviceCodeFlow) Refresh(ctx context.Context, refreshToken string) (*Toke
 
 	var envelope errorEnvelope
 	if err := json.NewDecoder(resp.Body).Decode(&envelope); err != nil {
-		return nil, fmt.Errorf("device-code refresh: HTTP %d", resp.StatusCode)
+		return nil, answerError(resp.StatusCode, fmt.Sprintf("device-code refresh: HTTP %d", resp.StatusCode))
 	}
 	switch envelope.Error {
 	case "invalid_grant", "access_denied":
 		return nil, ErrAccessDenied
 	default:
-		return nil, fmt.Errorf("device-code refresh: %s — %s", envelope.Error, envelope.Description)
+		return nil, answerError(resp.StatusCode, fmt.Sprintf("device-code refresh: %s — %s", envelope.Error, envelope.Description))
 	}
 }
 
