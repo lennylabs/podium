@@ -1961,7 +1961,7 @@ Signs an artifact's content hash, or a raw content hash, outside the ingest flow
 
 ```
 podium sign <artifact> [--registry <url>] [--provider <name>]
-podium sign --content-hash sha256:<hex> [--provider <name>]
+podium sign --content-hash <sha256:hex or sha384:hex> [--provider <name>]
 ```
 
 The `<artifact>` form resolves the artifact's canonical content hash through the registry and then signs it. The `--content-hash` form signs a raw hash without resolving an artifact. Pass exactly one of the two.
@@ -1969,7 +1969,7 @@ The `<artifact>` form resolves the artifact's canonical content hash through the
 | Flag | Effect |
 |:--|:--|
 | `--registry <url>` | Registry URL used to resolve the `<artifact>` form. Defaults to `PODIUM_REGISTRY`. |
-| `--content-hash sha256:<hex>` | Sign this content hash directly, instead of resolving an artifact. The default `registry-managed` provider accepts `sha256:` followed by 64 lowercase hexadecimal digits or `sha384:` followed by 96, and refuses any other value, such as one with an uppercase digit or another tag, with `sign failed:` and exit status 1, without signing. `--provider noop` signs any value, and `--provider sigstore-keyless` refuses every tag other than `sha256:`, as before. |
+| `--content-hash <hash>` | Sign this content hash directly, instead of resolving an artifact. The default `registry-managed` provider accepts `sha256:` followed by 64 lowercase hexadecimal digits or `sha384:` followed by 96, and refuses any other value, such as one with an uppercase digit or another tag, with `sign failed:` and exit status 1, without signing. `--provider noop` signs any value, and `--provider sigstore-keyless` refuses every tag other than `sha256:`, as before. |
 | `--provider <name>` | Signature provider: `registry-managed`, `sigstore-keyless`, or `noop`. Defaults to `PODIUM_SIGNATURE_PROVIDER`, then `registry-managed`. |
 
 | Provider | Behavior |
@@ -2005,7 +2005,7 @@ Verifies a signature ad hoc.
 
 ```
 podium verify <artifact>[@layer:<layer-ref>] [--registry <url>] [--provider <name>] [--signature <envelope>]
-podium verify --content-hash sha256:<hex> --signature <envelope> [--provider <name>]
+podium verify --content-hash <sha256:hex or sha384:hex> --signature <envelope> [--provider <name>]
 ```
 
 | Form | What it verifies |
@@ -2017,7 +2017,7 @@ podium verify --content-hash sha256:<hex> --signature <envelope> [--provider <na
 | Flag | Effect |
 |:--|:--|
 | `--registry <url>` | Registry URL used to resolve the `<artifact>` form. Defaults to `PODIUM_REGISTRY`. |
-| `--content-hash sha256:<hex>` | Verify against this content hash directly, instead of resolving an artifact. The default `registry-managed` provider accepts `sha256:` followed by 64 lowercase hexadecimal digits or `sha384:` followed by 96, and refuses any other value before it checks the signature, printing `verify failed: signature_invalid:` followed by the reason, with exit status 1. `--provider noop` refuses every envelope, and `--provider sigstore-keyless` refuses every tag other than `sha256:`, as before. |
+| `--content-hash <hash>` | Verify against this content hash directly, instead of resolving an artifact. The default `registry-managed` provider accepts `sha256:` followed by 64 lowercase hexadecimal digits or `sha384:` followed by 96, and refuses any other value before it checks the signature, printing `verify failed: signature_invalid:` followed by the reason, with exit status 1. `--provider noop` refuses every envelope, and `--provider sigstore-keyless` refuses every tag other than `sha256:`, as before. |
 | `--signature <envelope>` | Signature envelope to verify. Pairs with `--content-hash`. In the `<artifact>` form, it is verified against the resolved content hash in addition to the served delivery signature. |
 | `--provider <name>` | Signature provider: `registry-managed`, `sigstore-keyless`, or `noop`. Defaults to `PODIUM_SIGNATURE_PROVIDER`, then `registry-managed`. |
 
