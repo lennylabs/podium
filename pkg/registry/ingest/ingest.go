@@ -533,12 +533,14 @@ type RejectedArtifact struct {
 	// Details carries the structured detail the rejecting rule defines: the
 	// constraint of the §4.1 unparseable-manifest rule
 	// (manifest_unparseable), of the §4.6 no-inheritance rule
-	// (extends_removed), of the §4.1 removed-type rule (type_removed), and of
-	// the §7.3.1 registry-assigned-version rule
+	// (extends_removed), of the §4.1 removed-type rule (type_removed), of the
+	// §4.1 MCP server name rule (mcp_server_name), of the §4.2
+	// control-character rule (id_control_character), of the §4.2 ID length
+	// rule (id_length), and of the §7.3.1 registry-assigned-version rule
 	// (auto_version_duplicate_content). It is nil for every rule that defines
 	// none.
 	//
-	// Spec: §4.1, §4.6, §7.3.1
+	// Spec: §4.1, §4.2, §4.6, §7.3.1
 	Details map[string]any
 }
 

@@ -2991,12 +2991,15 @@ func (e *LayerEndpoint) runIngestAndRespond(w http.ResponseWriter, r *http.Reque
 	// for reasons other than lint or immutability (sensitivity floor,
 	// cross-layer collision, the §4.1 unparseable-manifest rule's
 	// manifest_unparseable, the §4.6 no-inheritance rule's extends_removed,
-	// the §4.1 removed-type rule's type_removed, the registry-assigned-version
-	// rule, quota). Without this a reingest that accepts nothing returns
-	// accepted:0 with no indication of why, which is indistinguishable from
-	// "the snapshot was empty." An entry carries details only when the
-	// rejecting rule defines them, as the manifest_unparseable,
-	// extends_removed, type_removed, and auto_version_duplicate_content
+	// the §4.1 removed-type rule's type_removed, the §4.1 MCP server name
+	// rule's mcp_server_name, the §4.2 control-character rule's
+	// id_control_character, the §4.2 ID length rule's id_length, the
+	// registry-assigned-version rule, quota). Without this a reingest that
+	// accepts nothing returns accepted:0 with no indication of why, which is
+	// indistinguishable from "the snapshot was empty." An entry carries
+	// details only when the rejecting rule defines them, as the
+	// manifest_unparseable, extends_removed, type_removed, mcp_server_name,
+	// id_control_character, id_length, and auto_version_duplicate_content
 	// constraints are.
 	//
 	// Spec: §6.10 (Internal failures) — a reason that holds a dependency's
