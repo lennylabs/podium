@@ -117,6 +117,63 @@ describe("overlay merge", () => {
     expect(res.total_matched).toBe(2);
   });
 
+  // Spec: §5, §6.4 (Overlay layer label) — every result the overlay serves
+  // carries the layer `overlay`, an overlay-only hit and a hit whose ID the
+  // registry also returns, whatever the overlay directory is called; a
+  // registry-only hit keeps the layer the registry names.
+  it("labels the hits the overlay serves overlay", async () => {
+    const overlay = join(dir, "team");
+    await overlayArtifact(overlay, "drafts/routing-helper", { desc: "validate routing numbers" });
+    await overlayArtifact(overlay, "shared/router", { desc: "local routing draft" });
+    const fetcher: typeof fetch = async () =>
+      new Response(
+        JSON.stringify({
+          total_matched: 2,
+          results: [
+            { id: "shared/router", type: "prompt", description: "routing", layer: "team" },
+            { id: "shared/legacy-router", type: "prompt", description: "old routing", layer: "team" },
+          ],
+        }),
+        { status: 200 },
+      );
+    const c = new Client({ registry: "http://reg", overlayPath: overlay, fetcher });
+    const res = await c.searchArtifacts("routing");
+    const layers = Object.fromEntries((res.results ?? []).map((r) => [r.id, r.layer]));
+    expect(layers).toEqual({ "drafts/routing-helper": "overlay", "shared/router": "overlay", "shared/legacy-router": "team" });
+  });
+
+  // Spec: §5, §6.4 (Collisions with registry-side artifacts, Overlay layer
+  // label) — a registry result whose ID the overlay holds describes the
+  // overlay's copy, as loadArtifact does, whether or not the overlay's text
+  // matches the query; one whose overlay copy fails the type filter is dropped.
+  for (const overlayDesc of ["an unrelated local draft text", "local budget draft"]) {
+    it(`replaces the registry result with the overlay copy (${overlayDesc})`, async () => {
+      const overlay = join(dir, "team");
+      await overlayArtifact(overlay, "shared/variance", { type: "rule", desc: overlayDesc });
+      const fetcher: typeof fetch = async () =>
+        new Response(
+          JSON.stringify({
+            total_matched: 2,
+            results: [
+              { id: "shared/variance", type: "rule", version: "1.0.0", description: "budget helper", layer: "team",
+                attestation_outcome: { outcome: "verified" } },
+              { id: "shared/other", type: "rule", version: "1.0.0", description: "budget other", layer: "team" },
+            ],
+          }),
+          { status: 200 },
+        );
+      const c = new Client({ registry: "http://reg", overlayPath: overlay, fetcher });
+      const byID = new Map(((await c.searchArtifacts("budget")).results ?? []).map((r) => [r.id, r]));
+      const got = byID.get("shared/variance");
+      expect([got?.layer, got?.version, got?.description, got?.attestation_outcome]).toEqual([
+        "overlay", "0.1.0", overlayDesc, undefined,
+      ]);
+      expect(byID.get("shared/other")?.layer).toBe("team");
+      const typed = await c.searchArtifacts("budget", { type: "agent" });
+      expect((typed.results ?? []).map((r) => r.id)).not.toContain("shared/variance");
+    });
+  }
+
   // Spec: §7.2 (Attestation outcome of a listed artifact), §6.4 — fusing the
   // overlay keeps the outcome the registry serves on a registry hit, and an
   // overlay hit, which the registry never evaluated, carries none.

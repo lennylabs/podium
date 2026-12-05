@@ -140,6 +140,8 @@ describe("loadDomain overlay merge", () => {
     const d = got.get("finance/draft-helper");
     expect(d).toBeDefined();
     expect(d?.overlay).toBe(true);
+    // spec: §5, §6.4 (Overlay layer label) — the entry names its serving layer.
+    expect(d?.layer).toBe("overlay");
     expect(d?.source).toBe("signal");
     expect(d?.summary).toBe("in-progress finance helper");
     expect(got.has("finance/x")).toBe(true);

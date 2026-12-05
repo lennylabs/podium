@@ -394,6 +394,44 @@ func TestRunLint_OpenFailureAndWriteFailure(t *testing.T) {
 	}
 }
 
+// Spec: §7.3.1 (Catalog advisories), §4.6 (Same-ID copies) — runLint runs the
+// catalog advisories over the copy a filesystem-source sync overrides: the
+// org copy of ops/close draws its own lint.thin_description, which carries
+// the canonical ID and names the org layer, and the two copies, whose
+// descriptions are equal, draw no lint.colliding_descriptions.
+func TestRunLint_AdvisesOverriddenCopies(t *testing.T) {
+	root := t.TempDir()
+	files := map[string]string{
+		".registry-config":           "multi_layer: true\nlayer_order:\n  - org\n  - team\n",
+		"org/ops/close/ARTIFACT.md":  "---\ntype: agent\nversion: 1.0.0\ndescription: close books\n---\n\nOrg.\n",
+		"team/ops/close/ARTIFACT.md": "---\ntype: agent\nversion: 1.0.0\ndescription: close books\n---\n\nTeam.\n",
+	}
+	for rel, body := range files {
+		p := filepath.Join(root, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatalf("write %s: %v", rel, err)
+		}
+	}
+	var stdout, stderr bytes.Buffer
+	if rc := runLint(context.Background(), &stdout, &stderr, root, true, false, lint.SeverityError); rc != 0 {
+		t.Fatalf("runLint = %d, want 0; stderr=%q", rc, stderr.String())
+	}
+	for _, want := range []string{
+		`[warning] ops/close: description is thin (11 chars, 2 words)`,
+		`[warning] ops/close: overridden copy in layer "org": description is thin (11 chars, 2 words)`,
+	} {
+		if !strings.Contains(stdout.String(), want) {
+			t.Errorf("stdout = %q, want the line %q", stdout.String(), want)
+		}
+	}
+	if strings.Contains(stdout.String(), "lint.colliding_descriptions") {
+		t.Errorf("stdout = %q, want no collision between two copies of one ID", stdout.String())
+	}
+}
+
 // Spec: §7.3.1 — a --fail-on value other than error or warning is a usage
 // error that exits 2 before the registry is opened.
 func TestLintCmd_FailOnUsage(t *testing.T) {

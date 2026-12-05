@@ -176,7 +176,8 @@ func verifyAttestation(ctx context.Context, w io.Writer, att *sync.Attestation, 
 // reportAttestationResult reports the outcome of a check that did not
 // refuse the record: the mode, the warnings under warn, the package digest
 // that podium sync records, and the signer and attested time of each bundle
-// that met a requirement.
+// that met a requirement, one line per bundle, numbered by the requirement
+// it met.
 func reportAttestationResult(w io.Writer, mode attest.Mode, res attest.Result) {
 	_, _ = fmt.Fprintf(w, "attestation: mode %s\n", mode)
 	if !res.Checked {
@@ -192,12 +193,12 @@ func reportAttestationResult(w io.Writer, mode attest.Mode, res attest.Result) {
 	if res.PackageDigest != "" {
 		_, _ = fmt.Fprintf(w, "package_digest: %s\n", res.PackageDigest)
 	}
-	for i, a := range res.Accepted {
+	for _, a := range res.Accepted {
 		at := "none"
 		if !a.AttestedTime.IsZero() {
 			at = a.AttestedTime.UTC().Format(time.RFC3339)
 		}
 		_, _ = fmt.Fprintf(w, "requirement %d: bundle %s signer instance=%q issuer=%q identity=%q attested_time=%s\n",
-			i+1, a.Digest, a.Instance, a.Issuer, a.Identity, at)
+			a.Requirement, a.Digest, a.Instance, a.Issuer, a.Identity, at)
 	}
 }

@@ -54,6 +54,7 @@ import {
   type DeviceCodeErrorReason,
   type Tokens,
 } from "./oauth.js";
+import { RESERVED_LAYER_ID } from "./layerid.js";
 import { namesDotGit } from "./reserved_names.js";
 import { isSynthesizedSkillDocument } from "./skill_document.js";
 import { BundleNotFound, BundleUnavailable, Checker, type BundleSource } from "./attest/check.js";
@@ -139,6 +140,10 @@ export interface ArtifactDescriptor {
   // registry serves for the version the result names, absent for
   // not_evaluated and on a workspace-overlay hit.
   attestation_outcome?: AttestationOutcome;
+  // spec: §5, §4.6 (Same-ID copies) — the serving layer of the result for the
+  // caller, as the registry names it; `overlay` for a hit that the workspace
+  // overlay serves (§6.4 Overlay layer label).
+  layer?: string;
 }
 
 // AttestationOutcome is the §7.2 attestation_outcome member the registry
@@ -202,6 +207,9 @@ export interface LoadDomainNotable {
   source?: string;
   folded_from?: string;
   overlay?: boolean;
+  // spec: §5 — the serving layer of the entry; `overlay` for an entry the
+  // workspace overlay serves (§6.4 Overlay layer label).
+  layer?: string;
   // spec: §7.2 (Attestation outcome of a listed artifact) — absent for
   // not_evaluated and on an overlay entry.
   attestation_outcome?: AttestationOutcome;
@@ -270,12 +278,30 @@ function overlayHasDomainContent(
   return records.some((r) => underRest(r.id, path) !== "");
 }
 
+// overlaySearchDescriptor maps an overlay artifact to a search result ranked
+// at score. The overlay serves the result, so its layer is the overlay label
+// and it carries no registry-only member (§5, §6.4 Overlay layer label).
+function overlaySearchDescriptor(a: OverlayArtifact, score: number): ArtifactDescriptor {
+  return {
+    id: a.id,
+    type: a.type,
+    version: a.version,
+    description: a.description,
+    tags: [...a.tags],
+    score,
+    layer: RESERVED_LAYER_ID,
+  };
+}
+
 // overlayArtifactDescriptor maps an overlay artifact to a load_domain notable
-// descriptor, tagged as overlay-sourced (§4.5.5).
+// descriptor, tagged as overlay-sourced (§4.5.5). Its layer is the overlay
+// label, the serving layer §5 requires on every notable entry (§6.4 Overlay
+// layer label).
 function overlayArtifactDescriptor(rec: OverlayArtifact): LoadDomainNotable {
   return {
     id: rec.id,
     type: rec.type,
+    layer: RESERVED_LAYER_ID,
     version: rec.version,
     summary: rec.description,
     overlay: true,
@@ -865,7 +891,9 @@ export class LoadedArtifact {
   // unattested layer member, absent when the response omits it. overrides
   // lists the visible layers below the serving layer that hold the ID,
   // highest first, outside the record and absent when the response omits
-  // the member. A §6.4 workspace-overlay load carries none of the three.
+  // the member. A §6.4 workspace-overlay load carries the layer `overlay`
+  // (§6.4 Overlay layer label), whatever the overlay directory is called,
+  // and neither deliveryRecord nor overrides.
   layer?: string;
   deliveryRecord?: number;
   overrides?: string[];
@@ -959,7 +987,8 @@ export class BatchResult {
   // unattested layer member, absent when the response omits it. overrides
   // lists the visible layers below the serving layer that hold the ID,
   // highest first, outside the record and absent when the response omits
-  // the member. A §6.4 workspace-overlay load carries none of the three.
+  // the member. A batch entry is always registry-served; the workspace
+  // overlay answers no batch load.
   layer?: string;
   deliveryRecord?: number;
   overrides?: string[];
@@ -2137,29 +2166,34 @@ export class Client {
     opts: { type?: string; scope?: string; tags?: string[]; topK?: number; sessionID?: string },
   ): Promise<SearchResult> {
     const index = await this.overlayIndex(opts.sessionID ?? "");
-    const registryResults = body.results ?? [];
-    if (!index) return { ...body, results: registryResults };
+    if (!index) return { ...body, results: body.results ?? [] };
     const topK = opts.topK ?? 10;
+    const filters = { type: opts.type, scope: opts.scope, tags: opts.tags };
+    // spec: §5, §6.4 (Collisions with registry-side artifacts) — the overlay
+    // replaces the registry's copy of every ID it holds, whether or not the
+    // overlay's own text matches the query, so each such registry result
+    // describes the overlay copy, as loadArtifact does, and one whose overlay
+    // copy fails the filters leaves the results.
+    const eligible = new Set(index.search("", { ...filters, topK: Math.max(index.artifacts.size, 1) }).map((a) => a.id));
+    const served: ArtifactDescriptor[] = [];
+    for (const r of body.results ?? []) {
+      const held = index.get(r.id);
+      if (!held) served.push(r);
+      else if (eligible.has(r.id)) served.push(overlaySearchDescriptor(held, r.score ?? 0));
+    }
+    const total = Math.max((body.total_matched ?? 0) - ((body.results ?? []).length - served.length), 0);
+    const registryResults = served;
     // spec §6.4: thread `scope` into the overlay search so a scoped query
     // excludes out-of-scope overlay artifacts, matching the registry stream
     // and the Go MCP server.
-    const hits = index.search(query, { type: opts.type, scope: opts.scope, tags: opts.tags, topK });
-    if (hits.length === 0) return { ...body, results: registryResults };
+    const hits = index.search(query, { ...filters, topK });
+    if (hits.length === 0) return { ...body, results: registryResults, total_matched: total };
     const overlayIDs = hits.map((h) => h.id);
     const registryIDs = registryResults.map((r) => r.id);
     const fused = rrfFuse([overlayIDs, registryIDs]);
     const byID = new Map<string, ArtifactDescriptor>();
     for (const r of registryResults) byID.set(r.id, { ...r });
-    for (const h of hits) {
-      byID.set(h.id, {
-        id: h.id,
-        type: h.type,
-        version: h.version,
-        description: h.description,
-        tags: [...h.tags],
-        score: fused.get(h.id) ?? 0,
-      });
-    }
+    for (const h of hits) byID.set(h.id, overlaySearchDescriptor(h, fused.get(h.id) ?? 0));
     for (const r of registryResults) {
       if (!overlayIDs.includes(r.id)) {
         const d = byID.get(r.id);
@@ -2170,7 +2204,7 @@ export class Client {
       .sort((a, b) => (b.score ?? 0) - (a.score ?? 0) || (a.id < b.id ? -1 : 1))
       .slice(0, topK);
     const extra = overlayIDs.filter((id) => !registryIDs.includes(id)).length;
-    return { ...body, results: merged, total_matched: (body.total_matched ?? 0) + extra };
+    return { ...body, results: merged, total_matched: total + extra };
   }
 
   // spec: §7.6.1 — load_artifact accepts session_id for consistent latest
@@ -2204,6 +2238,9 @@ export class Client {
           skill_raw: art.skillRaw,
           resources: art.resources,
           large_resources: {},
+          // spec §6.4 (Overlay layer label) — every consumer names the
+          // overlay `overlay`, whatever the overlay directory is called.
+          layer: RESERVED_LAYER_ID,
         }));
       }
     }

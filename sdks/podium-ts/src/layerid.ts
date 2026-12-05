@@ -4,7 +4,7 @@
 export const LAYER_ID_RULE =
   'a layer ID is 1 to 64 characters, each a lowercase ASCII letter, an ASCII digit, \'-\', \'_\', or \'.\', begins and ends with a letter or a digit, and is not "overlay"';
 
-/** RESERVED_LAYER_ID names the workspace overlay in the MCP server's responses. */
+/** RESERVED_LAYER_ID names the workspace overlay on every consumer (§6.4), so no registry layer takes it. */
 export const RESERVED_LAYER_ID = "overlay";
 
 const PATTERN = /^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$/;

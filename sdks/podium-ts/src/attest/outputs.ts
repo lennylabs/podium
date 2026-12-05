@@ -251,7 +251,13 @@ export interface Conflict {
 }
 
 export function conflictFailure(c: Conflict): AttestationFailure {
-  return fail(CODE_OUTPUT_CONFLICT, c.constraint, `${c.id} and ${c.other} contest ${JSON.stringify(describe(c.unit))}`);
+  const unit = JSON.stringify(describe(c.unit));
+  // A client with no policy refuses an ID whose output the record lists under
+  // that same ID (§6.6.2), so that conflict names the ID once.
+  if (c.id === c.other) {
+    return fail(CODE_OUTPUT_CONFLICT, c.constraint, `${c.id} would write ${unit} over output that the output record lists under the same ID`);
+  }
+  return fail(CODE_OUTPUT_CONFLICT, c.constraint, `${c.id} and ${c.other} contest ${unit}`);
 }
 
 export interface Outcome {

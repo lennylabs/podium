@@ -9,6 +9,7 @@ import (
 
 	"github.com/lennylabs/podium/pkg/audit"
 	domainpkg "github.com/lennylabs/podium/pkg/domain"
+	"github.com/lennylabs/podium/pkg/layer/layerid"
 	"github.com/lennylabs/podium/pkg/manifest"
 	"github.com/lennylabs/podium/pkg/registry/filesystem"
 )
@@ -430,12 +431,16 @@ func overlayImmediateChildren(path string, domains map[string]*manifest.Domain, 
 }
 
 // overlayArtifactDescriptor maps an overlay artifact record to a load_domain
-// notable descriptor, tagged as overlay-sourced.
+// notable descriptor, tagged as overlay-sourced. Its layer is the overlay
+// label, the serving layer §5 requires on every notable entry.
+//
+// Spec: §5, §6.4 (Overlay layer label)
 func overlayArtifactDescriptor(rec filesystem.ArtifactRecord) ldArtifact {
 	d := descriptorFor(rec)
 	return ldArtifact{
 		ID:      d.ID,
 		Type:    d.Type,
+		Layer:   layerid.Reserved,
 		Version: d.Version,
 		Summary: d.Description,
 		Overlay: true,

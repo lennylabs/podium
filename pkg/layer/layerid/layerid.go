@@ -16,8 +16,8 @@ import (
 // also uses.
 const MaxLen = 64
 
-// Reserved is the layer ID the MCP server uses to name the workspace local
-// overlay (§6.4), so no registry-side layer may take it.
+// Reserved is the layer ID that names the workspace local overlay (§6.4), so
+// no registry-side layer may take it.
 const Reserved = "overlay"
 
 // Rule is the human-readable statement of the rule that refusal messages

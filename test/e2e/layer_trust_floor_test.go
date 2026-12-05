@@ -34,8 +34,9 @@ func floorServer(t *testing.T, extra string, env ...string) (*serverProc, string
 // registry.yaml key trust_floor, starts with a declared layer whose
 // explicit mode none is below the floor: the start log names the layer,
 // its startup ingest is refused, the record holds
-// ingest.attestation_policy_invalid with below_floor, and a reingest exits
-// 1 with that envelope. A registration below the floor is refused with
+// ingest.attestation_policy_invalid with below_floor, `podium layer show`
+// prints the next step that names the floor, and a reingest exits 1 with
+// that envelope and a suggested action that names the floor. A registration below the floor is refused with
 // registry.invalid_argument, and one that meets it is stored.
 func TestTrustFloor_SingleTenantSetting(t *testing.T) {
 	t.Parallel()
@@ -69,6 +70,10 @@ func TestTrustFloor_SingleTenantSetting(t *testing.T) {
 			cliWantExit(t, res, 1, "reingest below the floor")
 			cliContains(t, res.Stderr, `"code": "ingest.attestation_policy_invalid"`, "reingest code")
 			cliContains(t, res.Stderr, `"constraint": "below_floor"`, "reingest constraint")
+			cliContains(t, res.Stderr, "until it meets the tenant trust floor", "reingest suggested action")
+			res = runPodium(t, "", env, "layer", "show", "finance")
+			cliWantExit(t, res, 0, "layer show below the floor")
+			cliContains(t, res.Stderr, "next step: The layer's trust mode is below the mode of the tenant trust floor.", "layer show next step")
 
 			scratch := writeRegistry(t, map[string]string{"x/ARTIFACT.md": agentArtifact("x")})
 			res = runPodium(t, "", env, "layer", "register", "--id", "scratch", "--local", scratch, "--trust", "none")

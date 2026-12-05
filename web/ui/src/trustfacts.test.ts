@@ -37,11 +37,22 @@ describe('the next step of a failed check', () => {
   });
 
   it('falls back to the status keyed alone, the way the command does', () => {
-    expect(nextStep('ingest.attestation_policy_invalid', 'below_floor')).toBe(
+    expect(nextStep('ingest.attestation_policy_invalid', 'unknown_instance')).toBe(
       nextSteps['ingest.attestation_policy_invalid|'],
     );
     expect(nextStep('ingest.attestation_stale', 'unknown_constraint')).toBe('');
     expect(nextStep('ok', '')).toBe('');
+  });
+
+  // Spec: §4.7.11 (Tenant trust floor), §7.3.1. A policy that the tenant
+  // trust floor makes invalid gets a step that names the floor rather than
+  // the generic step of the code.
+  it('names the tenant trust floor for each floor constraint', () => {
+    for (const constraint of ['below_floor', 'missing_required_type', 'signer_outside_floor']) {
+      const step = nextStep('ingest.attestation_policy_invalid', constraint);
+      expect(step).toContain('tenant trust floor');
+      expect(step).toContain('GET /v1/layers/trust_floor');
+    }
   });
 });
 

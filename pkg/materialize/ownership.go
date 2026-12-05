@@ -180,9 +180,16 @@ type Conflict struct {
 }
 
 // Failure returns the materialize.output_conflict failure of the conflict.
+// A consumer with no policy refuses an ID whose output the record lists
+// under that same ID (§6.6.2), so that conflict names the ID once.
 func (c Conflict) Failure() *attest.Failure {
+	unit := attest.ReportString(c.Unit.String())
+	if c.ID == c.Other {
+		return attest.NewFailure(attest.CodeOutputConflict, c.Constraint,
+			fmt.Sprintf("%s would write %s over output that the output record lists under the same ID", c.ID, unit))
+	}
 	return attest.NewFailure(attest.CodeOutputConflict, c.Constraint,
-		fmt.Sprintf("%s and %s contest %s", c.ID, c.Other, attest.ReportString(c.Unit.String())))
+		fmt.Sprintf("%s and %s contest %s", c.ID, c.Other, unit))
 }
 
 // Outcome is the result of Compare.
