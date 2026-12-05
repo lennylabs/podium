@@ -28,7 +28,7 @@ func TestCallerClient_HeaderRoundTrip(t *testing.T) {
 // unparsable value, keeps the first occurrence of a repeated member, ignores
 // unknown members (the removed kind among them), sanitizes and truncates each
 // member, keeps a provided name as provided, and drops a purpose other than
-// sync before deciding whether any member is left.
+// sync and preview before deciding whether any member is left.
 func TestParseClientHeader(t *testing.T) {
 	t.Parallel()
 	atLimit := "name=" + strings.Repeat("a", maxClientHeaderBytes-len("name="))
@@ -48,6 +48,8 @@ func TestParseClientHeader(t *testing.T) {
 		{"200-byte member truncated", "name=sdk&version=" + strings.Repeat("9", 200), &CallerClient{Name: "sdk", Version: strings.Repeat("9", maxClientMemberBytes)}},
 		{"custom name kept", "name=Acme%20Evals", &CallerClient{Name: "Acme Evals"}},
 		{"sync purpose kept", "name=cli&purpose=sync&harness=codex", &CallerClient{Name: "cli", Harness: "codex", Purpose: PurposeSync}},
+		{"preview purpose kept", "name=web&purpose=preview", &CallerClient{Name: "web", Purpose: PurposePreview}},
+		{"case-different preview dropped", "name=web&purpose=PREVIEW", &CallerClient{Name: "web"}},
 		{"other purpose dropped", "name=cli&purpose=install", &CallerClient{Name: "cli"}},
 		{"only an unknown purpose", "purpose=install", nil},
 		{"absent name", "harness=cursor", &CallerClient{Harness: "cursor"}},

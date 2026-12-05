@@ -33,21 +33,33 @@ const DefaultUsageMaxClientKeys = 32
 type usageClientCtxKey struct{}
 
 // usageClient is the request's normalized client name and harness, and
-// whether it carries purpose=sync.
+// whether it carries purpose=sync or purpose=preview.
 type usageClient struct {
 	name, harness string
-	sync          bool
+	sync, preview bool
 }
 
 // ContextWithUsageClient returns ctx carrying the request's §7.2.2 client
 // name, harness, and purpose, after normalization, for the §8.7 usage counts.
-// An empty name or harness is recorded as UsageUnknown, and purpose sync makes
-// a resolved load count as a sync. The server sets it from the X-Podium-Client
-// header; the value is advisory and feeds no access decision.
+// An empty name or harness is recorded as UsageUnknown, purpose sync makes a
+// resolved load count as a sync, and purpose preview makes a search count no
+// search hit. The server sets it from the X-Podium-Client header; the value
+// is advisory and feeds no access decision.
 //
 // Spec: §8.7, §7.2.2
 func ContextWithUsageClient(ctx context.Context, name, harness, purpose string) context.Context {
-	return context.WithValue(ctx, usageClientCtxKey{}, usageClient{name: name, harness: harness, sync: purpose == audit.PurposeSync})
+	return context.WithValue(ctx, usageClientCtxKey{}, usageClient{
+		name: name, harness: harness,
+		sync: purpose == audit.PurposeSync, preview: purpose == audit.PurposePreview,
+	})
+}
+
+// searchPreviewFrom reports whether ctx carries purpose=preview: a search the
+// client ran before the reader submitted its query, which §8.7 counts no
+// search hit for so one submitted query counts its hits once.
+func searchPreviewFrom(ctx context.Context) bool {
+	c, _ := ctx.Value(usageClientCtxKey{}).(usageClient)
+	return c.preview
 }
 
 // usageClientFrom returns the client name, harness, and sync purpose ctx

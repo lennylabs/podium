@@ -1059,8 +1059,6 @@ func (s *Server) handleSearchArtifacts(w http.ResponseWriter, r *http.Request) {
 		AsAdmin:   asAdmin,
 		// spec: §7.2 — the attestation outcome filter.
 		AttestationOutcome: q.Get("attestation_outcome"),
-		// Spec: §8.7 — purpose=preview counts no search hit.
-		Purpose: q.Get("purpose"),
 	})
 	if err != nil {
 		s.writeCoreError(w, r, err)

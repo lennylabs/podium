@@ -177,13 +177,13 @@ func TestUsageReport_BinaryCountsReportAndCLI(t *testing.T) {
 	}
 }
 
-// Spec: §8.7, §8.1 — the compiled registry counts no search hit for a
-// search_artifacts call with purpose=preview. The calls below are the ones the
-// web UI sends for one typed query: a preview search at each typing pause and
-// one search without a purpose when the reader submits, so the query counts
-// its hits once. Each preview records artifacts.searched with
-// context.purpose "preview" in the audit log, and the submitted search
-// records no purpose.
+// Spec: §8.7, §8.1, §7.2.2 — the compiled registry counts no search hit for a
+// search_artifacts call whose X-Podium-Client purpose is preview. The calls
+// below are the ones the web UI sends for one typed query: a preview search at
+// each typing pause and one search without a purpose when the reader submits,
+// so the query counts its hits once. Each preview records artifacts.searched
+// with caller.client.purpose "preview" in the audit log, and the submitted
+// search records no purpose.
 func TestUsageReport_PreviewSearchesCountOnce(t *testing.T) {
 	t.Parallel()
 	home := t.TempDir()
@@ -197,13 +197,13 @@ func TestUsageReport_PreviewSearchesCountOnce(t *testing.T) {
 		"PODIUM_USAGE_FLUSH_INTERVAL=1s",
 		"PODIUM_AUDIT_LOG_PATH=" + audit,
 	}, "serve", "--standalone", "--layer-path", reg)
-	for _, path := range []string{
-		"/v1/search_artifacts?query=ses&top_k=8&purpose=preview",
-		"/v1/search_artifacts?query=session&top_k=8&purpose=preview",
-		"/v1/search_artifacts?query=session&top_k=25",
+	for _, c := range []struct{ path, client string }{
+		{"/v1/search_artifacts?query=ses&top_k=8", "name=web&purpose=preview"},
+		{"/v1/search_artifacts?query=session&top_k=8", "name=web&purpose=preview"},
+		{"/v1/search_artifacts?query=session&top_k=10", "name=web"},
 	} {
-		if st := usageGet(t, srv.BaseURL+path, "name=web"); st != http.StatusOK {
-			t.Fatalf("%s: HTTP %d\n%s", path, st, srv.log())
+		if st := usageGet(t, srv.BaseURL+c.path, c.client); st != http.StatusOK {
+			t.Fatalf("%s: HTTP %d\n%s", c.path, st, srv.log())
 		}
 	}
 	// A load after the searches marks the flush that carries them: once the
@@ -242,19 +242,25 @@ func TestUsageReport_PreviewSearchesCountOnce(t *testing.T) {
 			continue
 		}
 		var rec struct {
+			Caller struct {
+				Client map[string]string `json:"client"`
+			} `json:"caller"`
 			Context map[string]string `json:"context"`
 		}
 		if json.Unmarshal([]byte(line), &rec) != nil {
 			continue
 		}
-		purpose, ok := rec.Context["purpose"]
-		if !ok {
+		if _, ok := rec.Context["purpose"]; ok {
+			t.Errorf("artifacts.searched carries context.purpose: %s", line)
+		}
+		purpose := rec.Caller.Client["purpose"]
+		if purpose == "" {
 			purpose = "-"
 		}
 		purposes = append(purposes, rec.Context["query"]+":"+purpose)
 	}
 	if got := strings.Join(purposes, " "); got != "ses:preview session:preview session:-" {
-		t.Errorf("artifacts.searched query:purpose = %q, want the two previews marked and the submitted search unmarked", got)
+		t.Errorf("artifacts.searched query:purpose = %q, want caller.client to mark the two previews and leave the submitted search unmarked", got)
 	}
 }
 
