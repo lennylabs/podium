@@ -14816,15 +14816,16 @@ holds, so the scenario sets `PODIUM_VERIFY_SIGNATURES` on it, as
    grep BODY "$WORK/t9/ops/x/ARTIFACT.md"; grep 'ops/x' "$WORK/t9.out"; cat "$WORK/t9.err"; lk "$WORK/t9"
    ```
 
-   **Expect.** `exit=0` and `OVERLAY BODY`. Neither standard error, the
-   listing, nor the lock names the registry layer `team` as the source of the
-   overlay's bytes. The overlay's collision with a registry copy is not
-   rejected, and the overlay is never named as a registry layer: the label
-   `overlay` is reserved so that no registry-side layer carries it. A line
-   `ops/x: served from team (was alice-personal)`, a listing line
-   `ops/x  [team]`, or a lock entry `layer: team` means sync names the overlay
-   after its directory, and a later sync then cannot tell the overlay's copy
-   from the registry's `team` copy.
+   **Expect.** `exit=0` and `OVERLAY BODY`. Standard error holds one line,
+   `ops/x: served from overlay (was alice-personal)`, the listing line is
+   `ops/x  [overlay]`, and the lock reads
+   `['delivery_record: 3', 'layer: overlay']`. Every
+   consumer names the overlay `overlay` whatever the overlay directory is
+   called, and sync reports an overlay replacement with the layer-change line
+   alone (§6.4 *Overlay layer label*, §7.5). A line that names `team` as the
+   new layer, a listing line `ops/x  [team]`, or a lock entry `layer: team`
+   means sync names the overlay after its directory, and a later sync then
+   cannot tell the overlay's copy from the registry's `team` copy.
 
 **Cleanup.**
 
@@ -18318,8 +18319,10 @@ floor.
    serve 2
    grep 'tenant trust floor makes the trust policy of layer finance' "$WORK/srv2.log" | sed 's/.*warning: //' | cut -c1-200
    floor
-   podium layer reingest finance 2>&1 | msg
-   { podium layer show finance >/dev/null; } 2>&1 | grep '^attestation status'
+   podium layer reingest finance > "$WORK/reingest5.txt" 2>&1
+   msg < "$WORK/reingest5.txt"
+   python3 -c 'import json,sys; t=open(sys.argv[1]).read(); print("suggested_action:", json.loads(t[t.index("{"):]).get("suggested_action"))' "$WORK/reingest5.txt"
+   { podium layer show finance >/dev/null; } 2>&1 | grep -E '^(attestation status|next step)'
    { podium artifact show finance/close-books >/dev/null; } 2>&1 | grep '^attestation_outcome'
    curl -s "$PODIUM_REGISTRY/v1/attestation_coverage" | python3 -c 'import json,sys; t=json.load(sys.stdin)["totals"]; print(t["artifacts"], t["verified"], t["failed"])'
    ```
@@ -18330,9 +18333,16 @@ floor.
    None` and `invalid: [('finance', False, [{'constraint': 'below_floor',
    'trust_mode': 'warn'}])]`. The reingest prints
    `ingest.attestation_policy_invalid` with a message that names the floor's
-   mode `require`. `podium layer show` prints `attestation status
-   "ingest.attestation_policy_invalid" (constraint "below_floor")`. The outcome
-   line is `attestation_outcome: "failed" code="ingest.attestation_policy_invalid"
+   mode `require`, and its `suggested_action` says to update the layer's trust
+   policy with `podium layer update` until it meets the tenant trust floor.
+   `podium layer show` prints `attestation status
+   "ingest.attestation_policy_invalid" (constraint "below_floor")`, then a
+   `next step:` line that names the floor condition the policy breaks: the
+   layer's trust mode is below the mode of the tenant trust floor. The
+   Tenant trust floor page states both next steps. A `next step:` line that
+   names the registry default or the configured Sigstore instances instead of
+   the floor is the defect. The outcome
+   line begins `attestation_outcome: "failed" code="ingest.attestation_policy_invalid"
    scope="layer" constraint="below_floor"`, and the coverage line is `2 0 2`:
    the stored `verified` versions are served as `failed` while the policy is
    invalid.
@@ -18879,15 +18889,14 @@ files on disk after each run, which is what a developer meets in a workspace.
     links the bundle of key `B` alone, and the unchanged `finance/pay-invoice`
     now links the bundles of both keys, both of which meet the requirement. The
     dry run prints `signer change: finance/close-books: signers added [key <key
-    B>], removed [key <key A>]` and `signer change: finance/pay-invoice: signers
-    added [key <key B>], removed []`, each followed by `rejected: <id>
-    (materialize.attestation_untrusted): materialize.attestation_untrusted
+    B>], removed [key <key A>]` and, on every run, `signer change:
+    finance/pay-invoice: signers added [key <key B>], removed []`, then a
+    `rejected: <id> (materialize.attestation_untrusted):
+    materialize.attestation_untrusted
     (pinned_signer): ...; the previous sync output would be kept`. The real run
     exits 1 and keeps the earlier file (`grep` prints `1`). Without
     `pin_signers`, the run prints the two `signer change:` lines and no
-    `rejected:` line, and the lock records `version: 0.2.0`. A run that names
-    `finance/pay-invoice` with `removed [key <key A>]`, or that does not name
-    it, recorded one of its two accepted bundles; see the notes.
+    `rejected:` line, and the lock records `version: 0.2.0`.
 
 11. Put a workspace overlay copy of `finance/close-books` and of `team/notes`
     beside the registry, and sync under the default `overlay`, under `overlay:
@@ -19061,12 +19070,15 @@ export GIT_COMMITTER_NAME="podium-bot" GIT_COMMITTER_EMAIL="bot@acme.com"
    **Expect.** `exit=1` and no listed artifact. Four `rejected:` lines follow,
    each `materialize.output_conflict (file)`: `finance/pay and team/pay contest
    .claude/skills/pay/SKILL.md`, and one for each of `finance/close-books`,
-   `team/notes`, and `team/pay` that names the ID twice, such as
-   `finance/close-books and finance/close-books contest
-   .claude/skills/close-books/SKILL.md; the previous sync output was kept`. The
-   directory still holds the description of `team/pay`. A consumer with no
-   policy runs no attestation check, so it writes no file that the output record
-   lists under any ID, the ID of the unit included.
+   `team/notes`, and `team/pay` that names the ID once, such as
+   `finance/close-books would write .claude/skills/close-books/SKILL.md over
+   output that the output record lists under the same ID; the previous sync
+   output was kept`. The directory still
+   holds the description of `team/pay`. A consumer with no policy runs no
+   attestation check, so it writes no file that the output record lists under
+   any ID, the ID of the unit included (§6.6.2 *A consumer with no policy*). A
+   line that names the same ID twice, such as `finance/close-books and
+   finance/close-books contest ...`, is the defect.
 
 7. Create a bare remote and a `kind: marketplace` target whose plugin selects
    `finance/**`, and render under a policy in the job's environment that trusts
