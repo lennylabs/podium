@@ -19068,17 +19068,18 @@ export GIT_COMMITTER_NAME="podium-bot" GIT_COMMITTER_EMAIL="bot@acme.com"
    ```
 
    **Expect.** `exit=1` and no listed artifact. Four `rejected:` lines follow,
-   each `materialize.output_conflict (file)`: `finance/pay and team/pay contest
-   .claude/skills/pay/SKILL.md`, and one for each of `finance/close-books`,
-   `team/notes`, and `team/pay` that names the ID once, such as
-   `finance/close-books would write .claude/skills/close-books/SKILL.md over
-   output that the output record lists under the same ID; the previous sync
-   output was kept`. The directory still
-   holds the description of `team/pay`. A consumer with no policy runs no
-   attestation check, so it writes no file that the output record lists under
-   any ID, the ID of the unit included (§6.6.2 *A consumer with no policy*). A
-   line that names the same ID twice, such as `finance/close-books and
-   finance/close-books contest ...`, is the defect.
+   each `materialize.output_conflict (file)`. One is `finance/pay and team/pay
+   contest .claude/skills/pay/SKILL.md`. Each of the other three, for
+   `finance/close-books`, `team/notes`, and `team/pay`, names its ID once,
+   names the unit `.claude/skills/<name>/SKILL.md` that the output record
+   lists under that same ID, and ends with `the previous sync output was
+   kept`. The directory still holds the description of `team/pay`. A consumer
+   with no policy runs no attestation check, so it refuses a record whose
+   output would write a file that the output record lists under any ID, the ID
+   of the unit included, with `materialize.output_conflict`, and writes no unit
+   (§6.6.2 *A consumer with no policy*). A line that names the same ID twice,
+   such as `finance/close-books and finance/close-books contest ...`, is the
+   defect.
 
 7. Create a bare remote and a `kind: marketplace` target whose plugin selects
    `finance/**`, and render under a policy in the job's environment that trusts
@@ -20884,13 +20885,19 @@ source column, which an operator reads during an upgrade.
    unset PODIUM_CONFIG_FILE PODIUM_SHUTDOWN_TIMEOUT
    ```
 
-   **Expect.** The `3s` stop takes about 3 seconds and the default stop about
-   15 seconds, so the deadline bounds the drain of the open request. Each log
-   reads `podium-server shutting down` before the process exits. A stop that
-   ends at once means the stream was not held; a `3s` stop that takes 15
-   seconds means the setting was not applied. The specification also says the
-   registry logs what was still running when it stops waiting; read the last
-   log line and record whether it names the open request.
+   **Expect.** `3s: stop took 3s, exit 1`, and a default stop of about 15
+   seconds with `exit 1`, so the deadline bounds the drain of the open request
+   and a drain that the deadline ends exits with status 1. Each log reads
+   `podium-server shutting down` before the process exits, and its last two
+   lines are `<date> <time> shutdown: stopped waiting at the
+   PODIUM_SHUTDOWN_TIMEOUT deadline for requests still in flight: GET
+   /v1/events` and the command's error for the drain, which this build prints
+   as `podium serve: shutdown: drain the requests in flight: context deadline
+   exceeded`. The configuration reference states the `shutdown: stopped
+   waiting` line, the method and path it names, and the exit status. A stop
+   that ends at once means the stream was not held, a `3s` stop that takes 15
+   seconds means the setting was not applied, and a final pair that does not
+   name `GET /v1/events` is the defect.
 
 **Cleanup.**
 
@@ -21052,22 +21059,29 @@ the Git fetch rules needs an SSH-reachable repository and is not covered here.
    ```bash
    podium layer reingest --registry "$URL" team > "$WORK/team.out" 2>&1; echo "exit=$?"
    grep -c '^rejected: ' "$WORK/team.out"
+   grep '^rejected: ' "$WORK/team.out"
    curl -s -X POST "$URL/v1/layers/reingest?id=team" | jq -c '.rejected[] | {code, details, reason}'
    podium search --registry "$URL" "" | grep -E '^  [a-z]'
    curl -s "$URL/v1/load_artifact?id=ops/cloned" | jq -c '{resources: [(.resources // [])[] | .path]}'
    ```
 
-   **Expect.** `exit=1`, and the CLI output holds rejection lines for the two
-   refused skills. The API prints two rejections:
+   **Expect.** `exit=1`, the count is `2`, and the CLI prints one line for
+   each refused skill. The line of the ID that holds a line feed writes the ID
+   double-quoted with the line feed as `\n`, as the "Artifact IDs in command
+   output" rule of the registry layout section states, so the rejection stays
+   on one line and no line begins with `name`. The other ID holds no control
+   character and is written as itself. This build prints
+   `rejected: "ops/bad\nname" (ingest.invalid_artifact): a canonical ID holds no control character (U+0000 to U+001F, U+007F to U+009F, U+2028, or U+2029)`
+   and
+   `rejected: ops/noskill (ingest.invalid_artifact): ops/noskill/SKILL.md: manifest: type: skill missing SKILL.md`.
+   The API prints two rejections:
    `{"code":"ingest.invalid_artifact","details":{"constraint":"id_control_character"},...}`
    whose `reason` holds neither `bad` nor `name`, and
    `{"code":"ingest.invalid_artifact","details":{"constraint":"manifest_unparseable"},...}`
    whose `reason` names `ops/noskill/SKILL.md` and states that it is missing.
    The search lists `ops/cloned` and `ops/greet` alone, and the load of
    `ops/cloned` lists no resource, so the `.git` directory stayed out of the
-   package. The CLI writes the rejected ID as the response carries it, so the
-   line feed splits its rejection line in two; the API response is the record
-   to read.
+   package.
 
 4. Reingest `aliased` and `aliasdir`.
 
@@ -21107,8 +21121,8 @@ the Git fetch rules needs an SSH-reachable repository and is not covered here.
 
    ```bash
    podium lint --registry "$WORK/team" > "$WORK/lint-team.out" 2>&1; echo "team lint exit=$?"
-   grep -c 'id_control_character\|control character' "$WORK/lint-team.out"
-   grep -c 'ops/noskill' "$WORK/lint-team.out"
+   grep -c '^rejected: ' "$WORK/lint-team.out"
+   grep '^rejected: ' "$WORK/lint-team.out"
    podium lint --registry "$WORK/aliasdir" > "$WORK/lint-alias.out" 2>&1; echo "aliasdir lint exit=$?"
    grep -c 'GIT~1' "$WORK/lint-alias.out"
    for v in 0s 600 -1m; do
@@ -21117,8 +21131,9 @@ the Git fetch rules needs an SSH-reachable repository and is not covered here.
    done
    ```
 
-   **Expect.** `team lint exit=1`, with one control-character line and one
-   `ops/noskill` line. `aliasdir lint exit=1`, with a line that names `GIT~1`.
+   **Expect.** `team lint exit=1`, the count is `2`, and the two lines are the
+   step 3 rejection lines: the quoted `"ops/bad\nname"` line and the
+   unquoted `ops/noskill` line. `aliasdir lint exit=1`, with a line that names `GIT~1`.
    Each refused start prints a non-zero `exit=` and `config.invalid`.
 
 **Cleanup.**
@@ -21139,12 +21154,13 @@ for byte. The stale-file cleanup keeps a materialized file whose bytes the
 operator changed, names it on standard error, and drops its lock entry. A
 `sync.yaml` that holds a YAML anchor is refused with the file and line, and a
 workspace whose `.podium` is a symbolic link is refused before anything is
-written.
+written. An accepted ID that holds a format character prints double-quoted on
+the sync and lint lines.
 
 **Covers.** The inject merge mode and its marker escaping, inject-block
 removal, the lock's `file_hash` and the stale-file cleanup, the YAML anchors
-and aliases rule for `sync.yaml`, and the rule that sync state lives in a
-`.podium` directory.
+and aliases rule for `sync.yaml`, the rule that sync state lives in a
+`.podium` directory, and the rule for artifact IDs in command output.
 
 **Why by hand.** Each check compares bytes on disk before and after a sync,
 and the defects they catch, an operator line lost or a block that leaks into
@@ -21253,6 +21269,35 @@ operator content, look correct at a glance.
    symbolic link. The listing shows `proj2/.podium`, `shared/.podium`, and
    `shared/.podium/sync.yaml` alone: no lock, no `.agents` output, and nothing
    written through the link.
+
+6. Sync and lint a filesystem catalog that holds an ID with a zero width space
+   (U+200B). The control-character rule refuses only C0 controls, DEL, C1
+   controls, U+2028, and U+2029, so ingest and sync accept the ID.
+
+   ```bash
+   ZW=$(printf 'zw\342\200\213j')
+   mkdir -p "$WORK/fmt/ops/$ZW" "$WORK/fmt/ops/greet" "$WORK/fmt-out"
+   printf -- '---\ntype: agent\nversion: 1.0.0\ndescription: Greets the user when a session starts.\n---\n\nGreet.\n' > "$WORK/fmt/ops/greet/ARTIFACT.md"
+   printf -- '---\ntype: agent\nversion: 1.0.0\ndescription: join\n---\n\nJoin.\n' > "$WORK/fmt/ops/$ZW/ARTIFACT.md"
+   podium sync --registry "$WORK/fmt" --target "$WORK/fmt-out" --harness none > "$WORK/fmt-sync.out" 2>&1; echo "sync exit=$?"
+   podium lint --registry "$WORK/fmt" > "$WORK/fmt-lint.out" 2>&1; echo "lint exit=$?"
+   cat "$WORK/fmt-sync.out" "$WORK/fmt-lint.out"
+   LC_ALL=C grep -c "$(printf '\342\200\213')" "$WORK/fmt-sync.out" "$WORK/fmt-lint.out"
+   ```
+
+   **Expect.** `sync exit=0` and `lint exit=0`. The sync listing holds
+   `- ops/greet  [fmt]` with the path `ops/greet/ARTIFACT.md`, and
+   `- "ops/zw\u200bj"  [fmt]` with the path `"ops/zw\u200bj/ARTIFACT.md"`,
+   where `\u200b` is the six characters backslash, `u`, `2`, `0`, `0`, and
+   `b`. Lint prints `[warning] "ops/zw\u200bj": description is thin (4 chars,
+   1 words); answer "when should I use this?" in one or two sentences (want at
+   least 15 chars and 3 words) (lint.thin_description)`. `grep -c` prints `0`
+   for both files, so neither output holds a raw U+200B. U+200B is of the
+   Unicode category Cf, so the "Artifact IDs in command output" rule of the
+   registry layout section writes the ID, the synced path that holds it, and
+   the diagnostic's ID as double-quoted strings, and the ordinary `ops/greet`
+   ID and path stay unquoted. An unquoted `ops/zw` line or a count other than
+   `0` is the defect.
 
 **Cleanup.**
 
