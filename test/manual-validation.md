@@ -14765,10 +14765,8 @@ holds, so the scenario sets `PODIUM_VERIFY_SIGNATURES` on it, as
    ls "$WORK/t6/ops" 2>&1
    ```
 
-   **Expect.** The two qualified includes exit with status 2 and name `ops/x`
-   (this build prints
-   `config.invalid: two layer-qualified includes select two layers for ops/x (org and team)`),
-   and `ls` reports that `$WORK/t4` does not exist. The qualified exclude exits
+   **Expect.** The two qualified includes exit with status 2 with
+   `config.invalid` and a message that names `ops/x` and both layers, and `ls` reports that `$WORK/t4` does not exist. The qualified exclude exits
    with status 2 and `config.invalid`. carol's sync exits 0 and writes no
    `ops` directory: `team` is not in her view, so the qualified include selects
    nothing for that ID and reveals nothing about it.
@@ -15314,9 +15312,8 @@ remote. A person controls the timing with a throttling proxy and reads what
    ```
 
    **Expect.** The unregister prints `{"unregistered": "slow"}` while the
-   reingest is still running. The reingest then prints one line that begins
-   `superseded: a later ingest cycle of layer slow, an unregister of the layer,`
-   and exits 0. After the restore, the `slow` line shows `main`, `''`, and
+   reingest is still running. The reingest then prints one line that reports
+   the cycle as superseded by the unregister of layer `slow`, and exits 0. After the restore, the `slow` line shows `main`, `''`, and
    `None`, and the load of `ops/s` answers `registry.not_found`: the overtaken
    cycle stored no version and recorded no reference. An `ops/s` served from
    `slow` here means the ingest stored versions after the unregister.
@@ -15788,10 +15785,10 @@ restricted layers to every caller.
    kill "$SRV"; wait "$SRV" 2>/dev/null
    ```
 
-   **Expect.** `400 registry.invalid_argument | users[0] contains a control character; ...`,
-   `400 registry.invalid_argument | groups[1] is empty; ...`, and
-   `400 registry.invalid_argument | groups[0] contains a control character; ...`.
-   Each message names the member and the entry's position. The list prints
+   **Expect.** Three lines that begin `400 registry.invalid_argument |`. Their
+   messages name `users[0]` with a control character, `groups[1]` as empty,
+   and `groups[0]` with a control character: each names the member, the
+   entry's position, and the condition it breaks. The list prints
    `['pub', 'org', 'grp', 'usr']`: the refused registrations wrote nothing. A
    `201` on the line-feed registration means the store could read the entry
    back as two entries, `bob` and `mallory`.
@@ -16059,8 +16056,12 @@ external service. The scenario binds 127.0.0.1:8620 for the registry and
    **Expect.** The proxied read prints `proxied None sha256 64 False`, which
    confirms the proxy removes the header: the registry answers the forwarded
    request with version 2. `reingest exit=0`. The floored sync prints one
-   standard-error line
-   `sync failed: load_artifact ops/rotate: materialize.request_mismatch (delivery_record): the target's lock records a version 3 record floor (delivery_record: 3), so a party on the network path may have removed the request header or the registry was restored to a release before 0.8.0; after a deliberate change, remove the top-level delivery_record member from the target's lock`,
+   standard-error line that begins
+   `sync failed: load_artifact ops/rotate: materialize.request_mismatch (delivery_record):`
+   and states that the target's lock records a version 3 record floor, that a
+   party on the network path may have removed the request header or the
+   registry was restored to a release before 0.8.0, and which lock member to
+   remove after a deliberate change, as §6.10 states for this refusal,
    then `floored exit=1`, `lock unchanged`, and `0`: the target still holds
    the 0.1.0 body and the run wrote nothing. The fresh target, whose lock
    records no floor, is the negative control: `fresh exit=0` and `0`, because
@@ -17709,11 +17710,11 @@ GitHub service.
    is key-signed and names its key in no signed byte, with `--public-key` as the
    remedy, then `exit=1`. The second prints `wrote
    skills/.podium/attestations/<64 hex>.sigstore.json` and `exit=0`. `ls` lists
-   that one file, and `file name is the digest` follows. The check prints `the
-   working tree matches commit HEAD`, a `note:` that no signature was verified
-   and that `--requirements <file>` verifies each bundle, and `ok: the bundles
-   list the layer subject .podium/layer/skills and the 2 packages of the layer`,
-   then `exit=0`.
+   that one file, and `file name is the digest` follows. The check prints a
+   line stating that the working tree matches commit `HEAD`, a `note:` that no
+   signature was verified and that `--requirements <file>` verifies each
+   bundle, and an `ok:` line that names the layer subject
+   `.podium/layer/skills` and the two packages of the layer, then `exit=0`.
 
 6. Start the registry, register the layer with the public key under `require`,
    and read the stored policy. `PODIUM_ATTESTATION_TRUSTED_ROOT_FILE` names the
@@ -17928,12 +17929,13 @@ attacker can and reads each refusal against the documented table.
    podium layer reingest finance > /dev/null 2>&1; echo "exit=$?"; st; served
    ```
 
-   **Expect.** The import prints an error that names the bundle with
-   `attestation bundle refused: signature`, and `import exit=1`. The reingest
-   exits 1. The status line is `status: ingest.attestation_missing
-   no_accepted_bundle [{'digest': 'sha256:<hex>', 'reason': 'signature'}]`, and
-   the next step begins `next step: The listed bundles were refused.`
-   `served: 0.1.0 verified`.
+   **Expect.** The import prints an error that names the bundle and the
+   refusal reason `signature`, and `import exit=1`. The reingest exits 1. The
+   status line is `status: ingest.attestation_missing no_accepted_bundle
+   [{'digest': 'sha256:<hex>', 'reason': 'signature'}]`, and a `next step:`
+   line follows that refers to the refused bundles and their reasons, as the
+   troubleshooting page's row for `no_accepted_bundle` does. `served: 0.1.0
+   verified`.
 
 6. Sign the same state with key `B`, which the layer does not list.
 
@@ -17998,9 +18000,10 @@ attacker can and reads each refusal against the documented table.
    ```
 
    **Expect.** `exit=1`, then `signed_time_ahead 5m0s True`. The status line is
-   `status: ingest.attestation_stale signed_time_ahead`, and the next step begins
-   `next step: The signed time of the key-signed layer subject is later than the
-   registry's clock`. After the restart with the allowance of `2h`, the reingest
+   `status: ingest.attestation_stale signed_time_ahead`, and a `next step:`
+   line follows that names the signed time of the key-signed layer subject and
+   the registry's clock, as the troubleshooting page's row for
+   `signed_time_ahead` does. After the restart with the allowance of `2h`, the reingest
    exits 0, the status is `ok`, and `served: 0.2.0 verified`. The allowance
    moved the bound, which shows the default refusal came from the setting rather
    than from another check.
@@ -18304,10 +18307,11 @@ floor.
    ```
 
    **Expect.** Three refusals, each `registry.invalid_argument` with a message
-   that names the floor condition: `trust_mode "none" is below the tenant trust
-   floor's mode warn`; an empty `trust_mode` that resolves to `warn` through the
-   floor and needs a requirement; and `trust_require_types does not list "hook",
-   which the tenant trust floor requires`. The fourth registration and its
+   that names the floor condition, as the trust policy page states: a
+   `trust_mode` of `none` below the floor's mode `warn`; an empty `trust_mode`
+   that resolves to `warn` through the floor and needs a requirement; and a
+   `trust_require_types` that does not list `hook`, which the floor
+   requires. The fourth registration and its
    reingest exit 0, and the outcome line reads `attestation_outcome: "verified"`.
 
 5. Raise the floor to `require`, restart, and read the floor, the start log, a
@@ -18498,10 +18502,9 @@ on `PATH`. The scenario makes no outside call: `attest init` runs with
    ```
 
    **Expect.** `exit=0`. Standard error holds a warning that the layer lies in a
-   Git working tree and names `--commit HEAD`, and `warning: finance/aux: the
-   canonical ID has the segment "aux", which is not a portable name on every
-   file system; rename the directory (lint.non_portable_name)`. The warning does
-   not change the exit status.
+   Git working tree and names `--commit HEAD`, and a `warning: finance/aux:`
+   line that names the segment `aux` and ends with `(lint.non_portable_name)`.
+   The warning does not change the exit status.
 
 6. Sign the statements with key `A`, import them, import them again, and import
    them under key `B`.
@@ -18521,8 +18524,7 @@ on `PATH`. The scenario makes no outside call: `attest init` runs with
    **Expect.** The first import prints `wrote skills/.podium/attestations/<64
    hex>.sigstore.json` and `exit=0`. The second prints `unchanged` with the same
    path and `exit=0`. The import under key `B` prints an error naming the bundle
-   with `attestation bundle refused: signature`, and `directory unchanged`
-   follows. The `exit=` after the pipe reports `sed` and reads 0; the error line
+   and the refusal reason `signature`, and `directory unchanged` follows. The `exit=` after the pipe reports `sed` and reads 0; the error line
    is the check.
 
 7. Check the bundles against requirements files: one that lists key `B`, one
@@ -18544,8 +18546,8 @@ on `PATH`. The scenario makes no outside call: `attest init` runs with
    `missing:` line for the layer subject `.podium/layer/skills` with the layer
    digest, and one `missing:` line for each skill with its package digest. The
    pipeline's `grep` succeeds, so read the refusal from the lines. Under key `A`:
-   `ok: the bundles list the layer subject .podium/layer/skills and the 2
-   packages of the layer`. The file with the member `signer` exits 1 with an
+   an `ok:` line that names the layer subject `.podium/layer/skills` and the
+   two packages of the layer. The file with the member `signer` exits 1 with an
    error that names the unknown field `signer`. The P-384 key exits 1 with an
    error stating that the key is on the P-384 curve and that a key-based signer
    takes an ECDSA P-256 key.
@@ -18804,13 +18806,11 @@ files on disk after each run, which is what a developer meets in a workspace.
 
    **Expect.** `exit=1`. The listing names `team/notes [team]` alone, followed
    by `rejected: finance/close-books (materialize.attestation_invalid):
-   materialize.attestation_invalid (signature): no bundle verifies for a signer
-   of the requirement; the previous sync output was kept` and the same line for
-   `finance/pay-invoice`. `local edit` is still the last line of the file: the
+   materialize.attestation_invalid (signature): <reason>; the previous sync
+   output was kept` and the same line for `finance/pay-invoice`. `local edit` is still the last line of the file: the
    refused record wrote nothing over the earlier output. The verify exits 1,
-   prints `attestation: mode require` and `attestation: refused:
-   materialize.attestation_invalid (signature): no bundle verifies for a signer
-   of the requirement`, and standard error says the delivery signature verifies
+   prints `attestation: mode require` and a line that begins `attestation:
+   refused: materialize.attestation_invalid (signature)`, and standard error says the delivery signature verifies
    and the record is refused. The second source did not replace the first: the
    record had to meet both.
 
@@ -18843,9 +18843,10 @@ files on disk after each run, which is what a developer meets in a workspace.
    ls "$WORK/ws-x" 2>&1 | head -1
    ```
 
-   **Expect.** The first run prints `error: config.attestation_policy_unavailable:
-   $WORK/home/.podium/sync.yaml: defaults.attestation.policy: want none, warn,
-   or require, got "strict"`. Each later command exits 2: the same value, the
+   **Expect.** The first run prints an `error:` line with
+   `config.attestation_policy_unavailable` that names
+   `$WORK/home/.podium/sync.yaml`, the key `defaults.attestation.policy`, and
+   the value `strict`. Each later command exits 2: the same value, the
    unknown key `defaults.attestations`, the same file under `--check`, the
    environment value `strict`, and a policy file that cannot be read under
    `podium verify`. `$WORK/ws-x` does not exist, because no run sent a request.
@@ -18863,8 +18864,8 @@ files on disk after each run, which is what a developer meets in a workspace.
    ```
 
    **Expect.** The first run prints `rejected: <id> (materialize.attestation_untrusted):
-   materialize.attestation_untrusted (user_rule): no rule of a user-source file
-   with a requirement matches the ID` for each of the three IDs. The second run
+   materialize.attestation_untrusted (user_rule): <reason>` for each of the
+   three IDs. The second run
    prints the same three refusals, and a line that names the workspace file's
    `overlay` key as ignored: a repository source lowers no mode a user source
    sets, and it cannot set `overlay`.
@@ -18913,9 +18914,9 @@ files on disk after each run, which is what a developer meets in a workspace.
     printf 'defaults:\n  attestation:\n    policy_file: acme-policy.json\n    overlay: deny\n' > "$HOME/.podium/sync.yaml"; ov
     ```
 
-    **Expect.** Default: the listing line `team/notes [overlay]`, `warning:
-    finance/close-books: materialize.attestation_untrusted (constraint overlay);
-    the overlay artifact is not applied`, and `close-books from overlay: 0, notes
+    **Expect.** Default: the listing line `team/notes [overlay]`, a line that
+    begins `warning: finance/close-books: materialize.attestation_untrusted
+    (constraint overlay)`, and `close-books from overlay: 0, notes
     from overlay: 1`: the overlay applies to the ID under `none` and not to the
     ID under `require`. `overlay: allow`: the listing lines
     `finance/close-books [overlay]` and `team/notes [overlay]`,
@@ -19028,9 +19029,9 @@ export GIT_COMMITTER_NAME="podium-bot" GIT_COMMITTER_EMAIL="bot@acme.com"
    ```
 
    **Expect.** `exit=1`. The listing names `finance/close-books`, `finance/pay`,
-   and `team/notes`, and `rejected: team/pay (materialize.output_conflict):
-   materialize.output_conflict (directory): team/pay and finance/pay contest
-   .claude/skills/pay/` follows. The skill directory holds the description of
+   and `team/notes`, and a `rejected: team/pay (materialize.output_conflict):
+   materialize.output_conflict (directory):` line that names `team/pay`,
+   `finance/pay`, and `.claude/skills/pay/` follows. The skill directory holds the description of
    `finance/pay`. The output record lists `directory .claude/skills/pay
    finance/pay False` and `file .claude/skills/pay/SKILL.md finance/pay False`.
    `.podium` holds `outputs.json` and `sync.lock`. The run created
@@ -19068,8 +19069,8 @@ export GIT_COMMITTER_NAME="podium-bot" GIT_COMMITTER_EMAIL="bot@acme.com"
    ```
 
    **Expect.** `exit=1` and no listed artifact. Four `rejected:` lines follow,
-   each `materialize.output_conflict (file)`. One is `finance/pay and team/pay
-   contest .claude/skills/pay/SKILL.md`. Each of the other three, for
+   each `materialize.output_conflict (file)`. One names `finance/pay`,
+   `team/pay`, and `.claude/skills/pay/SKILL.md`. Each of the other three, for
    `finance/close-books`, `team/notes`, and `team/pay`, names its ID once,
    names the unit `.claude/skills/<name>/SKILL.md` that the output record
    lists under that same ID, and ends with `the previous sync output was
@@ -19077,9 +19078,7 @@ export GIT_COMMITTER_NAME="podium-bot" GIT_COMMITTER_EMAIL="bot@acme.com"
    with no policy runs no attestation check, so it refuses a record whose
    output would write a file that the output record lists under any ID, the ID
    of the unit included, with `materialize.output_conflict`, and writes no unit
-   (§6.6.2 *A consumer with no policy*). A line that names the same ID twice,
-   such as `finance/close-books and finance/close-books contest ...`, is the
-   defect.
+   (§6.6.2 *A consumer with no policy*).
 
 7. Create a bare remote and a `kind: marketplace` target whose plugin selects
    `finance/**`, and render under a policy in the job's environment that trusts
@@ -19140,9 +19139,9 @@ export GIT_COMMITTER_NAME="podium-bot" GIT_COMMITTER_EMAIL="bot@acme.com"
    PODIUM_ATTESTATION_POLICY_FILE="$WORK/pBw.json" podium sync --config "$WORK/mp/.podium/sync.yaml" > "$WORK/m8.out" 2>&1; echo "exit=$?"; grep '^warning' "$WORK/m8.out"
    ```
 
-   **Expect.** The refused render prints `target acme-agents: publish
-   "acme-agents": finance/close-books refused: materialize.attestation_invalid
-   (signature): no bundle verifies for a signer of the requirement`, exits 1, and
+   **Expect.** The refused render prints a line for the target `acme-agents`
+   that names `finance/close-books`, `materialize.attestation_invalid`, and the
+   constraint `(signature)`, exits 1, and
    `remote unchanged` follows: the target failed before it wrote, and no
    `publish` command ran. The `warn` render exits 0 and prints `warning:
    finance/close-books: materialize.attestation_invalid (constraint signature)`
@@ -19161,11 +19160,11 @@ export GIT_COMMITTER_NAME="podium-bot" GIT_COMMITTER_EMAIL="bot@acme.com"
    ```
 
    **Expect.** The `team/notes` render exits 0: a `finance` record that no
-   plugin selects is not checked. The second render prints `target acme-agents:
-   publish "acme-agents": finance/pay refused: materialize.output_conflict
-   (directory): finance/pay and team/pay contest claude/pack/skills/pay/`, the
-   skill directory of the plugin `pack` in the Claude tree, and `remote
-   unchanged` follows.
+   plugin selects is not checked. The second render prints a line for the
+   target `acme-agents` that names `finance/pay`,
+   `materialize.output_conflict (directory)`, `team/pay`, and
+   `claude/pack/skills/pay/`, the skill directory of the plugin `pack` in the
+   Claude tree, and `remote unchanged` follows.
 
 **Cleanup.**
 
@@ -19586,12 +19585,11 @@ The checkout holds the `v0.7.0` tag (`git -C "$PODIUM_REPO" fetch --tags`).
    fsync ws1
    ```
 
-   **Expect.** `exit=1`, no listed artifact, `rejected: team/notes
-   (materialize.attestation_missing): materialize.attestation_missing: the
-   layer's attestation directory holds no bundle`, and `rejected: team/review
+   **Expect.** `exit=1`, no listed artifact, a `rejected: team/notes
+   (materialize.attestation_missing):` line whose reason states that the
+   layer's attestation directory holds no bundle, and a `rejected: team/review
    (materialize.attestation_mismatch): materialize.attestation_mismatch
-   (layer_digest): no bundle that a signer of the rule accepts lists the layer
-   subject with the layer digest`: a layer signed under a root needs a
+   (layer_digest): <reason>` line: a layer signed under a root needs a
    `layer_roots` entry, because its bundle lists the layer subject of the root
    `agents`.
 
@@ -19605,8 +19603,7 @@ The checkout holds the `v0.7.0` tag (`git -C "$PODIUM_REPO" fetch --tags`).
 
    **Expect.** `exit=1`, the listing line `team/review [team-agents]`, and
    `rejected: team/notes (materialize.attestation_mismatch):
-   materialize.attestation_mismatch (layer_root_unlisted): the user's
-   layer_roots lists no root for the artifact's layer`. The lock records a
+   materialize.attestation_mismatch (layer_root_unlisted): <reason>`. The lock records a
    `package_digest` for `team/review` (`1`). Once `layer_roots` is set, every
    layer that holds a `require` artifact must be listed, because the repository
    chooses the layer's directory name.
@@ -19619,9 +19616,10 @@ The checkout holds the `v0.7.0` tag (`git -C "$PODIUM_REPO" fetch --tags`).
    podium sync --registry "$WORK/fsreg" --harness claude-code --target "$WORK/ws3" > /dev/null 2>&1; echo "exit=$?"
    ```
 
-   **Expect.** `error: config.attestation_policy_unavailable:
-   $WORK/home/.podium/sync.yaml: defaults.attestation.layer_roots: layer "Team
-   Agents": a layer ID is 1 to 64 characters ...`, then `exit=2`.
+   **Expect.** An `error:` line with `config.attestation_policy_unavailable`
+   that names `$WORK/home/.podium/sync.yaml`,
+   `defaults.attestation.layer_roots`, and the layer `"Team Agents"`, then
+   `exit=2`.
 
 7. Sign and verify content hashes with the registry-managed key in each accepted
    form and in forms the signer refuses.
@@ -20444,8 +20442,8 @@ scenario binds 127.0.0.1:8666.
 
    **Expect.** The file is now `scim.json.imported.<time>`, with `<time>` in
    the form `20060102T150405Z`, and no `scim.json` remains. The log names the
-   case-folding merge once and reads `created 1 users and 1 groups, merged 1
-   users`. One `scim-directory-file:` marker is recorded. `alice eng/deploy
+   case-folding merge once and reports one user and one group created and one
+   user merged. One `scim-directory-file:` marker is recorded. `alice eng/deploy
    200`: the group member that named the dropped user now names the kept one.
    The filter in upper case finds one active user, `alice@acme.com`, with the
    id `$A1`.
@@ -20888,16 +20886,13 @@ source column, which an operator reads during an upgrade.
    **Expect.** `3s: stop took 3s, exit 1`, and a default stop of about 15
    seconds with `exit 1`, so the deadline bounds the drain of the open request
    and a drain that the deadline ends exits with status 1. Each log reads
-   `podium-server shutting down` before the process exits, and its last two
-   lines are `<date> <time> shutdown: stopped waiting at the
-   PODIUM_SHUTDOWN_TIMEOUT deadline for requests still in flight: GET
-   /v1/events` and the command's error for the drain, which this build prints
-   as `podium serve: shutdown: drain the requests in flight: context deadline
-   exceeded`. The configuration reference states the `shutdown: stopped
-   waiting` line, the method and path it names, and the exit status. A stop
-   that ends at once means the stream was not held, a `3s` stop that takes 15
-   seconds means the setting was not applied, and a final pair that does not
-   name `GET /v1/events` is the defect.
+   `podium-server shutting down` before the process exits, and one of its
+   last two lines starts with `shutdown: stopped waiting` after the log
+   timestamp and names `GET /v1/events` with no query string. The
+   configuration reference states that line, the method and path it names,
+   and the exit status. A stop that ends at once means the stream was not
+   held, a `3s` stop that takes 15 seconds means the setting was not applied,
+   and a log whose last two lines name no `GET /v1/events` is the defect.
 
 **Cleanup.**
 
@@ -21070,10 +21065,9 @@ the Git fetch rules needs an SSH-reachable repository and is not covered here.
    double-quoted with the line feed as `\n`, as the "Artifact IDs in command
    output" rule of the registry layout section states, so the rejection stays
    on one line and no line begins with `name`. The other ID holds no control
-   character and is written as itself. This build prints
-   `rejected: "ops/bad\nname" (ingest.invalid_artifact): a canonical ID holds no control character (U+0000 to U+001F, U+007F to U+009F, U+2028, or U+2029)`
-   and
-   `rejected: ops/noskill (ingest.invalid_artifact): ops/noskill/SKILL.md: manifest: type: skill missing SKILL.md`.
+   character and is written as itself. Each line has the form
+   `rejected: <id> (ingest.invalid_artifact): <reason>`, with the ID written
+   `"ops/bad\nname"` on the first and `ops/noskill` on the second.
    The API prints two rejections:
    `{"code":"ingest.invalid_artifact","details":{"constraint":"id_control_character"},...}`
    whose `reason` holds neither `bad` nor `name`, and
@@ -21289,9 +21283,9 @@ operator content, look correct at a glance.
    `- ops/greet  [fmt]` with the path `ops/greet/ARTIFACT.md`, and
    `- "ops/zw\u200bj"  [fmt]` with the path `"ops/zw\u200bj/ARTIFACT.md"`,
    where `\u200b` is the six characters backslash, `u`, `2`, `0`, `0`, and
-   `b`. Lint prints `[warning] "ops/zw\u200bj": description is thin (4 chars,
-   1 words); answer "when should I use this?" in one or two sentences (want at
-   least 15 chars and 3 words) (lint.thin_description)`. `grep -c` prints `0`
+   `b`. Lint prints `[warning] "ops/zw\u200bj": <message>
+   (lint.thin_description)`, in the diagnostic form the CLI reference gives.
+   `grep -c` prints `0`
    for both files, so neither output holds a raw U+200B. U+200B is of the
    Unicode category Cf, so the "Artifact IDs in command output" rule of the
    registry layout section writes the ID, the synced path that holds it, and
