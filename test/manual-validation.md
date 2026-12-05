@@ -8570,13 +8570,16 @@ layer, names the overridden copy on standard error, materializes the rest,
 and exits 0; that `podium lint` warns about the overridden copy; that a
 standalone server over the same directory serves the same copy; that a copy
 that declares `extends:` is refused and the next copy down is kept; and that
-a workspace overlay artifact replaces the registry-side artifact silently and
-is served as authored.
+a workspace overlay artifact replaces the registry-side artifact, is served as
+authored, and is listed and recorded under the layer `overlay` whatever the
+overlay directory is called, with the layer-change line as the only report of
+the replacement.
 
 **Covers.** The §4.6 same-ID copies rule and no-inheritance rule for
 registry-side layers, `lint.shadowed_artifact`, the §13.11.3 report and exit
 status, the §11 filesystem-to-server equivalence requirement on a directory
-that holds two copies of one ID, and the §6.4 overlay exception.
+that holds two copies of one ID, the §6.4 overlay exception and overlay
+layer label, and the §7.5 layer-change line for the overlay.
 
 **Why by hand.** The end-to-end suite reads the exit code and the streams
 through the harness. What it does not read is the operator's terminal: that
@@ -8697,6 +8700,42 @@ what a CI step gates on.
    overlay's authored `ARTIFACT.md`, including its `extends: shared/clash`
    line. A `rejected:` line, a warning, or a non-zero exit means the §6.4
    exception applies an ingest rule to the overlay.
+
+7. Sync with a second overlay directory, named `org-defaults` like the
+   registry layer, that holds `shared/clash`, and read the lock entry.
+
+   ```bash
+   mkdir -p "$WORK/ovl2/org-defaults/shared/clash"
+   cp "$WORK/overlay/shared/clash/ARTIFACT.md" "$WORK/ovl2/org-defaults/shared/clash/"
+   podium sync --registry "$WORK/reg" --target "$WORK/fs" --harness none \
+     --overlay "$WORK/ovl2/org-defaults" > "$WORK/out7.txt" 2> "$WORK/err7.txt"; echo "exit=$?"
+   cat "$WORK/out7.txt" "$WORK/err7.txt"
+   grep -A6 'id: shared/clash' "$WORK/fs/.podium/sync.lock" | grep 'layer:'
+   ```
+
+   **Expect.** `exit=0`. `$WORK/out7.txt` lists `shared/clash  [overlay]` and
+   `shared/other  [org-defaults]`, and `$WORK/err7.txt` is empty, because the
+   overlay serves the ID that step 6 recorded under `overlay`. The `grep`
+   prints `layer: overlay`. `shared/clash  [org-defaults]`, a line
+   `shared/clash: served from org-defaults (was overlay)`, or
+   `layer: org-defaults` means the build labels the overlay with the name of
+   its directory and attributes the overlay's bytes to the registry layer.
+
+8. Remove the overlay package and sync with the same overlay directory.
+
+   ```bash
+   rm -rf "$WORK/ovl2/org-defaults/shared/clash"
+   podium sync --registry "$WORK/reg" --target "$WORK/fs" --harness none \
+     --overlay "$WORK/ovl2/org-defaults" > "$WORK/out8.txt" 2> "$WORK/err8.txt"; echo "exit=$?"
+   cat "$WORK/out8.txt" "$WORK/err8.txt"
+   cat "$WORK/fs/shared/clash/ARTIFACT.md"
+   ```
+
+   **Expect.** `exit=0`. `$WORK/out8.txt` lists `shared/clash  [org-defaults]`,
+   and `$WORK/err8.txt` holds one line,
+   `shared/clash: served from org-defaults (was overlay)`. The materialized
+   file holds `from-org`. An empty `$WORK/err8.txt` means the lock recorded
+   the registry layer for the overlay's bytes in step 7.
 
 **Cleanup.** `kill "$SRV"` and `rm -rf "$WORK"`.
 
