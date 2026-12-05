@@ -54,7 +54,13 @@ For each artifact the registry serves, `podium-mcp` runs the following checks in
 order. A failed check stops the load before anything is cached, written to disk,
 or returned to the agent.
 
-1. **Delivery hash.** The MCP server recomputes `delivery_hash` from the bytes it
+1. **Record version.** The MCP server reads `delivery_record` before any other
+   member. A record whose `delivery_record` names a version above 3, which a
+   registry of a later release serves, fails with
+   `materialize.record_version_unsupported`, whose message tells the user to
+   update the client. [Later record versions](../../reference/http-api#later-record-versions)
+   describes the rule.
+2. **Delivery hash.** The MCP server recomputes `delivery_hash` from the bytes it
    received and compares it with the value the registry served. A response with
    no `delivery_hash`, or with a value that differs, fails with
    `materialize.content_hash_mismatch`. Before that comparison, each resource
@@ -65,16 +71,16 @@ or returned to the agent.
    SHA-384 and a version 2 record with SHA-256, so a `delivery_hash` whose
    algorithm does not match the record version fails with the same code too.
    This check runs under every signature policy and for every artifact type.
-2. **Signature.** The MCP server applies its
+3. **Signature.** The MCP server applies its
    [signature policy](#signature-policy) to `delivery_signature`. Under
    `always`, a response with no signature fails with
    `materialize.signature_missing`, and a signature that does not verify under
    the [key set](#set-up-the-key-set) fails with `materialize.signature_invalid`.
-3. **Stale `latest`.** For a `latest` load the registry answered, the MCP server
+4. **Stale `latest`.** For a `latest` load the registry answered, the MCP server
    refuses an older version than one it already accepted, with
    `materialize.stale_resolution`. [Stale `latest` protection](#stale-latest-protection)
    describes the check.
-4. **Runtime and sandbox gates.** The MCP server checks the artifact's
+5. **Runtime and sandbox gates.** The MCP server checks the artifact's
    `runtime_requirements` and `sandbox_profile` against what the host
    advertises. [Handling artifact responses](../../consuming/handling-artifact-responses)
    covers both fields.
