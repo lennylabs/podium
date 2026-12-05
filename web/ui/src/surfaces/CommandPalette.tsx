@@ -14,7 +14,7 @@ import type { ArtifactDescriptor, SearchResponse } from '../api';
 import { catalogArtifactIDs, searchArtifacts } from '../api';
 import { useOfferedCorrection } from './correction';
 import { hasFilters, parseQueryLine } from '../query';
-import { artifactHref, layersHref, searchHref } from '../route';
+import { artifactHref, layersHref, openAddress, searchHref } from '../route';
 import type { Async } from '../useAsync';
 import { useAsync, useDebounced } from '../useAsync';
 
@@ -238,8 +238,11 @@ function PalettePanel({
     // The whole typed line travels, filters and all. The search surface runs
     // the same parse over it, so the request it issues and the pills it
     // renders are the ones this panel typed rather than the line read back as
-    // free text.
-    window.location.hash = searchHref(typed);
+    // free text. Handing the line over submits it on the search surface
+    // (§8.7), including a line the surface already holds as a draft in the
+    // address, so the move is announced even when the address does not
+    // change.
+    openAddress(searchHref(typed));
     onClose();
   };
 

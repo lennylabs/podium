@@ -166,18 +166,19 @@ function unreachable(): ApiError {
 const webClient = 'name=web';
 
 /** withClient returns init with the web UI's X-Podium-Client header added to
- * the headers it already carries. */
-function withClient(init?: RequestInit): RequestInit {
+ * the headers it already carries. A non-empty purpose rides in the header's
+ * `purpose` member (§7.2.2). */
+function withClient(init?: RequestInit, purpose: SearchPurpose = ''): RequestInit {
   const headers = new Headers(init?.headers);
-  headers.set('X-Podium-Client', webClient);
+  headers.set('X-Podium-Client', purpose === '' ? webClient : `${webClient}&purpose=${purpose}`);
   return { ...init, headers };
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+async function request<T>(path: string, init?: RequestInit, purpose: SearchPurpose = ''): Promise<T> {
   let response: Response;
   let text: string;
   try {
-    response = await fetch(path, withClient(init));
+    response = await fetch(path, withClient(init, purpose));
     publishReadOnly(path, response);
     text = await response.text();
   } catch {
@@ -667,12 +668,13 @@ export function loadDomain(path: string, depth?: number): Promise<LoadDomainResp
   return body;
 }
 
-/** SearchPurpose is the `purpose` a search sends. `preview` marks a search
- * run while the reader is still typing, which the registry answers as any
- * search and counts no usage search hit for, so one typed query counts its
- * hits once, on the search the reader submits. The empty value sends none.
+/** SearchPurpose is the `purpose` member a search sends in its
+ * X-Podium-Client header. `preview` marks a search run before the reader
+ * submits a query, which the registry answers as any search and counts no
+ * usage search hit for, so one submitted query counts its hits once. The
+ * empty value sends none.
  *
- * Spec: §8.7 */
+ * Spec: §7.2.2, §8.7 */
 export type SearchPurpose = '' | 'preview';
 
 /** searchArtifacts runs a search. `attestationOutcome` is the §7.2 filter,
@@ -696,8 +698,9 @@ export function searchArtifacts(
         tags: filters.tags.join(','),
         top_k: topK,
         attestation_outcome: attestationOutcome,
-        purpose,
       }),
+    undefined,
+    purpose,
   );
 }
 

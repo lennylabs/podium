@@ -75,6 +75,11 @@ const requests: Recorded[] = [];
 /** bodies records the request bodies the page sent, so a case can assert what
  * a write carried rather than only that it fired. */
 const bodies: string[] = [];
+/** clients records the X-Podium-Client value of each request, index-aligned
+ * with `requests`, which is where a search carries its §8.7 preview purpose.
+ * It is kept apart so a case that matches a recorded request by its URL and
+ * method alone still matches. */
+const clients: string[] = [];
 
 /** stubRegistry installs the registry the page reads. A path with no stub
  * answers 404, so a case that drives a call it did not stub fails on the
@@ -85,7 +90,9 @@ function stubRegistry(stubs: Record<string, Stub>): void {
     vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       const method = init?.method ?? "GET";
+      const client = new Headers(init?.headers).get("X-Podium-Client") ?? "";
       requests.push({ url, method });
+      clients.push(client);
       if (typeof init?.body === "string") {
         bodies.push(init.body);
       }
@@ -94,8 +101,12 @@ function stubRegistry(stubs: Record<string, Stub>): void {
       // where the two answer differently, and the bare path otherwise.
       // A path whose query argument selects a different response takes the
       // whole URL as its key, which is how the deleted-layer read is told
-      // apart from the layer list it shares a path with.
-      const stub = (url === path ? undefined : stubs[url]) ??
+      // apart from the layer list it shares a path with. A whole URL followed
+      // by ` | ` and an X-Podium-Client value tells a submitted search apart
+      // from the preview of the same request, which differs only in that
+      // header (§8.7).
+      const stub = stubs[`${url} | ${client}`] ??
+        (url === path ? undefined : stubs[url]) ??
         stubs[`${method} ${path}`] ??
         stubs[path] ?? {
           status: 404,
@@ -299,13 +310,18 @@ function queriedSearches(): string[] {
 }
 
 /** searchPurposes pairs the query text of every search the page issued that
- * carried one with its purpose, `-` for a search that sent none, in order. */
+ * carried one with the purpose of its X-Podium-Client header, `-` for a search
+ * that sent none, in order. */
 function searchPurposes(): string[] {
   return requests
+    .map((r, i) => ({ url: r.url, client: clients[i] ?? "" }))
     .filter((r) => r.url.startsWith("/v1/search_artifacts"))
-    .map((r) => new URLSearchParams(r.url.split("?")[1] ?? ""))
-    .filter((params) => params.get("query") !== null)
-    .map((params) => `${params.get("query")}:${params.get("purpose") ?? "-"}`);
+    .map((r) => ({
+      query: new URLSearchParams(r.url.split("?")[1] ?? "").get("query"),
+      purpose: new URLSearchParams(r.client).get("purpose") ?? "-",
+    }))
+    .filter((r) => r.query !== null)
+    .map((r) => `${r.query}:${r.purpose}`);
 }
 
 /** addToken drives the filter row's token entry, which is how a tag is
@@ -355,6 +371,7 @@ beforeEach(() => {
   invalidateDomainReads();
   requests.length = 0;
   bodies.length = 0;
+  clients.length = 0;
   scrolledIntoView.length = 0;
   Element.prototype.scrollIntoView = function record(this: Element) {
     scrolledIntoView.push(this);
@@ -2834,7 +2851,7 @@ describe("search", () => {
       },
       // The submitted read stays in flight, so the case reads what the
       // surface shows while it waits.
-      "/v1/search_artifacts?query=review&top_k=10": { hangs: true },
+      "/v1/search_artifacts?query=review&top_k=10 | name=web": { hangs: true },
     });
     goTo("#/search/");
     render(<App />);
@@ -3453,6 +3470,35 @@ describe("search", () => {
     ).toBeTruthy();
   });
 
+  // Spec: §8.7 — a continuation asks again for the results of a submitted
+  // search, whose first 10 already counted, so the read that widens the list
+  // carries purpose=preview in its X-Podium-Client header and the submitted
+  // query counts its hits once.
+  it("previews the continuation reads of a submitted search", async () => {
+    const hits = (n: number) =>
+      Array.from({ length: n }, (_, i) => ({
+        id: `platform/svc${String(i + 1)}`,
+        type: "skill",
+      }));
+    stubRegistry({
+      "/v1/ui/session": { body: posture({ public_mode: true }) },
+      "/v1/search_artifacts?query=review&top_k=10": {
+        body: { total_matched: 60, results: hits(10) },
+      },
+      "/v1/search_artifacts?query=review&top_k=30": {
+        body: { total_matched: 60, results: hits(30) },
+      },
+    });
+    goTo("#/search/review");
+    render(<App />);
+    await screen.findByTestId("result-count");
+    fireEvent.click(screen.getByTestId("search-continue"));
+    await waitFor(() => {
+      expect(searchPurposes()).toEqual(["review:-", "review:preview"]);
+    });
+    expect(lastSearch().get("top_k")).toBe("30");
+  });
+
   // Spec: §13.10 — the reader who continues the list by keyboard stays on the
   // control they pressed. The widened read is the same request at a raised
   // count, so the list it widens stands while it is in flight rather than
@@ -3794,7 +3840,7 @@ describe("search", () => {
       "/v1/search_artifacts": { body: { total_matched: 0, results: [] } },
       // The candidate is run under the applied filters before it is offered,
       // so the fixture answers the corrected query with the match it holds.
-      "/v1/search_artifacts?query=deploy&top_k=1&purpose=preview": {
+      "/v1/search_artifacts?query=deploy&top_k=1": {
         body: { total_matched: 1, results: [{ id: "eng/deploy" }] },
       },
       "/v1/catalog": { body: { ids: ["eng/deploy"] } },
@@ -3820,7 +3866,7 @@ describe("search", () => {
       "/v1/ui/session": { body: posture({ public_mode: true }) },
       "/v1/load_domain": { body: emptyDomain },
       "/v1/search_artifacts": { body: { total_matched: 0, results: [] } },
-      "/v1/search_artifacts?query=deploy&type=rule&top_k=1&purpose=preview": {
+      "/v1/search_artifacts?query=deploy&type=rule&top_k=1": {
         body: { total_matched: 1, results: [{ id: "eng/deploy" }] },
       },
       "/v1/catalog": { body: { ids: ["eng/deploy"] } },
@@ -14780,6 +14826,45 @@ describe("the command palette", () => {
     expect(queriedSearches()).toEqual(["review"]);
   });
 
+  // Spec: §8.7 — handing the panel's line to the search surface submits it,
+  // including a line the surface already holds as a draft in the address,
+  // where setting the address to its own value fires no hashchange. The
+  // surface issues that line once with no purpose.
+  it("submits a handed-over line the search surface already holds as a draft", async () => {
+    stubRegistry({
+      "/v1/ui/session": { body: posture({ public_mode: true }) },
+      "/v1/load_domain": { body: emptyDomain },
+      "/v1/search_artifacts": {
+        body: {
+          total_matched: 1,
+          results: [{ id: "platform/review", type: "skill", version: "1.2.0" }],
+        },
+      },
+    });
+    goTo("#/search/");
+    render(<App />);
+    const field = await screen.findByLabelText("Search artifacts");
+    fireEvent.change(field, { target: { value: "review" } });
+    await waitFor(() => {
+      expect(searchPurposes()).toEqual(["review:preview"]);
+    });
+    expect(window.location.hash).toBe(searchHref("review"));
+    fireEvent.click(screen.getByTestId("search-trigger"));
+    const panel = screen.getByTestId("palette");
+    fireEvent.change(within(panel).getByLabelText("Search artifacts"), {
+      target: { value: "review" },
+    });
+    expect(await screen.findByTestId("palette-heading")).toBeTruthy();
+    fireEvent.keyDown(panel, { key: "Enter", metaKey: true });
+    await waitFor(() => {
+      expect(searchPurposes()).toEqual([
+        "review:preview",
+        "review:preview",
+        "review:-",
+      ]);
+    });
+  });
+
   // Spec: §8.7 — every read the panel issues follows the reader's typing, so
   // each carries purpose=preview and counts no usage search hit. Handing the
   // line to the search surface with ⌘⏎ opens a search address, and the
@@ -15402,7 +15487,7 @@ describe("the command palette", () => {
       "/v1/layers": { body: { layers: [] } },
       // The candidate is run before it is offered, so the fixture answers the
       // corrected query with the match it holds.
-      "/v1/search_artifacts?query=span+coverage&top_k=1&purpose=preview": {
+      "/v1/search_artifacts?query=span+coverage&top_k=1": {
         body: { total_matched: 1, results: [{ id: "platform/span-coverage" }] },
       },
       "/v1/catalog": { body: { ids: ["platform/span-coverage"] } },
@@ -17068,6 +17153,7 @@ describe("a refused layer write", () => {
       page.unmount();
       requests.length = 0;
       bodies.length = 0;
+      clients.length = 0;
     }
   });
 

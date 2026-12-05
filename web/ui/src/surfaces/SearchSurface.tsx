@@ -206,8 +206,11 @@ export function SearchSurface({
     setCap(resultCap);
   }
   // An empty query counts nothing whatever its purpose, so it sends none and
-  // ⏎ on an empty field issues no second read (§8.7).
-  const purpose: SearchPurpose = settledText === "" || settledSubmitted ? "" : "preview";
+  // ⏎ on an empty field issues no second read. A continuation of a submitted
+  // search previews as well: it asks again for the results whose first 10
+  // already counted, so counting it would count the same query twice (§8.7).
+  const purpose: SearchPurpose =
+    settledText === "" || (settledSubmitted && cap === resultCap) ? "" : "preview";
   const read = useAsync(
     () => searchArtifacts(filters, cap, outcome, purpose),
     [key, cap, purpose],
