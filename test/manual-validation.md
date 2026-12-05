@@ -8642,12 +8642,10 @@ what a CI step gates on.
    **Expect.** `exit=0`, the same `overridden:` line, and `ls` reports that
    `$WORK/dry` does not exist. `lint` prints a warning line,
    `[warning] shared/clash: layer "org-defaults" holds a copy of "shared/clash" that layer "team-finance" overrides; a filesystem-source sync keeps the copy of layer "team-finance" (lint.shadowed_artifact)`,
-   then the catalog advisory for each description below 15 code points or 3
-   words,
-   `[warning] shared/clash: description is thin (9 chars, 1 words); answer "when should I use this?" in one or two sentences (want at least 15 chars and 3 words) (lint.thin_description)`
-   and
-   `[warning] shared/other: description is thin (5 chars, 1 words); answer "when should I use this?" in one or two sentences (want at least 15 chars and 3 words) (lint.thin_description)`,
-   and `lint exit=0`, because both codes are warnings.
+   and `lint exit=0`. Lint also prints `lint.thin_description` advisories for
+   the short descriptions, which do not affect the exit status and which this
+   scenario does not count; their behavior for each copy belongs to another
+   scenario.
 
 4. Start a standalone server over the same directory and sync through it.
 
