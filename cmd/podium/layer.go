@@ -741,14 +741,16 @@ func writeIngestReport(stdout, stderr io.Writer, layerID string, body []byte) (d
 		layer = layerID
 	}
 	// §0 quickstart: one `artifact: <id>@<version>   layer: <layer>` line per
-	// accepted or unchanged artifact.
+	// accepted or unchanged artifact. §4.2: an accepted ID can hold a format
+	// character such as U+202E, so it is quoted when it needs to be.
 	for _, a := range report.Artifacts {
-		_, _ = fmt.Fprintf(stdout, "artifact: %s@%s   layer: %s\n", a.ID, a.Version, layer)
+		_, _ = fmt.Fprintf(stdout, "artifact: %s@%s   layer: %s\n", quoteForLine(a.ID), a.Version, layer)
 	}
 	// §4.6 / §3.3: a non-blocking advisory (for example a cross-layer license
-	// change) is reported without changing the exit status.
+	// change) is reported without changing the exit status. §4.2: the ID and
+	// the message, which can name other IDs, are quoted when they need to be.
 	for _, a := range report.Advisories {
-		_, _ = fmt.Fprintf(stdout, "advisory: %s [%s] %s (%s)\n", a.ArtifactID, a.Severity, a.Message, a.Code)
+		_, _ = fmt.Fprintf(stdout, "advisory: %s [%s] %s (%s)\n", quoteForLine(a.ArtifactID), a.Severity, quoteForLine(a.Message), a.Code)
 	}
 	// §7.3.1 (Removed artifacts): a soft-deleted artifact is reported without
 	// changing the exit status; restoring its package recovers it.
@@ -762,7 +764,7 @@ func writeIngestReport(stdout, stderr io.Writer, layerID string, body []byte) (d
 	// so the author sees which artifact must have its version bumped. A snapshot
 	// with only conflicts surfaces as a 409 through the transport arm.
 	for _, c := range report.Conflicts {
-		_, _ = fmt.Fprintf(stderr, "conflict: %s@%s rejected (%s); bump the version\n", c.ArtifactID, c.Version, c.Code)
+		_, _ = fmt.Fprintf(stderr, "conflict: %s@%s rejected (%s); bump the version\n", quoteForLine(c.ArtifactID), c.Version, c.Code)
 	}
 	// §13.10 / §4.6 / §4.7.8: an artifact dropped for a non-conflict reason
 	// (sensitivity floor, a declared extends:, quota, or a data-plane
@@ -843,7 +845,7 @@ func reportDropped(w io.Writer, dropped []layer.Drop, dryRun bool) bool {
 // Spec: §4.6 (Same-ID copies), §13.11.3
 func reportShadowed(w io.Writer, shadows []filesystem.Shadow) {
 	for _, s := range shadows {
-		_, _ = fmt.Fprintf(w, "overridden: %s in layer %q; the copy of layer %q is kept\n", s.ArtifactID, s.Overridden, s.Layer)
+		_, _ = fmt.Fprintf(w, "overridden: %s in layer %q; the copy of layer %q is kept\n", quoteForLine(s.ArtifactID), s.Overridden, s.Layer)
 	}
 }
 

@@ -911,7 +911,7 @@ func printMarketplaceHuman(r *sync.RunResult, dryRun bool) {
 	if len(r.Render.ChangedArtifacts) > 0 {
 		_, _ = fmt.Fprintln(os.Stdout, "artifacts:")
 		for _, id := range r.Render.ChangedArtifacts {
-			_, _ = fmt.Fprintf(os.Stdout, "  - %s\n", id)
+			_, _ = fmt.Fprintf(os.Stdout, "  - %s\n", quoteForLine(id))
 		}
 	}
 	_, _ = fmt.Fprintf(os.Stdout, "published: %t\n", r.Published)
@@ -1273,7 +1273,9 @@ func formatToggles(toggles []sync.LockToggle) string {
 	for _, t := range toggles {
 		// Spec: §7.5.5 — a toggle that records a layer prints its
 		// qualified reference.
-		out = append(out, version.Reference{ID: t.ID, Layer: t.Layer}.String())
+		// §4.2: the reference begins with the ID, so quoting the whole
+		// reference quotes an ID that needs it.
+		out = append(out, quoteForLine(version.Reference{ID: t.ID, Layer: t.Layer}.String()))
 	}
 	return strings.Join(out, ", ")
 }
@@ -1293,9 +1295,11 @@ func printHuman(res *sync.Result, dryRun bool) {
 	_, _ = fmt.Fprintf(os.Stdout, "target:  %s\n", res.Target)
 	_, _ = fmt.Fprintf(os.Stdout, "artifacts:\n")
 	for _, a := range res.Artifacts {
-		_, _ = fmt.Fprintf(os.Stdout, "  - %s  [%s]\n", a.ID, a.Layer)
+		_, _ = fmt.Fprintf(os.Stdout, "  - %s  [%s]\n", quoteForLine(a.ID), a.Layer)
+		// §4.2: a written path holds the ID, so it is quoted under the same
+		// rule as the ID it lists.
 		for _, f := range a.Files {
-			_, _ = fmt.Fprintf(os.Stdout, "      %s\n", f)
+			_, _ = fmt.Fprintf(os.Stdout, "      %s\n", quoteForLine(f))
 		}
 	}
 }
@@ -1391,7 +1395,7 @@ func runLint(ctx context.Context, stdout, stderr io.Writer, registry string, off
 		return exit
 	}
 	for _, d := range diags {
-		_, _ = fmt.Fprintln(stdout, d.String())
+		_, _ = fmt.Fprintln(stdout, diagnosticLine(d))
 	}
 	return exit
 }
