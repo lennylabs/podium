@@ -64,7 +64,7 @@ func TestReferenceRegistry_VisibilityFilteringAcrossModes(t *testing.T) {
 	// Representative artifact IDs, one per layer / visibility mode.
 	const (
 		orgArtifact      = "company-glossary"                  // org-defaults: public
-		sharedArtifact   = "payment-helpers/routing-validator" // _shared: organization
+		sharedArtifact   = "payment-helpers/routing-validator" // _shared/ (layer shared): organization
 		financeArtifact  = "finance/close/run-variance"        // team-finance: groups
 		personalArtifact = "notes/journal"                     // personal: users[alice]
 	)

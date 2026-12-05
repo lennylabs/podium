@@ -8,7 +8,7 @@ scenarios, and integration tests that need realistic data.
 Layers and their `.layer-config` visibility (§4.6):
 
 - `org-defaults/` — public organization-wide content (`public`).
-- `_shared/` — shared helpers visible to authenticated org members (`organization`).
+- `_shared/` — shared helpers visible to authenticated org members (`organization`). The layer ID derived from the directory name is `shared`.
 - `team-finance/` — scoped to the `acme-finance` OIDC group (`groups`).
 - `personal/` — alice's user-defined layer (`users: [alice]`).
 

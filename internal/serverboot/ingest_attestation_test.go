@@ -239,7 +239,7 @@ func TestReingestQueue(t *testing.T) {
 	mu.Lock()
 	got := strings.Join(ran, ",")
 	mu.Unlock()
-	if got != "L@none,L@none" {
+	if got != "l@none,l@none" {
 		t.Errorf("cycles %s, want the first and the last request", got)
 	}
 	// A cycle cancelled by the shutdown logs nothing, and wait gives up at
