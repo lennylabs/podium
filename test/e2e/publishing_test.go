@@ -1616,8 +1616,7 @@ func TestPublishing_CommittedLockCannotDeleteOutsideCheckout(t *testing.T) {
 			t.Errorf("%s after sync = (%q, %v), want it unchanged", p, got, err)
 		}
 	}
-	// §4.2: an ordinary recorded path is written as itself.
-	for _, entry := range []string{"skipping lock entry ../victim/file.txt", "skipping claude/link/secret.txt:"} {
+	for _, entry := range []string{`skipping lock entry "../victim/file.txt"`, `skipping "claude/link/secret.txt":`} {
 		if !strings.Contains(res.Stderr, entry) {
 			t.Errorf("stderr must name the skipped lock entry %s; stderr:\n%s", entry, res.Stderr)
 		}

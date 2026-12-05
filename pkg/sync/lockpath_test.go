@@ -37,7 +37,7 @@ func TestDropUnsafeLockPaths(t *testing.T) {
 	if len(lock.Artifacts) != 4 {
 		t.Errorf("the input lock must be left unchanged; it has %d entries", len(lock.Artifacts))
 	}
-	for _, want := range []string{"skipping lock entry ../victim/file.txt (id evil)", "skipping lock entry .podium/sync.lock (id state)"} {
+	for _, want := range []string{`skipping lock entry "../victim/file.txt" (id evil):`, `skipping lock entry ".podium/sync.lock" (id state):`} {
 		if !strings.Contains(stderr, want) {
 			t.Errorf("stderr = %q, want it to name %s", stderr, want)
 		}
@@ -59,7 +59,7 @@ func TestDropUnrecordablePaths(t *testing.T) {
 	if len(in) != 3 || in[1].Path != `pack/a/notes\x.md` {
 		t.Errorf("the input slice must be left unchanged: %v", in)
 	}
-	if !strings.Contains(stderr, `refusing to write pack/a/notes\x.md for pack/a`) {
+	if !strings.Contains(stderr, `refusing to write "pack/a/notes\\x.md" for pack/a:`) {
 		t.Errorf("stderr = %q, want the refused path and its owner", stderr)
 	}
 }

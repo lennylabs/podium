@@ -5,10 +5,9 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
-
-	"github.com/lennylabs/podium/pkg/manifest"
 
 	"github.com/lennylabs/podium/internal/testharness"
 )
@@ -62,7 +61,7 @@ func TestRun_StaleCleanupSkipsAliasedReservedNames(t *testing.T) {
 		}
 	}
 	for _, e := range aliasedLockEntries {
-		if !strings.Contains(stderr, "skipping lock entry") || !strings.Contains(stderr, "skipping lock entry "+manifest.QuoteForLine(e.MaterializedPath)) {
+		if !strings.Contains(stderr, "skipping lock entry") || !strings.Contains(stderr, strconv.Quote(e.MaterializedPath)) {
 			t.Errorf("stderr must name the skipped entry %q; stderr = %q", e.MaterializedPath, stderr)
 		}
 	}

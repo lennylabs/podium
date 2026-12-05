@@ -1025,7 +1025,7 @@ func stripLegacySplitMarkers(target string, legacy map[string][]string, check fu
 		}
 		strip := func(data []byte) []byte { return materialize.StripLegacySplitBlocks(data, rel, ids) }
 		if err := materialize.RewriteStale(target, rel, strip); err != nil {
-			fmt.Fprintf(os.Stderr, "sync: legacy marker cleanup: skipping %s: %v\n", manifest.QuoteForLine(rel), err)
+			fmt.Fprintf(os.Stderr, "sync: legacy marker cleanup: skipping %q: %v\n", rel, err)
 		}
 	}
 	return nil
@@ -1274,7 +1274,7 @@ func removeStalePaths(target string, prior map[string]LockArtifact, current map[
 			continue
 		}
 		if err := materialize.CheckRecordedPath(p); err != nil {
-			fmt.Fprintf(os.Stderr, "sync: stale-file cleanup: skipping lock entry %s: %v\n", manifest.QuoteForLine(p), err)
+			fmt.Fprintf(os.Stderr, "sync: stale-file cleanup: skipping lock entry %q: %v\n", p, err)
 			continue
 		}
 		if live == nil {
@@ -1293,7 +1293,7 @@ func removeStalePaths(target string, prior map[string]LockArtifact, current map[
 			continue
 		}
 		if err := materialize.RemoveStale(target, p, entry.FileHash); err != nil {
-			fmt.Fprintf(os.Stderr, "sync: stale-file cleanup: skipping %s: %v\n", manifest.QuoteForLine(p), err)
+			fmt.Fprintf(os.Stderr, "sync: stale-file cleanup: skipping %q: %v\n", p, err)
 			if reason := keptReason(err); reason != "" {
 				left = append(left, StaleFileKept{Path: p, Reason: reason})
 			}
@@ -1357,7 +1357,7 @@ func reconcileOrphanConfig(target, rel, merge string, keep func(id string) bool)
 		return
 	}
 	if err := materialize.RewriteStale(target, rel, strip); err != nil {
-		fmt.Fprintf(os.Stderr, "sync: config reconcile: skipping %s: %v\n", manifest.QuoteForLine(rel), err)
+		fmt.Fprintf(os.Stderr, "sync: config reconcile: skipping %q: %v\n", rel, err)
 	}
 }
 

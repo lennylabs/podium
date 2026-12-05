@@ -33,8 +33,9 @@ func TestSignerChangeString_QuotesID(t *testing.T) {
 }
 
 // Spec: §4.2 (Artifact IDs in command output), §7.5.3 — the stale-file and
-// refused-path lines write an ordinary ID and path as themselves and quote an
-// ID or a path that holds a line feed or a format character.
+// refused-path lines write an ordinary ID as itself and quote an ID that
+// needs it, and always quote the path, which comes from the lock or the
+// package and is never written.
 //
 // Not parallel: the test swaps the process-wide os.Stderr.
 func TestLockLines_QuoteIDsAndPaths(t *testing.T) {
@@ -45,9 +46,9 @@ func TestLockLines_QuoteIDsAndPaths(t *testing.T) {
 	}}
 	stderr := captureStderr(t, func() { dropUnsafeLockPaths(lock) })
 	for _, want := range []string{
-		"skipping lock entry ../x (id " + zwSyncQuoted + "):",
+		`skipping lock entry "../x" (id ` + zwSyncQuoted + "):",
 		`skipping lock entry "../a\nb" (id ops/lf):`,
-		"skipping lock entry ../noid: ",
+		`skipping lock entry "../noid": `,
 	} {
 		if !strings.Contains(stderr, want) {
 			t.Errorf("stderr = %q, want %q", stderr, want)

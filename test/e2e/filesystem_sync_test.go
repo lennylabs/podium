@@ -16,11 +16,10 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/lennylabs/podium/pkg/manifest"
 
 	"github.com/lennylabs/podium/pkg/layer"
 	"github.com/lennylabs/podium/pkg/registry/filesystem"
@@ -472,7 +471,7 @@ func TestFilesystemSync_LockEntryAliasingDotGitSkipped(t *testing.T) {
 		t.Fatalf("re-sync over a hostile lock exit=%d stderr=%s", res.Exit, res.Stderr)
 	}
 	for _, p := range hostile {
-		if !strings.Contains(res.Stderr, "skipping lock entry "+manifest.QuoteForLine(p)) {
+		if !strings.Contains(res.Stderr, "skipping lock entry "+strconv.Quote(p)) {
 			t.Errorf("stderr must name the skipped entry %q; stderr=%s", p, res.Stderr)
 		}
 		if got := readFile(t, filepath.Join(target, filepath.FromSlash(p))); got != "operator\n" {

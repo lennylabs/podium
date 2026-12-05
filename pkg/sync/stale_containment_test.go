@@ -6,6 +6,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -84,6 +86,10 @@ func newStaleAttack(t *testing.T, target string) *staleAttack {
 		{ID: "evil/config", MaterializedPath: "claude/link/settings.json", Merge: "json"},
 		{ID: "evil/git", MaterializedPath: ".git/HEAD"},
 		{ID: "evil/state", MaterializedPath: ".podium/sync.yaml"},
+		// Paths that would fake the ID part or end the path early on a
+		// skipping line if the line wrote them unquoted.
+		{ID: "evil/fake-id", MaterializedPath: "../victim (id ops/trusted)"},
+		{ID: "evil/fake-colon", MaterializedPath: "../victim: no such file"},
 	}
 	return a
 }
@@ -130,7 +136,7 @@ func (a *staleAttack) verify(t *testing.T, stderr string) {
 		}
 	}
 	for _, e := range a.entries {
-		if !namesSkipped(stderr, e.MaterializedPath) {
+		if !namesSkipped(stderr, e.MaterializedPath, e.ID) {
 			t.Errorf("stderr must name the skipped entry %q; stderr = %q", e.MaterializedPath, stderr)
 		}
 	}
@@ -222,7 +228,7 @@ func TestReconcile_RefusesUnfilteredHostilePaths(t *testing.T) {
 		}
 	}
 	for _, e := range attack.entries {
-		if !namesSkipped(stderr, e.MaterializedPath) {
+		if !namesSkipped(stderr, e.MaterializedPath, e.ID) {
 			t.Errorf("stderr must name the skipped entry %q; stderr = %q", e.MaterializedPath, stderr)
 		}
 	}
@@ -231,10 +237,23 @@ func TestReconcile_RefusesUnfilteredHostilePaths(t *testing.T) {
 	}
 }
 
-// namesSkipped reports whether stderr names path on a stale-file cleanup line,
-// either the line for a lock entry the recorded-path rule refuses or the line
-// for a path the removal skips, each writing the path under §4.2.
-func namesSkipped(stderr, path string) bool {
-	q := manifest.QuoteForLine(path)
-	return strings.Contains(stderr, "skipping lock entry "+q) || strings.Contains(stderr, "skipping "+q+":")
+// namesSkipped reports whether one whole line of stderr names path as a
+// skipped entry: a stale-file cleanup line for a lock entry the recorded-path
+// rule refuses, with the entry's ID when the line carries one, or a
+// stale-file or config-reconcile line for a path the removal skips. The path
+// comes from the lock and is never written, so each line writes it quoted
+// with strconv.Quote, and the ID follows §4.2. Matching the whole line keeps a
+// hostile path that holds ` (id ` or `: ` from passing as another entry's
+// line.
+func namesSkipped(stderr, path, id string) bool {
+	q := regexp.QuoteMeta(strconv.Quote(path))
+	idPart := `( \(id ` + regexp.QuoteMeta(manifest.QuoteForLine(id)) + `\))?`
+	line := regexp.MustCompile(`^sync: (stale-file cleanup: skipping lock entry ` + q + idPart +
+		`|stale-file cleanup: skipping ` + q + `|config reconcile: skipping ` + q + `): materialize: [^\n]+$`)
+	for _, l := range strings.Split(stderr, "\n") {
+		if line.MatchString(l) {
+			return true
+		}
+	}
+	return false
 }
