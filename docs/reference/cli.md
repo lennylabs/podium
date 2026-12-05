@@ -636,6 +636,23 @@ The rules below apply to every drop in the table:
 - Under `--json`, the report stays on standard error.
 - Under `--watch`, each cycle prints its report. A cycle still running when the interrupt arrives can finish without a report, and the next `podium sync` reports its drops.
 
+#### Artifacts that write one output
+
+The built-in adapters name an output by the last segment of the artifact's ID, or by the `name` of an `mcp-server`, so `dev/plain` and `ops/plain` both write `.claude/agents/plain.md`, and two `mcp-server` artifacts named `db` both write `mcpServers.db` in `.mcp.json`. When such IDs resolve to one consumer trust policy rule, which includes every ID of a run with no policy, `podium sync` writes them in ascending byte order of the ID, so the output of the ID that sorts last replaces the others:
+
+- A file and an owned directory, such as `.claude/skills/pay/`, hold only the output of that ID. A file that a replaced ID bundles in the directory is not written.
+- A named entry of a shared file, such as `mcpServers.db` in `.mcp.json`, `.cursor/mcp.json`, or `.gemini/settings.json`, `mcp.db` in `opencode.json`, or `[mcp_servers.db]` in `.codex/config.toml`, holds only that ID's entry. The entries are never merged, so the file holds one entry under the name and still parses.
+- The command writes one line per such output on standard error and continues. The line does not change the exit status:
+
+  ```text
+  warning: materialize.output_conflict (file): ops/plain replaces the output of dev/plain at .claude/agents/plain.md
+  ```
+
+  The constraint in parentheses is `file`, `entry`, or `directory`.
+- The listing and the lock file record the output under the ID that sorts last alone. Under a policy that keeps the output record `.podium/outputs.json`, the record lists it under that ID alone, so `podium output release` of a replaced ID removes nothing of its output.
+
+IDs under different policy rules contest the output instead, as [Output ownership](../signing-and-attestation/consumers/podium-sync#output-ownership) describes. To write both artifacts, rename one of them or give the `mcp-server` a distinct `name`. To choose the one that is written, exclude the other ID from the scope of the target.
+
 #### Copies of one ID in several layers
 
 Two registry layers of a local catalog that contribute the same ID hold two copies of it. `podium sync` keeps the copy of the highest-precedence layer that holds the ID, which is the copy a server started on the same directory serves, and records that layer in the lock file. It names each overridden copy on standard error:

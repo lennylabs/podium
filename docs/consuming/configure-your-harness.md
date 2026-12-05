@@ -844,7 +844,7 @@ skill, subagent, and hook surfaces. Skills live at `.agents/skills/` rather than
 | `agent` | `.codex/agents/<name>.toml` |
 | `rule` | Injected into the root `AGENTS.md` between Podium-managed markers. |
 | `hook` | Spliced into `.codex/config.toml` between Podium-managed markers keyed by the artifact ID, so a re-sync reconciles only Podium's entries. The hook's native event names the TOML table the block lands in (for example `[[hooks.Stop]]`), and two artifacts on one event produce two separate `[[hooks.<Event>]]` blocks. |
-| `mcp-server` | Spliced into `.codex/config.toml` under `[mcp_servers]`, between Podium-managed markers keyed by the artifact ID. An entry whose name already exists in the file yields a second `[mcp_servers.<name>]` table. |
+| `mcp-server` | Spliced into `.codex/config.toml` under `[mcp_servers]`, between Podium-managed markers keyed by the artifact ID. When two artifacts write one `[mcp_servers.<name>]` table, the file holds the table of the ID that sorts last alone, as [Artifacts that write one output](../reference/cli#artifacts-that-write-one-output) describes. A table of that name that the operator configured refuses the artifact with `materialize.untranslatable`. |
 
 **Behavior notes.**
 

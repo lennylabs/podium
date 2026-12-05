@@ -235,7 +235,16 @@ composition, the code points HFS+ ignores, and trailing dots and spaces.
 - Between two `require` rules the ID that holds the unit keeps it, and both are
   skipped when neither does.
 - A contest whose stricter mode is `warn` is a warning, and two IDs under
-  `none` or under one rule are written as before.
+  different `none` rules are written as without a policy.
+- IDs under one rule, which includes every ID of a run with no policy, contest
+  nothing. The sync writes them in ascending byte order of the ID, so the ID
+  that sorts last holds the unit alone: its file, its directory, or its named
+  entry, which replaces the other entry whole. The sync writes one
+  `materialize.output_conflict` warning per such unit that names the unit and
+  the replaced IDs, the exit status does not change, and the output record
+  lists the unit under the ID that sorts last alone.
+  [Artifacts that write one output](../../reference/cli#artifacts-that-write-one-output)
+  shows the warning.
 - A record that the attestation check refused still blocks its units.
 - A record whose output would lie under `.podium/` or `.git` is skipped with the
   constraint `reserved_path`.
