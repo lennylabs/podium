@@ -252,7 +252,7 @@ func canonicalAudience(audiences []string) string {
 // reports it.
 func injectedTokenAudienceGuard(identityProvider, source string, audiences []string) error {
 	if identityProvider == "injected-session-token" && len(identity.NormalizeAudiences(audiences)) == 0 {
-		return fmt.Errorf("config.injected_token_audience_unset: %s=injected-session-token requires PODIUM_OAUTH_AUDIENCE to name at least one audience this registry answers to, so the required aud claim is verified on every token", source)
+		return fmt.Errorf("config.injected_token_audience_unset: %s=injected-session-token requires PODIUM_OAUTH_AUDIENCE or registry.yaml:identity_provider.audience to name at least one audience this registry answers to, so the required aud claim is verified on every token", source)
 	}
 	return nil
 }
@@ -448,17 +448,18 @@ func trustedHeadersVerifier(proxySecret string) func(*http.Request) (layer.Ident
 // still requires https. Other providers are exempt.
 //
 // source is where the provider value came from, as identityProviderSource
-// reports it.
-func oidcJWTConfigGuard(identityProvider, source, issuer string, audiences []string) error {
+// reports it, and issuerSource where the issuer came from, so a refused
+// issuer that registry.yaml set is attributed to the file key.
+func oidcJWTConfigGuard(identityProvider, source, issuerSource, issuer string, audiences []string) error {
 	if identityProvider != "oidc-jwt" {
 		return nil
 	}
 	u, err := url.Parse(strings.TrimSpace(issuer))
 	if err != nil || u.Scheme != "https" || u.Host == "" {
-		return fmt.Errorf("config.invalid_issuer_scheme: %s=oidc-jwt requires PODIUM_OAUTH_ISSUER to be an https URL (got %q); the registry fetches the OIDC discovery document and JWKS over this URL and an http endpoint lets a man-in-the-middle substitute a signing key", source, issuer)
+		return fmt.Errorf("config.invalid_issuer_scheme: %s=oidc-jwt requires %s to be an https URL (got %q); the registry fetches the OIDC discovery document and JWKS over this URL and an http endpoint lets a man-in-the-middle substitute a signing key", source, issuerSource, issuer)
 	}
 	if len(identity.NormalizeAudiences(audiences)) == 0 {
-		return fmt.Errorf("config.oidc_jwt_audience_unset: %s=oidc-jwt requires PODIUM_OAUTH_AUDIENCE set to this registry's endpoint so the required aud claim is verified on every forwarded token", source)
+		return fmt.Errorf("config.oidc_jwt_audience_unset: %s=oidc-jwt requires PODIUM_OAUTH_AUDIENCE or registry.yaml:identity_provider.audience set to this registry's endpoint so the required aud claim is verified on every forwarded token", source)
 	}
 	return nil
 }

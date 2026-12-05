@@ -1800,7 +1800,7 @@ func run(ctx context.Context, stop func()) error {
 			// §6.3.3: verify the caller's token against the issuer JWKS, in
 			// either accepted credential location.
 			// Refuse to start without an https issuer and a configured audience.
-			if err := oidcJWTConfigGuard(cfg.identityProvider, cfg.identityProviderSource(), cfg.oauthIssuer, cfg.oauthAudiences); err != nil {
+			if err := oidcJWTConfigGuard(cfg.identityProvider, cfg.identityProviderSource(), cfg.settingName("identity_provider.issuer", "PODIUM_OAUTH_ISSUER"), cfg.oauthIssuer, cfg.oauthAudiences); err != nil {
 				return err
 			}
 			verifier := oidcVerifierFromConfig(cfg)
@@ -2915,14 +2915,6 @@ func (c *Config) Settings() []Setting {
 	}, append(c.usage.settings(), c.attestationSettings(source)...)...)
 }
 
-// settingSource is the source `podium config show --server` prints for the
-// setting it names: the registry.yaml key applyYAML applied to it, else the
-// first of envs set to a non-empty value, else default. The file key is
-// checked first because applyYAML replaces an environment value that left
-// its field at the zero value, such as PODIUM_OAUTH_JWKS_CACHE_TTL_SECONDS=0,
-// and the value shown is then the file's.
-//
-// Spec: §13.12
 // settingName names the setting a value came from for a refusal message:
 // the source settingSource reports, or env when the value is a default, so
 // the message names the setting an operator would set.
@@ -2935,6 +2927,14 @@ func (c *Config) settingName(name, env string) string {
 	return env
 }
 
+// settingSource is the source `podium config show --server` prints for the
+// setting it names: the registry.yaml key applyYAML applied to it, else the
+// first of envs set to a non-empty value, else default. The file key is
+// checked first because applyYAML replaces an environment value that left
+// its field at the zero value, such as PODIUM_OAUTH_JWKS_CACHE_TTL_SECONDS=0,
+// and the value shown is then the file's.
+//
+// Spec: §13.12
 func (c *Config) settingSource(name string, envs ...string) string {
 	if key, ok := c.fileKeys[name]; ok {
 		return fileSource(key)

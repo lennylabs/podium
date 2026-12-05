@@ -113,7 +113,9 @@ func TestIdentityProviderValue_UnknownValueRefusesStartup(t *testing.T) {
 // value: an unrecognized type and an unverified provider
 // (config.identity_provider_unverified), external and public mode on a
 // multi-tenant registry (config.multitenant_no_verifier), oidc-jwt without an
-// https issuer (config.invalid_issuer_scheme), injected-session-token without
+// https issuer (config.invalid_issuer_scheme, which names the issuer's file key
+// when the file set it), oidc-jwt without an audience
+// (config.oidc_jwt_audience_unset), injected-session-token without
 // an audience (config.injected_token_audience_unset), and external on a
 // non-loopback bind (config.public_bind_refused).
 func TestIdentityProviderValue_FileValueRefusalsNameTheFileKey(t *testing.T) {
@@ -135,8 +137,12 @@ func TestIdentityProviderValue_FileValueRefusalsNameTheFileKey(t *testing.T) {
 			want: []string{`registry.yaml:identity_provider.type="external"`, "set registry.yaml:identity_provider.type to one of"}, notWant: "PODIUM_IDENTITY_PROVIDER"},
 		{name: "oidc-jwt without an issuer", yaml: "  identity_provider:\n    type: oidc-jwt\n", code: "config.invalid_issuer_scheme",
 			want: []string{"registry.yaml:identity_provider.type=oidc-jwt requires"}, notWant: "PODIUM_IDENTITY_PROVIDER"},
+		{name: "oidc-jwt with an http issuer from the file", yaml: "  identity_provider:\n    type: oidc-jwt\n    issuer: http://idp.acme.com\n", code: "config.invalid_issuer_scheme",
+			want: []string{"registry.yaml:identity_provider.type=oidc-jwt requires registry.yaml:identity_provider.issuer to be an https URL", `got "http://idp.acme.com"`}, notWant: "PODIUM_OAUTH_ISSUER"},
+		{name: "oidc-jwt without an audience", yaml: "  identity_provider:\n    type: oidc-jwt\n    issuer: https://idp.acme.com\n", code: "config.oidc_jwt_audience_unset",
+			want: []string{"registry.yaml:identity_provider.type=oidc-jwt requires PODIUM_OAUTH_AUDIENCE or registry.yaml:identity_provider.audience"}, notWant: "PODIUM_IDENTITY_PROVIDER"},
 		{name: "injected-session-token without an audience", yaml: "  identity_provider:\n    type: injected-session-token\n", code: "config.injected_token_audience_unset",
-			want: []string{"registry.yaml:identity_provider.type=injected-session-token requires"}, notWant: "PODIUM_IDENTITY_PROVIDER"},
+			want: []string{"registry.yaml:identity_provider.type=injected-session-token requires PODIUM_OAUTH_AUDIENCE or registry.yaml:identity_provider.audience"}, notWant: "PODIUM_IDENTITY_PROVIDER"},
 		{name: "external on a public bind", yaml: "  identity_provider:\n    type: external\n", code: "config.public_bind_refused", args: []string{"--bind", "0.0.0.0:0"},
 			want: []string{"registry.yaml:identity_provider.type=external verifies no caller"}, notWant: "PODIUM_IDENTITY_PROVIDER"},
 		{name: "public mode multi-tenant", yaml: "  public_mode: true\n", code: "config.multitenant_no_verifier", multiTenant: "true",
