@@ -88,7 +88,7 @@ A filesystem registry rooted at `<registry-path>` is a directory of layer direct
 
 ### Layers and their order
 
-Each subdirectory of `<registry-path>` is a `local`-source layer, and the layer ID defaults to the subdirectory name. Layer order is alphabetical by subdirectory name unless `layer_order:` in `.registry-config` overrides it. The file is YAML:
+Each subdirectory of `<registry-path>` is a `local`-source layer, and its layer ID is derived from the subdirectory name as [Layer IDs](../content/layers#layer-ids) describes: `team-shared/` is the layer `team-shared`, and `Personal/` is the layer `personal`. Layer order is alphabetical by subdirectory name unless `layer_order:` in `.registry-config` overrides it. `layer_order` names the subdirectories by their directory names. The file is YAML:
 
 ```yaml
 # <registry-path>/.registry-config

@@ -54,7 +54,7 @@ Each layer's ingest stores its own copy of an ID, as [Copies at ingest](#copies-
 The web UI reads every page with the reader's identity, so it shows the copies the reader's resolution order reaches.
 
 - Each search result ends its marks with `from <layer>`, the layer that serves the reader the artifact, and each row of the domain browser's table carries the same mark in its Artifact cell. The row's link opens that copy. A row that an earlier release stored with no layer carries no mark.
-- The artifact viewer's address can name one layer's copy: `#/artifact/<id>@layer:<layer-ref>@<version>`, where the ID and the version are percent-encoded and `<layer-ref>` is the layer ID in the canonical encoding of [layer-qualified includes](../../reference/cli#layer-qualified-includes). `#/artifact/finance%2Fap%2Fpay-invoice@layer:team-finance@1.2.0` opens version `1.2.0` of the copy that `team-finance` holds, and leaving out either part reads the serving layer's copy or the latest version. An address with two layer parts, two version parts, a layer part after the version part, an empty part, a layer that is not in the canonical encoding, or an ID or a version that does not decode opens the catalog.
+- The artifact viewer's address can name one layer's copy: `#/artifact/<id>@layer:<layer-ref>@<version>`, where the ID and the version are percent-encoded and `<layer-ref>` is the layer ID as [layer-qualified includes](../../reference/cli#layer-qualified-includes) describe. `#/artifact/finance%2Fap%2Fpay-invoice@layer:team-finance@1.2.0` opens version `1.2.0` of the copy that `team-finance` holds, and leaving out either part reads the serving layer's copy or the latest version. An address with two layer parts, two version parts, a layer part after the version part, an empty part, a layer part that breaks the [layer ID rule](#layer-ids), or an ID or a version that does not decode opens the catalog.
 - On an address that names no layer, where the response lists overridden layers, the viewer states the serving layer and those layers under the title, as in "Served from alice-personal. Overrides team-finance, org-defaults.", and each overridden layer links to the address of its copy. An artifact that one visible layer holds shows no such line, and the provenance rail names its layer.
 - A page whose address names a layer reads the artifact a second time with no layer and no version, which tells the viewer the reader's serving layer. Where the two layers differ, a banner reads "Reading the copy in team-finance. You are served the copy in alice-personal." and links to the reader's copy. Where the second read fails or returns no layer, the banner states that the viewer could not determine which copy the reader is served, and it keeps the link. The usage report counts the second read as a load of the reader's copy.
 - On such a page, the version control lists the versions of that layer's copy and opens the chosen version in the same layer, and the notice of an older version compares it with the latest version of that layer. On an address that names no layer, the version control lists the versions of the copy that serves the reader.
@@ -152,9 +152,35 @@ A directory that cannot hold an artifact at all still fails the whole layer. A m
 
 ---
 
+## Layer IDs
+
+A layer ID is 1 to 64 characters. Each character is a lowercase ASCII letter, an ASCII digit, `-`, `_`, or `.`, and the first and the last character are each a letter or a digit. The ID `overlay` is reserved, because `podium-mcp` names the workspace overlay `overlay` in its responses. `team-finance`, `alice-personal`, `acme.legal`, and `2026_q4` are layer IDs, and `Team-Finance`, `team finance`, `acme/legal`, `.hidden`, and `café` are not.
+
+A layer ID appears in layer-qualified references, URLs, the `X-Podium-Layer` response header, configuration keys, lock files, audit events, log lines, and command output. Each character the rule admits is written as itself on every one of these surfaces, so no surface encodes a layer ID.
+
+- A registration whose ID breaks the rule is refused with `registry.invalid_argument` and `details.constraint: "layer_id"`. The web UI's registration form holds the write and states the rule.
+- A `registry.yaml` layer whose `id` breaks the rule refuses the start with `config.invalid`, and the message names the entry's position in the list.
+- A layer whose ID comes from a directory name, which is the single layer of a `--layer-path` directory and each layer of a [filesystem registry](../modes/local#layers-and-their-order), takes the ID derived from that name. The derivation lowercases each ASCII letter, replaces each run of other characters that the rule does not admit with one `-`, removes the leading and trailing characters that are not letters or digits, and cuts the result to 64 characters. `My Skills` derives `my-skills`, `.agents` derives `agents`, and `Team_Finance` derives `team_finance`. A directory name that derives no ID, such as `日本`, one that derives `overlay`, and two layer directories that derive the same ID, such as `team a` and `team-a`, refuse the start with `config.invalid`, and a filesystem-source `podium sync` exits with status 2 and `config.invalid`.
+- A [layer-qualified reference](../../reference/cli#layer-qualified-includes) whose layer breaks the rule is refused as malformed. A `layer` parameter or a `layer_pins` value that breaks the rule is answered as a layer that does not exist.
+- A `layer_roots` key that breaks the rule refuses the start that reads the requirements file, and in `sync.yaml` it makes the consumer trust policy fail to load with `config.attestation_policy_unavailable`.
+
+### Layers stored before the rule
+
+A registry before 0.8.0 accepted any non-empty layer ID, so a store can hold a layer whose ID breaks the rule. The registry keeps such a layer stored and serves nothing from it:
+
+- No read, search, domain listing, sync manifest, overlap report, or change event carries its content, the admin diagnostic override included. A read that names the layer is answered as a read that names a layer that does not exist.
+- No ingest runs for it. A webhook delivery that names it is refused, and a reingest is refused.
+- `GET /v1/layers` and `podium layer list` return it with `invalid_id: true` to a tenant admin and to the owner of a user-defined layer, and to no other caller. The web UI's layer panel marks the row and offers Unregister as its one action.
+- An update, a reorder, a reingest, and a restore of the layer are refused with `registry.invalid_argument` and `details.constraint: "layer_id"`. `podium layer unregister <id>` removes it by its stored ID.
+- Each start logs one warning per such layer, with the ID quoted and each control character escaped, until the layer is unregistered.
+
+The registry renames no layer. To keep the content, register a layer with the same source under an ID that meets the rule, which ingests the content again, and update each reference, `include` entry, and `layer_roots` key that named the old ID. [Upgrade notes](../operations/upgrade-notes) list the steps.
+
+---
+
 ## Composing from a directory
 
-On the Local deployment mode, each subdirectory of the registry path is a `local`-source layer, and the layer ID defaults to the subdirectory name. `.registry-config` states the order:
+On the Local deployment mode, each subdirectory of the registry path is a `local`-source layer, and the layer ID is derived from the subdirectory name, as [Layer IDs](#layer-ids) describes. `.registry-config` states the order:
 
 ```yaml
 # ~/podium-artifacts/.registry-config

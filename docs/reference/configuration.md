@@ -211,7 +211,7 @@ Each entry of `layers` takes these keys:
 
 | Key | Type | Description |
 |:--|:--|:--|
-| `id` | string | Layer identifier. Required. |
+| `id` | string | Layer identifier. Required. 1 to 64 lowercase ASCII letters, digits, `-`, `_`, and `.`, beginning and ending with a letter or a digit, and not `overlay`. An `id` that breaks this [layer ID rule](../deployment/content/layers#layer-ids) refuses the start with `config.invalid`. |
 | `source.git.repo` | string | Repository URL. A `git` entry requires it. |
 | `source.git.ref` | string | Tracked branch or tag. |
 | `source.git.root` | string | Subdirectory of the repository that holds the layer. |

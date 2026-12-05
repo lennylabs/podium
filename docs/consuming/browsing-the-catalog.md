@@ -397,7 +397,7 @@ copy:
 
 - `podium://artifact/<id>` reads the serving copy.
 - `podium://artifact/<id>@layer:<layer-ref>` reads one layer's copy, where
-  `<layer-ref>` is the layer ID in the canonical encoding that
+  `<layer-ref>` is the layer ID as
   [layer-qualified includes](../reference/cli#layer-qualified-includes)
   describe.
 

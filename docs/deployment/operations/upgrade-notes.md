@@ -190,6 +190,26 @@ From 0.8.0, the layer write routes and the inbound webhook route disclose no lay
 - The registry drops a group value that holds a control character, from a token's groups claim and from `X-Podium-User-Groups`. No `groups:` visibility entry can name such a value, so no layer's visibility changes.
 - After a rollback to 0.7.0, a `bitbucket` layer refuses every delivery from Bitbucket again, including one from a sender that added the `sha256=` prefix.
 
+### Layer ID rule
+
+From 0.8.0, a layer ID is 1 to 64 characters, each a lowercase ASCII letter, an ASCII digit, `-`, `_`, or `.`, beginning and ending with a letter or a digit, and `overlay` is reserved, as [Layer IDs](../content/layers#layer-ids) describes. 0.7.0 accepted any non-empty ID.
+
+- A registration whose ID breaks the rule is refused with `400 registry.invalid_argument` and `details.constraint: "layer_id"`.
+- A `registry.yaml` layer whose `id` breaks the rule refuses the start with `config.invalid`. Rename the entry before the upgrade. The layer stored under the old ID stops being declared, and the start treats it as below.
+- The layer of a `--layer-path` directory, and each layer of a filesystem registry, take the ID derived from the directory name: lowercase, with each run of other characters replaced by `-`. A directory named `My Skills` was the layer `My Skills` in 0.7.0 and is the layer `my-skills` in 0.8.0. A directory whose name derives no ID or derives `overlay`, and two directories that derive one ID, refuse the start, and a filesystem-source `podium sync` exits with status 2. Rename such a directory before the upgrade.
+- A `layer_roots` key in `sync.yaml` or the machine file that breaks the rule makes the consumer trust policy fail to load with `config.attestation_policy_unavailable`, and one in the file that `PODIUM_LAYER_TRUST_REQUIREMENTS_FILE` names refuses the start. Rename the key to the layer's new ID.
+
+A layer that 0.7.0 stored under an ID that breaks the rule stays stored, and 0.8.0 serves nothing from it. Its artifacts leave every caller's view at the upgrade, and each start logs a warning that names it. To find and move such layers:
+
+1. Run `podium layer list` as a tenant admin. Each such layer carries `invalid_id: true`.
+2. For each one, register a layer with the same source under an ID that meets the rule. For a `git` layer, register the new webhook URL on the Git host, because the URL names the layer ID. The new layer ingests the content again.
+3. Update each `sync.yaml` `include`, `podium sync override` toggle, `layer_roots` key, and saved reference that named the old ID.
+4. Run `podium layer unregister <old-id>`, quoting the ID for the shell. The unregister soft-deletes the old layer, and its rows are erased when the recovery window ends.
+
+A layer of a `--layer-path` directory whose derived ID differs from the stored one appears twice after the upgrade: the start registers the derived ID and ingests the directory again, and the row stored under the old ID is a layer that breaks the rule. Unregister the old row with step 4.
+
+After a rollback to 0.7.0, the restored backup holds the layers as 0.7.0 stored them. A layer registered under a new ID in 0.8.0 is lost with the other writes after the upgrade.
+
 ### Concurrent layer writes
 
 From 0.8.0, a registration, an update, a reorder, and a registry start apply their write of a layer only while no other of these writes has landed on the layer since they read it, as [Concurrent layer writes](../../reference/http-api#concurrent-layer-writes) describes.

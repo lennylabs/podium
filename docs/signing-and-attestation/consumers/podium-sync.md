@@ -151,6 +151,10 @@ reads them from the layer itself:
   be listed, because the repository chooses the layer's directory name. An
   unlisted layer refuses such an artifact with the constraint
   `layer_root_unlisted`.
+- Each `layer_roots` key is the layer ID that sync derives from the layer's
+  directory name, as [Layer IDs](../../deployment/content/layers#layer-ids)
+  describes. A key that breaks the layer ID rule makes the policy fail to load
+  with `config.attestation_policy_unavailable`.
 
 ```yaml
 # ~/.podium/sync.yaml

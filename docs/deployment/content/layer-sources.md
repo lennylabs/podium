@@ -294,7 +294,7 @@ A `local` layer reads a directory on the registry host. It suits a single-node r
 
 A registry takes local layers in three ways:
 
-- **At startup**, from `--layer-path`, `PODIUM_LAYER_PATH`, or the `registry.layer_path` key, as [Single node → Server side](../modes/single-node#server-side) describes. A directory whose `.registry-config` sets `multi_layer: true` yields one layer per subdirectory. Any other directory is one layer whose ID is the directory name. The layers from the path follow the declared layers in the layer list, so they take higher precedence.
+- **At startup**, from `--layer-path`, `PODIUM_LAYER_PATH`, or the `registry.layer_path` key, as [Single node → Server side](../modes/single-node#server-side) describes. A directory whose `.registry-config` sets `multi_layer: true` yields one layer per subdirectory. Any other directory is one layer whose ID is derived from the directory name, as [Layer IDs](layers#layer-ids) describes. The layers from the path follow the declared layers in the layer list, so they take higher precedence.
 - **In `registry.yaml`**, as a declared layer whose source is `source.local.path`. The registry ingests it at each start.
 - **At runtime**, with `podium layer register --local <path>`, as the example under [Register a layer at runtime](#register-a-layer-at-runtime) shows.
 

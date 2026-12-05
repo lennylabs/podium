@@ -444,7 +444,7 @@ GET /v1/load_artifact?id={id}&layer={layer}&version={v}&session_id={uuid}&as_adm
 | Parameter | Required | Description |
 |:--|:--|:--|
 | `id` | Yes | The artifact ID, as a bare canonical ID. An `id` that holds `@` is refused with `400 registry.invalid_argument`, so a layer-qualified reference such as `finance/ap/pay-invoice@layer:team-finance@1.2.0` is sent as its parts: `id`, `layer`, and `version`. |
-| `layer` | No | The ID of the layer whose copy to load, in ordinary query encoding, such as `team%20finance` for the layer `team finance`. The version resolves over that layer's versions alone. An empty value is treated as absent, and an absent `layer` loads the copy of the caller's serving layer. [Layer-qualified loads](#layer-qualified-loads) describes the answer. |
+| `layer` | No | The ID of the layer whose copy to load, such as `team-finance`. A [layer ID](../deployment/content/layers#layer-ids) holds only characters that query encoding writes as themselves, and a value that breaks the layer ID rule is answered as a layer that does not exist. The version resolves over that layer's versions alone. An empty value is treated as absent, and an absent `layer` loads the copy of the caller's serving layer. [Layer-qualified loads](#layer-qualified-loads) describes the answer. |
 | `version` | No | The version to load. Defaults to `latest`. The version resolves within one layer's copy: the named `layer`, or the caller's serving layer. [Copies in several layers](#copies-in-several-layers) describes the serving layer. |
 | `session_id` | No | The session identifier, at most 256 bytes; a longer one is refused with `400 registry.invalid_argument`. The first `latest` lookup within a session records the serving layer and the version, and subsequent same-id lookups in the session reuse that copy, so the host sees a consistent snapshot. A load that names a `layer` neither reuses nor records the session's lookup. The registry records the lookup under the caller's tenant, the caller's subject (or one anonymous caller for every unauthenticated request), and the `session_id`, so another caller that sends the same `session_id` does not reuse it. A recorded copy is served only while its layer is visible to the caller and its version is still served, including after another layer of the caller's view gains the ID. The registry keeps a bounded number of these records per tenant and drops one no load has used for a while, as `PODIUM_SESSION_PIN_LIMIT` and `PODIUM_SESSION_PIN_IDLE_TIMEOUT` set; a session whose record was dropped resolves `latest` again on its next load. |
 | `as_admin` | No | `1` or `true` requests the admin diagnostic visibility override. |
@@ -493,7 +493,7 @@ A `HEAD` request revalidates the consumer's resolution cache. It carries no body
 | `ETag` | The entity tag the `GET` of the same request carries, for the record version the request selects. |
 | `X-Podium-Content-Hash` | The content hash of the served version. |
 | `X-Podium-Version` | The served version. |
-| `X-Podium-Layer` | The serving layer. Absent for a row that a release before layers were recorded stored. |
+| `X-Podium-Layer` | The serving layer's ID, as it is. Absent for a row that a release before layers were recorded stored. |
 | `X-Podium-Artifact-Revision` | The time the registry stored the served version, in the form of `artifact_revision`. |
 
 A `GET` that carries a matching `If-None-Match` is answered `304 Not Modified`. The entity tag is `"<content_hash>+<fingerprint>"`, where the fingerprint covers the record version, the serving layer, `artifact_revision`, `overrides`, and the attestation members. It is the same on a full response, a `HEAD`, and a `304`. The fingerprint is opaque: send back the entity tag the registry returned rather than computing one.
@@ -1440,6 +1440,7 @@ Every endpoint in this section that returns a layer returns the same object, wit
 | `created_at` | string | RFC 3339 timestamp of the layer's registration. |
 | `deleted_at` | string | The soft-delete tombstone, or `null` on a live layer. A reader computes the remaining recovery window from it. |
 | `repo_credential` | boolean | Whether the stored `repo` carries a credential. Carried only on some `git` layers; see the notes below the table. |
+| `invalid_id` | boolean | `true` on a layer that a release before 0.8.0 stored under an ID the [layer ID rule](../deployment/content/layers#layer-ids) refuses, and absent on every other layer. The registry serves nothing from such a layer, and `DELETE /v1/layers` is the one write that takes it. |
 
 Timestamps are RFC 3339 in UTC. The object carries no tenant identifier, because these endpoints serve the one tenant the request's organization selects.
 
@@ -1504,7 +1505,7 @@ POST /v1/layers
 
 | Field | Required | Description |
 |:--|:--|:--|
-| `id` | Yes | The layer identifier. |
+| `id` | Yes | The layer identifier: 1 to 64 lowercase ASCII letters, digits, `-`, `_`, and `.`, beginning and ending with a letter or a digit, and not `overlay`. See [Layer IDs](../deployment/content/layers#layer-ids). |
 | `source_type` | Yes | `git` or `local`. |
 | `repo` | No | The Git remote. An `http` or `https` `repo` carries no userinfo. |
 | `ref` | No | The tracked ref. |
@@ -1564,6 +1565,7 @@ The registration in the example has not ingested yet, so `last_ingested_at` is a
 |:--|:--|
 | `400 registry.invalid_argument` | `id` or `source_type` is missing; `force_push_policy` is not `tolerant` or `strict`; `git_provider` names no registered provider, or any `git_provider` is sent on a `local` source; a [repository credential](#repository-credential) refusal applies; or the trust policy breaks a [policy rule](../signing-and-attestation/registry/trust-policy#policy-rules). |
 | `400 registry.invalid_argument` with `details.constraint: "url_credential"` | The `http` or `https` `repo` carries userinfo, or a read would report the `repo` as `[redacted]`. |
+| `400 registry.invalid_argument` with `details.constraint: "layer_id"` | `id` breaks the [layer ID rule](../deployment/content/layers#layer-ids). The refusal is evaluated before the stored layer is read, so it applies to an ID that a release before 0.8.0 stored as well. |
 | `403 auth.forbidden` | [Layer write authorization](#layer-write-authorization) refuses the write, or, on a registry in public mode, the request does not carry the [operator token](#operator-token-in-public-mode). No `details.constraint`. |
 | `403 auth.forbidden` with `details.constraint: "local_source"` | [Local-source authorization](#local-source-authorization) refuses the registration. |
 | `403 auth.forbidden` with `details.constraint: "admin_only_fields"` | The [admin-only fields rule](#admin-only-fields) refuses the registration. |
@@ -1716,6 +1718,8 @@ A caller who can read no layer receives `{"layers":[]}`.
 
 - Whether presenting no credential is itself a verification failure is the configured identity provider's rule.
 - A layer the rule withholds is absent from the `200` response rather than refused with an error code. The read discloses no identifier, source location, owner subject, or visibility declaration for it.
+- A layer whose ID breaks the [layer ID rule](../deployment/content/layers#layer-ids) carries `invalid_id: true` and is returned only to a caller that reads the whole layer list and, for a user-defined layer, to its owner. A caller its visibility admits otherwise does not see it, and the write operations answer that caller with `404 registry.not_found`.
+- `/v1/layers/update`, `/v1/layers/reorder`, `/v1/layers/reingest`, and `/v1/layers/restore` refuse such a layer with `400 registry.invalid_argument` and `details.constraint: "layer_id"`, after the `404` and `403` refusals. A reorder refuses on the first such layer it names. `DELETE /v1/layers` takes it by its stored ID, which the `id` query parameter carries in query encoding.
 
 ### Reingest
 

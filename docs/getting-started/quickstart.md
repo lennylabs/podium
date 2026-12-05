@@ -185,8 +185,9 @@ bundled script beside it.
 
 The bracket after the artifact ID names the layer the artifact came from. A
 layer is one source of artifacts in the catalog. A catalog directory without a
-`.registry-config` file is a single layer named after the directory, so every
-artifact here reports `[podium-artifacts]`.
+`.registry-config` file is a single layer named after the directory, in
+lowercase and with each run of characters other than letters, digits, `-`, `_`,
+and `.` replaced by `-`, so every artifact here reports `[podium-artifacts]`.
 
 ---
 
