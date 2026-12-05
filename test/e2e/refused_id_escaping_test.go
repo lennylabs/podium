@@ -7,25 +7,31 @@ import (
 	"testing"
 )
 
-// Spec: §4.2 (Refused IDs in command output, Control characters in canonical
+// Spec: §4.2 (Artifact IDs in command output, Control characters in canonical
 // IDs), §7.3.1 (`podium lint` output) — through the binary, podium lint
 // refuses each package whose directory name holds a line feed and names it on
 // one standard-error line, with the ID written as a quoted string in which the
-// line feed is the escape sequence \n and a backslash is \\. The other
-// package is linted, and the command exits 1 for the refusals. A file system
-// that refuses a line feed or a backslash in a name, such as NTFS, skips the
-// test.
+// line feed is the escape sequence \n and a backslash is \\. A package whose
+// ID begins with a double quote, refused for a manifest that does not parse,
+// is quoted too, with its reason, so it cannot read as another ID's quoted
+// form. The other package is linted, and the command exits 1 for the
+// refusals. A file system that refuses a line feed, a backslash, or a double
+// quote in a name, such as NTFS, skips the test.
 func TestLint_EscapesTheControlCharacterOfARefusedID(t *testing.T) {
 	t.Parallel()
 	reg := writeRegistry(t, map[string]string{
 		"ops/good/ARTIFACT.md": agentArtifact("good"),
 	})
-	for _, name := range []string{"bad\nname", "back\\slash\nname"} {
-		bad := filepath.Join(reg, "ops", name)
+	for name, manifest := range map[string]string{
+		"ops/bad\nname":         agentArtifact("bad"),
+		"ops/back\\slash\nname": agentArtifact("bad"),
+		`"lit`:                  "---\ntype: [agent\n---\n\nbody\n",
+	} {
+		bad := filepath.Join(reg, filepath.FromSlash(name))
 		if err := os.MkdirAll(bad, 0o755); err != nil {
 			t.Skipf("the file system refuses the directory name %q: %v", name, err)
 		}
-		if err := os.WriteFile(filepath.Join(bad, "ARTIFACT.md"), []byte(agentArtifact("bad")), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(bad, "ARTIFACT.md"), []byte(manifest), 0o644); err != nil {
 			t.Skipf("write below the directory %q: %v", name, err)
 		}
 	}
@@ -39,6 +45,7 @@ func TestLint_EscapesTheControlCharacterOfARefusedID(t *testing.T) {
 		}
 	}
 	want := []string{
+		`rejected: "\"lit" (ingest.invalid_artifact): "\"lit/ARTIFACT.md: `,
 		`rejected: "ops/back\\slash\nname" (ingest.invalid_artifact): `,
 		`rejected: "ops/bad\nname" (ingest.invalid_artifact): `,
 	}

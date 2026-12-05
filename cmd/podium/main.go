@@ -1442,7 +1442,7 @@ func searchCmd(args []string) int {
 		emitSearchJSON(body)
 		return 0
 	}
-	printSearchHuman(body)
+	printSearchHuman(os.Stdout, body)
 	return 0
 }
 
@@ -1964,8 +1964,12 @@ func mustGetJSON(base, path string, params map[string]string) []byte {
 	return body
 }
 
-// printSearchHuman renders the search response in a human-friendly format.
-func printSearchHuman(body []byte) {
+// printSearchHuman renders the search response in a human-friendly format on
+// w. Each result's ID is quoted under §4.2, because a row an earlier release
+// stored can hold a control character in its ID.
+//
+// Spec: §4.2 (Artifact IDs in command output)
+func printSearchHuman(w io.Writer, body []byte) {
 	var resp struct {
 		TotalMatched int `json:"total_matched"`
 		Results      []struct {
@@ -1976,14 +1980,14 @@ func printSearchHuman(body []byte) {
 		} `json:"results"`
 	}
 	if err := json.Unmarshal(body, &resp); err != nil {
-		fmt.Println(string(body))
+		_, _ = fmt.Fprintln(w, string(body))
 		return
 	}
-	fmt.Printf("Showing %d of %d results\n\n", len(resp.Results), resp.TotalMatched)
+	_, _ = fmt.Fprintf(w, "Showing %d of %d results\n\n", len(resp.Results), resp.TotalMatched)
 	for _, r := range resp.Results {
-		fmt.Printf("  %s  [%s]\n", r.ID, r.Type)
+		_, _ = fmt.Fprintf(w, "  %s  [%s]\n", quoteForLine(r.ID), r.Type)
 		if r.Description != "" {
-			fmt.Printf("      %s\n", r.Description)
+			_, _ = fmt.Fprintf(w, "      %s\n", r.Description)
 		}
 	}
 }
