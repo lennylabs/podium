@@ -91,7 +91,9 @@ func anchorStartArgs(t *testing.T) []string {
 // refuses startup. The anchor signature carries no purpose label, so a
 // verifier trusting the registry key set would accept an anchor signature as
 // an artifact signature. The message names the key by key_id and carries no
-// private key material.
+// private key material. When both variables name one file, the configuration
+// alone decides the refusal, so it reads no key and names that file in place
+// of a key_id.
 // Matrix: §6.10 (config.audit_anchor_key_shared)
 func TestAuditAnchor_SharedKeyRefusesStart(t *testing.T) {
 	t.Parallel()
@@ -101,9 +103,13 @@ func TestAuditAnchor_SharedKeyRefusesStart(t *testing.T) {
 		// path, the anchor key path, the shared public key, and every private
 		// key the fixture holds.
 		keys func(t *testing.T, dir string) (string, string, ed25519.PublicKey, []ed25519.PrivateKey)
+		// namesFile reports that the refusal names the shared file rather
+		// than the shared key_id.
+		namesFile bool
 	}{
 		{
-			name: "one file named by both variables",
+			name:      "one file named by both variables",
+			namesFile: true,
 			keys: func(t *testing.T, dir string) (string, string, ed25519.PublicKey, []ed25519.PrivateKey) {
 				pub, priv := anchorGenKey(t)
 				path := filepath.Join(dir, "shared.key")
@@ -137,7 +143,10 @@ func TestAuditAnchor_SharedKeyRefusesStart(t *testing.T) {
 				"PODIUM_AUDIT_LOG_PATH="+auditPath,
 				anchorIntervalOn,
 			)
-			if id := sign.KeyIDFor(shared); !strings.Contains(out, id) {
+			switch id := sign.KeyIDFor(shared); {
+			case tc.namesFile && (!strings.Contains(out, regPath) || strings.Contains(out, id)):
+				t.Errorf("refusal does not name the shared file %s in place of the key_id %s:\n%s", regPath, id, out)
+			case !tc.namesFile && !strings.Contains(out, id):
 				t.Errorf("refusal does not name the shared key_id %s:\n%s", id, out)
 			}
 			for _, priv := range privs {

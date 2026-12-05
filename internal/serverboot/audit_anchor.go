@@ -75,16 +75,15 @@ func auditConfigError(cfg *Config) (fileDest bool, err error) {
 }
 
 // sharedAnchorKeyPathError refuses a start whose audit anchor key and
-// registry signing key resolve to one file while anchoring runs: anchoring
-// on, a file destination to anchor, and signing on. The anchor loader reads
-// the file the signing loader reads or generates, so the anchor key is the
-// signing key whatever the file holds, and loadAnchorSigner would refuse
-// with config.audit_anchor_key_shared after the store opened and the key was
-// generated. When the file exists and holds a usable key, the refusal is
-// refuseSharedAnchorKey's, with the key's key_id. When it is absent, no key
-// exists to name, so the refusal names the path. A path that does not resolve,
-// and a file that does not parse, are left to the loaders, which refuse them
-// with their own codes.
+// registry signing key name one file while anchoring runs: anchoring on, a
+// file destination to anchor, and signing on. The anchor loader reads the
+// file the signing loader reads or generates, so the anchor key is the
+// signing key whatever the file holds, and loadAnchorSigner would refuse with
+// config.audit_anchor_key_shared after the store opened and the key was
+// loaded or generated. The configuration alone decides it, so the check reads
+// no key: the refusal names the shared file rather than a key_id, whether the
+// file exists or not. A path that does not resolve is left to the loaders,
+// which refuse it with their own codes.
 //
 // Spec: §8.6, §13.12 (PODIUM_AUDIT_SIGNING_KEY_PATH, Values the registry refuses)
 func sharedAnchorKeyPathError(cfg *Config, fileDest bool) error {
@@ -96,31 +95,60 @@ func sharedAnchorKeyPathError(cfg *Config, fileDest bool) error {
 		return nil
 	}
 	signPath, err := registrySigningKeyPath(envValue("PODIUM_SIGN_KEY_PATH"))
-	if err != nil || !samePath(anchorPath, signPath) {
+	if err != nil || !sameFile(anchorPath, signPath) {
 		return nil
 	}
-	kf, err := sign.ReadKeyFile(signPath)
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		return fmt.Errorf("config.audit_anchor_key_shared: PODIUM_AUDIT_SIGNING_KEY_PATH and PODIUM_SIGN_KEY_PATH both resolve to %s, so the audit anchor key would be the registry signing key the registry generates there; the anchor signature carries no purpose label, so generate a separate keypair for PODIUM_AUDIT_SIGNING_KEY_PATH", signPath)
-	case err != nil || kf.Private == nil || kf.Public == nil:
-		return nil
-	}
-	registryKey := sign.RegistryManagedKey{PublicKey: kf.Private.Public().(ed25519.PublicKey), Trusted: kf.Verify}
-	return refuseSharedAnchorKey(sign.RegistryManagedKey{PublicKey: kf.Public}, anchorPath, registryKey, signPath)
+	return fmt.Errorf("config.audit_anchor_key_shared: PODIUM_AUDIT_SIGNING_KEY_PATH (%s) and PODIUM_SIGN_KEY_PATH (%s) name the same file, so the audit anchor key would be the registry signing key; the anchor signature carries no purpose label, so generate a separate keypair for PODIUM_AUDIT_SIGNING_KEY_PATH", anchorPath, signPath)
 }
 
-// samePath reports whether a and b name one file after each is made
-// absolute and cleaned. A path that cannot be made absolute compares as
-// written.
-func samePath(a, b string) bool {
-	if abs, err := filepath.Abs(a); err == nil {
-		a = abs
+// sameFile reports whether a and b name one file. When both exist, it
+// compares the files os.Stat reaches, so a symbolic link or a hard link to
+// the other path is the same file. When either is absent, it compares the
+// paths after resolveLinks, so a link whose target does not exist yet, or a
+// linked parent directory, still names the file the registry would create.
+// It reads no file's content.
+func sameFile(a, b string) bool {
+	ai, aerr := os.Stat(a)
+	bi, berr := os.Stat(b)
+	if aerr == nil && berr == nil {
+		return os.SameFile(ai, bi)
 	}
-	if abs, err := filepath.Abs(b); err == nil {
-		b = abs
+	return resolveLinks(a, 0) == resolveLinks(b, 0)
+}
+
+// maxLinkDepth bounds resolveLinks, as the kernel bounds a lookup, so a link
+// cycle ends.
+const maxLinkDepth = 40
+
+// resolveLinks returns path made absolute and cleaned, with every symbolic
+// link it can follow resolved: the whole path when it exists, a dangling
+// link's target, and otherwise the deepest existing parent directory. Past
+// maxLinkDepth links, or when the working directory cannot be read, it
+// returns the path as far as it resolved.
+func resolveLinks(path string, depth int) string {
+	if abs, err := filepath.Abs(path); err == nil {
+		path = abs
 	}
-	return filepath.Clean(a) == filepath.Clean(b)
+	path = filepath.Clean(path)
+	if depth >= maxLinkDepth {
+		return path
+	}
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		return resolved
+	}
+	if fi, err := os.Lstat(path); err == nil && fi.Mode()&fs.ModeSymlink != 0 {
+		if target, err := os.Readlink(path); err == nil {
+			if !filepath.IsAbs(target) {
+				target = filepath.Join(filepath.Dir(path), target)
+			}
+			return resolveLinks(target, depth+1)
+		}
+	}
+	dir := filepath.Dir(path)
+	if dir == path {
+		return path
+	}
+	return filepath.Join(resolveLinks(dir, depth+1), filepath.Base(path))
 }
 
 // auditSinkUnavailable builds the config.audit_sink_unavailable refusal of

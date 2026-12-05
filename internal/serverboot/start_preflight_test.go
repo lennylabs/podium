@@ -120,15 +120,30 @@ func preflightRefusals() []preflightRefusal {
 		{"oidc-jwt audience", "config.oidc_jwt_audience_unset", setenv(
 			"PODIUM_IDENTITY_PROVIDER=oidc-jwt", "PODIUM_OAUTH_ISSUER=https://idp.acme.com")},
 		{"provider without a verifier", "config.identity_provider_unverified", setenv("PODIUM_IDENTITY_PROVIDER=oauth-device-code")},
-		{"anchor key path is the signing key path", "config.audit_anchor_key_shared: PODIUM_AUDIT_SIGNING_KEY_PATH and PODIUM_SIGN_KEY_PATH both resolve to", func(t *testing.T, scratch string) {
+		{"anchor key path is the signing key path", sharedFileRefusal, func(t *testing.T, scratch string) {
 			sharedKeyPathEnv(t, filepath.Join(scratch, "keys", "registry.key"))
 		}},
-		{"anchor key file is the signing key file", "which the registry signing key file at", func(t *testing.T, scratch string) {
-			path := filepath.Join(scratch, "existing-keys", "registry.key")
-			if _, err := generateKeyFile(path); err != nil {
+		// The key file holds a key but cannot be read, so a check that read it
+		// would fail; the refusal comes from the paths alone.
+		{"anchor key file is the signing key file", sharedFileRefusal, func(t *testing.T, scratch string) {
+			path := unreadableKeyFile(t, filepath.Join(scratch, "existing-keys", "registry.key"))
+			sharedKeyPathEnv(t, path)
+		}},
+		{"anchor key path is a link to the signing key file", sharedFileRefusal, func(t *testing.T, scratch string) {
+			path := unreadableKeyFile(t, filepath.Join(scratch, "existing-keys", "registry.key"))
+			link := filepath.Join(scratch, "existing-keys", "anchor.key")
+			if err := os.Symlink(path, link); err != nil {
 				t.Fatal(err)
 			}
 			sharedKeyPathEnv(t, path)
+			t.Setenv("PODIUM_AUDIT_SIGNING_KEY_PATH", link)
+		}},
+		{"layer path is a regular file", "open layer path", func(t *testing.T, scratch string) {
+			path := filepath.Join(scratch, "registry-file")
+			if err := os.WriteFile(path, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PODIUM_LAYER_PATH", path)
 		}},
 		{"missing layer path", "open layer path", func(t *testing.T, scratch string) {
 			t.Setenv("PODIUM_LAYER_PATH", filepath.Join(scratch, "absent-registry"))
@@ -138,6 +153,24 @@ func preflightRefusals() []preflightRefusal {
 				filepath.Join(scratch, "absent-layer")+"\n")(t, scratch)
 		}},
 	}
+}
+
+// sharedFileRefusal is the part of the early config.audit_anchor_key_shared
+// refusal that every case prints.
+const sharedFileRefusal = "name the same file, so the audit anchor key would be the registry signing key"
+
+// unreadableKeyFile generates a registry key file at path and removes every
+// permission from it, so only a check that reads no key can refuse over it.
+func unreadableKeyFile(t *testing.T, path string) string {
+	t.Helper()
+	if _, err := generateKeyFile(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(path, 0o600) })
+	return path
 }
 
 // sharedKeyPathEnv names path as both the registry signing key and the audit
@@ -274,17 +307,17 @@ func TestLoadRuntimeKeys(t *testing.T) {
 	}
 }
 
-// Spec: §8.6, §13.12 (PODIUM_AUDIT_SIGNING_KEY_PATH) — the shared-path check
+// Spec: §8.6, §13.12 (PODIUM_AUDIT_SIGNING_KEY_PATH) — the shared-file check
 // refuses only while anchoring runs on a file destination with signing on and
-// the two paths name one file; it leaves a file that does not parse to the
-// loaders, which refuse it with their own codes.
+// the two variables name one file, whether it exists or not and whatever it
+// holds, and the refusal names the file.
 func TestSharedAnchorKeyPathError_Conditions(t *testing.T) {
 	dir := t.TempDir()
 	shared := filepath.Join(dir, "k")
 	t.Setenv("PODIUM_SIGN_KEY_PATH", shared)
 	on := &Config{auditAnchorInterval: 60, auditSigningKeyPath: shared}
-	if err := sharedAnchorKeyPathError(on, true); err == nil {
-		t.Error("shared absent path = nil, want config.audit_anchor_key_shared")
+	if err := sharedAnchorKeyPathError(on, true); err == nil || !strings.Contains(err.Error(), shared) {
+		t.Errorf("shared absent path = %v, want config.audit_anchor_key_shared naming %s", err, shared)
 	}
 	for name, c := range map[string]struct {
 		cfg      *Config
@@ -302,12 +335,64 @@ func TestSharedAnchorKeyPathError_Conditions(t *testing.T) {
 	if err := os.WriteFile(shared, []byte("not a key file"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := sharedAnchorKeyPathError(on, true); err != nil {
-		t.Errorf("unparseable shared file = %v, want nil for the loaders to refuse", err)
+	if err := sharedAnchorKeyPathError(on, true); err == nil || !strings.Contains(err.Error(), shared) {
+		t.Errorf("shared unparseable file = %v, want config.audit_anchor_key_shared naming %s", err, shared)
 	}
-	rel, err := filepath.Rel(mustGetwd(t), shared)
-	if err == nil && !samePath(rel, shared) {
-		t.Errorf("samePath(%q, %q) = false, want true", rel, shared)
+}
+
+// Spec: §13.12 (PODIUM_AUDIT_SIGNING_KEY_PATH) — two paths name the same
+// file through a relative form, a symbolic link to an existing file, a hard
+// link, a link whose target does not exist yet, and a linked parent
+// directory; two distinct files and two distinct absent paths do not.
+func TestSameFile(t *testing.T) {
+	dir := t.TempDir()
+	key := filepath.Join(dir, "k")
+	if err := os.WriteFile(key, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link")
+	hard := filepath.Join(dir, "hard")
+	dangling := filepath.Join(dir, "dangling")
+	linkedDir := filepath.Join(dir, "linked-dir")
+	other := filepath.Join(dir, "other")
+	for _, err := range []error{
+		os.Symlink(key, link),
+		os.Link(key, hard),
+		os.Symlink("absent.key", dangling),
+		os.Symlink(dir, linkedDir),
+		os.WriteFile(other, []byte("x"), 0o600),
+	} {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	rel, err := filepath.Rel(mustGetwd(t), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		a, b string
+		want bool
+	}{
+		{rel, key, true},
+		{link, key, true},
+		{hard, key, true},
+		{dangling, filepath.Join(dir, "absent.key"), true},
+		{filepath.Join(linkedDir, "new.key"), filepath.Join(dir, "new.key"), true},
+		{other, key, false},
+		{filepath.Join(dir, "a.key"), filepath.Join(dir, "b.key"), false},
+	} {
+		if got := sameFile(c.a, c.b); got != c.want {
+			t.Errorf("sameFile(%q, %q) = %v, want %v", c.a, c.b, got, c.want)
+		}
+	}
+	// A link cycle ends at the depth bound rather than recursing forever.
+	loop := filepath.Join(dir, "loop")
+	if err := os.Symlink(loop, loop); err != nil {
+		t.Fatal(err)
+	}
+	if sameFile(loop, key) {
+		t.Error("sameFile(link cycle, key) = true, want false")
 	}
 }
 

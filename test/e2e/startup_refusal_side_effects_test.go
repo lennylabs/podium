@@ -105,6 +105,22 @@ func refusalCases() []refusalCase {
 				return []string{"PODIUM_SIGN_KEY_PATH=" + key, "PODIUM_AUDIT_SIGNING_KEY_PATH=" + key,
 					"PODIUM_AUDIT_ANCHOR_INTERVAL_SECONDS=60"}
 			}, outside: []string{"keys"}},
+		{name: "anchor key path is a link to the signing key file", code: "name the same file",
+			env: func(t *testing.T, _, scratch string) []string {
+				// The refusal reads no key, so the file's content does not matter.
+				key := writeScratch(t, scratch, "registry.key", "not read\n")
+				link := filepath.Join(scratch, "anchor.key")
+				if err := os.Symlink(key, link); err != nil {
+					t.Fatal(err)
+				}
+				return []string{"PODIUM_SIGN_KEY_PATH=" + key, "PODIUM_AUDIT_SIGNING_KEY_PATH=" + link,
+					"PODIUM_AUDIT_ANCHOR_INTERVAL_SECONDS=60"}
+			}},
+		{name: "layer path is a regular file", code: "not a directory",
+			env: func(t *testing.T, _, scratch string) []string {
+				return []string{"PODIUM_LAYER_PATH=" + writeScratch(t, scratch, "registry-file", "")}
+			},
+			args: []string{"serve", "--standalone", "--bind", "127.0.0.1:0"}},
 		{name: "missing layer path", code: "open layer path",
 			env:  identity(),
 			args: []string{"serve", "--standalone", "--layer-path", "/nonexistent/podium-registry", "--bind", "127.0.0.1:0"}},
