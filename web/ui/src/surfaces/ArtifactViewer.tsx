@@ -449,23 +449,35 @@ export function ArtifactViewer({
             outage there was recoverable only by reloading the browser. Where
             the older-version notice stands under an address that names no
             version, its "Load the latest version" issues that same read, and
-            the banner does not offer it a second time (§13.10). */}
+            the banner does not offer it a second time. The retry hands focus
+            to the version control as that control does, because a read that
+            answers removes the banner and the control the reader pressed.
+            The controls follow "Still showing version", in one row. */}
         {artifact.error !== null && !copyRefused && (
           <ErrorState
             error={artifact.error}
             title="The registry did not serve that version."
             testID="version-refused"
-            onRetry={viewing === '' && older ? undefined : retry}
+            onRetry={
+              viewing === '' && older
+                ? undefined
+                : () => {
+                    returnFocus();
+                    retry();
+                  }
+            }
+            actions={
+              // The way to the latest version drops the pin, so an address
+              // that names no version has none to drop: the control would
+              // write the address already on screen and change nothing.
+              viewing !== '' ? (
+                <button type="button" onClick={showLatest}>
+                  Show latest
+                </button>
+              ) : null
+            }
           >
             <p className="quiet">Still showing version {body.version}.</p>
-            {/* The way to the latest version drops the pin, so an address
-                that names no version has none to drop: the control would
-                write the address already on screen and change nothing. */}
-            {viewing !== '' && (
-              <button type="button" onClick={showLatest}>
-                Show latest
-              </button>
-            )}
           </ErrorState>
         )}
         {older && (
