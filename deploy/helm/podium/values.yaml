@@ -35,8 +35,8 @@ config:
   # credential. An install does need the signing key Secret named under
   # signing: below, or signing.mode set to none. Turn hybrid search on by setting both of the following
   # and supplying the provider's key in the secret: vectorBackend.type to
-  # pgvector (or pinecone, weaviate-cloud, or qdrant-cloud, whose per-backend env vars
-  # go in the same secret), and embeddingProvider.type to openai,
+  # pgvector (or pinecone, weaviate-cloud, or qdrant-cloud, whose per-backend environment variables,
+  # listed in docs/reference/configuration.md, go in the same secret), and embeddingProvider.type to openai,
   # voyage, cohere, or ollama. A registry that selects an embedding provider
   # without its key exits at startup with
   # `missing required configuration for the selected backend(s)`.
@@ -278,7 +278,7 @@ runtimeKeys:
   # mounts at, and naming it instead fails the boot.
   key: runtime-keys.json
 
-# The migrations. The first start of a release that migrates a stored
+# The store migrations that the migrate Job runs. The first start of a release that migrates a stored
 # value rewrites every stored row before it serves, and it requires every
 # registry process on the previous release stopped first. The chart runs that
 # rewrite as a Job, `podium-server sign-stored-rows`, rendered as a Helm
@@ -321,10 +321,11 @@ migration:
   # its own plan has a different digest.
   planDigest: ""
   # The image the store's previous registry ran, such as
-  # ghcr.io/lennylabs/podium-server:v0.4.0. A dry-run or run render requires
-  # it and refuses to render the migrate Job on that image, because the
-  # v0.4.0 podium-server ignores its arguments and would start a registry that
-  # never exits.
+  # ghcr.io/lennylabs/podium-server:v0.4.0. A dry-run, run, or layer-keys
+  # render requires it and refuses to render the migrate Job on that image.
+  # The v0.4.0 podium-server ignores its arguments, and the 0.7.0
+  # podium-server treats only sign-stored-rows as a command, so a Job on
+  # either image would start a registry that never exits.
   previousImage: ""
   backoffLimit: 0
   # 0 renders no activeDeadlineSeconds. Helm waits on the hook only up to

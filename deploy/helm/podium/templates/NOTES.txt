@@ -48,6 +48,9 @@ value from that line:
 
   helm upgrade {{ .Release.Name }} <chart> -f <values> --set replicaCount=0 \
     --set migration.mode=run --set migration.planDigest=<digest> --timeout 6h
+
+The --timeout must exceed the time the run takes, and it must exceed
+migration.activeDeadlineSeconds when that value is set.
 {{- else if eq $mode "run" }}
 The migrate Job {{ $job }} ran `podium-server sign-stored-rows{{ if .Values.migration.includeUnsigned }} --include-unsigned{{ end }} --plan-digest={{ .Values.migration.planDigest }}`. Read the
 log that step 4 of the upgrade procedure in docs/deployment/operations/upgrade-notes.md
@@ -80,10 +83,12 @@ step before any registry pod serves:
   helm upgrade {{ .Release.Name }} <chart> -f <values> --set replicaCount=0 \
     --set migration.mode=layer-keys --timeout 2h
 
-The notes of that step give the serving step. A rerun commits no part when the
-store already records every key migration. Until the key migration runs, a
-registry pod exits at start with config.layer_keys_migration_required, and its
-log names podium-server layer-keys migrate. Such a start writes nothing.
+The --timeout must exceed the time the migration takes, and it must exceed
+migration.activeDeadlineSeconds when that value is set. The notes of that step
+give the serving step. A rerun commits no part when the store already records
+every key migration. Until the key migration runs, a registry pod exits at start
+with config.layer_keys_migration_required, and its log names
+podium-server layer-keys migrate. Such a start writes nothing.
 {{- else if eq $mode "layer-keys" }}
 The migrate Job {{ $job }} ran `podium-server layer-keys migrate`. Its log carries
 one line per key migration part it committed, and its last line counts the
@@ -91,13 +96,12 @@ committed parts. A rerun skips the committed parts and commits none.
 
   kubectl logs -n {{ .Release.Namespace }} job/{{ $job }}
 
-A store that a v0.4.0 registry wrote also needs the sign-stored-rows dry-run and
-run steps of "Upgrading the chart from v0.4.0" in
-docs/deployment/operations/upgrade-notes.md. Run them before serving when they
-have not run: a registry pod over a store that holds manifest rows and no record
-of the completed content-hash rewrite exits at start and names
-sign-stored-rows. Such a start rewrites no manifest row, signs no row, and
-records no completion.
+On a store that a v0.4.0 registry wrote, "Upgrading the chart from v0.4.0" in
+docs/deployment/operations/upgrade-notes.md runs the sign-stored-rows dry-run
+and run steps before this step. When they have not run, run them before
+serving: a registry pod over a store that holds manifest rows and no record of
+the completed content-hash rewrite exits at start and names sign-stored-rows.
+Such a start rewrites no manifest row, signs no row, and records no completion.
 
 Then serve with the same values file, without migration.mode, which scales the
 Deployment to its replicaCount:
