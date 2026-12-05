@@ -69,7 +69,7 @@ func TestLoadDomain_RequestedDescriptionResolution(t *testing.T) {
 
 	// Body wins.
 	reg := dlRegistry(t, []string{"finance/ap/x"}, map[string]string{
-		"L1\x00finance/ap": "---\ndescription: AP fm\n---\n\n# AP body text\n",
+		"l1\x00finance/ap": "---\ndescription: AP fm\n---\n\n# AP body text\n",
 	})
 	res, err := reg.LoadDomain(ctx, publicID, "finance/ap", core.LoadDomainOptions{})
 	if err != nil {
@@ -81,7 +81,7 @@ func TestLoadDomain_RequestedDescriptionResolution(t *testing.T) {
 
 	// Frontmatter description when no body.
 	reg = dlRegistry(t, []string{"finance/ap/x"}, map[string]string{
-		"L1\x00finance/ap": "---\ndescription: AP fm\n---\n",
+		"l1\x00finance/ap": "---\ndescription: AP fm\n---\n",
 	})
 	res, _ = reg.LoadDomain(ctx, publicID, "finance/ap", core.LoadDomainOptions{})
 	if res.Description != "AP fm" {
@@ -102,7 +102,7 @@ func TestLoadDomain_Keywords(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	reg := dlRegistry(t, []string{"finance/ap/x"}, map[string]string{
-		"L1\x00finance/ap": "---\ndescription: AP\ndiscovery:\n  keywords:\n    - invoice\n    - 1099\n---\n",
+		"l1\x00finance/ap": "---\ndescription: AP\ndiscovery:\n  keywords:\n    - invoice\n    - 1099\n---\n",
 	})
 	res, err := reg.LoadDomain(ctx, publicID, "finance/ap", core.LoadDomainOptions{})
 	if err != nil {
@@ -124,7 +124,7 @@ func TestLoadDomain_Unlisted(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	reg := dlRegistry(t, []string{"finance/x", "_shared/helpers/v"}, map[string]string{
-		"L1\x00_shared": "---\nunlisted: true\n---\n",
+		"l1\x00_shared": "---\nunlisted: true\n---\n",
 	})
 	root, err := reg.LoadDomain(ctx, publicID, "", core.LoadDomainOptions{})
 	if err != nil {
@@ -153,7 +153,7 @@ func TestLoadDomain_Imports(t *testing.T) {
 		"_shared/regex/ssn",
 		"_shared/regex/iban",
 	}, map[string]string{
-		"L1\x00finance/ap": "---\ndescription: AP\ninclude:\n  - _shared/regex/**\nexclude:\n  - _shared/regex/iban\n---\n",
+		"l1\x00finance/ap": "---\ndescription: AP\ninclude:\n  - _shared/regex/**\nexclude:\n  - _shared/regex/iban\n---\n",
 	})
 	res, err := reg.LoadDomain(ctx, publicID, "finance/ap", core.LoadDomainOptions{})
 	if err != nil {
@@ -200,7 +200,7 @@ func TestLoadDomain_DepthAndMaxDepth(t *testing.T) {
 
 	// max_depth ceiling from DOMAIN.md caps a larger caller depth.
 	reg = dlRegistry(t, []string{"finance/ap/x"}, map[string]string{
-		"L1\x00finance": "---\ndescription: Finance\ndiscovery:\n  max_depth: 1\n---\n",
+		"l1\x00finance": "---\ndescription: Finance\ndiscovery:\n  max_depth: 1\n---\n",
 	})
 	capped, _ := reg.LoadDomain(ctx, publicID, "finance", core.LoadDomainOptions{Depth: 5})
 	if !strings.Contains(capped.Note, "ceiling of 1") {
@@ -215,8 +215,8 @@ func TestLoadDomain_CrossLayerMerge(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	reg := dlRegistry(t, []string{"finance/ap/x"}, map[string]string{
-		"L1\x00finance/ap": "---\ndescription: Org AP\ndiscovery:\n  keywords:\n    - invoice\n---\n",
-		"L2\x00finance/ap": "---\ndescription: Team AP\ndiscovery:\n  keywords:\n    - vendor\n---\n",
+		"l1\x00finance/ap": "---\ndescription: Org AP\ndiscovery:\n  keywords:\n    - invoice\n---\n",
+		"l2\x00finance/ap": "---\ndescription: Team AP\ndiscovery:\n  keywords:\n    - vendor\n---\n",
 	})
 	res, err := reg.LoadDomain(ctx, publicID, "finance/ap", core.LoadDomainOptions{})
 	if err != nil {
@@ -231,8 +231,8 @@ func TestLoadDomain_CrossLayerMerge(t *testing.T) {
 
 	// Most-restrictive unlisted: L2 sets unlisted true → not_found.
 	reg = dlRegistry(t, []string{"finance/ap/x"}, map[string]string{
-		"L1\x00finance/ap": "---\nunlisted: false\ndescription: AP\n---\n",
-		"L2\x00finance/ap": "---\nunlisted: true\n---\n",
+		"l1\x00finance/ap": "---\nunlisted: false\ndescription: AP\n---\n",
+		"l2\x00finance/ap": "---\nunlisted: true\n---\n",
 	})
 	if _, err := reg.LoadDomain(ctx, publicID, "finance/ap", core.LoadDomainOptions{}); err == nil {
 		t.Error("merged unlisted (most-restrictive) should yield domain.not_found")
@@ -245,7 +245,7 @@ func TestLoadDomain_Deprioritize(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	reg := dlRegistry(t, []string{"finance/ap/old-invoice", "finance/ap/pay-invoice"}, map[string]string{
-		"L1\x00finance/ap": "---\ndescription: AP\ndiscovery:\n  notable_count: 1\n  deprioritize:\n    - finance/ap/old-invoice\n---\n",
+		"l1\x00finance/ap": "---\ndescription: AP\ndiscovery:\n  notable_count: 1\n  deprioritize:\n    - finance/ap/old-invoice\n---\n",
 	})
 	res, err := reg.LoadDomain(ctx, publicID, "finance/ap", core.LoadDomainOptions{})
 	if err != nil {

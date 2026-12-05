@@ -35,11 +35,11 @@ func TestDrainVectorRekey_FailingEntriesDoNotStarveTheRest(t *testing.T) {
 // moves nothing over it, and deletes the old ID and the entry.
 func TestDrainVectorRekey_NewVectorIsNotOverwritten(t *testing.T) {
 	f := newRekeyFixture(t, []string{"a"})
-	if err := f.vec.Put(f.ctx, "t", "L", "a", "1.0.0", basis(rekeyDim, 1)); err != nil {
+	if err := f.vec.Put(f.ctx, "t", "l", "a", "1.0.0", basis(rekeyDim, 1)); err != nil {
 		t.Fatal(err)
 	}
 	res, err := f.reg.DrainVectorRekey(f.ctx, 0, time.Minute)
-	stored, _, serr := f.vec.StoredVector(f.ctx, "t", "L", "a", "1.0.0")
+	stored, _, serr := f.vec.StoredVector(f.ctx, "t", "l", "a", "1.0.0")
 	moves := slices.ContainsFunc(f.vec.Ops(), func(op string) bool { return strings.HasPrefix(op, "move ") })
 	got := fmt.Sprintf("%+v %v kept=%v %v moved=%v %s queued=%s", res, err, slices.Equal(stored, basis(rekeyDim, 1)), serr, moves, f.state(t, "a"), f.queued(t))
 	want := "{Moved:1 Queued:0 Dropped:0 Failed:0} <nil> kept=true <nil> moved=false a:new=true,old=false,entry=false queued=[]"

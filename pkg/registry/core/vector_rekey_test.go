@@ -51,7 +51,7 @@ func newRekeyFixtureDeprecated(t *testing.T, names, deprecated []string, oldless
 	}
 	hourAgo := time.Now().Add(-time.Hour)
 	for _, n := range names {
-		rec := store.ManifestRecord{TenantID: "t", Layer: "L", ArtifactID: n, Version: "1.0.0",
+		rec := store.ManifestRecord{TenantID: "t", Layer: "l", ArtifactID: n, Version: "1.0.0",
 			ContentHash: "sha256:" + n, Type: "agent", Description: n}
 		if old[n] {
 			rec.Deprecated, rec.DeprecatedAt = true, &hourAgo
@@ -77,8 +77,8 @@ func (f rekeyFixture) state(t *testing.T, names ...string) string {
 	t.Helper()
 	var out []string
 	for _, n := range names {
-		_, _, err := f.vec.StoredVector(f.ctx, "t", "L", n, "1.0.0")
-		pending, perr := f.st.VectorRekeyPending(f.ctx, "t", "L", n, "1.0.0")
+		_, _, err := f.vec.StoredVector(f.ctx, "t", "l", n, "1.0.0")
+		pending, perr := f.st.VectorRekeyPending(f.ctx, "t", "l", n, "1.0.0")
 		if perr != nil {
 			t.Fatal(perr)
 		}
@@ -110,7 +110,7 @@ func (f rekeyFixture) queued(t *testing.T) string {
 // the entry and writes nothing.
 func TestDrainVectorRekey_MovesQueuesAndDrops(t *testing.T) {
 	f := newRekeyFixture(t, []string{"moved", "present", "missing", "gone"}, "present", "missing")
-	if err := f.vec.Put(f.ctx, "t", "L", "present", "1.0.0", basis(rekeyDim, 1)); err != nil {
+	if err := f.vec.Put(f.ctx, "t", "l", "present", "1.0.0", basis(rekeyDim, 1)); err != nil {
 		t.Fatal(err)
 	}
 	reg := core.New(failingRekeyStore{Memory: f.st, gone: "gone"}, "t", pubLayer).WithVectorSearch(f.vec, scriptedEmbedder{dim: rekeyDim})
@@ -120,7 +120,7 @@ func TestDrainVectorRekey_MovesQueuesAndDrops(t *testing.T) {
 		f.state(t, "moved", "present", "missing", "gone"), f.queued(t), again, againErr)
 	want := "{Moved:2 Queued:1 Dropped:1 Failed:0} <nil>\n" +
 		"moved:new=true,old=false,entry=false present:new=true,old=false,entry=false missing:new=false,old=false,entry=false gone:new=false,old=false,entry=false\n" +
-		"queued=[L/missing]\nagain={Moved:0 Queued:0 Dropped:0 Failed:0} <nil>"
+		"queued=[l/missing]\nagain={Moved:0 Queued:0 Dropped:0 Failed:0} <nil>"
 	if got != want {
 		t.Errorf("drain:\n%s\nwant:\n%s", got, want)
 	}
@@ -143,7 +143,7 @@ func TestDrainVectorRekey_RowRemovedOrReplacedDuringTheDrain(t *testing.T) {
 			return err
 		}, "[]"},
 		{"removed version purged", func(f rekeyFixture) error {
-			if err := f.st.SoftDeleteArtifacts(f.ctx, "t", "L", []string{"a"}, time.Now().Add(-time.Hour), ""); err != nil {
+			if err := f.st.SoftDeleteArtifacts(f.ctx, "t", "l", []string{"a"}, time.Now().Add(-time.Hour), ""); err != nil {
 				return err
 			}
 			due, err := store.SelectExpiredRemovals(f.ctx, f.st, "t", time.Now())
@@ -157,9 +157,9 @@ func TestDrainVectorRekey_RowRemovedOrReplacedDuringTheDrain(t *testing.T) {
 			if _, err := purgeDeprecated(f.ctx, f.st, time.Now()); err != nil {
 				return err
 			}
-			return f.st.PutManifest(f.ctx, store.ManifestRecord{TenantID: "t", Layer: "L", ArtifactID: "a", Version: "1.0.0",
+			return f.st.PutManifest(f.ctx, store.ManifestRecord{TenantID: "t", Layer: "l", ArtifactID: "a", Version: "1.0.0",
 				ContentHash: "sha256:new", Type: "agent", Description: "a"})
-		}, "[L/a]"},
+		}, "[l/a]"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newRekeyFixtureDeprecated(t, []string{"a"}, []string{"a"})
@@ -192,7 +192,7 @@ func TestDrainVectorRekey_ReembedDuringTheDrainQueuesTheRow(t *testing.T) {
 	}
 	res, err := f.reg.DrainVectorRekey(f.ctx, 0, time.Minute)
 	got := fmt.Sprintf("%+v %v %s queued=%s", res, err, f.state(t, "a"), f.queued(t))
-	if want := "{Moved:0 Queued:1 Dropped:0 Failed:0} <nil> a:new=true,old=false,entry=false queued=[L/a]"; got != want {
+	if want := "{Moved:0 Queued:1 Dropped:0 Failed:0} <nil> a:new=true,old=false,entry=false queued=[l/a]"; got != want {
 		t.Errorf("re-embed during the drain: %s, want %s", got, want)
 	}
 }
@@ -282,7 +282,7 @@ func TestDrainVectorRekey_StoreAndBackendCapabilities(t *testing.T) {
 	reader := core.New(g.st, "t", pubLayer).WithVectorSearch(oldIDsOnly{Provider: g.vec, OldIDs: g.vec}, scriptedEmbedder{dim: rekeyDim})
 	noReader, rerr := reader.DrainVectorRekey(g.ctx, 0, time.Minute)
 	got := fmt.Sprintf("%+v %v queued=%s | %+v %v queued=%s", noOutbox, err, f.queued(t), noReader, rerr, g.queued(t))
-	want := "{Moved:0 Queued:0 Dropped:0 Failed:0} <nil> queued=[] | {Moved:0 Queued:1 Dropped:0 Failed:0} <nil> queued=[L/a]"
+	want := "{Moved:0 Queued:0 Dropped:0 Failed:0} <nil> queued=[] | {Moved:0 Queued:1 Dropped:0 Failed:0} <nil> queued=[l/a]"
 	if got != want {
 		t.Errorf("capabilities: %s, want %s", got, want)
 	}
@@ -327,7 +327,7 @@ func TestDrainVectorRekey_RemovalFailures(t *testing.T) {
 	pendingRes, perr := pendingReg.Reembed(pending.ctx, core.ReembedOptions{})
 
 	domain := newRekeyFixture(t, nil)
-	if err := domain.st.PutDomain(domain.ctx, store.DomainRecord{TenantID: "t", Layer: "L", Path: "fin",
+	if err := domain.st.PutDomain(domain.ctx, store.DomainRecord{TenantID: "t", Layer: "l", Path: "fin",
 		Raw: []byte("---\ndescription: finance\n---\n")}, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -400,10 +400,10 @@ func TestDrainVectorRekey_FailedStepsKeepTheEntry(t *testing.T) {
 // per layer and path; and a failed old-ID delete fails the re-embed.
 func TestReleaseOldVectorID_NewerWrites(t *testing.T) {
 	f := newRekeyFixture(t, []string{"a", "b"})
-	if err := f.st.DeleteVectorRekey(f.ctx, "t", "L", "b", "1.0.0"); err != nil {
+	if err := f.st.DeleteVectorRekey(f.ctx, "t", "l", "b", "1.0.0"); err != nil {
 		t.Fatal(err)
 	}
-	for _, layer := range []string{"L", "M"} {
+	for _, layer := range []string{"l", "m"} {
 		if err := f.st.PutDomain(f.ctx, store.DomainRecord{TenantID: "t", Layer: layer, Path: "fin",
 			Raw: []byte("---\ndescription: finance\n---\n")}, ""); err != nil {
 			t.Fatal(err)
@@ -411,7 +411,7 @@ func TestReleaseOldVectorID_NewerWrites(t *testing.T) {
 		f.vec.PutOld("t", "fin", core.DomainVectorVersion(layer), basis(rekeyDim, 2))
 	}
 	res, err := f.reg.Reembed(f.ctx, core.ReembedOptions{})
-	domainOld := f.vec.HasOld("t", "fin", core.DomainVectorVersion("L")) || f.vec.HasOld("t", "fin", core.DomainVectorVersion("M"))
+	domainOld := f.vec.HasOld("t", "fin", core.DomainVectorVersion("l")) || f.vec.HasOld("t", "fin", core.DomainVectorVersion("m"))
 	got := fmt.Sprintf("%d of %d %v %s domain old=%v", res.Succeeded, res.Total, err, f.state(t, "a", "b"), domainOld)
 	want := "4 of 4 <nil> a:new=true,old=false,entry=false b:new=true,old=true,entry=false domain old=false"
 	if got != want {
@@ -420,15 +420,15 @@ func TestReleaseOldVectorID_NewerWrites(t *testing.T) {
 
 	kept := newRekeyFixture(t, []string{"a"})
 	kept.vec.DomainOld = false
-	if err := kept.st.PutDomain(kept.ctx, store.DomainRecord{TenantID: "t", Layer: "L", Path: "fin",
+	if err := kept.st.PutDomain(kept.ctx, store.DomainRecord{TenantID: "t", Layer: "l", Path: "fin",
 		Raw: []byte("---\ndescription: finance\n---\n")}, ""); err != nil {
 		t.Fatal(err)
 	}
-	kept.vec.PutOld("t", "fin", core.DomainVectorVersion("L"), basis(rekeyDim, 2))
+	kept.vec.PutOld("t", "fin", core.DomainVectorVersion("l"), basis(rekeyDim, 2))
 	kept.vec.Fail["delete-old"] = errors.New("backend down")
 	failed, err := kept.reg.Reembed(kept.ctx, core.ReembedOptions{})
 	if err != nil || len(failed.Failed) != 1 || failed.Failed[0].ArtifactID != "a" ||
-		!kept.vec.HasOld("t", "fin", core.DomainVectorVersion("L")) {
+		!kept.vec.HasOld("t", "fin", core.DomainVectorVersion("l")) {
 		t.Errorf("re-embed with failing old-ID deletes = %+v, %v; want a failed and the DOMAIN.md old ID left on a backend without DOMAIN.md old IDs", failed, err)
 	}
 }

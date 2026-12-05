@@ -102,11 +102,11 @@ func foldWorld() listingWorld {
 		"y/ext",
 	}
 	w := listingWorld{domains: map[string]string{
-		"L1\x00x":     "---\ninclude:\n  - y/ext\n  - x/big/b1\nexclude:\n  - x/excl\ndiscovery:\n  fold_below_artifacts: 6\n  featured:\n    - x/a1\n    - x/big/b2\n---\n",
-		"L1\x00x/s":   "---\nexclude:\n  - x/s/gone\n---\n",
-		"L1\x00x/s/u": "---\nunlisted: true\n---\n",
-		"L1\x00x/s/t": "---\ninclude:\n  - x/s/u/imported\n---\n",
-		"L1\x00x/big": "---\ndiscovery:\n  featured:\n    - x/big/b3\n---\n",
+		"l1\x00x":     "---\ninclude:\n  - y/ext\n  - x/big/b1\nexclude:\n  - x/excl\ndiscovery:\n  fold_below_artifacts: 6\n  featured:\n    - x/a1\n    - x/big/b2\n---\n",
+		"l1\x00x/s":   "---\nexclude:\n  - x/s/gone\n---\n",
+		"l1\x00x/s/u": "---\nunlisted: true\n---\n",
+		"l1\x00x/s/t": "---\ninclude:\n  - x/s/u/imported\n---\n",
+		"l1\x00x/big": "---\ndiscovery:\n  featured:\n    - x/big/b3\n---\n",
 	}}
 	for _, id := range ids {
 		w.rows = append(w.rows, listingRow{id: id})
@@ -547,8 +547,8 @@ func TestDomainListing_NotFound(t *testing.T) {
 	t.Parallel()
 	w := foldWorld()
 	w.rows = append(w.rows, listingRow{id: "z/u/hidden"})
-	w.domains["L1\x00z/u"] = "---\nunlisted: true\n---\n"
-	w.domains["L1\x00only"] = "---\ndescription: a domain with no artifact\n---\n"
+	w.domains["l1\x00z/u"] = "---\nunlisted: true\n---\n"
+	w.domains["l1\x00only"] = "---\ndescription: a domain with no artifact\n---\n"
 	reg := seedListing(t, store.NewMemory(), w)
 	ctx := context.Background()
 	for _, path := range []string{"nope", "x/s/u", "x/s/u/deeper", "z", "z/u", "x/a1"} {

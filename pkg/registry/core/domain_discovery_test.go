@@ -25,7 +25,7 @@ func TestLoadDomain_NotableSourceTagging(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	reg := dlRegistry(t, []string{"finance/ap/a", "finance/ap/b"}, map[string]string{
-		"L1\x00finance/ap": "---\ndescription: AP\ndiscovery:\n  featured:\n    - finance/ap/b\n---\n",
+		"l1\x00finance/ap": "---\ndescription: AP\ndiscovery:\n  featured:\n    - finance/ap/b\n---\n",
 	})
 	res, err := reg.LoadDomain(ctx, publicID, "finance/ap", core.LoadDomainOptions{})
 	if err != nil {
@@ -173,7 +173,7 @@ func TestLoadDomain_AllowPerDomainOverridesGate(t *testing.T) {
 	ctx := context.Background()
 	ids := []string{"finance/ap/a", "finance/ap/b", "finance/ap/c"}
 	dom := map[string]string{
-		"L1\x00finance/ap": "---\ndescription: AP\ndiscovery:\n  notable_count: 1\n---\n",
+		"l1\x00finance/ap": "---\ndescription: AP\ndiscovery:\n  notable_count: 1\n---\n",
 	}
 
 	// Overrides allowed: the DOMAIN.md notable_count: 1 wins.
@@ -209,8 +209,8 @@ func TestLoadDomain_CrossLayerDescriptionNotClearedByOmission(t *testing.T) {
 	reg := dlRegistry(t, []string{"finance/ap/x", "_shared/regex/ssn"}, map[string]string{
 		// Org layer supplies the description; the team layer only adds an
 		// include and omits description.
-		"L1\x00finance/ap": "---\ndescription: Org AP\n---\n",
-		"L2\x00finance/ap": "---\ninclude:\n  - _shared/regex/**\n---\n",
+		"l1\x00finance/ap": "---\ndescription: Org AP\n---\n",
+		"l2\x00finance/ap": "---\ninclude:\n  - _shared/regex/**\n---\n",
 	})
 	res, err := reg.LoadDomain(ctx, publicID, "finance/ap", core.LoadDomainOptions{})
 	if err != nil {
@@ -238,7 +238,7 @@ func TestLoadDomain_ImportedMembersPreventPassthroughCollapse(t *testing.T) {
 		// finance/hub has no direct artifacts of its own; its only members
 		// are imported. Without counting imports it looks like a bare
 		// pass-through and would collapse to finance/hub/sub.
-		"L1\x00finance/hub": "---\ninclude:\n  - _shared/regex/**\n---\n",
+		"l1\x00finance/hub": "---\ninclude:\n  - _shared/regex/**\n---\n",
 	})
 	res, err := reg.LoadDomain(ctx, publicID, "finance", core.LoadDomainOptions{Depth: 1})
 	if err != nil {
@@ -264,7 +264,7 @@ func TestLoadDomain_ImportedMembersCountTowardFold(t *testing.T) {
 		"_shared/lib/a", "_shared/lib/b", "_shared/lib/c",
 		"finance/dense/a", "finance/dense/b", "finance/dense/c",
 	}, map[string]string{
-		"L1\x00finance/sparse": "---\ninclude:\n  - _shared/lib/**\n---\n",
+		"l1\x00finance/sparse": "---\ninclude:\n  - _shared/lib/**\n---\n",
 	})
 	res, err := reg.LoadDomain(ctx, publicID, "finance", core.LoadDomainOptions{
 		FoldBelowArtifacts: 3,
