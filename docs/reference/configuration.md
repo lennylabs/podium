@@ -515,6 +515,14 @@ A `session_id` is at most 256 bytes. A longer one is refused with `400 registry.
 
 The callers of a tenant share the limit. A caller that records pins up to the limit can evict other callers' pins, and it can tell from its own evicted pin that other callers loaded artifacts in the meantime. It learns a count of loads and nothing about which artifacts or versions they were.
 
+## Request bodies
+
+This setting is an environment variable only. A value that is not a positive integer refuses startup with `config.invalid`, and the message names the variable and the value. `podium config show --server` reports it as `request.max_body_bytes` with its source, and an invalid value as set, marked `(invalid)`, with the refusal as a warning.
+
+| Variable | Type | Default | Description |
+|:--|:--|:--|:--|
+| `PODIUM_REQUEST_MAX_BODY_BYTES` | integer | `4194304` (4 MiB) | Largest request body, in bytes, that the registry reads. It covers every request body other than a request to the SCIM receiver, which `PODIUM_SCIM_MAX_BODY_BYTES` bounds. A request with a larger body is refused with `413 registry.request_too_large` and has no effect. A body at the default holds a bulk load of 50 IDs of the maximum length of 1024 characters, each also named in `version_pins` and `layer_pins`. [Request body limit](http-api#request-body-limit) describes the refusal. |
+
 ## Shutdown
 
 This setting is an environment variable only. A value that does not parse, or that is shorter than `1s`, refuses startup with `config.invalid`. `podium config show --server` reports it as `shutdown.timeout`, and an invalid value as set, marked `(invalid)`, with the refusal as a warning.
