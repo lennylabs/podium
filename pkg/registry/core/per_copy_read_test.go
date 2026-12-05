@@ -45,7 +45,9 @@ func TestLinksVisible_MatchesTheLinkLayer(t *testing.T) {
 // visible row, an overridden copy's row included, that carries the digest
 // withholds nothing whatever a hidden layer holds; a row that stores no
 // package digest matches no subject; a subject that names no served row
-// withholds nothing; and a bundle that does not parse fails closed.
+// withholds nothing; a subject whose name breaks the §4.7.11 subject name
+// character rule names nothing; and a bundle that does not parse fails
+// closed.
 func TestNamesHiddenVersion_ComparesVisibleRowsAndHiddenLayers(t *testing.T) {
 	t.Parallel()
 	dx, dy, dz := strings.Repeat("1", 64), strings.Repeat("2", 64), strings.Repeat("3", 64)
@@ -83,6 +85,9 @@ func TestNamesHiddenVersion_ComparesVisibleRowsAndHiddenLayers(t *testing.T) {
 		{"a subject that names no served row", bundle(sh.Subject{Name: "gone", SHA256: dz}), false},
 		{"a layer subject alone", bundle(sh.Subject{Name: ".podium/layer", SHA256: dz}), false},
 		{"a bundle that does not parse", []byte("not a bundle"), true},
+		{"a name with a no-break space after the version", bundle(sh.Subject{Name: "z@1.0.0\u00a0", SHA256: dz}), false},
+		{"a name with a line feed", bundle(sh.Subject{Name: "z\n", SHA256: dz}), false},
+		{"a name with a space before the version", bundle(sh.Subject{Name: "z @1.0.0", SHA256: dz}), false},
 	}
 	for _, c := range cases {
 		if got := namesHiddenVersion(c.raw, view); got != c.want {

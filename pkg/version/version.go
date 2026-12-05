@@ -121,6 +121,29 @@ func ParsePin(s string) (Pin, error) {
 	return Pin{}, fmt.Errorf("%w: %q", ErrInvalidPin, s)
 }
 
+// ContentHash returns the stored content_hash form a content pin selects:
+// "sha256:" followed by the pin's digits in lowercase. ParsePin keeps the
+// digits as written, so a pin in uppercase compares with a stored hash only
+// through this form.
+//
+// Spec: §4.7.6
+func (p Pin) ContentHash() string {
+	return "sha256:" + strings.ToLower(p.Hash)
+}
+
+// CanonicalPin returns s with the digits of a content pin in lowercase and
+// every other pin unchanged, so two spellings of one content pin key the same
+// cached resolution. A string ParsePin refuses is returned unchanged.
+//
+// Spec: §4.7.6
+func CanonicalPin(s string) string {
+	p, err := ParsePin(s)
+	if err != nil || p.Kind != PinContentHash {
+		return s
+	}
+	return p.ContentHash()
+}
+
 // StripPin returns the canonical ID portion of a §4.7.6 reference by
 // dropping a trailing @<semver>, @<semver>.x, or @sha256:<hash> pin. It cuts
 // at the first "@" because canonical-ID segments cannot contain "@"

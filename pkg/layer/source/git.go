@@ -86,6 +86,13 @@ func requireRepoAndRef(cfg LayerConfig) error {
 	return nil
 }
 
+// CheckConfig refuses a configuration that names no repository or ref with
+// ErrInvalidConfig, the refusal Snapshot returns before it fetches, so a
+// caller can refuse it before it starts a cycle.
+func (Git) CheckConfig(cfg LayerConfig) error {
+	return requireRepoAndRef(cfg)
+}
+
 // Snapshot clones the repo at the starting depth and returns the tree at
 // cfg.Ref. The clone runs against an in-memory storer so callers do not pay
 // disk overhead for source-of-truth ingest snapshots.

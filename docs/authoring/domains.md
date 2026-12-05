@@ -201,6 +201,7 @@ Imports have these properties:
 - **Imports are dynamic.** When an artifact is added at a path a glob matches, the domain picks it up automatically, with no re-ingest of `DOMAIN.md`.
 - **Authoring rights.** Editing a domain's `include:` requires write access to the layer that contains the destination `DOMAIN.md`. Importing requires no rights in the source path. The artifact only has to resolve under some layer the registry has ingested.
 - **Visibility.** The registry enforces visibility per layer at read time. A caller who cannot see the source layer does not see the imported artifact under this domain either.
+- **A domain of imports alone.** A directory that holds a `DOMAIN.md` and no artifacts is a domain, so a domain whose artifacts all arrive through `include:` appears among its parent's subdomains in `load_domain`.
 
 ![DOMAIN.md include: a DOMAIN.md declares `include:` glob patterns; at request time, artifacts from elsewhere appear under the including domain while keeping their canonical IDs.](../assets/diagrams/domain-imports.svg)
 
@@ -276,7 +277,7 @@ An operator who sets `allow_per_domain_overrides: false` in the tenant `discover
 | Setting | Type | Effect |
 |:--|:--|:--|
 | `max_depth` | int (≥1) | Caps the depth of the rendered subtree below the requested path. Default 3. |
-| `fold_below_artifacts` | int (≥0) | A subdomain whose visible artifact count (recursive) is below this threshold collapses into its parent's leaf set. Default 0 (no folding). |
+| `fold_below_artifacts` | int (≥0) | A subdomain that would surface fewer artifacts than this threshold when folded collapses into its parent's leaf set, unless it imports an artifact from outside itself. Default 0 (no folding). |
 | `fold_passthrough_chains` | bool | Collapses single-child intermediate domains into the deepest ancestor that is not a pass-through. Default `true`. |
 | `notable_count` | int (≥0) | Caps the notable list per domain. Default 10. |
 | `target_response_tokens` | int | Soft budget per `load_domain` response. The renderer tightens depth and notable count to fit. Default 4000. |
@@ -284,7 +285,7 @@ An operator who sets `allow_per_domain_overrides: false` in the tenant `discover
 | `deprioritize` | list of glob patterns | Matching children rank last and are excluded from the notable list unless space permits. Per-domain only. |
 | `keywords` | list of strings | Author-curated terms. See [Keywords](#keywords). Per-domain only, with no tenant default. |
 
-A folded subdomain's artifacts surface in the parent's notable list with `folded_from`, the subpath they came from. The folded artifacts are the ones the subdomain's own enumeration lists, at any depth below it, less those the parent's `exclude:` matches. An artifact under an unlisted folder folds only where a listed domain inside the subdomain imports it, and an artifact that the subdomain's own `exclude:` removes does not fold.
+A folded subdomain's artifacts surface in the parent's notable list with `folded_from`, the subpath they came from. The folded artifacts are the ones the subdomain's own enumeration lists, at any depth below it, less those the parent's `exclude:` matches. An artifact under an unlisted folder folds only where a listed domain inside the subdomain imports it, and an artifact that the subdomain's own `exclude:` removes does not fold. The count that `fold_below_artifacts` compares is the number of artifacts folding would surface. A subdomain where a `DOMAIN.md` inside it imports an artifact from outside the subdomain never folds, because folding would not surface that artifact, so a subdomain whose artifacts all arrive through `include:` stays a subdomain.
 
 `load_domain` answers `domain.not_found` only for a path that resolves to no domain the caller can see. A domain that exists answers even when the response budget leaves its notable list empty. The web UI's domain page lists every artifact of a domain from the [domain listing](../reference/http-api#domain-listing), which pages with a cursor.
 

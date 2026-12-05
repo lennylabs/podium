@@ -19,7 +19,7 @@ import { useEffect, useRef, useState } from "react";
 import { SecretReveal, useSecretAcknowledgement } from "./SecretReveal";
 import { members, without } from "./members";
 import { RepoCredentialFields, TokenInput } from "./RegisterLayerForm";
-import { mayTake, updateTarget } from "./layerrights";
+import { mayChangeTrust, mayTake, updateTarget } from "./layerrights";
 import { TrustPolicySection, policyChanged, storedPolicy, useTrustPolicy } from "./TrustPolicySection";
 import type { CycleWatch } from "./cyclefollow";
 import { cycleWatch } from "./cyclefollow";
@@ -93,8 +93,10 @@ function UpdateLayerFormBody({
   const [refusal, setRefusal] = useState<unknown>(null);
   // §7.3.1 sets a layer's trust policy through the operations on its class,
   // so the section is drawn where the update rule admits this caller on the
-  // stored class and owner. The trust members name no filesystem path.
-  const maySetTrust = mayTake("update", updateTarget(layer), caps, subject);
+  // stored class and owner. A policy change requests an ingest cycle that
+  // re-reads the stored source, so on a layer whose stored source names a
+  // host path the local-source rule reserves it to a tenant admin (§13.10).
+  const maySetTrust = mayChangeTrust(updateTarget(layer), caps, subject);
   const trust = useTrustPolicy(storedPolicy(layer), {
     sourceType: layer.source_type,
     repo: layer.repo,

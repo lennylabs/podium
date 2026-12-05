@@ -190,9 +190,8 @@ export type AttestationMarkState = Pick<LayerRecord, 'attestation_mark' | 'attes
 /** resetVerdict decides whether a refused reset took effect by comparing the
  * layer record read before the request with the one read after the refusal.
  * The registry applies the reset in the write that claims the layer, and
- * some refusals, including `registry.invalid_argument` for a source
- * configuration the layer lacks and `ingest.frozen` from a window that opens
- * while the cycle runs, come after that write. The refusal code therefore
+ * some refusals, such as `ingest.source_unreachable` and an attestation
+ * refusal of the cycle, come after that write. The refusal code therefore
  * does not settle it, and the record does. A record that already held the
  * values a reset writes, a record that changed to other values, and a read
  * that failed cannot tell an applied reset from one that was not, so they

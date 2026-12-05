@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/lennylabs/podium/pkg/layer"
@@ -36,8 +37,9 @@ func catalogFixture(t *testing.T) *httptest.Server {
 	return ts
 }
 
-// spec: §4.5.2 — GET /v1/catalog?scope= returns the visible
-// catalog under the scope prefix: a flat id list plus lean descriptors.
+// spec: §4.5.2, §7.3.6 (Catalog read) — GET /v1/catalog?scope= returns the
+// visible catalog under the scope prefix: a flat id list plus lean
+// descriptors, each naming its serving layer.
 func TestHandleCatalog_ScopeFilter(t *testing.T) {
 	t.Parallel()
 	ts := catalogFixture(t)
@@ -63,8 +65,8 @@ func TestHandleCatalog_ScopeFilter(t *testing.T) {
 	for _, a := range out.Artifacts {
 		if a.ID == "finance/ap/pay" {
 			found = true
-			if a.Type != "skill" || a.Summary != "pay vendors" {
-				t.Errorf("descriptor = %+v, want type/summary", a)
+			if a.Type != "skill" || a.Summary != "pay vendors" || a.Layer != "L" {
+				t.Errorf("descriptor = %+v, want type, summary, and the serving layer L", a)
 			}
 		}
 		if a.ID == "other/thing" {
@@ -106,5 +108,38 @@ func TestHandleCatalog_MethodNotAllowed(t *testing.T) {
 	defer func() { _, _ = io.Copy(io.Discard, resp.Body); _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusMethodNotAllowed {
 		t.Errorf("status = %d, want 405", resp.StatusCode)
+	}
+}
+
+// Spec: §7.3.6 (Catalog read) — an artifact lies under scope when its ID is
+// scope or begins with scope followed by "/", so a scope that names one
+// artifact lists that artifact alone, and an artifact whose ID only extends
+// scope's text, such as finance/ap/payroll under finance/ap/pay, is not
+// listed.
+func TestHandleCatalog_ScopeNamesOneArtifact(t *testing.T) {
+	t.Parallel()
+	st := store.NewMemory()
+	_ = st.CreateTenant(t.Context(), store.Tenant{ID: "default"})
+	for _, id := range []string{"finance/ap/pay", "finance/ap/payroll", "finance/ap/pay/sub"} {
+		if err := st.PutManifest(t.Context(), store.ManifestRecord{
+			TenantID: "default", ArtifactID: id, Version: "1.0.0", ContentHash: "sha256:" + id, Type: "skill", Layer: "L",
+		}); err != nil {
+			t.Fatalf("PutManifest: %v", err)
+		}
+	}
+	reg := core.New(st, "default", []layer.Layer{{ID: "L", Precedence: 1, Visibility: layer.Visibility{Public: true}}})
+	ts := httptest.NewServer(server.New(reg).Handler())
+	t.Cleanup(ts.Close)
+	resp, err := http.Get(ts.URL + "/v1/catalog?scope=finance/ap/pay")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var out server.CatalogResponse
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(out.Ids, " "); got != "finance/ap/pay finance/ap/pay/sub" {
+		t.Errorf("ids = %s, want finance/ap/pay and finance/ap/pay/sub", got)
 	}
 }
