@@ -2,6 +2,7 @@ package attest_test
 
 import (
 	"context"
+	"crypto/ecdsa"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -502,6 +503,56 @@ func TestChecker_EveryBundleThatMeetsARequirement(t *testing.T) {
 		ids := map[string]bool{res.Accepted[0].Identity: true, res.Accepted[1].Identity: true}
 		if !ids[sh.KeyIdentifier(t, &keyA.PublicKey)] || !ids[sh.KeyIdentifier(t, &keyB.PublicKey)] || res.PackageDigest != f.digest {
 			t.Fatalf("signers = %v, package digest %s", ids, res.PackageDigest)
+		}
+	}
+}
+
+// Spec: §4.7.11 (Attestation check, steps 5 and 10), §7.5.3 (Attestation
+// members) — the package digest is the first candidate, in candidate order,
+// that a bundle meeting the first requirement lists, whatever order the
+// registry serves the references in. The bundle with the lower digest lists
+// the second candidate, so taking the candidate of the first bundle in digest
+// order would give the wrong one.
+func TestChecker_PackageDigestIsTheFirstListedCandidate(t *testing.T) {
+	t.Parallel()
+	f := newConsumerFixture(t)
+	f.setMember(t, "replaced_by", "finance/pay-next")
+	life, err := attest.ReadLifecycle(f.served.Members)
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidates, err := attest.PackageDigestCandidates(f.served.Record, life)
+	if err != nil || len(candidates) != 2 {
+		t.Fatalf("candidates = %v, %v", candidates, err)
+	}
+	keyA, keyB := sh.NewSigningKey(t), sh.NewSigningKey(t)
+	pemA, _ := json.Marshal(sh.PublicKeyPEM(t, &keyA.PublicKey))
+	pemB, _ := json.Marshal(sh.PublicKeyPEM(t, &keyB.PublicKey))
+	rule := `{"ids":["finance/**"],"mode":"require","requirements":[{"signers":[{"public_key":` + string(pemA) + `},{"public_key":` + string(pemB) + `}]}]}`
+	signed := func(key *ecdsa.PrivateKey, digest string) []byte {
+		return f.h.DSSEBundle(sh.Statement(t, slsaType, sh.Subject{Name: "finance/pay@2.0.0", SHA256: strings.TrimPrefix(digest, "sha256:")}), sh.WithSigningKey(key))
+	}
+	var listsSecond, listsFirst []byte
+	for range 64 {
+		listsSecond, listsFirst = signed(keyA, candidates[1]), signed(keyB, candidates[0])
+		if attest.AttestationDigest(listsSecond) < attest.AttestationDigest(listsFirst) {
+			break
+		}
+	}
+	if attest.AttestationDigest(listsSecond) >= attest.AttestationDigest(listsFirst) {
+		t.Fatal("no signing gave the bundle of the second candidate the lower digest")
+	}
+	f.src.bundles[attest.AttestationDigest(listsSecond)] = listsSecond
+	f.src.bundles[attest.AttestationDigest(listsFirst)] = listsFirst
+	c := f.checker(t, rule)
+	for _, order := range [][][]byte{{listsSecond, listsFirst}, {listsFirst, listsSecond}} {
+		f.setReferences(t, order...)
+		res, err := f.verify(c, "finance/pay", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.PackageDigest != candidates[0] || len(res.Accepted) != 2 || res.Accepted[0].Digest != attest.AttestationDigest(listsSecond) {
+			t.Fatalf("package digest %s, accepted %+v, want %s", res.PackageDigest, res.Accepted, candidates[0])
 		}
 	}
 }

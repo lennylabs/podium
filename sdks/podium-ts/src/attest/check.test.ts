@@ -10,7 +10,7 @@ import { describe, expect, it } from "vitest";
 
 import { BundleNotFound, BundleUnavailable, Checker, requirementFailure, type BundleSource, type Delivery } from "./check.js";
 import { AttestationFailure, CODE_ATTESTATION_INVALID, CODE_ATTESTATION_MISSING, CODE_REGISTRY_UNREACHABLE } from "./failure.js";
-import { newPolicyFile, parsePolicyDocument, Policy, type Mode, type SourceClass } from "./policy.js";
+import { newPolicyFile, parsePolicyDocument, Policy, PolicyFile, type Instance, type Mode, type SourceClass } from "./policy.js";
 import { packageDigestCandidates, type CheckedRecord } from "./record.js";
 import { parseTrustedRoot } from "./roots.js";
 import { keySignedBundle, newTestKey, statementOf, type TestKey } from "./test_bundles.js";
@@ -150,6 +150,98 @@ describe("key-signed bundles (§4.7.11 Key-based signers)", () => {
     const checker = new Checker(await policyOf(policyText), source);
     return checker.verify({ request: { id: rec.id, pin: "" }, record: rec, members: members({ attestations: refs }) });
   }
+
+  const twoKeys = (...keys: TestKey[]) =>
+    JSON.stringify({ version: 1, rules: [{ ids: ["**"], mode: "require", requirements: [{ signers: keys.map((k) => ({ public_key: k.pem })) }] }] });
+
+  // Spec: §4.7.11 (Attestation check, step 10), §7.5.3 (Attestation members).
+  // Every bundle that meets a requirement is returned once, sorted by digest,
+  // whatever order the references come in, as the Go consumer returns them.
+  it("returns every bundle that meets a requirement, sorted by digest, in either reference order", async () => {
+    const statement = await signedFor(ruleRecord());
+    const bundles = [keySignedBundle(key, statement), keySignedBundle(other, statement)];
+    const want = bundles.map(digestOf).sort();
+    for (const order of [bundles, [...bundles].reverse()]) {
+      const { source, refs } = sourceOf(...order);
+      const checker = new Checker(await policyOf(twoKeys(key, other)), source);
+      const rec = ruleRecord();
+      const res = await checker.verify({ request: { id: rec.id, pin: "" }, record: rec, members: members({ attestations: refs }) });
+      expect(res.accepted.map((a) => a.digest)).toEqual(want);
+      expect(new Set(res.accepted.map((a) => a.identity))).toEqual(new Set([key.id, other.id]));
+    }
+  });
+
+  // Spec: §4.7.11 (Attestation check, step 10). A signer whose root cannot be
+  // used does not fail a requirement that another signer's bundle meets, in
+  // either order of the signers or the bundles, and fails it when no bundle
+  // meets it.
+  it("does not fail a met requirement for a signer whose root cannot be used", async () => {
+    const broken = { name: "broken", transparencyLog: false, certificateTransparency: false } as Instance;
+    Object.defineProperty(broken, "root", {
+      get() {
+        throw new Error("test: the root cannot be loaded");
+      },
+    });
+    const brokenSigner = { issuer: "https://accounts.google.com", identity: "alice@acme.com", instance: "broken" };
+    const def = { name: "broken", trusted_root_file: "broken.json", transparency_log: "none", certificate_transparency: "none" };
+    const policyWith = async (signers: unknown[]) => {
+      const text = JSON.stringify({ version: 1, instances: [def], rules: [{ ids: ["**"], mode: "require", requirements: [{ signers }] }] });
+      const file = new PolicyFile("test-policy.json", await parsePolicyDocument(enc(text)), new Map([["broken", broken]]));
+      return new Policy([{ class: "user", name: "test", defaultMode: "", files: [file] }]);
+    };
+    const statement = await signedFor(ruleRecord());
+    const good = keySignedBundle(key, statement);
+    const bundles = [keySignedBundle(other, statement), good];
+    const rec = ruleRecord();
+    for (const signers of [[brokenSigner, { public_key: key.pem }], [{ public_key: key.pem }, brokenSigner]]) {
+      for (const order of [bundles, [...bundles].reverse()]) {
+        const { source, refs } = sourceOf(...order);
+        const res = await new Checker(await policyWith(signers), source).verify({
+          request: { id: rec.id, pin: "" },
+          record: rec,
+          members: members({ attestations: refs }),
+        });
+        expect(res.accepted.map((a) => a.digest)).toEqual([digestOf(good)]);
+      }
+    }
+    const { source, refs } = sourceOf(...bundles);
+    const alone = new Checker(await policyWith([brokenSigner]), source).verify({ request: { id: rec.id, pin: "" }, record: rec, members: members({ attestations: refs }) });
+    expect(await failureOf(alone)).toEqual([CODE_ATTESTATION_INVALID, ""]);
+  });
+
+  // Spec: §4.7.11 (Attestation check, steps 5 and 10), §7.5.3 (Attestation
+  // members). The package digest is the first candidate, in candidate order,
+  // that a bundle meeting the first requirement lists. The bundle with the
+  // lower digest lists the second candidate, so taking the first bundle's
+  // candidate would give the wrong one.
+  it("takes the package digest as the first candidate a meeting bundle lists, in either reference order", async () => {
+    const rec = ruleRecord();
+    const replacedBy = "team/apply-next";
+    const candidates = await packageDigestCandidates(rec, { deprecated: false, replacedBy });
+    expect(candidates).toHaveLength(2);
+    const subject = (d: string) => statementOf([{ name: `${rec.id}@${rec.version}`, digest: { sha256: d.slice(7) } }]);
+    let listsSecond = keySignedBundle(key, subject(candidates[1]));
+    let listsFirst = keySignedBundle(other, subject(candidates[0]));
+    for (let i = 0; i < 64 && digestOf(listsSecond) > digestOf(listsFirst); i++) {
+      listsSecond = keySignedBundle(key, subject(candidates[1]));
+      listsFirst = keySignedBundle(other, subject(candidates[0]));
+    }
+    expect(digestOf(listsSecond) < digestOf(listsFirst)).toBe(true);
+    for (const order of [
+      [listsSecond, listsFirst],
+      [listsFirst, listsSecond],
+    ]) {
+      const { source, refs } = sourceOf(...order);
+      const res = await new Checker(await policyOf(twoKeys(key, other)), source).verify({
+        request: { id: rec.id, pin: "" },
+        record: rec,
+        members: members({ attestations: refs, replaced_by: replacedBy }),
+      });
+      expect(res.candidates).toEqual(candidates);
+      expect(res.packageDigest).toBe(candidates[0]);
+      expect(res.accepted.map((a) => a.digest)).toEqual([digestOf(listsSecond), digestOf(listsFirst)]);
+    }
+  });
 
   it("accepts a bundle that lists the record under the signer's key, whatever its keyid and hint", async () => {
     const res = await run(keySignedBundle(key, await signedFor(ruleRecord()), { hint: "another" }), keyPolicy(key, "require"));
