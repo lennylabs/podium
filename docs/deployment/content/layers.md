@@ -89,7 +89,9 @@ The workspace local overlay is the exception. It is merged on the client and rep
 
 ## Workspace local overlay
 
-The workspace local overlay (`<workspace>/.podium/overlay/`) holds a developer's own artifacts on top of the registry's layers. An overlay artifact replaces the registry-side artifact with the same ID in `podium-mcp`, in `podium sync`, and in the SDKs, and no consumer reports the replacement.
+The workspace local overlay (`<workspace>/.podium/overlay/`) holds a developer's own artifacts on top of the registry's layers. An overlay artifact replaces the registry-side artifact with the same ID in `podium-mcp`, in `podium sync`, and in the SDKs. No consumer rejects the replacement, and only the [layer-change line](../../reference/cli#copies-in-several-layers) of `podium sync` reports it.
+
+- `podium-mcp` and `podium sync` name the overlay with the layer `overlay`, whatever the overlay directory is called. `podium-mcp` returns `layer: "overlay"` for an artifact the overlay serves, and `podium sync` lists such an artifact under `overlay` and records `layer: overlay` in its lock entries. An overlay directory named like a registry layer, such as `team`, therefore never lends that layer's ID to the overlay's artifacts.
 
 - A load that names a registry layer is answered by that layer's copy, and the overlay does not answer it. Such a load is a `load_artifact` call with the `layer` argument on `podium-mcp` or an SDK, the `podium://artifact/<id>@layer:<layer-ref>` resource, an entry that a [layer-qualified include](../../reference/cli#layer-qualified-includes) of `podium sync` selects, and an entry that a `toggles.add` entry recording a layer selects, which a `--watch` cycle and a later override replay.
 
@@ -154,7 +156,7 @@ A directory that cannot hold an artifact at all still fails the whole layer. A m
 
 ## Layer IDs
 
-A layer ID is 1 to 64 characters. Each character is a lowercase ASCII letter, an ASCII digit, `-`, `_`, or `.`, and the first and the last character are each a letter or a digit. The ID `overlay` is reserved, because `podium-mcp` names the workspace overlay `overlay` in its responses. `team-finance`, `alice-personal`, `acme.legal`, and `2026_q4` are layer IDs, and `Team-Finance`, `team finance`, `acme/legal`, `.hidden`, and `café` are not.
+A layer ID is 1 to 64 characters. Each character is a lowercase ASCII letter, an ASCII digit, `-`, `_`, or `.`, and the first and the last character are each a letter or a digit. The ID `overlay` is reserved, because the workspace overlay is named `overlay` in `podium-mcp` responses and in the listing and the lock of `podium sync`. `team-finance`, `alice-personal`, `acme.legal`, and `2026_q4` are layer IDs, and `Team-Finance`, `team finance`, `acme/legal`, `.hidden`, and `café` are not.
 
 A layer ID appears in layer-qualified references, URLs, the `X-Podium-Layer` response header, configuration keys, lock files, audit events, log lines, and command output. Each character the rule admits is written as itself on every one of these surfaces, so no surface encodes a layer ID.
 

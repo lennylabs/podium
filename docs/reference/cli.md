@@ -539,7 +539,7 @@ podium sync [--registry <url-or-path>] [--target <path>] [--harness <name>]
 | `--include <pattern>` | Glob to include, matched against canonical artifact IDs, optionally followed by a layer qualifier. Repeatable. See [Layer-qualified includes](#layer-qualified-includes). |
 | `--exclude <pattern>` | Glob to exclude. Applied after include. Repeatable. An exclude pattern takes no layer qualifier. |
 | `--type <t1,t2,...>` | Restrict to a comma-separated list of artifact types. |
-| `--overlay <path>` | Workspace overlay path watched alongside the registry. |
+| `--overlay <path>` | Workspace overlay path watched alongside the registry. The command lists and records an artifact the overlay serves under the layer `overlay`, whatever the directory is called. |
 | `--on-unparseable keep\|remove` | What a filesystem-source sync does with the previous output of an artifact whose manifest does not parse. See [Previous output of an unparseable artifact](#previous-output-of-an-unparseable-artifact). |
 | `--watch` | Run continuously. Re-materialize on registry change events, or on fsnotify events against a filesystem source. |
 | `--dry-run` | Print the resolved set; write nothing. |
@@ -547,7 +547,7 @@ podium sync [--registry <url-or-path>] [--target <path>] [--harness <name>]
 | `--check` | Validate the merged `sync.yaml` and report warnings: unresolved profiles, malformed globs, target/profile collisions, and invalid `listing_budgets` entries. With `--config`, validate every target in the named file and materialize none. |
 | `--json` | Structured envelope output, for piping to `jq`. |
 
-The lock file is written to `<target>/.podium/sync.lock`, at version 2. Each entry records one materialized file: the artifact's `id`, `version`, `content_hash`, `layer`, and `type`, where `layer` names the layer whose copy the sync wrote, the `materialized_path`, and, for a path shared with the operator, `merge` (`json` for a JSON config merge, `inject` for a marker-based inject). An artifact whose author attestation check accepted a bundle also records `package_digest` and `attestations`, and a version 1 lock is read as before. The top-level member `delivery_record: 3` is the record version floor, which the lock carries once the target has written an artifact from a version 3 delivery record; see [Record version floor](#record-version-floor). See [Author attestation in `podium sync`](../signing-and-attestation/consumers/podium-sync). An entry for a file sync writes whole also records `file_hash`, the `sha256:<hex>` digest of the file's bytes. The next sync deletes an out-of-scope file only when its bytes still match `file_hash`, and names a file it leaves in place on standard error. A `kind: marketplace` target fails instead of keeping such a file. See [Removal of out-of-scope files](../consuming/selective-materialization#removal-of-out-of-scope-files).
+The lock file is written to `<target>/.podium/sync.lock`, at version 2. Each entry records one materialized file: the artifact's `id`, `version`, `content_hash`, `layer`, and `type`, where `layer` names the layer whose copy the sync wrote, or `overlay` for an artifact the workspace overlay serves, the `materialized_path`, and, for a path shared with the operator, `merge` (`json` for a JSON config merge, `inject` for a marker-based inject). An artifact whose author attestation check accepted a bundle also records `package_digest` and `attestations`, and a version 1 lock is read as before. The top-level member `delivery_record: 3` is the record version floor, which the lock carries once the target has written an artifact from a version 3 delivery record; see [Record version floor](#record-version-floor). See [Author attestation in `podium sync`](../signing-and-attestation/consumers/podium-sync). An entry for a file sync writes whole also records `file_hash`, the `sha256:<hex>` digest of the file's bytes. The next sync deletes an out-of-scope file only when its bytes still match `file_hash`, and names a file it leaves in place on standard error. A `kind: marketplace` target fails instead of keeping such a file. See [Removal of out-of-scope files](../consuming/selective-materialization#removal-of-out-of-scope-files).
 
 #### Exit status
 
@@ -567,6 +567,8 @@ When the layer that serves an ID differs from the layer the target's previous lo
 ```
 finance/ap/pay-invoice: served from alice-personal (was team-finance)
 ```
+
+The layer of an ID that the workspace overlay serves is `overlay`, whatever the overlay directory is called, against a server source and a local catalog alike. An overlay artifact that replaces the copy the previous lock records writes `<id>: served from overlay (was <layer>)`, and the removal of that overlay package writes `<id>: served from <layer> (was overlay)`. A sync whose overlay serves the same IDs as the previous lock writes no line. The line is the only report of an overlay replacement, which no consumer rejects.
 
 Under `--dry-run --json`, each entry of `artifacts` carries `overrides`, the overridden layers of the entry, absent when the entry overrides no layer.
 
