@@ -694,6 +694,14 @@ A value of either variable that does not parse, or that is outside its range, re
 
 A limit that is not a positive integer, and an idle timeout that does not parse or is shorter than `1s`, refuse startup with `config.invalid` and a message that names the variable.
 
+### Request bodies
+
+| Var | Description | Default |
+| --- | --- | --- |
+| `PODIUM_REQUEST_MAX_BODY_BYTES` | Largest request body, in bytes, that the registry reads (§7.2.1). It covers every request body other than a SCIM 2.0 receiver request, which `PODIUM_SCIM_MAX_BODY_BYTES` bounds. A request with a larger body is refused with `413 registry.request_too_large` and has no effect. A body at the default holds a §7.6.2 batch request of 50 IDs of the §4.2 maximum length, each also named in `version_pins` and `layer_pins`, with versions of up to 64 characters, written without insignificant white space whatever characters its JSON text escapes. Read by the registry only | `4194304` (4 MiB) |
+
+A value that is not a positive integer refuses startup with `config.invalid`, naming the variable and the value, and `podium config show --server` reports the value as invalid and prints the refusal as a warning.
+
 ### Shutdown
 
 | Var | Description | Default |
