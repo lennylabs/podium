@@ -1,5 +1,5 @@
 # Default values for the Podium standard-topology chart.
-# Override per spec §13.12 (Backend Configuration Reference).
+# Override per docs/reference/configuration.md.
 
 image:
   # The image each release publishes. The release pipeline tags it both
@@ -35,8 +35,8 @@ config:
   # credential. An install does need the signing key Secret named under
   # signing: below, or signing.mode set to none. Turn hybrid search on by setting both of the following
   # and supplying the provider's key in the secret: vectorBackend.type to
-  # pgvector (or pinecone, weaviate-cloud, or qdrant-cloud, whose per-backend env vars from
-  # §13.12 go in the same secret), and embeddingProvider.type to openai,
+  # pgvector (or pinecone, weaviate-cloud, or qdrant-cloud, whose per-backend environment variables,
+  # listed in docs/reference/configuration.md, go in the same secret), and embeddingProvider.type to openai,
   # voyage, cohere, or ollama. A registry that selects an embedding provider
   # without its key exits at startup with
   # `missing required configuration for the selected backend(s)`.
@@ -49,8 +49,8 @@ config:
 
   # The registry verifies oidc-jwt, trusted-headers, and injected-session-token
   # at request time. oauth-device-code is the client-side acquisition provider
-  # and is refused here at startup with `config.identity_provider_unverified`
-  # (§6.3.3). Supply the issuer, audience, and any provider secret through the
+  # and is refused here at startup with `config.identity_provider_unverified`.
+  # Supply the issuer, audience, and any provider secret through the
   # secret named in existingSecret, which reaches the pod via envFrom.
   #
   # Set type to "" to select no identity provider. The registry then resolves
@@ -59,7 +59,7 @@ config:
   #
   # issuer is the oidc-jwt key. authorization_endpoint belongs to the
   # device-code flow and is read under no provider this chart can select, so
-  # naming it here would produce a registry that does not start (§6.3.3).
+  # naming it here would produce a registry that does not start.
   # Both default to empty and render only when set, so an operator who supplies
   # PODIUM_OAUTH_ISSUER or PODIUM_OAUTH_AUDIENCE through the secret keeps that
   # value. A non-empty default here would win instead: a container's env entry
@@ -69,7 +69,7 @@ config:
     type: oidc-jwt
     # audience reaches the pod as PODIUM_OAUTH_AUDIENCE and accepts a
     # comma-separated list of audience values the registry answers to. A token
-    # is accepted when its aud claim carries one of them (§6.3.3).
+    # is accepted when its aud claim carries one of them.
     audience: ""
     issuer: ""
     groupsClaim: ""       # JWT claim that carries group membership
@@ -78,7 +78,7 @@ config:
     # value parses without error into one wrong entry.
     idpGroupMapping: ""
 
-  # Public mode bypasses authentication and the visibility model (§13.10). It
+  # Public mode bypasses authentication and the visibility model. It
   # binds loopback unless the bind is explicitly allowed, and this chart renders
   # a 0.0.0.0 bind so the kubelet can reach the probes, so enabling public mode
   # without allowPublicBind fails at startup with `config.public_bind_refused`.
@@ -95,18 +95,18 @@ config:
   bootstrapAdmins: ""         # comma-separated list of admin identities on first boot
   defaultLayerVisibility: ""  # public | organization | private; empty uses server default
 
-  # The deadline on each object-store read during the §13.4 rewrite of stored
+  # The deadline on each object-store read during the rewrite of stored
   # rows, as a Go duration (for example 2m). It reaches both the registry and
   # the migrate Job as PODIUM_MIGRATION_OBJECT_READ_TIMEOUT. Empty keeps the
   # registry's 30s default. A read that exceeds it holds the row back as
   # body_unavailable, and the migration reports it.
   migrationObjectReadTimeout: ""
 
-  # PODIUM_AUDIT_LOG_PATH for both the registry and the migrate Job (§8.3).
+  # PODIUM_AUDIT_LOG_PATH for both the registry and the migrate Job.
   # The default, stdout, writes each audit record as one JSON line to the
   # container's standard output. The cluster's log pipeline then holds the
-  # records under the platform's retention, outside the reach of §8.5
-  # erasure. A file path on a writable volume, an http(s) URL, or an
+  # records under the platform's retention, outside the reach of
+  # the registry's audit erasure. A file path on a writable volume, an http(s) URL, or an
   # otlp+http(s) URL replaces the default or joins it in a comma-separated
   # list, such as stdout,otlp+https://collector.acme.com:4318.
   #
@@ -129,7 +129,7 @@ config:
   # docs/deployment/operations/upgrade-notes.md reads. Each audit line begins with {.
   auditLogPath: "stdout"
 
-  # The §13.12 / §4.5.5 discovery block is config-file-only: it has no
+  # The discovery block is config-file-only: it has no
   # environment variable, and this chart configures the registry through env.
   # Setting it here did nothing, so it is not offered. Supply it in a
   # registry.yaml mounted into the pod and pointed at by PODIUM_CONFIG_FILE.
@@ -214,7 +214,7 @@ affinity: {}
 extraEnv: []
 
 # Transport credentials for the HTTP and OTLP audit destinations that
-# config.auditLogPath names (§8.3, §13.12). When name is set, the chart mounts
+# config.auditLogPath names. When name is set, the chart mounts
 # that Secret read-only at /etc/podium/audit in the registry pods and the
 # migrate Job, and points one variable at each key that keys lists:
 #
@@ -243,7 +243,7 @@ objects:
   storageClass: ""
   accessMode: ReadWriteOnce
 
-# Registry signing key (§4.7.9, §13.10). The registry signs every artifact at
+# Registry signing key. The registry signs every artifact at
 # ingest, and every replica signs under a key that every other replica's
 # verification key set contains. In steady state every replica signs under the
 # one key the chart mounts from one Secret, and during a rotation every replica
@@ -278,7 +278,7 @@ runtimeKeys:
   # mounts at, and naming it instead fails the boot.
   key: runtime-keys.json
 
-# The §13.4 migrations. The first start of a release that migrates a stored
+# The store migrations that the migrate Job runs. The first start of a release that migrates a stored
 # value rewrites every stored row before it serves, and it requires every
 # registry process on the previous release stopped first. The chart runs that
 # rewrite as a Job, `podium-server sign-stored-rows`, rendered as a Helm
@@ -321,10 +321,11 @@ migration:
   # its own plan has a different digest.
   planDigest: ""
   # The image the store's previous registry ran, such as
-  # ghcr.io/lennylabs/podium-server:v0.4.0. A dry-run or run render requires
-  # it and refuses to render the migrate Job on that image, because the
-  # v0.4.0 podium-server ignores its arguments and would start a registry that
-  # never exits.
+  # ghcr.io/lennylabs/podium-server:v0.4.0. A dry-run, run, or layer-keys
+  # render requires it and refuses to render the migrate Job on that image.
+  # The v0.4.0 podium-server ignores its arguments, and the 0.7.0
+  # podium-server treats only sign-stored-rows as a command, so a Job on
+  # either image would start a registry that never exits.
   previousImage: ""
   backoffLimit: 0
   # 0 renders no activeDeadlineSeconds. Helm waits on the hook only up to
@@ -362,7 +363,7 @@ ingress:
 # Set postgresql.existingSecret to a secret with key "password"; the same secret
 # is the source for both the database's own password and the DSN the registry
 # connects with, which the deployment derives, so no DSN is written by hand.
-# §13.1 pairs a production Postgres with read replicas, which this single
+# The standard topology pairs a production Postgres with read replicas, which this single
 # replica is not. For production, use an external managed database, leave this
 # disabled, and supply PODIUM_POSTGRES_DSN through existingSecret. Enabling both
 # at once resolves to the bundled database: the derived DSN is set on the

@@ -40,7 +40,7 @@ Spec: §13.4
 {{- $migrating := ne $mode "disabled" }}
 {{- $signPass := has $mode (list "dry-run" "run") }}
 {{- if and $migrating (ne $replicas 0) }}
-{{- fail (printf "migration.mode=%s requires replicaCount=0, and replicaCount is %d: the §13.4 migration requires every registry process stopped; follow the upgrade procedure in docs/deployment/operations/upgrade-notes.md" $mode $replicas) }}
+{{- fail (printf "migration.mode=%s requires replicaCount=0, and replicaCount is %d: the migration requires every registry process stopped; follow the upgrade procedure in docs/deployment/operations/upgrade-notes.md" $mode $replicas) }}
 {{- end }}
 {{- if and $signPass (eq .Values.signing.mode "none") .Values.migration.includeUnsigned }}
 {{- fail (printf "migration.mode=%s with signing.mode=none requires migration.includeUnsigned=false: sign-stored-rows refuses --include-unsigned with signing off (config.signature_provider_unavailable), because it signs no row" $mode) }}
@@ -197,7 +197,7 @@ env:
   - name: PODIUM_RUNTIME_KEYS_PATH
     value: {{ printf "%s/%s" (trimSuffix "/" .Values.runtimeKeys.mountPath) .Values.runtimeKeys.key | quote }}
   {{- end }}
-  # Every replica signs under the one key the Secret carries (§4.7.9).
+  # Every replica signs under the one key the Secret carries.
   # The variable names the key file inside the mount, as
   # PODIUM_RUNTIME_KEYS_PATH does, because the registry reads it as a
   # file. The loader reads an existing file and writes nothing, so the

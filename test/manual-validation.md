@@ -8517,7 +8517,9 @@ The isolation block's `HOME` also keeps the kind cluster's kubeconfig under
    ```
 
    **Expect.** The `helm upgrade` notes name `podium-podium-migrate` and the
-   `grep -E '^dry-run: plan digest '` command. Both seeded skills appear on
+   `grep -E '^dry-run: plan digest '` command. They state that the Job
+   opened the store, and they name the `data_migrations` table and the
+   `idx_deps_from` index as additions of the schema. Both seeded skills appear on
    lines carrying `write=true sign=true signed_by=unsigned stored=sha256:...`.
    The log carries a `dry-run: plan mode=` header line, and its last line is
    `dry-run: plan digest sha256:... over K row(s)`, whose `K` equals the
@@ -8645,7 +8647,9 @@ The isolation block's `HOME` also keeps the kind cluster's kubeconfig under
     **Expect.** `mc_run` lists the bucket's objects, and the dry run lists no
     `class=body_unavailable` row. The run prints `exit=0`, `exit_code` prints
     `0`, `grep` prints the `rehash: 0 unsigned left` line, `record` prints
-    `1`, and `rows` reports `2|0`.
+    `1`, and `rows` reports `2|0`. The run's `helm upgrade` notes give the
+    `--set migration.mode=layer-keys` command as the next step and print no
+    serving command.
 
     Then run step 3 of the upgrade procedure of the rollback floor for
     per-layer keys in `docs/deployment/operations/upgrade-notes.md`: the
@@ -8677,7 +8681,10 @@ The isolation block's `HOME` also keeps the kind cluster's kubeconfig under
     tail -n 1 "$WORK/layer-keys.log"
     ```
 
-    **Expect.** The first run prints `exit=0`. Its log carries one
+    **Expect.** The first run prints `exit=0`, and its `helm upgrade` notes
+    name `podium-server layer-keys migrate`, the `kubectl logs` command for
+    `job/podium-podium-migrate`, and the serving command
+    `helm upgrade podium <chart> -f <values>`. Its log carries one
     `layer-keys: layer-keys-1/<tenant-id>` line per tenant schema and a
     `layer-keys: layer-keys-1/public` line, followed by the `vector-keys-1` and
     `layer-copies-1` parts, and its last line counts the committed parts. `keys`

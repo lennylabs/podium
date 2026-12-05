@@ -5,7 +5,9 @@
 // binding of the run, and the registry's boot refusal over a store that
 // v0.4.0 wrote appear only on a cluster, so this test installs v0.4.0, seeds
 // its store, and walks the upgrade procedure docs/deployment/operations/upgrade-notes.md
-// states, step by step, including every refusal the procedure relies on.
+// states, step by step, including every refusal the procedure relies on and
+// the per-layer key migration that the procedure runs after the
+// sign-stored-rows run.
 //
 // It is opt-in: it runs only with PODIUM_LIVE_KIND=1 and with docker, kind,
 // kubectl, helm, and git on PATH, and it skips otherwise, so `go test ./...`
@@ -21,6 +23,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -41,6 +44,10 @@ const (
 	liveSelector = "app.kubernetes.io/name=podium,app.kubernetes.io/instance=podium"
 	liveCleanup  = "app.kubernetes.io/instance=podium,app.kubernetes.io/component=migrate"
 	liveRecord   = "content-hash-framing"
+	// keysRefusal is the code a registry pod over a store without the
+	// per-layer key migration exits with. A pod over a v0.4.0 store reports
+	// it before it checks the content-hash rewrite.
+	keysRefusal  = "config.layer_keys_migration_required"
 	minioImage   = "pgsty/minio:RELEASE.2026-08-04T00-00-00Z"
 	mcImage      = "pgsty/mc:RELEASE.2026-09-16T00-00-00Z"
 	pgImage      = "pgvector/pgvector:pg16"
@@ -154,7 +161,7 @@ func loadThirdPartyImages(t *testing.T, root, work string) {
 }
 
 // signingOnUpgrade walks the signing-on procedure, cases (a) through (n2),
-// with case (l2) after serving.
+// with the key migration (k2) after the run and case (l2) after serving.
 func signingOnUpgrade(t *testing.T, env *liveEnv, ns string) {
 	k := newCluster(t, env, ns)
 	k.backingServices()
@@ -186,7 +193,7 @@ func signingOnUpgrade(t *testing.T, env *liveEnv, ns string) {
 		before := k.storeSnapshot(t)
 		k.helmFail(t, "upgrade", liveRelease, k.chart(), "-f", newValues, "--set", "replicaCount=2",
 			"--wait", "--timeout", "5m")
-		k.assertBootRefused(t, before)
+		k.assertBootRefused(t, before, keysRefusal)
 		k.assertReadyOn(t, 2, liveRepo+":"+liveOld)
 	})
 	step("c-stop-with-a-failed-pod", func(t *testing.T) {
@@ -233,7 +240,7 @@ func signingOnUpgrade(t *testing.T, env *liveEnv, ns string) {
 	step("h-serve-after-only-a-dry-run", func(t *testing.T) {
 		before := k.storeSnapshot(t)
 		k.helmFail(t, "upgrade", liveRelease, k.chart(), "-f", newValues, "--wait", "--timeout", "5m")
-		k.assertBootRefused(t, before)
+		k.assertBootRefused(t, before, keysRefusal)
 		k.helmOK(t, "upgrade", liveRelease, k.chart(), "-f", newValues, "--set", "replicaCount=0")
 		k.stopWait(t)
 	})
@@ -265,7 +272,7 @@ func signingOnUpgrade(t *testing.T, env *liveEnv, ns string) {
 		if err != nil {
 			t.Fatalf("the reviewed run failed: %v\n%s\n%s", err, out, log)
 		}
-		wantIn(t, out, "--plan-digest="+digest, "run.log")
+		wantIn(t, out, "--plan-digest="+digest, "run.log", "--set migration.mode=layer-keys")
 		wantIn(t, log, "rehash: 0 unsigned left")
 		if !k.recordPresent(t) {
 			t.Fatal("the run left the completion record unset")
@@ -274,6 +281,7 @@ func signingOnUpgrade(t *testing.T, env *liveEnv, ns string) {
 			t.Fatalf("after the run the store holds %d row(s), %d unsigned; want every row signed", total, unsigned)
 		}
 	})
+	step("k2-layer-keys", func(t *testing.T) { k.keyMigration(t, newValues) })
 	step("l-serve", func(t *testing.T) {
 		k.helmOK(t, "upgrade", liveRelease, k.chart(), "-f", newValues, "--wait", "--timeout", "10m")
 		pods := k.registryPods(t)
@@ -321,7 +329,7 @@ func signingOnUpgrade(t *testing.T, env *liveEnv, ns string) {
 		before := k.storeSnapshot(t)
 		k.helmFail(t, "upgrade", liveRelease, k.chart(), "-f", newValues, "--set", "replicaCount=2",
 			"--wait", "--timeout", "5m")
-		k.assertBootRefused(t, before)
+		k.assertBootRefused(t, before, keysRefusal)
 		k.assertReadyOn(t, 2, liveRepo+":"+liveOld)
 	})
 	// An install over an existing store runs the migrate Job as a
@@ -345,8 +353,9 @@ func signingOnUpgrade(t *testing.T, env *liveEnv, ns string) {
 }
 
 // signingOffUpgrade walks the signing-off procedure, case (o): the same Job
-// path as signing on, with includeUnsigned false. A serving render before the
-// run is refused at boot, which is the backstop for a skipped run step.
+// path as signing on, with includeUnsigned false, followed by the key
+// migration. A serving render before the run is refused at boot, which is the
+// backstop for a skipped migration step.
 func signingOffUpgrade(t *testing.T, env *liveEnv, ns string) {
 	k := newCluster(t, env, ns)
 	k.backingServices()
@@ -376,16 +385,19 @@ func signingOffUpgrade(t *testing.T, env *liveEnv, ns string) {
 
 	before := k.storeSnapshot(t)
 	k.helmFail(t, "upgrade", liveRelease, k.chart(), "-f", values, "--wait", "--timeout", "5m")
-	k.assertBootRefused(t, before)
+	k.assertBootRefused(t, before, keysRefusal)
 	k.helmOK(t, "upgrade", liveRelease, k.chart(), "-f", values, "--set", "replicaCount=0")
 	k.stopWait(t)
 
-	if log, out, err := k.runJob(t, values, digest); err != nil {
+	log, out, err := k.runJob(t, values, digest)
+	if err != nil {
 		t.Fatalf("the signing-off run failed: %v\n%s\n%s", err, out, log)
 	}
+	wantIn(t, out, "--set migration.mode=layer-keys")
 	if !k.recordPresent(t) {
 		t.Fatal("the signing-off run left the completion record unset")
 	}
+	k.keyMigration(t, values)
 
 	k.helmOK(t, "upgrade", liveRelease, k.chart(), "-f", values, "--wait", "--timeout", "10m")
 	pods := k.registryPods(t)
@@ -737,6 +749,54 @@ func (k *cluster) runJob(t *testing.T, values, digest string) (log, helmOut stri
 	return k.migrationJob(t, "upgrade", values, "--set", "migration.mode=run", "--set", "migration.planDigest="+digest)
 }
 
+// layerKeysServeLine is the serving command the layer-keys NOTES print for
+// the release.
+var layerKeysServeLine = regexp.MustCompile(`(?m)^  helm upgrade ` + liveRelease + ` <chart> -f <values>$`)
+
+// keyMigration runs the per-layer key migration as the migrate Job in the
+// layer-keys mode, as step 4 of the procedure does after the run and as S76
+// step 11 does. It requires a layer-keys-1 record for each tenant schema and
+// one for public, NOTES that give the serving command, and a rerun that
+// commits no part.
+//
+// Spec: §13.4 (Key migrations)
+func (k *cluster) keyMigration(t *testing.T, values string) {
+	t.Helper()
+	log, notes, err := k.migrationJob(t, "upgrade", values, "--set", "migration.mode=layer-keys")
+	if err != nil {
+		t.Fatalf("the layer-keys Job failed: %v\n%s\n%s", err, notes, log)
+	}
+	if !regexp.MustCompile(`(?m)^layer-keys: layer-keys-1/public: `).MatchString(log) {
+		t.Errorf("the layer-keys log commits no layer-keys-1/public part:\n%s", log)
+	}
+	if last := lastLine(log); !regexp.MustCompile(`^layer-keys: [1-9][0-9]* part\(s\) committed; `).MatchString(last) {
+		t.Errorf("the layer-keys log ends with %q; want a count of committed parts\n%s", last, log)
+	}
+	wantIn(t, notes, "ran `podium-server layer-keys migrate`")
+	if !layerKeysServeLine.MatchString(notes) {
+		t.Errorf("the layer-keys NOTES print no serving command:\n%s", notes)
+	}
+	tenants := k.psql(t, `SELECT count(DISTINCT table_schema) FROM information_schema.tables
+  WHERE table_name = 'manifests' AND table_schema <> 'public'`)
+	keys := k.psql(t, `SELECT count(*) FROM public.data_migrations WHERE name LIKE 'layer-keys-1/%'`)
+	if n, err := strconv.Atoi(tenants); err != nil || n == 0 || keys != strconv.Itoa(n+1) {
+		t.Fatalf("the store records %s layer-keys-1 part(s) over %s tenant schema(s); want one per tenant schema and one for public", keys, tenants)
+	}
+	rerun, _, err := k.migrationJob(t, "upgrade", values, "--set", "migration.mode=layer-keys")
+	if err != nil {
+		t.Fatalf("the layer-keys rerun failed: %v\n%s", err, rerun)
+	}
+	if last := lastLine(rerun); !strings.HasPrefix(last, "layer-keys: 0 part(s) committed") {
+		t.Errorf("the layer-keys rerun ends with %q; want no committed part\n%s", last, rerun)
+	}
+}
+
+// lastLine returns the last non-empty line of out.
+func lastLine(out string) string {
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	return strings.TrimSpace(lines[len(lines)-1])
+}
+
 // assertRunRefused requires a failed run Job whose container exited with the
 // changed-plan status 3, a log naming the changed plan, and no completion
 // record.
@@ -793,10 +853,11 @@ func (k *cluster) storeSnapshot(t *testing.T) string {
 }
 
 // assertBootRefused requires a registry pod on this release's image that has
-// restarted or terminated with a non-zero status, whose previous container
-// log names sign-stored-rows, with the completion record still absent and the
-// manifest rows unchanged from before.
-func (k *cluster) assertBootRefused(t *testing.T, before string) {
+// restarted or terminated with a non-zero status, whose container log names
+// refusal, with the completion record still absent and the manifest rows
+// unchanged from before. Over a store that v0.4.0 wrote, the refusal is
+// keysRefusal until the key migration runs.
+func (k *cluster) assertBootRefused(t *testing.T, before, refusal string) {
 	t.Helper()
 	image := liveRepo + ":" + liveCurrent
 	var refused string
@@ -808,15 +869,15 @@ func (k *cluster) assertBootRefused(t *testing.T, before string) {
 			if len(parts) != 3 || parts[1] != image || parts[2] == "" || parts[2] == "0" {
 				continue
 			}
-			if strings.Contains(k.kubectlOut("logs", "--previous", "pod/"+parts[0]), "sign-stored-rows") ||
-				strings.Contains(k.kubectlOut("logs", "pod/"+parts[0]), "sign-stored-rows") {
+			if strings.Contains(k.kubectlOut("logs", "--previous", "pod/"+parts[0]), refusal) ||
+				strings.Contains(k.kubectlOut("logs", "pod/"+parts[0]), refusal) {
 				refused = parts[0]
 				return true
 			}
 		}
 		return false
 	})
-	t.Logf("pod %s refused to start over the unmigrated store", refused)
+	t.Logf("pod %s refused to start over the unmigrated store with %s", refused, refusal)
 	if k.recordPresent(t) {
 		t.Fatal("a refused start wrote the completion record")
 	}
