@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -70,5 +71,54 @@ func TestLoginCmd_PollBoundedByDeadline(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("login did not honor the client-side deadline; it blocked past loginTimeout")
+	}
+}
+
+// TestLoginCmd_TimeoutNamesTheLastUnavailableAnswer pins the timeout message
+// when the identity provider answered 503 to every poll: the poll keeps
+// polling through the unavailable answer until the deadline, and the message
+// names that answer, so a persistent outage is not reported as a bare
+// timeout. A deadline reached while the identity provider waited for the
+// user prints the bare timeout.
+func TestLoginCmd_TimeoutNamesTheLastUnavailableAnswer(t *testing.T) {
+	for _, c := range []struct {
+		name, body, want string
+		status           int
+		note             bool
+	}{
+		{"unavailable", `{"error":"temporarily_unavailable"}`, "the identity provider last answered: device-code token: temporarily_unavailable", http.StatusServiceUnavailable, true},
+		{"pending", `{"error":"authorization_pending"}`, "", http.StatusBadRequest, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			mux := http.NewServeMux()
+			mux.HandleFunc("/device", func(w http.ResponseWriter, _ *http.Request) {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"device_code": "dc-123", "user_code": "WXYZ-1234",
+					"verification_uri": "https://idp.acme/activate", "expires_in": 600, "interval": 1,
+				})
+			})
+			mux.HandleFunc("/token", func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(c.status)
+				_, _ = w.Write([]byte(c.body))
+			})
+			srv := httptest.NewServer(mux)
+			defer srv.Close()
+			prev := loginTimeout
+			loginTimeout = 300 * time.Millisecond
+			t.Cleanup(func() { loginTimeout = prev })
+			for _, k := range []string{"PODIUM_REGISTRY", "PODIUM_OAUTH_AUTHORIZATION_ENDPOINT", "PODIUM_OAUTH_TOKEN_URL", "PODIUM_OAUTH_AUDIENCE"} {
+				t.Setenv(k, "")
+			}
+			var code int
+			stderr := captureStderr(t, func() {
+				code = loginCmd([]string{"--registry", "https://podium.acme.com", "--issuer", srv.URL + "/device", "--token-url", srv.URL + "/token", "--no-browser"})
+			})
+			if code != 1 || !strings.Contains(stderr, "login timed out after 300ms") {
+				t.Fatalf("exit = %d, stderr = %q; want the timeout", code, stderr)
+			}
+			if got := strings.Contains(stderr, "last answered"); got != c.note || (c.note && !strings.Contains(stderr, c.want)) {
+				t.Errorf("stderr = %q, want note %v (%q)", stderr, c.note, c.want)
+			}
+		})
 	}
 }
