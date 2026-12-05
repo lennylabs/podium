@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -224,18 +225,19 @@ func (c *Checker) applyRule(ctx context.Context, m RuleMatch, bundles []fetched,
 	return nil
 }
 
-// firstListed returns the first candidate that a bundle of group lists, so
-// the package digest does not depend on the order of the bundles when two
-// of them list different candidates.
+// firstListed returns the candidate, earliest in the order of candidates,
+// that a bundle of group lists, so the package digest does not depend on the
+// order of the bundles when two of them list different candidates. group is
+// the non-empty result of a met requirement, and each of its candidates is
+// one of candidates.
 func firstListed(candidates []string, group []acceptedFor) string {
-	for _, d := range candidates {
-		for _, a := range group {
-			if a.digest == d {
-				return d
-			}
+	first := group[0].digest
+	for _, a := range group[1:] {
+		if slices.Index(candidates, a.digest) < slices.Index(candidates, first) {
+			first = a.digest
 		}
 	}
-	return ""
+	return first
 }
 
 // fetched is one bundle of step 8 with its digest.

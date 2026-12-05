@@ -557,6 +557,46 @@ func TestChecker_PackageDigestIsTheFirstListedCandidate(t *testing.T) {
 	}
 }
 
+// agingRoot is a public-good root source whose root passes its maximum age
+// during a check: once armed, the first read serves the root and every later
+// read reports it stale.
+type agingRoot struct {
+	root  *sign.AttestationRoot
+	armed atomic.Bool
+	reads atomic.Int32
+}
+
+// AttestationRoot serves the root, or reports it stale after the first read
+// once armed.
+func (a *agingRoot) AttestationRoot(context.Context) (*sign.AttestationRoot, error) {
+	if a.armed.Load() && a.reads.Add(1) > 1 {
+		return nil, fmt.Errorf("%w: test", sign.ErrAttestationRootStale)
+	}
+	return a.root, nil
+}
+
+// Spec: §4.7.11 (Attestation check, steps 9 and 10) — a public-good root that
+// passes its maximum age after step 9 read it, while step 10 verifies the
+// bundles, still fails a requirement that no bundle meets with
+// materialize.attestation_root_stale rather than with an invalid attestation.
+func TestChecker_RootThatAgesDuringTheCheck(t *testing.T) {
+	t.Parallel()
+	f := newConsumerFixture(t)
+	root, err := sign.ParseAttestationRoot(f.h.TrustedRootJSON(sh.GitHubStyleRoot()...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := &agingRoot{root: root}
+	pgRule := `{"ids":["finance/**"],"mode":"require","requirements":[{"signers":[{"issuer":"i","identity":"alice@acme.com"}]}]}`
+	c := f.checkerWith(t, attest.ModeNone, sign.AttestationInstance{Root: src}, pgRule)
+	src.armed.Store(true)
+	_, err = f.verify(c, "finance/pay", "")
+	wantFailure(t, err, attest.CodeAttestationRootStale, "")
+	if src.reads.Load() < 2 {
+		t.Fatalf("the root was read %d times, so step 10 did not read it", src.reads.Load())
+	}
+}
+
 // brokenRoot is a public-good root source that cannot load its root.
 type brokenRoot struct{}
 
