@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/lennylabs/podium/pkg/layer"
@@ -107,5 +108,38 @@ func TestHandleCatalog_MethodNotAllowed(t *testing.T) {
 	defer func() { _, _ = io.Copy(io.Discard, resp.Body); _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusMethodNotAllowed {
 		t.Errorf("status = %d, want 405", resp.StatusCode)
+	}
+}
+
+// Spec: §7.3.6 (Catalog read) — an artifact lies under scope when its ID is
+// scope or begins with scope followed by "/", so a scope that names one
+// artifact lists that artifact alone, and an artifact whose ID only extends
+// scope's text, such as finance/ap/payroll under finance/ap/pay, is not
+// listed.
+func TestHandleCatalog_ScopeNamesOneArtifact(t *testing.T) {
+	t.Parallel()
+	st := store.NewMemory()
+	_ = st.CreateTenant(t.Context(), store.Tenant{ID: "default"})
+	for _, id := range []string{"finance/ap/pay", "finance/ap/payroll", "finance/ap/pay/sub"} {
+		if err := st.PutManifest(t.Context(), store.ManifestRecord{
+			TenantID: "default", ArtifactID: id, Version: "1.0.0", ContentHash: "sha256:" + id, Type: "skill", Layer: "L",
+		}); err != nil {
+			t.Fatalf("PutManifest: %v", err)
+		}
+	}
+	reg := core.New(st, "default", []layer.Layer{{ID: "L", Precedence: 1, Visibility: layer.Visibility{Public: true}}})
+	ts := httptest.NewServer(server.New(reg).Handler())
+	t.Cleanup(ts.Close)
+	resp, err := http.Get(ts.URL + "/v1/catalog?scope=finance/ap/pay")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var out server.CatalogResponse
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(out.Ids, " "); got != "finance/ap/pay finance/ap/pay/sub" {
+		t.Errorf("ids = %s, want finance/ap/pay and finance/ap/pay/sub", got)
 	}
 }

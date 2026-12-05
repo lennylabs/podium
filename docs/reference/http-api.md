@@ -885,7 +885,7 @@ GET /v1/catalog?scope={path}
 
 | Parameter | Description |
 |:--|:--|
-| `scope` | The domain path prefix. An artifact is listed when its ID begins with `scope` followed by `/`. An empty or absent `scope` lists the whole view. |
+| `scope` | The domain path prefix. An artifact is listed when its ID is `scope` or begins with `scope` followed by `/`, so a `scope` that names one artifact lists that artifact, and a consumer resolves an include of one exact ID through it. An empty or absent `scope` lists the whole view. |
 
 **Response.** `ids` holds the ID of each listed artifact in ascending byte order, and `artifacts` holds one descriptor for each, in the same order. Each descriptor carries `id`, `type`, a short `summary`, and `layer`, the caller's serving layer of the artifact. `layer` is absent for an artifact an earlier release stored with no layer. Each ID is listed once, as the copy the caller is served at its latest version, so a copy in an overridden layer is not listed. No manifest body is included.
 

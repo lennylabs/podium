@@ -166,3 +166,38 @@ func TestOverlayDomainMerge_ImportedRegistryArtifactNamesItsLayer(t *testing.T) 
 		t.Errorf("ops/run/restart missing from the notable list: %v", notable)
 	}
 }
+
+// Spec: §7.3.6 (Catalog read), §4.5.2, §6.4 — a workspace-overlay
+// DOMAIN.md that includes one registry artifact by its exact ID brings it into
+// podium-mcp's load_domain notable list with its serving layer: podium-mcp
+// reads the catalog with that ID as the scope, and the registry lists the
+// artifact whose ID equals the scope.
+func TestOverlayDomainMerge_ExactIncludeOfARegistryArtifact(t *testing.T) {
+	t.Parallel()
+	srv := startServer(t, writeRegistry(t, map[string]string{
+		"finance/ap/pay/ARTIFACT.md":    agentArtifact("pay"),
+		"ops/run/restart/ARTIFACT.md":   agentArtifact("restart"),
+		"ops/run/restarter/ARTIFACT.md": agentArtifact("restarter"),
+	}))
+	var catalog struct {
+		IDs []string `json:"ids"`
+	}
+	getJSON(t, srv.BaseURL+"/v1/catalog?scope=ops/run/restart", &catalog)
+	if len(catalog.IDs) != 1 || catalog.IDs[0] != "ops/run/restart" {
+		t.Errorf("catalog at scope ops/run/restart = %v, want that artifact alone", catalog.IDs)
+	}
+	overlay := t.TempDir()
+	writeOverlayFile(t, overlay, "finance/DOMAIN.md", "---\ninclude: [\"ops/run/restart\"]\n---\n")
+	res := mcpExec(t, append(mcpServerEnv(t, srv.BaseURL), "PODIUM_HARNESS=none", "PODIUM_OVERLAY_PATH="+overlay),
+		toolCall(1, "load_domain", map[string]any{"path": "finance"}))
+	result := rpcResult(t, res.Stdout, 1)
+	if !notableHasID(result, "ops/run/restart") || notableHasID(result, "ops/run/restarter") {
+		t.Errorf("notable = %v, want ops/run/restart and not ops/run/restarter", result["notable"])
+	}
+	notable, _ := result["notable"].([]any)
+	for _, n := range notable {
+		if m, _ := n.(map[string]any); m["id"] == "ops/run/restart" && m["layer"] == nil {
+			t.Errorf("the exact include carries no layer: %v", m)
+		}
+	}
+}
