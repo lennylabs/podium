@@ -2,9 +2,13 @@ package sync
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -62,6 +66,26 @@ func testAttestation(t *testing.T, h *sh.Harness, def attest.Mode, rules ...stri
 // `podium attest` would, and returns the bundle.
 func signLayer(t *testing.T, h *sh.Harness, dir, layerName string) []byte {
 	t.Helper()
+	bundle := h.DSSEBundle(sh.Statement(t, attestPredicate, layerSubjects(t, dir, layerName)...),
+		sh.WithTimestamp(sh.TSAPrimary, sh.WithGenTime(h.Clock().Add(time.Minute))))
+	writeBundle(t, dir, bundle)
+	return bundle
+}
+
+// keySignLayer returns a bundle signed with key that lists the subjects
+// signLayer lists and a signed-time subject, as `podium attest
+// --signed-time` would, without writing it.
+func keySignLayer(t *testing.T, h *sh.Harness, dir string, key *ecdsa.PrivateKey) []byte {
+	t.Helper()
+	subjects := layerSubjects(t, dir, ".podium/layer")
+	signedAt := sh.Subject{Name: fmt.Sprintf(".podium/signed-at/%d", h.Clock().Unix()), SHA256: subjects[0].SHA256}
+	return h.DSSEBundle(sh.Statement(t, attestPredicate, append(subjects, signedAt)...), sh.WithSigningKey(key))
+}
+
+// layerSubjects returns the layer subject layerName with the layer digest of
+// the layer at dir, followed by every package subject.
+func layerSubjects(t *testing.T, dir, layerName string) []sh.Subject {
+	t.Helper()
 	content, err := filesystem.LayerContent(filesystem.Layer{ID: filepath.Base(dir), Path: dir})
 	if err != nil {
 		t.Fatal(err)
@@ -70,10 +94,7 @@ func signLayer(t *testing.T, h *sh.Harness, dir, layerName string) []byte {
 	for _, s := range content.Subjects {
 		subjects = append(subjects, sh.Subject{Name: s.Name, SHA256: strings.TrimPrefix(s.Digest, "sha256:")})
 	}
-	bundle := h.DSSEBundle(sh.Statement(t, attestPredicate, subjects...),
-		sh.WithTimestamp(sh.TSAPrimary, sh.WithGenTime(h.Clock().Add(time.Minute))))
-	writeBundle(t, dir, bundle)
-	return bundle
+	return subjects
 }
 
 // writeBundle writes a bundle file into the layer's attestation directory.
@@ -323,6 +344,68 @@ func TestRun_SignerChangesAndPinning(t *testing.T) {
 	}
 	if got := lockEntriesOf(t, target, "finance/ap/pay"); len(got) == 0 || got[0].Attestations[0].Signer.Identity != "carol@acme.com" {
 		t.Fatalf("the refused record's entries are not kept: %+v", got)
+	}
+}
+
+// Spec: §7.5.3 (Attestation members, Signer changes), §13.11.3 — when the
+// bundles of two key-based signers of one requirement both meet it, the lock
+// records both, so a signer added to an artifact whose first signer still
+// meets the requirement reads as added alone, in either order of the bundle
+// digests. Before the fix the lock recorded only the bundle whose digest
+// sorts first, so pin_signers missed the added signer in one order and named
+// the unchanged one as removed in the other.
+func TestRun_SignerAddedBesideAnUnchangedSigner(t *testing.T) {
+	t.Parallel()
+	for _, addLower := range []bool{false, true} {
+		h := sh.New(t)
+		reg := twoAgentLayer(t)
+		keyA, keyB := sh.NewSigningKey(t), sh.NewSigningKey(t)
+		pemA, _ := json.Marshal(sh.PublicKeyPEM(t, &keyA.PublicKey))
+		pemB, _ := json.Marshal(sh.PublicKeyPEM(t, &keyB.PublicKey))
+		rule := `{"ids":["finance/**"],"mode":"require","requirements":[{"signers":[{"public_key":` + string(pemA) +
+			`},{"public_key":` + string(pemB) + `}]}]}`
+		att, f := testAttestation(t, h, "", rule)
+		bundleA, bundleB := keySignLayer(t, h, reg, keyA), keySignLayer(t, h, reg, keyB)
+		first, added, addedKey, keptKey := bundleA, bundleB, &keyB.PublicKey, &keyA.PublicKey
+		if (attest.AttestationDigest(bundleB) < attest.AttestationDigest(bundleA)) != addLower {
+			first, added, addedKey, keptKey = bundleB, bundleA, &keyA.PublicKey, &keyB.PublicKey
+		}
+		writeBundle(t, reg, first)
+		target := t.TempDir()
+		if _, err := Run(Options{RegistryPath: reg, Target: target, Attestation: f}); err != nil {
+			t.Fatal(err)
+		}
+		writeBundle(t, reg, added)
+		att.PinSigners = true
+		res, err := Run(Options{RegistryPath: reg, Target: target, Attestation: f})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := "finance/ap/pay: signers added [key " + sh.KeyIdentifier(t, addedKey) + "], removed []"
+		if len(res.SignerChanges) != 2 || res.SignerChanges[0].String() != want {
+			t.Fatalf("added the lower digest %t: changes = %v, want %q first", addLower, res.SignerChanges, want)
+		}
+		if d := dropOf(t, res, "finance/ap/pay"); d.Details["constraint"] != attest.ConstraintPinnedSigner {
+			t.Fatalf("pinned = %+v", d)
+		}
+		att.PinSigners = false
+		if _, err := Run(Options{RegistryPath: reg, Target: target, Attestation: f}); err != nil {
+			t.Fatal(err)
+		}
+		entries := lockEntriesOf(t, target, "finance/ap/pay")
+		if len(entries) == 0 || len(entries[0].Attestations) != 2 {
+			t.Fatalf("lock entries = %+v", entries)
+		}
+		signers := signerSet(entries[0].Attestations)
+		if signers[0].Identity == signers[1].Identity || !slices.ContainsFunc(signers, func(s LockSigner) bool {
+			return s.Identity == sh.KeyIdentifier(t, keptKey)
+		}) {
+			t.Fatalf("recorded signers = %+v", signers)
+		}
+		att.PinSigners = true
+		if res, err := Run(Options{RegistryPath: reg, Target: target, Attestation: f}); err != nil || len(res.SignerChanges) != 0 || len(res.Dropped) != 0 {
+			t.Fatalf("an unchanged pair of signers = %+v, %v", res, err)
+		}
 	}
 }
 

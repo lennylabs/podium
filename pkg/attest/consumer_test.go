@@ -465,6 +465,47 @@ func TestChecker_KeySigner(t *testing.T) {
 	wantFailure(t, err, attest.CodeAttestationInvalid, string(sign.ReasonSignature))
 }
 
+// Spec: §4.7.11 (Attestation check, step 10), §7.5.3 (Attestation members)
+// — when the bundles of two key-based signers of one requirement both meet
+// it, the result lists both, in the order of their digests, whatever order
+// the registry serves the references in, and both carry the number of the
+// requirement they met. Before the fix the result listed only the bundle
+// served first, so the signer set that podium sync records followed the
+// served order.
+func TestChecker_EveryBundleThatMeetsARequirement(t *testing.T) {
+	t.Parallel()
+	f := newConsumerFixture(t)
+	keyA, keyB := sh.NewSigningKey(t), sh.NewSigningKey(t)
+	pemA, _ := json.Marshal(sh.PublicKeyPEM(t, &keyA.PublicKey))
+	pemB, _ := json.Marshal(sh.PublicKeyPEM(t, &keyB.PublicKey))
+	rule := `{"ids":["finance/**"],"mode":"require","requirements":[{"signers":[{"public_key":` + string(pemA) + `},{"public_key":` + string(pemB) + `}]}]}`
+	subject := sh.Subject{Name: "finance/pay@2.0.0", SHA256: strings.TrimPrefix(f.digest, "sha256:")}
+	a := f.h.DSSEBundle(sh.Statement(t, slsaType, subject), sh.WithSigningKey(keyA))
+	b := f.h.DSSEBundle(sh.Statement(t, slsaType, subject), sh.WithSigningKey(keyB))
+	f.src.bundles[attest.AttestationDigest(a)] = a
+	f.src.bundles[attest.AttestationDigest(b)] = b
+	c := f.checker(t, rule)
+	first, second := attest.AttestationDigest(a), attest.AttestationDigest(b)
+	if second < first {
+		first, second = second, first
+	}
+	for _, order := range [][][]byte{{a, b}, {b, a}} {
+		f.setReferences(t, order...)
+		res, err := f.verify(c, "finance/pay", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(res.Accepted) != 2 || res.Accepted[0].Digest != first || res.Accepted[1].Digest != second ||
+			res.Accepted[0].Requirement != 1 || res.Accepted[1].Requirement != 1 {
+			t.Fatalf("accepted = %+v", res.Accepted)
+		}
+		ids := map[string]bool{res.Accepted[0].Identity: true, res.Accepted[1].Identity: true}
+		if !ids[sh.KeyIdentifier(t, &keyA.PublicKey)] || !ids[sh.KeyIdentifier(t, &keyB.PublicKey)] || res.PackageDigest != f.digest {
+			t.Fatalf("signers = %v, package digest %s", ids, res.PackageDigest)
+		}
+	}
+}
+
 // Spec: §4.7.11 (Attestation check) — concurrent deliveries share the
 // verification memo without a race.
 func TestChecker_Concurrent(t *testing.T) {

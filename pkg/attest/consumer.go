@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -51,10 +52,12 @@ type Result struct {
 	Candidates []string
 	// SubjectName is the expected subject name of step 6.
 	SubjectName string
-	// PackageDigest is the candidate that the bundle meeting the first
-	// requirement lists, empty when no requirement was met.
+	// PackageDigest is the first candidate, in the order of Candidates,
+	// that a bundle meeting the first requirement lists, empty when no
+	// requirement was met.
 	PackageDigest string
-	// Accepted lists, for each requirement met, the bundle that met it.
+	// Accepted lists, for each requirement met, every bundle that met it,
+	// in the order of the bundle digests.
 	Accepted []AcceptedBundle
 	// Warnings lists the failures that the mode warn reports.
 	Warnings []*Failure
@@ -65,6 +68,10 @@ type Result struct {
 // trusted root, and the issuer and identity of the certificate, or, for a
 // key-based signer, an empty instance and issuer and the key's identifier.
 type AcceptedBundle struct {
+	// Requirement is the position of the requirement the bundle met among
+	// the requirements the check met, counted from one, so the bundles
+	// that met one requirement share it.
+	Requirement   int
 	Digest        string
 	PredicateType string
 	Instance      string
@@ -194,20 +201,41 @@ func (c *Checker) check(ctx context.Context, d Delivery, res *Result) error {
 	})
 }
 
-// applyRule runs steps 9 and 10 for one rule and records the bundles that
-// met its requirements.
+// applyRule runs steps 9 and 10 for one rule and records every bundle that
+// met each of its requirements.
 func (c *Checker) applyRule(ctx context.Context, m RuleMatch, bundles []fetched, res *Result) error {
-	accepted, err := c.meetRule(ctx, m, bundles, res.SubjectName, res.Candidates)
+	groups, err := c.meetRule(ctx, m, bundles, res.SubjectName, res.Candidates)
 	if err != nil {
 		return err
 	}
-	for _, a := range accepted {
+	for _, group := range groups {
 		if res.PackageDigest == "" {
-			res.PackageDigest = a.digest
+			res.PackageDigest = firstListed(res.Candidates, group)
 		}
-		res.Accepted = append(res.Accepted, a.AcceptedBundle)
+		n := 1
+		if len(res.Accepted) > 0 {
+			n = res.Accepted[len(res.Accepted)-1].Requirement + 1
+		}
+		for _, a := range group {
+			a.AcceptedBundle.Requirement = n
+			res.Accepted = append(res.Accepted, a.AcceptedBundle)
+		}
 	}
 	return nil
+}
+
+// firstListed returns the first candidate that a bundle of group lists, so
+// the package digest does not depend on the order of the bundles when two
+// of them list different candidates.
+func firstListed(candidates []string, group []acceptedFor) string {
+	for _, d := range candidates {
+		for _, a := range group {
+			if a.digest == d {
+				return d
+			}
+		}
+	}
+	return ""
 }
 
 // fetched is one bundle of step 8 with its digest.
@@ -295,13 +323,14 @@ type acceptedFor struct {
 
 // meetRule applies steps 9 and 10 to one rule: the public-good root of the
 // rule's file is not past its maximum age when a signer names it, and each
-// requirement is met by a fetched bundle.
-func (c *Checker) meetRule(ctx context.Context, m RuleMatch, bundles []fetched, name string, candidates []string) ([]acceptedFor, error) {
+// requirement is met by a fetched bundle. It returns, for each requirement
+// in order, the bundles that met it.
+func (c *Checker) meetRule(ctx context.Context, m RuleMatch, bundles []fetched, name string, candidates []string) ([][]acceptedFor, error) {
 	rule := m.Rule()
 	if err := c.checkRootAge(ctx, m.File, rule); err != nil {
 		return nil, err
 	}
-	var out []acceptedFor
+	var out [][]acceptedFor
 	for _, req := range rule.Requirements {
 		a, err := c.meetRequirement(ctx, m.File, req, bundles, name, candidates)
 		if err != nil {
@@ -336,41 +365,79 @@ func (c *Checker) checkRootAge(ctx context.Context, f *PolicyFile, rule PolicyRu
 }
 
 // meetRequirement applies step 10 to one requirement. Each pair of a
-// fetched bundle and a signer of the requirement gives an observation, and
-// the first observation that meets the requirement wins; otherwise
+// fetched bundle and a signer of the requirement gives an observation. The
+// requirement is met when an observation meets it, and every bundle that
+// meets it is returned once, with the first signer in policy order that
+// accepts it, in the order of the bundle digests. The lock of podium sync
+// records each of them, so the signer set it compares across runs does not
+// depend on the order in which the registry serves the references, and a
+// signer added beside one that still meets the requirement reads as added
+// alone. A verification error other than a refusal fails the requirement
+// only when no bundle meets it, for the same reason. Otherwise
 // RequirementFailure chooses the code.
+//
+// Spec: §4.7.11 (Attestation check, step 10), §7.5.3 (Attestation members,
+// Signer changes)
 func (c *Checker) meetRequirement(ctx context.Context, f *PolicyFile, req PolicyRequirement,
-	bundles []fetched, name string, candidates []string) (acceptedFor, error) {
+	bundles []fetched, name string, candidates []string) ([]acceptedFor, error) {
 	var obs []SignerObservation
+	var met []acceptedFor
+	var hard error
 	for _, b := range bundles {
 		for _, s := range req.Signers {
-			v, err := c.verifyFor(ctx, f, s, b)
+			o, a, err := c.observe(ctx, f, req, s, b, name, candidates)
 			if err != nil {
-				r, ok := sign.AttestationReasonOf(err)
-				switch {
-				case ok:
-					obs = append(obs, SignerObservation{Reason: r})
-					continue
-				case errors.Is(err, sign.ErrAttestationRootStale):
-					return acceptedFor{}, fail(CodeAttestationRootStale, "", "the public-good root is past its maximum age", err)
+				if hard == nil {
+					hard = err
 				}
-				return acceptedFor{}, fail(CodeAttestationInvalid, "", "a trusted root cannot verify the bundle", err)
+				continue
 			}
-			o := SignerObservation{Verified: true, Accepted: v.AcceptsSigner(s.Signer) == nil}
-			o.PredicateType = o.Accepted && (req.PredicateType == "" || v.Statement.PredicateType == req.PredicateType)
-			d, listed := listedCandidate(v.Statement, name, candidates)
-			o.Subject = o.PredicateType && listed
 			if o.Subject {
-				return acceptedFor{digest: d, AcceptedBundle: AcceptedBundle{
-					Digest: b.digest, PredicateType: v.Statement.PredicateType,
-					Instance: v.Instance, Issuer: v.SignerIssuer(), Identity: v.SignerIdentity(),
-					AttestedTime: v.AttestedTime,
-				}}, nil
+				met = append(met, a)
+				break
 			}
 			obs = append(obs, o)
 		}
 	}
-	return acceptedFor{}, RequirementFailure(obs)
+	switch {
+	case len(met) > 0:
+		sort.Slice(met, func(i, j int) bool { return met[i].Digest < met[j].Digest })
+		return met, nil
+	case hard != nil:
+		return nil, hard
+	}
+	return nil, RequirementFailure(obs)
+}
+
+// observe verifies one fetched bundle for one signer of a requirement and
+// returns the observation, with the accepted bundle when the observation
+// meets the requirement. An error is a verification failure other than a
+// refusal reason, which a refusal reason's observation does not carry.
+func (c *Checker) observe(ctx context.Context, f *PolicyFile, req PolicyRequirement, s PolicySigner,
+	b fetched, name string, candidates []string) (SignerObservation, acceptedFor, error) {
+	v, err := c.verifyFor(ctx, f, s, b)
+	if err != nil {
+		r, ok := sign.AttestationReasonOf(err)
+		switch {
+		case ok:
+			return SignerObservation{Reason: r}, acceptedFor{}, nil
+		case errors.Is(err, sign.ErrAttestationRootStale):
+			return SignerObservation{}, acceptedFor{}, fail(CodeAttestationRootStale, "", "the public-good root is past its maximum age", err)
+		}
+		return SignerObservation{}, acceptedFor{}, fail(CodeAttestationInvalid, "", "a trusted root cannot verify the bundle", err)
+	}
+	o := SignerObservation{Verified: true, Accepted: v.AcceptsSigner(s.Signer) == nil}
+	o.PredicateType = o.Accepted && (req.PredicateType == "" || v.Statement.PredicateType == req.PredicateType)
+	d, listed := listedCandidate(v.Statement, name, candidates)
+	o.Subject = o.PredicateType && listed
+	if !o.Subject {
+		return o, acceptedFor{}, nil
+	}
+	return o, acceptedFor{digest: d, AcceptedBundle: AcceptedBundle{
+		Digest: b.digest, PredicateType: v.Statement.PredicateType,
+		Instance: v.Instance, Issuer: v.SignerIssuer(), Identity: v.SignerIdentity(),
+		AttestedTime: v.AttestedTime,
+	}}, nil
 }
 
 // SignerObservation is what one fetched bundle showed for one signer of a
