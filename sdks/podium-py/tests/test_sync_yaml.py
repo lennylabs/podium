@@ -65,6 +65,9 @@ def test_forms_go_reads_as_require(tmp_path, text):
         "defaults:\n  attestation:\n    layer_roots: {a: x, a: y}\n",
         "defaults:\n  attestation:\n    layer_roots: {team: '../x'}\n",
         "defaults:\n  attestation:\n    layer_roots: {team: 'a b'}\n",
+        # A key that breaks the §4.6 layer ID rule names no layer.
+        "defaults:\n  attestation:\n    layer_roots: {Team: x}\n",
+        "defaults:\n  attestation:\n    layer_roots: {overlay: x}\n",
         "defaults:\n  attestation:\n    overlay: sometimes\n",
         "defaults:\n  attestation:\n    root_max_age: forever\n",
         "defaults:\n  x: 1\ndefaults:\n  y: 2\n",

@@ -55,7 +55,7 @@ func (f Filesystem) Resolve(_ context.Context) ([]filesystem.ArtifactRecord, err
 		}
 		return nil, err
 	}
-	reg, err := filesystem.Open(f.Path)
+	reg, err := filesystem.OpenOverlay(f.Path)
 	if err != nil {
 		return nil, err
 	}
@@ -84,7 +84,7 @@ func (f Filesystem) ResolveDomains(_ context.Context) (map[string]*manifest.Doma
 		}
 		return nil, err
 	}
-	reg, err := filesystem.Open(f.Path)
+	reg, err := filesystem.OpenOverlay(f.Path)
 	if err != nil {
 		return nil, err
 	}

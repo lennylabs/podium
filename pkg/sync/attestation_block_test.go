@@ -31,6 +31,8 @@ func TestDefaultsAttestationBlock_MatchesTheFileReader(t *testing.T) {
 		"defaults:\n  attestation:\n    policy: [require]\n",
 		"defaults:\n  attestation:\n    overlay: maybe\n",
 		"defaults:\n  attestation:\n    layer_roots: {a: 1}\n",
+		"defaults:\n  attestation:\n    layer_roots: {Team: skills}\n",
+		"defaults:\n  attestation:\n    layer_roots: {overlay: skills}\n",
 		"defaults:\n  attestation:\n    policy: a\n    policy: b\n",
 	} {
 		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
@@ -180,5 +182,22 @@ func TestCheckKnownKeys_RefusesAnchors(t *testing.T) {
 	err := CheckKnownKeys([]byte("listing_budgets: &a {}\ndefaults: *a\n"))
 	if !errors.Is(err, ErrYAMLAnchor) || !strings.Contains(err.Error(), "line 1: anchor &a") {
 		t.Errorf("an aliased defaults block: err = %v, want the anchor refused", err)
+	}
+}
+
+// Spec: §4.6 (Layer IDs), §7.5.2 — a layer_roots key that breaks the layer
+// ID rule names no layer, so the block does not load and the error leads with
+// config.attestation_policy_unavailable.
+func TestAttestationBlock_LayerRootsKeyBreaksTheRule(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "sync.yaml")
+	for _, key := range []string{"Team", "team finance", "overlay"} {
+		body := "defaults:\n  attestation:\n    layer_roots: {\"" + key + "\": skills}\n"
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ReadAttestationBlock(path); err == nil || !strings.Contains(err.Error(), attest.CodePolicyUnavailable) {
+			t.Errorf("key %q: %v, want a refusal with %s", key, err, attest.CodePolicyUnavailable)
+		}
 	}
 }

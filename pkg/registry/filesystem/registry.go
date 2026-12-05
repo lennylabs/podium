@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/lennylabs/podium/internal/yamlsafe"
+	"github.com/lennylabs/podium/pkg/layer/layerid"
 )
 
 // Errors returned by Open. Tests assert against them via errors.Is. Codes
@@ -29,6 +30,10 @@ var (
 	// §13.10 startup refusal surfaces the documented code verbatim to
 	// operators and tooling, not only an English description.
 	ErrLayerPathAmbiguous = errors.New("config.layer_path_ambiguous: multi_layer: true but manifest files are present at the top level")
+	// ErrLayerID signals a layer directory whose §4.6 derived ID is empty
+	// or the reserved ID, or two layer directories whose derived IDs are
+	// equal. The message leads with config.invalid, the code §4.6 names.
+	ErrLayerID = errors.New("config.invalid: layer directory names derive no distinct layer ID")
 )
 
 // Mode is the dispatch result for a filesystem registry path.
@@ -66,9 +71,9 @@ type Config struct {
 
 // Layer is a single local-source layer in a filesystem registry.
 type Layer struct {
-	// ID is the layer identifier. Defaults to the subdirectory's basename
-	// in multi-layer mode, or to the registry path's basename in
-	// single-layer mode.
+	// ID is the layer identifier: the §4.6 derived ID of the subdirectory's
+	// basename in multi-layer mode, or of the registry path's basename in
+	// single-layer mode. OpenOverlay keeps the directory name.
 	ID string
 	// Path is the absolute filesystem path to the layer's root.
 	Path string
@@ -113,7 +118,24 @@ var manifestFileNames = []string{
 //     of <path> becomes a layer; ordering follows layer_order: when set,
 //     alphabetical otherwise. If a manifest file appears at the top level,
 //     return ErrLayerPathAmbiguous.
+//
+// Each layer's ID is the §4.6 derived ID of its directory name. A name whose
+// derived ID is empty or the reserved ID, and two layer directories whose
+// derived IDs are equal, return ErrLayerID.
 func Open(path string) (*Registry, error) {
+	return open(path, true)
+}
+
+// OpenOverlay opens the §6.4 workspace local overlay at path with Open's
+// dispatch. The overlay is no registry layer and has no layer ID (§6.4), so
+// each layer keeps its directory name as its ID, which only names the layer
+// in messages, and no derivation refuses it: a workspace whose overlay sits
+// at .podium/overlay/ has a directory name equal to the reserved ID.
+func OpenOverlay(path string) (*Registry, error) {
+	return open(path, false)
+}
+
+func open(path string, derive bool) (*Registry, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return nil, err
@@ -133,10 +155,41 @@ func Open(path string) (*Registry, error) {
 	if err != nil {
 		return nil, err
 	}
+	var reg *Registry
 	if !hasCfg || !cfg.MultiLayer {
-		return openSingleLayer(abs, cfg)
+		reg, err = openSingleLayer(abs, cfg)
+	} else {
+		reg, err = openMultiLayer(abs, cfg)
 	}
-	return openMultiLayer(abs, cfg)
+	if err != nil || !derive {
+		return reg, err
+	}
+	if err := deriveLayerIDs(reg.Layers); err != nil {
+		return nil, err
+	}
+	return reg, nil
+}
+
+// deriveLayerIDs replaces each layer's directory name with its §4.6 derived
+// ID, and refuses a name that derives no usable ID and two names that derive
+// one ID.
+//
+// Spec: §4.6 (Layer IDs), §13.10, §13.11.1
+func deriveLayerIDs(layers []Layer) error {
+	byID := map[string]string{}
+	for i := range layers {
+		name := layers[i].ID
+		id, err := layerid.Derive(name)
+		if err != nil {
+			return fmt.Errorf("%w: directory %s: %v", ErrLayerID, layerid.Quote(name), err)
+		}
+		if other, dup := byID[id]; dup {
+			return fmt.Errorf("%w: directories %s and %s both derive the layer ID %s", ErrLayerID, layerid.Quote(other), layerid.Quote(name), id)
+		}
+		byID[id] = name
+		layers[i].ID = id
+	}
+	return nil
 }
 
 func readConfig(root string) (Config, bool, error) {

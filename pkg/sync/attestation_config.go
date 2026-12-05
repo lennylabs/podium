@@ -12,6 +12,7 @@ import (
 	"github.com/lennylabs/podium/internal/duration"
 	"github.com/lennylabs/podium/internal/yamlsafe"
 	"github.com/lennylabs/podium/pkg/attest"
+	"github.com/lennylabs/podium/pkg/layer/layerid"
 )
 
 // AttestationBlock is the defaults.attestation block of one sync.yaml file
@@ -329,6 +330,11 @@ func (b *AttestationBlock) setLayerRoots(val *yaml.Node) error {
 		// another type.
 		if k.Kind != yaml.ScalarNode || k.Tag != "!!str" || v.Kind != yaml.ScalarNode || v.Tag != "!!str" {
 			return errors.New("want a mapping of layer IDs to root strings")
+		}
+		// Spec: §4.6 (Layer IDs) — a key that breaks the layer ID rule names
+		// no layer, so the policy does not load.
+		if !layerid.Valid(k.Value) {
+			return fmt.Errorf("layer %q: %s", k.Value, layerid.Rule)
 		}
 		if _, dup := b.LayerRoots[k.Value]; dup {
 			return fmt.Errorf("layer %q is given twice", k.Value)

@@ -130,6 +130,9 @@ describe("the forms of review round 1 of #274", () => {
       "defaults:\n  attestation:\n    overlay: maybe\n",
       "defaults:\n  attestation:\n    layer_roots: [a]\n",
       "defaults:\n  attestation:\n    layer_roots: {team: 1}\n",
+      // A key that breaks the §4.6 layer ID rule names no layer.
+      "defaults:\n  attestation:\n    layer_roots: {Team: x}\n",
+      "defaults:\n  attestation:\n    layer_roots: {overlay: x}\n",
       "defaults:\n  attestation:\n    unknown: x\n",
       "defaults:\n  attestation: require\n",
     ]) {
