@@ -2768,7 +2768,7 @@ func (s *mcpServer) loadArtifactFromOverlay(rec *filesystem.ArtifactRecord, args
 		ID:          rec.ID,
 		ContentHash: contentHash,
 		Frontmatter: string(rec.ArtifactBytes),
-		Layer:       "overlay",
+		Layer:       layerid.Reserved,
 		Resources:   resourcesAsStrings(rec.Resources),
 	}
 	if rec.Artifact != nil {

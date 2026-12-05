@@ -13,6 +13,7 @@ import (
 	"sort"
 
 	domainpkg "github.com/lennylabs/podium/pkg/domain"
+	"github.com/lennylabs/podium/pkg/layer/layerid"
 	"github.com/lennylabs/podium/pkg/manifest"
 	"github.com/lennylabs/podium/pkg/registry/filesystem"
 )
@@ -45,6 +46,14 @@ type Filesystem struct {
 // Resolve opens the overlay directory as a single-layer filesystem
 // registry and walks its artifacts. A missing or unset path returns
 // ErrNoOverlay.
+//
+// Every record carries the reserved layer ID as its layer. The walk names a
+// layer after its directory, so without the relabel an overlay directory
+// named like a registry layer (team) would list and record its bytes under
+// that layer, and a consumer comparing layers could not tell the overlay's
+// copy from the registry's.
+//
+// Spec: §6.4 (Overlay layer label)
 func (f Filesystem) Resolve(_ context.Context) ([]filesystem.ArtifactRecord, error) {
 	if f.Path == "" {
 		return nil, ErrNoOverlay
@@ -59,9 +68,13 @@ func (f Filesystem) Resolve(_ context.Context) ([]filesystem.ArtifactRecord, err
 	if err != nil {
 		return nil, err
 	}
-	return reg.Walk(filesystem.WalkOptions{
+	records, err := reg.Walk(filesystem.WalkOptions{
 		CollisionPolicy: filesystem.CollisionPolicyHighestWins,
 	})
+	for i := range records {
+		records[i].Layer.ID = layerid.Reserved
+	}
+	return records, err
 }
 
 // ResolveDomains walks the overlay directory's DOMAIN.md files and merges
