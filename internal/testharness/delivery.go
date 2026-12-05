@@ -118,15 +118,19 @@ const LaterRecordVersion = version.DeliveryRecordImplemented + 1
 // entry as a registry of a later release would serve it under a record
 // version this build does not implement: delivery_record names
 // LaterRecordVersion, delivery_hash carries a digest tag that no record
-// version of this build uses, and the record carries a member that no record
-// version of this build defines. A consumer of this build refuses it with
+// version of this build uses, content_hash holds an object rather than a
+// string, and the record carries a member that no record version of this
+// build defines. A consumer of this build refuses it with
 // materialize.record_version_unsupported before it reads any other member,
-// so none of these values reaches a later step. It returns fields.
+// so none of these values reaches a later step, and a consumer that reads
+// content_hash first fails the test rather than passing it. It returns
+// fields.
 //
 // Spec: §4.7.10 (Record version changes, Verification procedure step 2)
 func LaterReleaseRecord(fields map[string]any) map[string]any {
 	fields["delivery_record"] = LaterRecordVersion
 	fields["delivery_hash"] = "sha512:" + strings.Repeat("ab", 64)
+	fields["content_hash"] = map[string]any{"sha512": strings.Repeat("cd", 64)}
 	fields["record_extensions"] = map[string]any{"signature_algorithm": "ml-dsa-87"}
 	return fields
 }

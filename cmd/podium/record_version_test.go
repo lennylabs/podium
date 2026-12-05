@@ -64,3 +64,63 @@ func TestVerifyCmd_LaterRecordVersion(t *testing.T) {
 		}
 	}
 }
+
+// verifyStub serves body for every load.
+func verifyStub(t *testing.T, body string) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// Spec: §4.7.9, §4.7.10 (Verification procedure step 2), §6.10 — podium
+// verify <artifact> reads delivery_record before any other member, so a
+// record of version 4 that omits content_hash, or carries it as a number,
+// gets the upgrade notice rather than a decoding failure of the member.
+// Matrix: §6.10 (materialize.record_version_unsupported)
+func TestVerifyCmd_LaterRecordVersionReadsNoOtherMember(t *testing.T) {
+	writeRegistryKeyFile(t)
+	for name, body := range map[string]string{
+		"no content_hash":      `{"delivery_record":4,"id":"finance/pay","content_digest":"sha384:x","delivery_hash":"sha512:x"}`,
+		"numeric content_hash": `{"delivery_record":4,"id":"finance/pay","content_hash":5,"delivery_hash":"sha512:x"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := verifyStub(t, body)
+			var code int
+			var stdout string
+			stderr := captureStderr(t, func() {
+				stdout = captureStdout(t, func() { code = verifyCmd([]string{"--registry", srv.URL, "finance/pay"}) })
+			})
+			if code != 1 || !strings.Contains(stdout, "request binding: not run: the registry served delivery record version 4") ||
+				!strings.Contains(stderr, "verify failed: "+version.CodeRecordVersionUnsupported+": The registry served delivery record version 4") {
+				t.Errorf("exit %d stdout %q stderr %q, want the record version refusal", code, stdout, stderr)
+			}
+		})
+	}
+}
+
+// Spec: §4.7.9, §4.7.10 (Verification procedure step 2) — a version 2 or
+// version 3 record whose content_hash is a number is refused by the step 2
+// type check with materialize.content_hash_mismatch.
+// Matrix: §6.10 (materialize.content_hash_mismatch)
+func TestVerifyCmd_NumericContentHash(t *testing.T) {
+	writeRegistryKeyFile(t)
+	for name, body := range map[string]string{
+		"version 2": `{"id":"finance/pay","type":"agent","version":"1.0.0","content_hash":5,"delivery_hash":"sha256:x"}`,
+		"version 3": `{"delivery_record":3,"id":"finance/pay","type":"agent","version":"1.0.0","layer":"team-finance","content_hash":5,"content_digest":"sha384:x","delivery_hash":"sha384:x"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := verifyStub(t, body)
+			var code int
+			stderr := captureStderr(t, func() {
+				_ = captureStdout(t, func() { code = verifyCmd([]string{"--registry", srv.URL, "finance/pay"}) })
+			})
+			if code != 1 || !strings.Contains(stderr, "verify failed: materialize.content_hash_mismatch") {
+				t.Errorf("exit %d stderr %q, want materialize.content_hash_mismatch", code, stderr)
+			}
+		})
+	}
+}

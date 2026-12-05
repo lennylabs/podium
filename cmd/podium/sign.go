@@ -47,7 +47,7 @@ func signCmd(args []string) int {
 			fmt.Fprintln(os.Stderr, "error: --registry is required to resolve <artifact>")
 			return 2
 		}
-		served, _, code := resolveArtifactSignature(*registry, artifact)
+		served, code := resolveArtifactSignature(*registry, artifact)
 		if code != 0 {
 			return code
 		}
@@ -129,7 +129,7 @@ func verifyCmd(args []string) int {
 			return 1
 		}
 		request.RequireLayerVerification = requireV3
-		_, body, code := resolveCopySignature(*registry, request.ID, request.Layer)
+		body, code := resolveCopy(*registry, request.ID, request.Layer)
 		if code != 0 {
 			return code
 		}
@@ -153,21 +153,33 @@ func verifyCmd(args []string) int {
 	return 0
 }
 
-// servedAttestation is the integrity material a load_artifact response
-// carries: the §4.7.6 content hash and the §4.7.10 delivery pair.
+// servedAttestation is the integrity material `podium sign <artifact>` reads
+// from a load_artifact response: the §4.7.6 content hash it signs.
 type servedAttestation struct {
-	ContentHash       string `json:"content_hash"`
-	DeliveryHash      string `json:"delivery_hash"`
-	DeliverySignature string `json:"delivery_signature"`
+	ContentHash string `json:"content_hash"`
 }
 
-// resolveArtifactSignature fetches an artifact's content hash and delivery
-// pair via the registry's load_artifact path. spec: §4.7.9 — the `<artifact>`
-// form of `podium sign` / `podium verify` resolves the artifact rather than
-// operating on a raw hash. A non-zero code is the process exit to return; the
-// caller stops on a non-zero.
-func resolveArtifactSignature(registry, artifactID string) (servedAttestation, []byte, int) {
-	return resolveCopySignature(registry, artifactID, "")
+// resolveArtifactSignature fetches an artifact's content hash via the
+// registry's load_artifact path for `podium sign <artifact>`. spec: §4.7.9 —
+// the `<artifact>` form resolves the artifact rather than operating on a raw
+// hash. A non-zero code is the process exit to return; the caller stops on a
+// non-zero. `podium verify <artifact>` does not read the body here: it hands
+// the raw body to the §4.7.10 decoding, which owns every refusal.
+func resolveArtifactSignature(registry, artifactID string) (servedAttestation, int) {
+	out, code := resolveCopy(registry, artifactID, "")
+	if code != 0 {
+		return servedAttestation{}, code
+	}
+	var resp servedAttestation
+	if err := json.Unmarshal(out, &resp); err != nil {
+		fmt.Fprintf(os.Stderr, "resolve %s: decode response: %v\n", artifactID, err)
+		return servedAttestation{}, 1
+	}
+	if resp.ContentHash == "" {
+		fmt.Fprintf(os.Stderr, "resolve %s: registry returned no content hash\n", artifactID)
+		return servedAttestation{}, 1
+	}
+	return resp, 0
 }
 
 // verifyRequest reads the <artifact> argument of `podium verify` as the
@@ -204,11 +216,15 @@ func verifyRequest(arg string) (attest.Request, error) {
 	return attest.Request{ID: ref.ID, Layer: ref.Layer}, nil
 }
 
-// resolveCopySignature is resolveArtifactSignature for the copy of one
-// layer: a non-empty layer is sent raw in the load's layer parameter, so the
-// registry serves that layer's copy (§7.2 Load request), and the empty layer
-// sends none and reads the caller's serving copy.
-func resolveCopySignature(registry, artifactID, layer string) (servedAttestation, []byte, int) {
+// resolveCopy loads the copy of one layer and returns the raw 2xx body: a
+// non-empty layer is sent raw in the load's layer parameter, so the registry
+// serves that layer's copy (§7.2 Load request), and the empty layer sends none
+// and reads the caller's serving copy. It decodes nothing, so the §4.7.10
+// step 2 record version check of `podium verify <artifact>` runs before any
+// member is read.
+//
+// Spec: §4.7.9, §4.7.10 (Verification procedure step 2)
+func resolveCopy(registry, artifactID, layer string) ([]byte, int) {
 	endpoint := registry + "/v1/load_artifact?id=" + url.QueryEscape(artifactID)
 	if layer != "" {
 		endpoint += "&layer=" + url.QueryEscape(layer)
@@ -219,18 +235,9 @@ func resolveCopySignature(registry, artifactID, layer string) (servedAttestation
 	out, status := doJSONHeaders(endpoint, "GET", nil, map[string]string{server.DeliveryRecordHeader: version.DeliveryRecordHeaderValue()})
 	if status >= 400 {
 		fmt.Fprintf(os.Stderr, "resolve %s failed: HTTP %d\n%s\n", artifactID, status, out)
-		return servedAttestation{}, nil, 1
+		return nil, 1
 	}
-	var resp servedAttestation
-	if err := json.Unmarshal(out, &resp); err != nil {
-		fmt.Fprintf(os.Stderr, "resolve %s: decode response: %v\n", artifactID, err)
-		return servedAttestation{}, nil, 1
-	}
-	if resp.ContentHash == "" {
-		fmt.Fprintf(os.Stderr, "resolve %s: registry returned no content hash\n", artifactID)
-		return servedAttestation{}, nil, 1
-	}
-	return resp, out, 0
+	return out, 0
 }
 
 // keyUse names the half of the registry-managed keypair a command needs.
