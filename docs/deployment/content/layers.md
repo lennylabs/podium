@@ -278,7 +278,7 @@ podium layer reorder alice-scratch alice-personal
 
 A layer declared in the `registry.layers` list of `registry.yaml` takes its position from that file at every start, so a reorder that names it and would write it another order is refused with `registry.invalid_argument`. Change its position in `registry.yaml`.
 
-The web UI's layer panel lists the layers in precedence order and labels each row `order <n>`, where `<n>` is the row's place in that list counted from the top, rather than the stored order value that `podium layer list` shows. A stored order sets precedence within one class of layer, so the stored values of admin-defined and user-defined layers cannot be compared with each other.
+The web UI's layer panel lists the layers in precedence order and labels each row `order <n>`, where `<n>` is the row's place in that list counted from the top, the top row having the lowest precedence, rather than the stored order value that `podium layer list` shows. A stored order sets precedence within one class of layer, so the stored values of admin-defined and user-defined layers cannot be compared with each other.
 
 ---
 
