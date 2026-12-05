@@ -1683,10 +1683,15 @@ SQLite plus filesystem deployment lands in Postgres plus S3 with parity.
 **Covers.** Standalone deployment, the migration command, standard deployment,
 cross-store parity.
 
-**Prerequisites.** `make services-up` and `test.env` (Postgres, S3). Skip if
-absent. The scenario erases the local Postgres and MinIO volumes in step 3, so
-any state another scenario left in those services is lost. Run it when no other
-scenario's data is needed.
+**Prerequisites.** Docker with the `pgvector/pgvector:pg16` image and the
+`pgsty/minio` and `pgsty/mc` images that `docker-compose.yml` pins. Skip if
+Docker is absent. The scenario starts its own Postgres container
+`podium-s20-pg-<pid>` on 127.0.0.1:8680 and its own MinIO container
+`podium-s20-minio-<pid>` on 127.0.0.1:8681, where `<pid>` is the scenario
+shell's PID, and removes both at the end. It never runs `docker compose`, so
+the containers and volumes of the `make services-up` stack (the Compose
+project `podium`) stay as they were. The registries bind 127.0.0.1:8129 and
+127.0.0.1:8117.
 
 **Steps.**
 
@@ -1694,44 +1699,50 @@ scenario's data is needed.
 2. Build standalone state: author a registry, serve standalone, register a
    Git layer, and confirm a search returns results (as in S09, including its
    liveness check, on `127.0.0.1:8129`). Stop the standalone server.
-3. Recreate the target stores empty. The migration refuses a copied row that
-   the target already holds at a different content hash, so a Postgres volume
-   carrying a row an earlier run wrote fails the command. `make services-down`
-   does not serve here, because it keeps the volumes.
+3. Start the target stores empty. The migration refuses a copied row that
+   the target already holds at a different content hash, so a Postgres store
+   carrying a row an earlier run wrote fails the command. Fresh containers
+   hold no such row.
 
    ```bash
-   (cd "$PODIUM_REPO" && docker compose down -v && make services-up)
-   until [ "$(docker inspect -f '{{.State.Health.Status}}' podium-postgres 2>/dev/null)" = "healthy" ]; do
-     sleep 2
-   done
-   until [ "$(docker inspect -f '{{.State.Status}}' podium-bootstrap 2>/dev/null)" = "exited" ]; do
-     sleep 2
-   done
-   (cd "$PODIUM_REPO" && docker compose ps -a)
+   S20PG="podium-s20-pg-$$" S20S3="podium-s20-minio-$$"
+   docker run -d --name "$S20PG" -e POSTGRES_USER=podium -e POSTGRES_PASSWORD=podium -e POSTGRES_DB=podium \
+     -p 127.0.0.1:8680:5432 pgvector/pgvector:pg16 > /dev/null
+   docker run -d --name "$S20S3" -e MINIO_ROOT_USER=minioadmin -e MINIO_ROOT_PASSWORD=minioadmin \
+     -p 127.0.0.1:8681:9000 pgsty/minio:RELEASE.2026-08-04T00-00-00Z server /data > /dev/null
+   until docker exec "$S20PG" pg_isready -U podium -d podium -q; do sleep 1; done; sleep 2
+   until curl -sf -o /dev/null http://127.0.0.1:8681/minio/health/ready; do sleep 1; done
+   docker run --rm --network "container:$S20S3" --entrypoint /bin/sh pgsty/mc:RELEASE.2026-09-16T00-00-00Z \
+     -c 'mc alias set m http://127.0.0.1:9000 minioadmin minioadmin > /dev/null && mc mb m/podium'
+   docker ps -a --filter "name=podium-s20-" --format '{{.Names}} {{.Status}}'
    ```
 
-   **Expect.** Both loops return, so Postgres reports `healthy` and the bucket
-   bootstrap has completed. `docker compose ps -a` then reports `postgres` and
-   `minio` with a status that begins `Up`, and `bootstrap` with a status that
-   begins `Exited (0)`, such as `Exited (0) 12 seconds ago`. No registry is started
-   against these stores before step 4.
+   **Expect.** Both loops return, so Postgres accepts connections and MinIO
+   reports ready. The bucket step prints ``Bucket created successfully
+   `m/podium`.``. The listing names `podium-s20-pg-<pid>` and
+   `podium-s20-minio-<pid>`, each with a status that begins `Up`. No registry
+   is started against these stores before step 4.
 
 4. Load the standard-store environment and run the migration. The migration
    command takes its target from `--postgres <dsn>` and `--object-store <url>`
    (the §13.4 short form). The `--object-store` S3 URL carries the endpoint,
-   bucket, credentials, region, and TLS toggle from `test.env`. The standalone
+   bucket, credentials, region, and TLS toggle of step 3's MinIO, and the
+   `PODIUM_S3_*` exports name the same store for the starts. The standalone
    source lives under `$WORK`, so name it with `--source-sqlite` and
    `--source-objects`. The `PODIUM_REGISTRY_STORE`, `PODIUM_OBJECT_STORE`, and
    `PODIUM_VECTOR_BACKEND` exports select the standard backends for the
    `podium serve --strict` runs in steps 4b and 5. `PODIUM_NO_EMBEDDINGS=true`
    keeps search BM25-only, so those starts need no embedding provider. Without
-   it, a `test.env` that carries no `OPENAI_API_KEY` stops each start with
-   `missing required configuration for the selected backend(s): OPENAI_API_KEY`.
+   it, each start stops with `missing required configuration for the selected
+   backend(s): OPENAI_API_KEY`.
 
    ```bash
-   set -a; source $PODIUM_REPO/test.env; set +a
    export PODIUM_REGISTRY_STORE=postgres PODIUM_OBJECT_STORE=s3 PODIUM_VECTOR_BACKEND=pgvector PODIUM_NO_EMBEDDINGS=true
-   S3URL="s3://${PODIUM_S3_ACCESS_KEY_ID}:${PODIUM_S3_SECRET_ACCESS_KEY}@localhost:9000/${PODIUM_S3_BUCKET}?region=${PODIUM_S3_REGION}&ssl=false"
+   export PODIUM_POSTGRES_DSN="postgres://podium:podium@127.0.0.1:8680/podium?sslmode=disable"
+   export PODIUM_S3_ENDPOINT=http://127.0.0.1:8681 PODIUM_S3_BUCKET=podium PODIUM_S3_REGION=us-east-1 \
+     PODIUM_S3_ACCESS_KEY_ID=minioadmin PODIUM_S3_SECRET_ACCESS_KEY=minioadmin \
+     PODIUM_S3_USE_SSL=false PODIUM_S3_FORCE_PATH_STYLE=true
+   S3URL="s3://${PODIUM_S3_ACCESS_KEY_ID}:${PODIUM_S3_SECRET_ACCESS_KEY}@127.0.0.1:8681/${PODIUM_S3_BUCKET}?region=${PODIUM_S3_REGION}&ssl=false"
    podium admin migrate-to-standard \
      --postgres "$PODIUM_POSTGRES_DSN" \
      --object-store "$S3URL" \
@@ -1749,19 +1760,24 @@ scenario's data is needed.
    ```bash
    podium serve --strict --bind 127.0.0.1:8117; echo "exit=$?"
    podium admin sign-stored-rows --dry-run | tee "$WORK/dry-run.log"
-   podium admin sign-stored-rows; echo "exit=$?"
+   DIGEST=$(sed -n 's/^dry-run: plan digest \(sha256:[0-9a-f]*\) over .*/\1/p' "$WORK/dry-run.log")
+   echo "digest=$DIGEST"
+   podium admin sign-stored-rows --plan-digest "$DIGEST"; echo "exit=$?"
    ```
 
    **Expect.** The start prints a non-zero `exit=` and an error naming
    `sign-stored-rows` and `--plan-digest`, and it serves nothing. The dry run
    lists the `deploy` row with `class=migrated signed_by=<key_id>`, because
-   the standalone registry signed it under the same key. The run prints
-   `exit=0`. Step 5 then serves as written. A start that serves the migrated
+   the standalone registry signed it under the same key, and its last line is
+   `dry-run: plan digest sha256:<64 hex> over <n> row(s)`, so `digest=` prints
+   that `sha256:` value. The run binds itself to the reviewed plan with
+   `--plan-digest`, as the migration procedure directs, and prints `exit=0`.
+   Step 5 then serves as written. A start that serves the migrated
    Postgres store before `sign-stored-rows` ran is a defect.
 
 5. Serve in strict mode against the standard stores and compare. Step 3
-   recreated the Postgres and MinIO volumes, so the store holds the migrated
-   rows alone and the listing below is the migrated set.
+   started the Postgres and MinIO containers empty, so the store holds the
+   migrated rows alone and the listing below is the migrated set.
 
    ```bash
    podium serve --strict --bind 127.0.0.1:8117 > "$WORK/srv2.log" 2>&1 &
@@ -1776,16 +1792,24 @@ scenario's data is needed.
 **Expected.**
 
 - The migration command reports the source plan it pumped into Postgres and S3:
-  `tenants: 1`, `manifests: 1`, `layer configs: 1`, `admin grants: 0`, followed
-  by `metadata migration complete (0 admin grant(s) preserved)` and `object
-  migration complete (0 blob(s))`. The `deploy` skill stores its content inline
-  in the manifest, so the filesystem object store holds no blobs and the object
-  count is zero.
+  `tenants: 1`, `manifests: 1`, `layer configs: 1`, `admin grants: 0`, then
+  `layer <tenant-id>/team: attestation record written`, which states what the
+  copy did with the layer's attestation record on a target that held no row for
+  the layer, followed by `metadata migration complete (0 admin grant(s)
+  preserved)` and `object migration complete (0 blob(s))`. The `deploy` skill
+  stores its content inline in the manifest, so the filesystem object store
+  holds no blobs and the object count is zero.
 - The standard server lists the migrated `team` Git layer and returns the
   migrated `deploy` skill in a search for `deploy`, and those are the only rows
   the store holds.
 
-**Cleanup.** Stop the server, `rm -rf "$WORK"`, and `(cd "$PODIUM_REPO" && make services-down)`.
+**Cleanup.**
+
+```bash
+kill "$SRV" 2>/dev/null; wait "$SRV" 2>/dev/null
+docker rm -f "$S20PG" "$S20S3" > /dev/null
+rm -rf "$WORK"
+```
 
 ---
 
@@ -9910,11 +9934,17 @@ receivers.
 selection under `trusted-headers`, and the receiver CRUD and delivery path
 through the compiled binary.
 
-**Prerequisites.** Local Postgres and MinIO from `make services-up`, plus
-`test.env` (Postgres DSN, S3 settings), `psql`, `openssl`, and `python3`. Skip
-if any is absent. Go on macOS verifies TLS against the system keychain and
-ignores `SSL_CERT_FILE`, so on macOS run step 6 only after trusting
-`$WORK/sink.pem` in the login keychain, or run the scenario on Linux.
+**Prerequisites.** Docker with the `pgvector/pgvector:pg16` image and the
+`pgsty/minio` and `pgsty/mc` images that `docker-compose.yml` pins, plus
+`openssl` and `python3`. Skip if any is absent. The scenario starts its own
+Postgres container `podium-s86-pg-<pid>` on 127.0.0.1:8682 and its own MinIO
+container `podium-s86-minio-<pid>` on 127.0.0.1:8683, where `<pid>` is the
+scenario shell's PID, runs `psql` inside the Postgres container, and removes
+both containers at the end, so the `make services-up` stack stays as it was.
+The registry binds 127.0.0.1:8184 and the two listeners bind 127.0.0.1:9541
+and 127.0.0.1:9542. The registry trusts the listeners' self-signed
+certificate through `SSL_CERT_FILE`, which the Go runtime reads on Linux and
+on macOS, so the scenario changes no system trust store.
 
 **Why by hand.** An operator reads the raw POST bodies and `X-Podium-Signature`
 headers at both listeners side by side, together with the two
@@ -9924,15 +9954,26 @@ catches.
 
 **Steps.**
 
-1. Run the isolation block. Start services, load the environment, and create a
-   self-signed certificate for `127.0.0.1` that both listeners share.
+1. Run the isolation block. Start the Postgres and MinIO containers, export
+   the store settings, and create a self-signed certificate for `127.0.0.1`
+   that both listeners share.
 
    ```bash
-   (cd "$PODIUM_REPO" && make services-up)
-   set -a; source $PODIUM_REPO/test.env; set +a
-   export PODIUM_REGISTRY_STORE=postgres
-   export PODIUM_OBJECT_STORE=s3
    export SFX="$$"
+   S86PG="podium-s86-pg-$SFX" S86S3="podium-s86-minio-$SFX"
+   docker run -d --name "$S86PG" -e POSTGRES_USER=podium -e POSTGRES_PASSWORD=podium -e POSTGRES_DB=podium \
+     -p 127.0.0.1:8682:5432 pgvector/pgvector:pg16 > /dev/null
+   docker run -d --name "$S86S3" -e MINIO_ROOT_USER=minioadmin -e MINIO_ROOT_PASSWORD=minioadmin \
+     -p 127.0.0.1:8683:9000 pgsty/minio:RELEASE.2026-08-04T00-00-00Z server /data > /dev/null
+   until docker exec "$S86PG" pg_isready -U podium -d podium -q; do sleep 1; done; sleep 2
+   until curl -sf -o /dev/null http://127.0.0.1:8683/minio/health/ready; do sleep 1; done
+   docker run --rm --network "container:$S86S3" --entrypoint /bin/sh pgsty/mc:RELEASE.2026-09-16T00-00-00Z \
+     -c 'mc alias set m http://127.0.0.1:9000 minioadmin minioadmin > /dev/null && mc mb m/podium' > /dev/null
+   export PODIUM_REGISTRY_STORE=postgres PODIUM_OBJECT_STORE=s3
+   export PODIUM_POSTGRES_DSN="postgres://podium:podium@127.0.0.1:8682/podium?sslmode=disable"
+   export PODIUM_S3_ENDPOINT=http://127.0.0.1:8683 PODIUM_S3_BUCKET=podium PODIUM_S3_REGION=us-east-1 \
+     PODIUM_S3_ACCESS_KEY_ID=minioadmin PODIUM_S3_SECRET_ACCESS_KEY=minioadmin \
+     PODIUM_S3_USE_SSL=false PODIUM_S3_FORCE_PATH_STYLE=true
    openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=127.0.0.1" \
      -addext "subjectAltName=IP:127.0.0.1" \
      -keyout "$WORK/sink.key" -out "$WORK/sink.pem"
@@ -9951,7 +9992,9 @@ catches.
    srv.serve_forever()
    EOF
    python3 "$WORK/sink.py" 9541 "$WORK/sink.pem" "$WORK/sink.key" > "$WORK/carol-sink.log" 2>&1 &
+   SINK_A=$!
    python3 "$WORK/sink.py" 9542 "$WORK/sink.pem" "$WORK/sink.key" > "$WORK/bob-sink.log" 2>&1 &
+   SINK_B=$!
    ```
 
    **Expect.** Both listeners are running, and both log files are empty.
@@ -9992,13 +10035,14 @@ catches.
    through an explicit branch, so the block behaves the same under bash and zsh.
 
 3. dave provisions the `globex` tenant, and the operator seeds bob's admin grant
-   in it directly in Postgres. No API grants a new tenant's first admin.
+   in it directly in Postgres, through `psql` inside the Postgres container. No
+   API grants a new tenant's first admin.
 
    ```bash
    as "dave-$SFX@acme.com" default -X POST "$PODIUM_REGISTRY/v1/admin/tenants" \
      -H 'Content-Type: application/json' -d "{\"name\":\"globex-$SFX\"}" | tee "$WORK/tenant.json"
    GLOBEX_ID=$(sed '$d' "$WORK/tenant.json" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
-   psql "$PODIUM_POSTGRES_DSN" -c "INSERT INTO \"org_$GLOBEX_ID\".admin_grants (user_id, org_id, granted_at) VALUES ('bob-$SFX@globex.com', '$GLOBEX_ID', now());"
+   docker exec "$S86PG" psql -U podium -d podium -c "INSERT INTO \"org_$GLOBEX_ID\".admin_grants (user_id, org_id, granted_at) VALUES ('bob-$SFX@globex.com', '$GLOBEX_ID', now());"
    ```
 
    **Expect.** The provisioning request returns HTTP 201 with the tenant's ID,
@@ -10061,6 +10105,14 @@ catches.
    200. `carol-sink.log` holds a `SIG` line with a non-empty signature and a
    `BODY` line whose `event` is `layer.config_changed` and whose `data.layer`
    names both layers. `bob-sink.log` is empty.
+
+**Cleanup.**
+
+```bash
+kill "$SRV" "$SINK_A" "$SINK_B" 2>/dev/null; wait "$SRV" "$SINK_A" "$SINK_B" 2>/dev/null
+docker rm -f "$S86PG" "$S86S3" > /dev/null
+rm -rf "$WORK"
+```
 
 ---
 
