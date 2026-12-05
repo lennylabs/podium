@@ -142,3 +142,13 @@ func TestPrintSearchHuman_QuotesIDs(t *testing.T) {
 		t.Errorf("output =\n%q\nwant\n%q", out.String(), want)
 	}
 }
+
+// Spec: §7.6.1 — a search body that does not decode prints as received, so
+// no output is lost.
+func TestPrintSearchHuman_UndecodableBody(t *testing.T) {
+	var out strings.Builder
+	printSearchHuman(&out, []byte("not json"))
+	if out.String() != "not json\n" {
+		t.Errorf("output = %q, want the body as received", out.String())
+	}
+}
