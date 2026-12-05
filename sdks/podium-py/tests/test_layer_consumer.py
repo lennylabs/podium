@@ -123,6 +123,23 @@ def test_named_layer_bypasses_the_overlay(stub_server, tmp_path):
     assert _query(stub_server)["layer"] == ["team-finance"]
 
 
+# Spec: §6.4 (Overlay layer label) — a load that the workspace overlay serves
+# carries the layer `overlay`, whatever the overlay directory is called, and
+# no overridden layers, record version, or registry request. An overlay
+# directory named like a registry layer lends that name to nothing.
+def test_overlay_load_carries_the_overlay_label(stub_server, tmp_path):
+    root = tmp_path / "team-finance"
+    pkg = root / "finance" / "ap" / "pay-invoice"
+    pkg.mkdir(parents=True)
+    (pkg / "ARTIFACT.md").write_text(
+        "---\ntype: rule\nversion: 9.0.0\nrule_mode: always\n---\n\nOverlay.\n", encoding="utf-8"
+    )
+    art = _client(stub_server, overlay_path=str(root)).load_artifact("finance/ap/pay-invoice")
+    assert art.version == "9.0.0" and stub_server.requests == []
+    assert art.layer == "overlay"
+    assert art.overrides == [] and art.delivery_record == 0
+
+
 # Spec: §4.7.11 (Request binding) — a version 3 record of another layer than
 # the one the request names is refused with the constraint layer.
 # Matrix: §6.10 (materialize.request_mismatch)

@@ -185,6 +185,26 @@ describe("layer-qualified loadArtifact", () => {
     expect(reg.sent[0].url.searchParams.get("layer")).toBe("team-finance");
   });
 
+  // Spec: §6.4 (Overlay layer label) — an overlay-served load carries the
+  // layer `overlay` whatever the overlay directory is called, so a directory
+  // named like a registry layer lends that name to nothing.
+  it("labels an overlay-served load overlay", async () => {
+    const overlayPath = join(iso.cwd, "team-finance");
+    await mkdir(join(overlayPath, "finance", "pay"), { recursive: true });
+    await writeFile(
+      join(overlayPath, "finance", "pay", "ARTIFACT.md"),
+      "---\ntype: rule\nversion: 9.0.0\nrule_mode: always\n---\n\nOverlay.\n",
+    );
+    const reg = registry(() => record("finance/pay", "team-finance"));
+    const c = new Client({ registry: "http://reg", fetcher: reg.fetcher, overlayPath });
+    const art = await c.loadArtifact("finance/pay");
+    expect(art.version).toBe("9.0.0");
+    expect(reg.sent).toHaveLength(0);
+    expect(art.layer).toBe("overlay");
+    expect(art.deliveryRecord).toBeUndefined();
+    expect(art.overrides).toBeUndefined();
+  });
+
   // Spec: §4.7.11 (Request binding)
   // Matrix: §6.10 (materialize.request_mismatch)
   it("refuses a version 3 record of another layer", async () => {

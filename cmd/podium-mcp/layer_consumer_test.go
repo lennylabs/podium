@@ -631,9 +631,10 @@ func TestLoadDomain_OverlayIncludeAddsLayer(t *testing.T) {
 	}
 }
 
-// Spec: §6.4, §4.5.4 — an overlay record of an ID the registry lists as
-// notable shadows the registry's entry, so the notable entry describes the
-// overlay copy.
+// Spec: §5, §6.4 (Overlay layer label), §4.5.4 — an overlay record of an ID
+// the registry lists as notable shadows the registry's entry, so the notable
+// entry describes the overlay copy and carries the overlay label as its
+// serving layer.
 func TestLoadDomain_OverlayRecordShadowsNotable(t *testing.T) {
 	t.Parallel()
 	srv := fakeRegistry(t, map[string]any{
@@ -647,7 +648,7 @@ func TestLoadDomain_OverlayRecordShadowsNotable(t *testing.T) {
 	}}
 	resp := decodeDomain(t, srv.loadDomain(map[string]any{"path": "finance"}))
 	got := notableIDs(resp)["finance/x"]
-	if !got.Overlay || got.Summary != "overlay copy" || got.Layer != "" {
+	if !got.Overlay || got.Summary != "overlay copy" || got.Layer != "overlay" {
 		t.Errorf("notable entry = %+v, want the overlay copy", got)
 	}
 	if len(resp.Notable) != 1 {

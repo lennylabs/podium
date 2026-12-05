@@ -29,6 +29,40 @@ func TestFilesystem_PopulatedOverlay(t *testing.T) {
 	}
 }
 
+// Spec: §6.4 (Overlay layer label) — every record the overlay resolves
+// carries the layer `overlay`, whatever the overlay directory is called, so
+// a directory named like a registry layer never lends that layer's ID to the
+// overlay's bytes. A multi-layer overlay labels the records of each of its
+// layers the same way.
+func TestFilesystem_LabelsEveryRecordOverlay(t *testing.T) {
+	t.Parallel()
+	single := filepath.Join(t.TempDir(), "team")
+	testharness.WriteTree(t, single, testharness.WriteTreeOption{
+		Path:    "ops/x/ARTIFACT.md",
+		Content: "---\ntype: agent\nversion: 1.0.0\n---\n\nbody\n",
+	})
+	multi := filepath.Join(t.TempDir(), "alice-personal")
+	testharness.WriteTree(t, multi,
+		testharness.WriteTreeOption{Path: ".registry-config", Content: "multi_layer: true\nlayer_order:\n  - team\n  - shared\n"},
+		testharness.WriteTreeOption{Path: "team/ops/x/ARTIFACT.md", Content: "---\ntype: agent\nversion: 1.0.0\n---\n\nx\n"},
+		testharness.WriteTreeOption{Path: "shared/ops/y/ARTIFACT.md", Content: "---\ntype: agent\nversion: 1.0.0\n---\n\ny\n"},
+	)
+	for name, path := range map[string]string{"single layer": single, "multi layer": multi} {
+		got, err := (Filesystem{Path: path}).Resolve(context.Background())
+		if err != nil {
+			t.Fatalf("%s: Resolve: %v", name, err)
+		}
+		if len(got) == 0 {
+			t.Fatalf("%s: no records", name)
+		}
+		for _, rec := range got {
+			if rec.Layer.ID != "overlay" {
+				t.Errorf("%s: %s carries layer %q, want overlay", name, rec.ID, rec.Layer.ID)
+			}
+		}
+	}
+}
+
 // Spec: §6.4 — empty path returns ErrNoOverlay.
 func TestFilesystem_EmptyPath(t *testing.T) {
 	t.Parallel()

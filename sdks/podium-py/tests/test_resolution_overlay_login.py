@@ -148,6 +148,57 @@ def test_search_artifacts_fuses_overlay(artifacts_server, tmp_path):
     assert res.total_matched == 2  # overlay-only id enlarges the count
 
 
+# Spec: §5, §6.4 (Overlay layer label) — every result the overlay serves
+# carries the layer `overlay`, both an overlay-only hit and a hit whose ID the
+# registry also returns, whatever the overlay directory is called, and a
+# registry-only hit keeps the layer the registry names.
+def test_search_artifacts_labels_overlay_hits(artifacts_server, tmp_path):
+    overlay = tmp_path / "team"
+    _overlay_artifact(str(overlay), "drafts/routing-helper", desc="validate routing numbers")
+    _overlay_artifact(str(overlay), "shared/router", desc="local routing draft")
+    artifacts_server.next_response = {
+        "query": "routing",
+        "total_matched": 2,
+        "results": [
+            {"id": "shared/router", "type": "prompt", "description": "routing", "layer": "team"},
+            {"id": "shared/legacy-router", "type": "prompt", "description": "old routing", "layer": "team"},
+        ],
+    }
+    base = f"http://127.0.0.1:{artifacts_server.server_address[1]}"
+    res = Client(registry=base, overlay_path=str(overlay)).search_artifacts("routing")
+    layers = {r.id: r.layer for r in res.results}
+    assert layers == {"drafts/routing-helper": "overlay", "shared/router": "overlay", "shared/legacy-router": "team"}
+
+
+# Spec: §5, §6.4 (Collisions with registry-side artifacts, Overlay layer
+# label) — a registry result whose ID the overlay holds describes the
+# overlay's copy, as load_artifact does, whether or not the overlay's text
+# matches the query, and a result whose overlay copy fails the type filter is
+# dropped.
+@pytest.mark.parametrize("overlay_desc", ["an unrelated local draft text", "local budget draft"])
+def test_search_artifacts_overlay_copy_replaces_the_registry_result(artifacts_server, tmp_path, overlay_desc):
+    overlay = tmp_path / "team"
+    _overlay_artifact(str(overlay), "shared/variance", type_="skill", desc=overlay_desc)
+    artifacts_server.next_response = {
+        "query": "budget",
+        "total_matched": 2,
+        "results": [
+            {"id": "shared/variance", "type": "skill", "version": "1.0.0", "description": "budget helper",
+             "layer": "team", "attestation_outcome": {"outcome": "verified"}},
+            {"id": "shared/other", "type": "skill", "version": "1.0.0", "description": "budget other", "layer": "team"},
+        ],
+    }
+    base = f"http://127.0.0.1:{artifacts_server.server_address[1]}"
+    client = Client(registry=base, overlay_path=str(overlay))
+    by_id = {r.id: r for r in client.search_artifacts("budget").results}
+    got = by_id["shared/variance"]
+    assert (got.layer, got.version, got.description, got.attestation_outcome) == ("overlay", "0.1.0", overlay_desc, None)
+    assert by_id["shared/other"].layer == "team"
+    assert client.load_artifact("shared/variance").layer == "overlay"
+    typed = client.search_artifacts("budget", type="agent")
+    assert "shared/variance" not in [r.id for r in typed.results]
+
+
 # Spec: §7.2 (Attestation outcome of a listed artifact), §6.4 — fusing the
 # overlay keeps the outcome the registry serves on a registry hit, and an
 # overlay hit carries none.
