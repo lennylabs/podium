@@ -234,15 +234,6 @@ jobs:
         run: |
           npm install
           npm test
-      # The package's engines field admits Node 20, the oldest release the
-      # published SDK runs on, so the suite runs there as well. Node 22 above
-      # meets the engines ranges of the test runner and the @sigstore peers.
-      - uses: actions/setup-node@v7
-        with:
-          node-version: '20'
-      - name: Tests on Node 20
-        working-directory: sdks/podium-ts
-        run: npm test
 
   web:
     name: web-ui

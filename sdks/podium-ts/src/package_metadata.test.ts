@@ -5,11 +5,11 @@ import { describe, expect, it } from "vitest";
 import { LIBRARY_VERSIONS } from "./attest/verify.js";
 
 // The package metadata against the Sigstore releases the client verifies
-// with, and the Node.js releases the documentation names for the package and
-// for its attestation path. The published package runs on Node.js 20 or
-// later, while the exact @sigstore releases it pins as optional peers declare
-// a narrower range, so the documents state both and this suite keeps them in
-// step with the installed packages.
+// with, and the Node.js releases the package and its documentation name. The
+// engines field names the range that the exact @sigstore releases it pins as
+// optional peers declare, so a supported Node.js release runs the client
+// under every attestation mode, and this suite keeps the field and the
+// documents in step with the installed packages.
 
 interface PackageJson {
   name?: string;
@@ -24,8 +24,7 @@ const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url),
 
 const doc = (path: string): string => readFileSync(new URL(`../../../${path}`, import.meta.url), "utf-8");
 
-// The documents that name the Node.js releases of the package and of its
-// attestation path.
+// The documents that name the Node.js releases of the package.
 const NODE_DOCS = [
   "docs/signing-and-attestation/consumers/sdks.md",
   "docs/consuming/custom-via-sdk.md",
@@ -39,7 +38,8 @@ const NODE_DOCS = [
 // @sigstore/bundle, and @sigstore/core releases, the narrowest of the four
 // (@sigstore/protobuf-specs 0.5.2 admits Node.js 20.5 and later), and
 // SIGSTORE_NODE_PROSE is the way the documents state it. A new pin that
-// changes the range changes both, together with the documents.
+// changes the range changes both, together with the engines field and the
+// documents.
 const SIGSTORE_NODE_RANGE = "^22.22.2 || ^24.15.0 || >=26.0.0";
 const SIGSTORE_NODE_PROSE = /22\.22\.2 or later in\s+the 22 line, 24\.15\.0 or later in\s+the 24 line, (and|or) 26 or later/;
 
@@ -73,17 +73,16 @@ describe("package metadata", () => {
     }
   });
 
-  // Spec: §7.6.3 — a client under no policy loads no Sigstore library, so
-  // the package admits Node.js 20, and the documents name the narrower range
-  // of the pinned Sigstore releases for a policy above none.
-  it("names Node.js 20 for the package and the Sigstore range for attestation in every document", () => {
-    expect(pkg.engines?.node).toBe(">=20");
+  // Spec: §7.6.3 — the package names the Node.js releases that its pinned
+  // Sigstore releases support, and every document names the same releases.
+  it("names the Sigstore Node.js range in the engines field and in every document", () => {
+    expect(pkg.engines?.node).toBe(SIGSTORE_NODE_RANGE);
     for (const name of ["@sigstore/verify", "@sigstore/bundle", "@sigstore/core"]) {
       expect(installedManifest(name).engines?.node, name).toBe(SIGSTORE_NODE_RANGE);
     }
     for (const path of NODE_DOCS) {
       const text = doc(path);
-      expect(text, path).toMatch(/Node\.js 20 or later/);
+      expect(text, path).not.toMatch(/runs on Node(\.js)? 20|which are Node 20/);
       expect(text, path).toMatch(SIGSTORE_NODE_PROSE);
     }
   });

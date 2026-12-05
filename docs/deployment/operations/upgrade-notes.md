@@ -339,12 +339,19 @@ From 0.8.0, the TypeScript client checks that every registry-served record answe
 
 - The request binding and the well-formed rule run with no policy. `loadArtifact` rejects a requested ID such as `GIT~1` before it sends the request, and a record whose ID, pinned version, or content hash does not answer the request, with `materialize.request_mismatch`. `loadArtifacts` turns an entry that answers no requested ID, or repeats one, into an error result.
 - A workspace overlay package whose ID or resource path holds a name that is not portable, such as `CON.txt` or `GIT~2`, is skipped with a warning, and the ID is served from the registry.
-- A policy above `none` needs `@sigstore/verify`, `@sigstore/bundle`, and `@sigstore/protobuf-specs` at the versions the package names as optional peer dependencies. Without them the first registry request fails with `config.attestation_policy_unavailable`. Those releases support Node.js 22.22.2 or later in the 22 line, 24.15.0 or later in the 24 line, and 26 or later, so run a client that sets a policy above `none` on one of those releases. A client under no policy runs on Node.js 20 or later.
+- A policy above `none` needs `@sigstore/verify`, `@sigstore/bundle`, and `@sigstore/protobuf-specs` at the versions the package names as optional peer dependencies. Without them the first registry request fails with `config.attestation_policy_unavailable`.
 - The client verifies the `public-good` instance under the root the release embeds unless `PODIUM_ATTESTATION_TRUSTED_ROOT_FILE` or the `trusted_root_file` of `~/.podium/sync.yaml` names one, and makes no TUF request. The embedded root expires after `PODIUM_SIGSTORE_ROOT_MAX_AGE` (default `2160h`) from the package's release date, after which checks under it fail with `materialize.attestation_root_stale` until the SDK is upgraded; a package installed from a checkout has no release date and needs a root file or `PODIUM_SIGSTORE_ROOT_MAX_AGE=0`.
 - The client reads `sync.yaml` without a YAML library and refuses, with `config.attestation_policy_unavailable`, a file that holds an anchor, an alias, a tag, a block scalar, a multi-line value, or a key given twice, and, in `~/.podium/sync.yaml`, an unknown top-level or `defaults` key. Rewrite such a file in plain block or flow form before the upgrade.
 - The Sigstore peer dependencies must be installed at exactly the releases the package names, `@sigstore/core` 4.0.2 included.
 - The constructor fails with `config.invalid` on a `PODIUM_LOCK_STALE_AFTER` that is not a duration of at least `10s` or a `PODIUM_ATTESTATION_MAX_BYTES` that is not a number of bytes, also under no policy.
 - A rollback needs no step. An earlier client ignores `.podium/outputs.json` and the attestation settings.
+
+### Node.js releases of the TypeScript SDK
+
+From 0.8.0, the `engines` field of `@lennylabs/podium-sdk` names Node.js 22.22.2 or later in the 22 line, 24.15.0 or later in the 24 line, or 26 or later, the releases that its pinned `@sigstore` peer dependencies support. The 0.7.0 package admitted Node.js 20, which is no longer supported.
+
+- Move an application that runs the TypeScript SDK on Node.js 20, or on a Node.js 22 release before 22.22.2 or a 24 release before 24.15.0, to a supported release before the upgrade. `npm` prints an `EBADENGINE` warning when it installs the package under another release, and fails the install when `engine-strict` is set.
+- A rollback to 0.7.0 needs no step.
 
 ### Attestation check in podium-py
 
