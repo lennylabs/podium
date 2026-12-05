@@ -3,7 +3,10 @@
 {{- $name := include "podium.name" . }}
 {{- if eq $mode "dry-run" }}
 The migrate Job {{ $job }} ran `podium-server sign-stored-rows{{ if .Values.migration.includeUnsigned }} --include-unsigned{{ end }} --dry-run`. It wrote no
-row and no completion record; opening the store creates the empty data_migrations table when it is absent.
+row and no completion record. The Job opened the store, and opening the store
+applies its additive schema, which adds each table, column, and index the store
+lacks, such as the data_migrations table and the idx_deps_from index of the
+dependency edges. Every migrate Job opens the store this way.
 
 The kubelet rotates container logs, and a read after the Job ends returns only
 the current file, so the review reads the log that step 3 of the upgrade
@@ -58,29 +61,48 @@ store. Then repeat the dry-run and run steps.
 
 {{- if .Values.migration.includeUnsigned }}
 
-Expect the `rehash:` summary line and `rehash: 0 unsigned left`. Then serve with
-the same values file, which scales the Deployment to its replicaCount:
+Expect the `rehash:` summary line and `rehash: 0 unsigned left`.
 {{- else if eq .Values.signing.mode "registry-key" }}
 
 Expect the `rehash:` summary line. The run passed no --include-unsigned, so the
 log reports the unsigned rows it left as `rehash: N unsigned left`. Those rows
 stay unsigned, and serving refuses them with materialize.signature_missing
-until they are signed or republished. Then serve with the same values file,
-which scales the Deployment to its replicaCount:
+until they are signed or republished.
 {{- else }}
 
 Expect the `rehash:` summary line. Signing is off, so the Job signs no row, the
-log carries no unsigned-left line, and serving checks no row's signature. Then
-serve with the same values file, which scales the Deployment to its
-replicaCount:
+log carries no unsigned-left line, and serving checks no row's signature.
 {{- end }}
 
-  helm upgrade {{ .Release.Name }} <chart> -f <values>
+Then run the per-layer key migration with the same values file, as a separate
+step before any registry pod serves:
 
-In either signing mode, a registry pod over a store that holds manifest rows
-and no §13.4 completion record exits at start, and its log names
-sign-stored-rows. It rewrites no manifest row, signs no row, and records no
-completion.
+  helm upgrade {{ .Release.Name }} <chart> -f <values> --set replicaCount=0 \
+    --set migration.mode=layer-keys --timeout 2h
+
+The notes of that step give the serving step. A rerun commits no part when the
+store already records every key migration. Until the key migration runs, a
+registry pod exits at start with config.layer_keys_migration_required, and its
+log names podium-server layer-keys migrate. Such a start writes nothing.
+{{- else if eq $mode "layer-keys" }}
+The migrate Job {{ $job }} ran `podium-server layer-keys migrate`. Its log carries
+one line per key migration part it committed, and its last line counts the
+committed parts. A rerun skips the committed parts and commits none.
+
+  kubectl logs -n {{ .Release.Namespace }} job/{{ $job }}
+
+A store that a v0.4.0 registry wrote also needs the sign-stored-rows dry-run and
+run steps of "Upgrading the chart from v0.4.0" in
+docs/deployment/operations/upgrade-notes.md. Run them before serving when they
+have not run: a registry pod over a store that holds manifest rows and no record
+of the completed content-hash rewrite exits at start and names
+sign-stored-rows. Such a start rewrites no manifest row, signs no row, and
+records no completion.
+
+Then serve with the same values file, without migration.mode, which scales the
+Deployment to its replicaCount:
+
+  helm upgrade {{ .Release.Name }} <chart> -f <values>
 {{- else if eq (int .Values.replicaCount) 0 }}
 The Deployment {{ include "podium.fullname" . }} runs no replica. Wait until every registry pod is deleted:
 

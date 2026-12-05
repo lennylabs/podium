@@ -50,8 +50,8 @@ spec:
           {{- with include "podium.envFrom" . | trim }}{{ . | nindent 10 }}{{- end }}
           {{- with include "podium.env" . | trim }}{{ . | nindent 10 }}{{- end }}
           # The registry answers no probe path until its boot work finishes.
-          # A start after a successful migrate Job finds the §13.4 completion
-          # record and skips the rewrite, so the startup budget covers an
+          # A start after a successful migrate Job finds the completion record
+          # and skips the rewrite, so the startup budget covers an
           # ordinary start.
           startupProbe:
             httpGet:

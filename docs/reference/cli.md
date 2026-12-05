@@ -1790,7 +1790,7 @@ A dry run prints these lines, in order:
 
 In the row lines, `signed_by` is the `key_id` that verifies the stored envelope, `unsigned`, `unverified`, or, with signing off, `unchecked`. `stored` is the row's stored content hash. `K` counts the rows the digest covers, which are every planned row other than one reported `class=migrated`.
 
-A dry run writes no row and no record of the rewrite's completion. Opening the store still applies the store's schema, which on Postgres creates the empty `data_migrations` table when it is absent.
+A dry run writes no row and no record of the rewrite's completion. Opening the store still applies the store's additive schema, which adds each table, column, and index that the store lacks, such as the empty `data_migrations` table on Postgres and the `idx_deps_from` index of the dependency edges.
 
 #### Plan digest
 
