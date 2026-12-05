@@ -112,14 +112,14 @@ func TestPodiumMCP_SessionPinsLatestEndToEnd(t *testing.T) {
 		if err := st.PutManifest(context.Background(), store.ManifestRecord{
 			TenantID: "default", ArtifactID: "finance/a", Version: ver,
 			ContentHash: "sha256:" + version.CanonicalContentHash([]byte(fm), nil, nil), Type: "agent",
-			Sensitivity: "low", Layer: "L", IngestedAt: at, Frontmatter: []byte(fm),
+			Sensitivity: "low", Layer: "l", IngestedAt: at, Frontmatter: []byte(fm),
 		}); err != nil {
 			t.Fatalf("PutManifest %s: %v", ver, err)
 		}
 	}
 	put("1.0.0", t0)
 	reg := core.New(st, "default", []layer.Layer{
-		{ID: "L", Precedence: 1, Visibility: layer.Visibility{Public: true}},
+		{ID: "l", Precedence: 1, Visibility: layer.Visibility{Public: true}},
 	})
 	ts := httptest.NewServer(server.New(reg).Handler())
 	t.Cleanup(ts.Close)

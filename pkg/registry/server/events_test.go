@@ -57,10 +57,10 @@ func TestEvents_StreamsPublishedEvents(t *testing.T) {
 	// first line the stream carries is the matching event.
 	go func() {
 		time.Sleep(50 * time.Millisecond)
-		srv.PublishEvent(context.Background(), core.EventScope{TenantID: "other", Layers: []string{"L"}}, "artifact.published", map[string]any{
+		srv.PublishEvent(context.Background(), core.EventScope{TenantID: "other", Layers: []string{"l"}}, "artifact.published", map[string]any{
 			"id": "withheld", "version": "1.0.0",
 		})
-		srv.PublishEvent(context.Background(), core.EventScope{TenantID: "t", Layers: []string{"L"}}, "artifact.published", map[string]any{
+		srv.PublishEvent(context.Background(), core.EventScope{TenantID: "t", Layers: []string{"l"}}, "artifact.published", map[string]any{
 			"id": "finance/run", "version": "1.0.0",
 		})
 	}()
@@ -115,7 +115,7 @@ func TestEvents_FilterDropsUnmatchedTypes(t *testing.T) {
 
 	go func() {
 		time.Sleep(50 * time.Millisecond)
-		srv.PublishEvent(context.Background(), core.EventScope{TenantID: "t", Layers: []string{"L"}}, "artifact.published", map[string]any{"id": "x"})
+		srv.PublishEvent(context.Background(), core.EventScope{TenantID: "t", Layers: []string{"l"}}, "artifact.published", map[string]any{"id": "x"})
 	}()
 
 	// Read for 300ms; should see no artifact.published event.
@@ -182,7 +182,7 @@ func withEventsIdentities() server.Option {
 }
 
 // newEventsRegistry seeds tenant "t" with the groups:[eng] layer "eng" and the
-// public layer "pub", seeds tenant "B" with the public layer "pubB", and serves
+// public layer "pub", seeds tenant "B" with the public layer "pub-b", and serves
 // a registry bound to "t" over the counting store.
 func newEventsRegistry(t *testing.T, opts ...server.Option) (*server.Server, *httptest.Server, *countingStore) {
 	t.Helper()
@@ -196,7 +196,7 @@ func newEventsRegistry(t *testing.T, opts ...server.Option) (*server.Server, *ht
 	for _, cfg := range []store.LayerConfig{
 		{TenantID: "t", ID: "eng", SourceType: "local", Order: 1, Groups: []string{"eng"}},
 		{TenantID: "t", ID: "pub", SourceType: "local", Order: 2, Public: true},
-		{TenantID: "B", ID: "pubB", SourceType: "local", Order: 1, Public: true},
+		{TenantID: "B", ID: "pub-b", SourceType: "local", Order: 1, Public: true},
 	} {
 		if err := mem.PutLayerConfig(ctx, cfg); err != nil {
 			t.Fatalf("PutLayerConfig %s: %v", cfg.ID, err)
@@ -355,7 +355,7 @@ func TestEvents_MultiTenantRoutesSubscriberTenant(t *testing.T) {
 	erin := openEventStream(t, ts.URL, "erin")
 
 	publishArtifact(srv, pubScope, "tenant-t")
-	publishArtifact(srv, core.EventScope{TenantID: "B", Layers: []string{"pubB"}}, "tenant-b")
+	publishArtifact(srv, core.EventScope{TenantID: "B", Layers: []string{"pub-b"}}, "tenant-b")
 
 	if got := nextEventData(t, "erin", erin)["id"]; got != "tenant-b" {
 		t.Errorf("erin first event id = %v, want tenant-b (tenant t's event must be withheld)", got)

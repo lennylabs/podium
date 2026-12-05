@@ -27,7 +27,7 @@ func (failingStore) ListManifests(_ context.Context, _ string) ([]store.Manifest
 func TestLoadDomain_StoreFailureMapsToUnavailable(t *testing.T) {
 	t.Parallel()
 	reg := core.New(failingStore{Store: store.NewMemory()}, "t",
-		[]layer.Layer{{ID: "L", Visibility: layer.Visibility{Public: true}}})
+		[]layer.Layer{{ID: "l", Visibility: layer.Visibility{Public: true}}})
 	_, err := reg.LoadDomain(context.Background(), publicID, "", core.LoadDomainOptions{})
 	if !errors.Is(err, core.ErrUnavailable) {
 		t.Errorf("got %v, want ErrUnavailable", err)

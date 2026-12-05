@@ -25,7 +25,7 @@ func TestLoadArtifact_SurfacesVerbatimSkillRaw(t *testing.T) {
 		Version:     "1.0.0",
 		ContentHash: "sha256:abc",
 		Type:        "skill",
-		Layer:       "L",
+		Layer:       "l",
 		Frontmatter: []byte("---\ntype: skill\nversion: 1.0.0\n---\n"),
 		Body:        []byte("Run the linter.\n"),
 		SkillRaw:    []byte(skillMD),

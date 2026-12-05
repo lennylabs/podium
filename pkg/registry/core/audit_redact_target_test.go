@@ -33,7 +33,7 @@ func TestAudit_LoadArtifactSurfacesRedactTarget(t *testing.T) {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	if _, err := ingest.Ingest(context.Background(), st, ingest.Request{
-		TenantID: "t", LayerID: "L", Files: fstest.MapFS{
+		TenantID: "t", LayerID: "l", Files: fstest.MapFS{
 			"finance/payroll/ARTIFACT.md": &fstest.MapFile{Data: []byte(body)},
 		},
 	}); err != nil {
@@ -41,7 +41,7 @@ func TestAudit_LoadArtifactSurfacesRedactTarget(t *testing.T) {
 	}
 	rec := &recorder{}
 	reg := core.New(st, "t", []layer.Layer{
-		{ID: "L", Visibility: layer.Visibility{Public: true}, Precedence: 1},
+		{ID: "l", Visibility: layer.Visibility{Public: true}, Precedence: 1},
 	}).WithAudit(rec.emit)
 	if _, err := reg.LoadArtifact(context.Background(), publicID, "finance/payroll", core.LoadArtifactOptions{}); err != nil {
 		t.Fatalf("LoadArtifact: %v", err)

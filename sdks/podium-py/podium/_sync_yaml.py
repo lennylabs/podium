@@ -24,6 +24,7 @@ from typing import Any
 
 from . import _sync_schema as _schema
 from ._duration import parse_duration
+from ._layer_id import LAYER_ID_RULE, valid_layer_id
 
 
 KEYS = ("policy", "policy_file", "trusted_root_file", "root_max_age", "overlay", "layer_roots", "pin_signers")
@@ -573,6 +574,10 @@ def _layer_roots(v, where: str) -> dict[str, str]:
         # such as 123, true, or ~, is a value of another type (§7.5).
         if not _is_scalar(k) or k.tag != _STR or not _is_scalar(r) or r.tag != _STR:
             raise BlockError(f"{where}: want a mapping of layer IDs to root strings")
+        # A key that breaks the §4.6 layer ID rule names no layer, so the
+        # policy does not load.
+        if not valid_layer_id(k.value):
+            raise BlockError(f"{where}: layer {k.value!r}: {LAYER_ID_RULE}")
         if k.value in out:
             raise BlockError(f"{where}: layer {k.value!r} is given twice")
         why = check_layer_root(r.value)

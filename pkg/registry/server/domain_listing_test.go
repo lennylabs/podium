@@ -27,11 +27,11 @@ func domainListingServer(t *testing.T, opts ...server.Option) *httptest.Server {
 	}
 	for _, id := range []string{"fin/ap/pay", "fin/ap/refund", "fin/close/run"} {
 		if err := st.PutManifest(ctx, store.ManifestRecord{TenantID: "default", ArtifactID: id, Version: "1.0.0",
-			ContentHash: "sha256:" + id, Type: "skill", Description: "about " + id, Layer: "L"}); err != nil {
+			ContentHash: "sha256:" + id, Type: "skill", Description: "about " + id, Layer: "l"}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	reg := core.New(st, "default", []layer.Layer{{ID: "L", Precedence: 1, Visibility: layer.Visibility{Public: true}}})
+	reg := core.New(st, "default", []layer.Layer{{ID: "l", Precedence: 1, Visibility: layer.Visibility{Public: true}}})
 	ts := httptest.NewServer(server.New(reg, opts...).Handler())
 	t.Cleanup(ts.Close)
 	return ts

@@ -26,6 +26,7 @@ import (
 	domainpkg "github.com/lennylabs/podium/pkg/domain"
 	"github.com/lennylabs/podium/pkg/embedding"
 	"github.com/lennylabs/podium/pkg/layer"
+	"github.com/lennylabs/podium/pkg/layer/layerid"
 	"github.com/lennylabs/podium/pkg/manifest"
 	"github.com/lennylabs/podium/pkg/objectstore"
 	"github.com/lennylabs/podium/pkg/sign"
@@ -218,7 +219,7 @@ type AuditEvent struct {
 func New(s store.Store, tenantID string, layers []layer.Layer) *Registry {
 	// §4.5.5: per-domain discovery overrides are allowed unless a tenant
 	// opts out via discovery.allow_per_domain_overrides: false.
-	return &Registry{store: s, tenantID: tenantID, layers: layers, allowPerDomainOverrides: true, importCache: newImportCache(),
+	return &Registry{store: s, tenantID: tenantID, layers: validLayers(layers), allowPerDomainOverrides: true, importCache: newImportCache(),
 		projection: &projectionFieldCache{}, sessions: newSessionPins(SessionPinBounds{})}
 }
 
@@ -498,6 +499,14 @@ func (r *Registry) layerConfigs(ctx context.Context, tenant string) ([]layer.Lay
 	}
 	var admin, user []store.LayerConfig
 	for _, c := range cfgs {
+		// Spec: §4.6 (Stored layers whose ID breaks the rule) — a layer an
+		// earlier release stored under an ID the rule refuses is left out of
+		// every caller's resolution order, the admin diagnostic override and
+		// the bypass views included, so no read, search, domain listing, sync
+		// manifest, or change event carries its content.
+		if !layerid.Valid(c.ID) {
+			continue
+		}
 		if c.UserDefined {
 			user = append(user, c)
 		} else {
@@ -531,6 +540,21 @@ func (r *Registry) layerConfigs(ctx context.Context, tenant string) ([]layer.Lay
 		prec++
 	}
 	return out, nil
+}
+
+// validLayers returns the layers whose ID meets the §4.6 layer ID rule, so the
+// boot-time fallback list leaves out a layer the rule refuses as the stored
+// list does.
+//
+// Spec: §4.6 (Stored layers whose ID breaks the rule)
+func validLayers(layers []layer.Layer) []layer.Layer {
+	out := make([]layer.Layer, 0, len(layers))
+	for _, l := range layers {
+		if layerid.Valid(l.ID) {
+			out = append(out, l)
+		}
+	}
+	return out
 }
 
 // VisibilityOf projects a stored layer config onto the §4.6 visibility

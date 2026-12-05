@@ -44,11 +44,11 @@ func diagnosticOf(r *OverlapReport, id, code string) *OverlapDiagnostic {
 // otherwise.
 func TestCatalogOverlap_ArtifactFieldsOnEveryCode(t *testing.T) {
 	t.Parallel()
-	f := newOverlapFixture(t, []layer.Layer{publicLayer("L"), publicLayer("M")})
-	f.putTyped("thin", "agent", "L", "tiny", "tiny")
-	f.putTyped("sk/one", "skill", "L", "routes vendor invoices to the approver queue", "")
-	f.putTyped("sk/two", "skill", "M", "skill md text that differs", "routes vendor invoices to the approver queue")
-	f.putTyped("ag/three", "agent", "M", "summarizes quarterly revenue for the board", "summarizes quarterly revenue for the board")
+	f := newOverlapFixture(t, []layer.Layer{publicLayer("l"), publicLayer("m")})
+	f.putTyped("thin", "agent", "l", "tiny", "tiny")
+	f.putTyped("sk/one", "skill", "l", "routes vendor invoices to the approver queue", "")
+	f.putTyped("sk/two", "skill", "m", "skill md text that differs", "routes vendor invoices to the approver queue")
+	f.putTyped("ag/three", "agent", "m", "summarizes quarterly revenue for the board", "summarizes quarterly revenue for the board")
 	f.writeOwned("ag/three", "1.0.0", overlapNow, map[string]float64{"sk/one": 0.95})
 	r, err := f.reg.CatalogOverlap(f.ctx, layer.Identity{IsPublic: true}, OverlapQuery{})
 	if err != nil {
@@ -64,11 +64,11 @@ func TestCatalogOverlap_ArtifactFieldsOnEveryCode(t *testing.T) {
 	got := []OverlapArtifact{thin.OverlapArtifact, colliding.OverlapArtifact, colliding.Peers[0].OverlapArtifact,
 		semantic.OverlapArtifact, semantic.Peers[0].OverlapArtifact}
 	want := []OverlapArtifact{
-		{ArtifactID: "thin", Description: "tiny", Type: "agent", Layer: "L"},
-		{ArtifactID: "sk/one", Description: invoices, Type: "skill", Layer: "L"},
-		{ArtifactID: "sk/two", Description: invoices, Type: "skill", Layer: "M"},
-		{ArtifactID: "ag/three", Description: "summarizes quarterly revenue for the board", Type: "agent", Layer: "M"},
-		{ArtifactID: "sk/one", Description: invoices, Type: "skill", Layer: "L"},
+		{ArtifactID: "thin", Description: "tiny", Type: "agent", Layer: "l"},
+		{ArtifactID: "sk/one", Description: invoices, Type: "skill", Layer: "l"},
+		{ArtifactID: "sk/two", Description: invoices, Type: "skill", Layer: "m"},
+		{ArtifactID: "ag/three", Description: "summarizes quarterly revenue for the board", Type: "agent", Layer: "m"},
+		{ArtifactID: "sk/one", Description: invoices, Type: "skill", Layer: "l"},
 	}
 	for i := range want {
 		if got[i] != want[i] {
@@ -79,7 +79,7 @@ func TestCatalogOverlap_ArtifactFieldsOnEveryCode(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Marshal: %v", err)
 	}
-	for _, key := range []string{`"artifact_id":"ag/three","description":`, `"type":"agent","layer":"M","code":`, `"peers":[{"artifact_id":"sk/one","description":`, `"layer":"L","similarity":0.95,"computed_at":`} {
+	for _, key := range []string{`"artifact_id":"ag/three","description":`, `"type":"agent","layer":"m","code":`, `"peers":[{"artifact_id":"sk/one","description":`, `"layer":"l","similarity":0.95,"computed_at":`} {
 		if !strings.Contains(string(body), key) {
 			t.Errorf("JSON %s lacks %s", body, key)
 		}
@@ -93,10 +93,10 @@ func TestCatalogOverlap_ArtifactFieldsOnEveryCode(t *testing.T) {
 func TestCatalogOverlap_HiddenArtifactFieldsNeverAppear(t *testing.T) {
 	t.Parallel()
 	f := newOverlapFixture(t, []layer.Layer{
-		publicLayer("L"),
+		publicLayer("l"),
 		{ID: "secret-layer", Visibility: layer.Visibility{Groups: []string{"eng"}}},
 	})
-	f.putTyped("a", "agent", "L", "reconciles vendor invoices at month end", "reconciles vendor invoices at month end")
+	f.putTyped("a", "agent", "l", "reconciles vendor invoices at month end", "reconciles vendor invoices at month end")
 	f.putTyped("h", "workflow", "secret-layer", "reconciles vendor invoices at month end!", "reconciles vendor invoices at month end!")
 	f.writeOwned("h", "1.0.0", overlapNow, map[string]float64{"a": 0.99})
 	alice := layer.Identity{Sub: "alice", IsAuthenticated: true}

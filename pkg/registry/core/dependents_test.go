@@ -63,18 +63,18 @@ func TestPreviewScope_Aggregates(t *testing.T) {
 	_ = st.CreateTenant(context.Background(), store.Tenant{ID: "t"})
 	_ = st.PutManifest(context.Background(), store.ManifestRecord{
 		TenantID: "t", ArtifactID: "a", Version: "1.0.0",
-		ContentHash: "sha256:a", Type: "skill", Sensitivity: "low", Layer: "L",
+		ContentHash: "sha256:a", Type: "skill", Sensitivity: "low", Layer: "l",
 	})
 	_ = st.PutManifest(context.Background(), store.ManifestRecord{
 		TenantID: "t", ArtifactID: "b", Version: "1.0.0",
-		ContentHash: "sha256:b", Type: "agent", Sensitivity: "medium", Layer: "L",
+		ContentHash: "sha256:b", Type: "agent", Sensitivity: "medium", Layer: "l",
 	})
 	_ = st.PutManifest(context.Background(), store.ManifestRecord{
 		TenantID: "t", ArtifactID: "c", Version: "1.0.0",
-		ContentHash: "sha256:c", Type: "skill", Sensitivity: "low", Layer: "L",
+		ContentHash: "sha256:c", Type: "skill", Sensitivity: "low", Layer: "l",
 	})
 	reg := core.New(st, "t", []layer.Layer{
-		{ID: "L", Visibility: layer.Visibility{Public: true}},
+		{ID: "l", Visibility: layer.Visibility{Public: true}},
 	})
 	preview, err := reg.PreviewScope(context.Background(), publicID)
 	if err != nil {
@@ -111,17 +111,17 @@ func TestPreviewScope_CountsDistinctArtifactsNotVersions(t *testing.T) {
 	} {
 		_ = st.PutManifest(context.Background(), store.ManifestRecord{
 			TenantID: "t", ArtifactID: "multi", Version: v.ver,
-			ContentHash: v.hash, Type: "skill", Sensitivity: v.sens, Layer: "L",
+			ContentHash: v.hash, Type: "skill", Sensitivity: v.sens, Layer: "l",
 			IngestedAt: base.Add(time.Duration(i) * time.Hour),
 		})
 	}
 	// A second, single-version artifact so the count is unambiguous.
 	_ = st.PutManifest(context.Background(), store.ManifestRecord{
 		TenantID: "t", ArtifactID: "solo", Version: "1.0.0",
-		ContentHash: "sha256:s", Type: "agent", Sensitivity: "low", Layer: "L",
+		ContentHash: "sha256:s", Type: "agent", Sensitivity: "low", Layer: "l",
 		IngestedAt: base,
 	})
-	reg := core.New(st, "t", []layer.Layer{{ID: "L", Visibility: layer.Visibility{Public: true}}})
+	reg := core.New(st, "t", []layer.Layer{{ID: "l", Visibility: layer.Visibility{Public: true}}})
 
 	preview, err := reg.PreviewScope(context.Background(), publicID)
 	if err != nil {
@@ -201,13 +201,13 @@ func TestPreviewScope_EmptySensitivityBucketsAsLow(t *testing.T) {
 	_ = st.CreateTenant(context.Background(), store.Tenant{ID: "t"})
 	_ = st.PutManifest(context.Background(), store.ManifestRecord{
 		TenantID: "t", ArtifactID: "unset", Version: "1.0.0",
-		ContentHash: "sha256:u", Type: "skill", Layer: "L", // no Sensitivity
+		ContentHash: "sha256:u", Type: "skill", Layer: "l", // no Sensitivity
 	})
 	_ = st.PutManifest(context.Background(), store.ManifestRecord{
 		TenantID: "t", ArtifactID: "high", Version: "1.0.0",
-		ContentHash: "sha256:h", Type: "skill", Sensitivity: "high", Layer: "L",
+		ContentHash: "sha256:h", Type: "skill", Sensitivity: "high", Layer: "l",
 	})
-	reg := core.New(st, "t", []layer.Layer{{ID: "L", Visibility: layer.Visibility{Public: true}}})
+	reg := core.New(st, "t", []layer.Layer{{ID: "l", Visibility: layer.Visibility{Public: true}}})
 
 	preview, err := reg.PreviewScope(context.Background(), publicID)
 	if err != nil {
@@ -242,9 +242,9 @@ func TestPreviewScope_TenantGate(t *testing.T) {
 		}
 		_ = st.PutManifest(context.Background(), store.ManifestRecord{
 			TenantID: "t", ArtifactID: "a", Version: "1.0.0",
-			ContentHash: "sha256:a", Type: "skill", Layer: "L",
+			ContentHash: "sha256:a", Type: "skill", Layer: "l",
 		})
-		return core.New(st, "t", []layer.Layer{{ID: "L", Visibility: layer.Visibility{Public: true}}})
+		return core.New(st, "t", []layer.Layer{{ID: "l", Visibility: layer.Visibility{Public: true}}})
 	}
 
 	t.Run("disabled returns ErrScopePreviewDisabled", func(t *testing.T) {

@@ -221,7 +221,7 @@ podium serve --strict
 **`--layer-path` modes.** The path passed to `--layer-path` is interpreted as either a single-layer directory or a filesystem-registry root. The standalone server selects between these via an explicit dispatch:
 
 - **Filesystem-registry mode.** When `<path>/.registry-config` exists and sets `multi_layer: true`, and the path contains no manifest files (`ARTIFACT.md`, `SKILL.md`, `DOMAIN.md`) directly at its top level, `<path>` is treated as a filesystem-registry root. Each subdirectory of `<path>` becomes a `local`-source layer; ordering follows §13.11.1 (alphabetical by subdirectory name, optionally overridden by `layer_order:` in `.registry-config`). This is the mode used when migrating a filesystem registry (§13.11.6) to a server pointed at the same directory.
-- **Single-layer mode (default).** When `.registry-config` is absent, when it sets `multi_layer: false`, or when it is omitted entirely, `<path>` is treated as a single layer. The directory's contents are the layer's domain hierarchy; one `local`-source layer rooted at `--layer-path` is registered, with a default layer ID derived from the directory name.
+- **Single-layer mode (default).** When `.registry-config` is absent, when it sets `multi_layer: false`, or when it is omitted entirely, `<path>` is treated as a single layer. The directory's contents are the layer's domain hierarchy; one `local`-source layer rooted at `--layer-path` is registered, whose layer ID is the §4.6 derived ID of the directory name.
 
 If `multi_layer: true` is set but the safety check fails (manifest files are present directly at the top level of `<path>`), the server refuses to start with `config.layer_path_ambiguous`, naming the conflicting top-level manifest paths so the operator can either remove them or unset `multi_layer`.
 
@@ -361,7 +361,7 @@ A filesystem registry rooted at `<registry-path>` is a directory of layer direct
     └── …
 ```
 
-Each subdirectory of `<registry-path>` is treated as a `local`-source layer (§4.6). Layer IDs default to the subdirectory name. Layer order is alphabetical by subdirectory name unless overridden in `.registry-config`. The `.registry-config` file is YAML:
+Each subdirectory of `<registry-path>` is treated as a `local`-source layer (§4.6). A layer's ID is the §4.6 derived ID of its subdirectory name, so `team-shared/` is the layer `team-shared` and `Personal/` is the layer `personal`. Layer order is alphabetical by subdirectory name unless overridden in `.registry-config`, whose `layer_order` names subdirectories by their directory names. The `.registry-config` file is YAML:
 
 ```yaml
 # <registry-path>/.registry-config

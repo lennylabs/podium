@@ -39,12 +39,12 @@ func TestLoadArtifact_ReturnsResourceRefs(t *testing.T) {
 	}
 	if err := st.PutManifest(context.Background(), storetest.Seal(t, store.ManifestRecord{
 		TenantID: tenantID, ArtifactID: "finance/run", Version: "1.0.0",
-		Type: "skill", Layer: "L", Resources: refs,
+		Type: "skill", Layer: "l", Resources: refs,
 	}, objects, nil)); err != nil {
 		t.Fatalf("PutManifest: %v", err)
 	}
 	reg := core.New(st, tenantID, []layer.Layer{
-		{ID: "L", Precedence: 1, Visibility: layer.Visibility{Public: true}},
+		{ID: "l", Precedence: 1, Visibility: layer.Visibility{Public: true}},
 	}).WithAdmission(nil, objects, objectstore.DefaultReadTimeout)
 	got, err := reg.LoadArtifact(context.Background(), layer.Identity{IsPublic: true}, "finance/run", core.LoadArtifactOptions{})
 	if err != nil {

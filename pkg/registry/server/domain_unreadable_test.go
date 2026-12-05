@@ -27,13 +27,13 @@ func TestDomain_UnreadableDomainFailsTheCycle(t *testing.T) {
 	for name, st := range lifecycleStores(t) {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
-			if err := st.PutLayerConfig(ctx, store.LayerConfig{TenantID: "t", ID: "L", SourceType: "local", Organization: true}); err != nil {
+			if err := st.PutLayerConfig(ctx, store.LayerConfig{TenantID: "t", ID: "l", SourceType: "local", Organization: true}); err != nil {
 				t.Fatal(err)
 			}
 			dir := t.TempDir()
 			writeTree(t, dir, map[string]string{"hr/DOMAIN.md": "---\ndescription: HR handbook\n---\n"})
 			writeSkills(t, dir, "hr/onboard")
-			if _, err := ingestClaimed(t, st, "L", dir, nil); err != nil {
+			if _, err := ingestClaimed(t, st, "l", dir, nil); err != nil {
 				t.Fatal(err)
 			}
 			file := filepath.Join(dir, "hr", "DOMAIN.md")
@@ -41,7 +41,7 @@ func TestDomain_UnreadableDomainFailsTheCycle(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = os.Chmod(file, 0o644) })
-			_, err := ingestClaimed(t, st, "L", dir, nil)
+			_, err := ingestClaimed(t, st, "l", dir, nil)
 			dave := layer.Identity{Sub: "dave", IsAuthenticated: true}
 			got := fmt.Sprintf("failed=%v served=%q", err != nil, domainDescription(domainRegistry(t, st), dave, "hr"))
 			if want := `failed=true served="HR handbook"`; got != want {
@@ -143,7 +143,7 @@ func TestDomain_StoreFailuresEndTheCycle(t *testing.T) {
 			if err := inner.CreateTenant(ctx, store.Tenant{ID: "t"}); err != nil {
 				t.Fatal(err)
 			}
-			if err := inner.PutLayerConfig(ctx, store.LayerConfig{TenantID: "t", ID: "L", SourceType: "local", Organization: true}); err != nil {
+			if err := inner.PutLayerConfig(ctx, store.LayerConfig{TenantID: "t", ID: "l", SourceType: "local", Organization: true}); err != nil {
 				t.Fatal(err)
 			}
 			dir := t.TempDir()
@@ -151,7 +151,7 @@ func TestDomain_StoreFailuresEndTheCycle(t *testing.T) {
 			writeSkills(t, dir, "hr/onboard")
 			fault := tc.fault
 			fault.Store = inner
-			res, err := ingestClaimed(t, fault, "L", dir, nil)
+			res, err := ingestClaimed(t, fault, "l", dir, nil)
 			if got := fmt.Sprintf("superseded=%v err=%v", res != nil && res.Superseded, err != nil); got != tc.want {
 				t.Errorf("got %s, want %s", got, tc.want)
 			}

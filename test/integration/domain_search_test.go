@@ -69,7 +69,7 @@ func TestDomainSearch_IngestToSearchDomains(t *testing.T) {
 	v := vector.NewMemory(32)
 	emb := bagEmbedder{dim: 32}
 	if _, err := ingest.Ingest(ctx, st, ingest.Request{
-		TenantID: "t", LayerID: "L", Files: os.DirFS(dir),
+		TenantID: "t", LayerID: "l", Files: os.DirFS(dir),
 		Embedder: func(ctx context.Context, text string) ([]float32, error) {
 			vs, err := emb.Embed(ctx, []string{text})
 			if err != nil {
@@ -82,7 +82,7 @@ func TestDomainSearch_IngestToSearchDomains(t *testing.T) {
 		},
 		DomainVectorPut: func(ctx context.Context, tenantID, layerID, path string, vec []float32) error {
 			if vec == nil {
-				return v.Delete(ctx, tenantID, "L", path, core.DomainVectorVersion(layerID))
+				return v.Delete(ctx, tenantID, "l", path, core.DomainVectorVersion(layerID))
 			}
 			return v.Put(ctx, tenantID, layerID, path, core.DomainVectorVersion(layerID), vec)
 		},
@@ -91,7 +91,7 @@ func TestDomainSearch_IngestToSearchDomains(t *testing.T) {
 	}
 
 	reg := core.New(st, "t", []layer.Layer{
-		{ID: "L", Visibility: layer.Visibility{Public: true}, Precedence: 1},
+		{ID: "l", Visibility: layer.Visibility{Public: true}, Precedence: 1},
 	}).WithVectorSearch(v, emb)
 	id := layer.Identity{IsPublic: true}
 

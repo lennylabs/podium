@@ -16,6 +16,7 @@ import (
 	"github.com/lennylabs/podium/internal/yamlsafe"
 	"github.com/lennylabs/podium/pkg/audit"
 	"github.com/lennylabs/podium/pkg/layer"
+	"github.com/lennylabs/podium/pkg/layer/layerid"
 	"github.com/lennylabs/podium/pkg/registry/ingest"
 	"github.com/lennylabs/podium/pkg/store"
 )
@@ -229,6 +230,11 @@ func logFloorInvalidLayers(ctx context.Context, st store.Store, tenants []string
 			continue
 		}
 		for _, l := range layers {
+			// Spec: §4.6 (Stored layers whose ID breaks the rule) — such a
+			// layer runs no ingest cycle; warnInvalidLayerIDs names it.
+			if !layerid.Valid(l.ID) {
+				continue
+			}
 			reasons := layer.FloorReasons(l, floor, instances, def)
 			if len(reasons) == 0 {
 				continue
@@ -263,6 +269,12 @@ func tenantFloorChangeHook(st store.Store, att *ingest.AttestationConfig, sink a
 			emit = ingestAuditEmitter(ctx, sink, scrubber, caller, tenantID)
 		}
 		for _, lc := range layers {
+			// Spec: §4.6 (Stored layers whose ID breaks the rule) — the
+			// registry serves nothing from such a layer, so a floor change
+			// re-evaluates none of its versions, as the start does not.
+			if !layerid.Valid(lc.ID) {
+				continue
+			}
 			if err := att.Reevaluate(ctx, st, lc, clk, emit); err != nil {
 				log.Printf("attestation: layer %s (tenant %s): re-evaluate the links after a trust floor change: %v; the next ingest cycle of the layer runs it again", lc.ID, tenantID, err)
 			}

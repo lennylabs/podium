@@ -24,7 +24,7 @@ func TestDrainVectorRekey_WriterMarksTheEntryBeforeItsWrite(t *testing.T) {
 	got := fmt.Sprintf("re-embed failed=%d %v %s | drain %+v %v %s queued=%s", len(reembed.Failed), reembedErr, markedState,
 		res, err, failed.state(t, "a"), failed.queued(t))
 	want := "re-embed failed=1 <nil> a:new=false,old=true,entry=true | drain {Moved:0 Queued:1 Dropped:0 Failed:0} <nil> " +
-		"a:new=true,old=false,entry=false queued=[L/a]"
+		"a:new=true,old=false,entry=false queued=[l/a]"
 	if got != want {
 		t.Errorf("failed write after the mark:\n%s\nwant:\n%s", got, want)
 	}
@@ -49,7 +49,7 @@ func TestDrainVectorRekey_StopBetweenStepsFourAndFiveLeavesTheRowQueued(t *testi
 		if _, err := purgeDeprecated(f.ctx, f.st, time.Now()); err != nil {
 			t.Error(err)
 		}
-		if err := f.st.PutManifest(f.ctx, store.ManifestRecord{TenantID: "t", Layer: "L", ArtifactID: "a", Version: "1.0.0",
+		if err := f.st.PutManifest(f.ctx, store.ManifestRecord{TenantID: "t", Layer: "l", ArtifactID: "a", Version: "1.0.0",
 			ContentHash: "sha256:new", Type: "agent", Description: "a"}); err != nil {
 			t.Error(err)
 		}
@@ -57,7 +57,7 @@ func TestDrainVectorRekey_StopBetweenStepsFourAndFiveLeavesTheRowQueued(t *testi
 	}
 	res, err := f.reg.DrainVectorRekey(f.ctx, 0, time.Minute)
 	got := fmt.Sprintf("%+v %v queued=%s", res, err, f.queued(t))
-	if want := "{Moved:0 Queued:0 Dropped:1 Failed:1} <nil> queued=[L/a]"; got != want {
+	if want := "{Moved:0 Queued:0 Dropped:1 Failed:1} <nil> queued=[l/a]"; got != want {
 		t.Errorf("stop after step 4: %s, want %s", got, want)
 	}
 }

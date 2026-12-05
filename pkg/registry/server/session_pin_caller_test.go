@@ -40,7 +40,7 @@ func newSessionPinFixture(t *testing.T) *sessionPinFixture {
 			t.Fatalf("CreateTenant %s: %v", tenant, err)
 		}
 		if err := st.PutLayerConfig(ctx, store.LayerConfig{
-			TenantID: tenant, ID: "L", SourceType: "local", Order: 1, Public: true,
+			TenantID: tenant, ID: "l", SourceType: "local", Order: 1, Public: true,
 		}); err != nil {
 			t.Fatalf("PutLayerConfig %s: %v", tenant, err)
 		}
@@ -72,7 +72,7 @@ func (f *sessionPinFixture) put(t *testing.T, tenant, ver string, offset int) {
 	t.Helper()
 	if err := f.st.PutManifest(context.Background(), storetest.Seal(t, store.ManifestRecord{
 		TenantID: tenant, ArtifactID: "x", Version: ver,
-		ContentHash: "sha256:" + tenant + ver, Type: "agent", Layer: "L",
+		ContentHash: "sha256:" + tenant + ver, Type: "agent", Layer: "l",
 		IngestedAt: time.Date(2026, 3, 1, 9, offset, 0, 0, time.UTC),
 	}, nil, nil)); err != nil {
 		t.Fatalf("PutManifest %s x@%s: %v", tenant, ver, err)

@@ -39,7 +39,7 @@ func setupRegistryWithAudit(t *testing.T) (*core.Registry, *recorder) {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	if _, err := ingest.Ingest(context.Background(), st, ingest.Request{
-		TenantID: "t", LayerID: "L", Files: fstest.MapFS{
+		TenantID: "t", LayerID: "l", Files: fstest.MapFS{
 			"finance/x/ARTIFACT.md": &fstest.MapFile{Data: []byte(agentManifest("variance"))},
 		},
 	}); err != nil {
@@ -47,7 +47,7 @@ func setupRegistryWithAudit(t *testing.T) (*core.Registry, *recorder) {
 	}
 	rec := &recorder{}
 	reg := core.New(st, "t", []layer.Layer{
-		{ID: "L", Visibility: layer.Visibility{Public: true}, Precedence: 1},
+		{ID: "l", Visibility: layer.Visibility{Public: true}, Precedence: 1},
 	}).WithAudit(rec.emit)
 	return reg, rec
 }
@@ -133,7 +133,7 @@ func TestAudit_RecordsResolvedLayersAndResultSize(t *testing.T) {
 	if load.ResultSize != 1 {
 		t.Errorf("artifact.loaded ResultSize = %d, want 1", load.ResultSize)
 	}
-	if len(load.ResolvedLayers) != 1 || load.ResolvedLayers[0] != "L" {
+	if len(load.ResolvedLayers) != 1 || load.ResolvedLayers[0] != "l" {
 		t.Errorf("artifact.loaded ResolvedLayers = %v, want [L]", load.ResolvedLayers)
 	}
 
@@ -141,7 +141,7 @@ func TestAudit_RecordsResolvedLayersAndResultSize(t *testing.T) {
 	if search.ResultSize != 1 {
 		t.Errorf("artifacts.searched ResultSize = %d, want 1 match", search.ResultSize)
 	}
-	if len(search.ResolvedLayers) != 1 || search.ResolvedLayers[0] != "L" {
+	if len(search.ResolvedLayers) != 1 || search.ResolvedLayers[0] != "l" {
 		t.Errorf("artifacts.searched ResolvedLayers = %v, want [L]", search.ResolvedLayers)
 	}
 
@@ -259,14 +259,14 @@ func TestAudit_LoadDomainRecordsPassthroughCollapse(t *testing.T) {
 	for _, leaf := range []string{"x", "y"} {
 		if err := st.PutManifest(context.Background(), store.ManifestRecord{
 			TenantID: "t", ArtifactID: "a/b/c/d/" + leaf,
-			Version: "1.0.0", ContentHash: "sha256:" + leaf, Type: "skill", Layer: "L",
+			Version: "1.0.0", ContentHash: "sha256:" + leaf, Type: "skill", Layer: "l",
 		}); err != nil {
 			t.Fatalf("PutManifest: %v", err)
 		}
 	}
 	rec := &recorder{}
 	reg := core.New(st, "t", []layer.Layer{
-		{ID: "L", Visibility: layer.Visibility{Public: true}},
+		{ID: "l", Visibility: layer.Visibility{Public: true}},
 	}).WithAudit(rec.emit)
 	if _, err := reg.LoadDomain(context.Background(), publicID, "a", core.LoadDomainOptions{}); err != nil {
 		t.Fatalf("LoadDomain: %v", err)

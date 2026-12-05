@@ -670,23 +670,25 @@ describe("the usage page's view of one copy", () => {
     return screen.findByTestId('usage-copy');
   }
 
-  // Spec: §13.10 (Usage) — the page states which copy it counts. The layer
-  // comes from whoever wrote the link, so the note draws it as its own
-  // escaped, bounded bidirectional run, as the artifact viewer draws the
-  // layer of its address.
-  it('escapes, isolates, and bounds the layer it states', async () => {
-    const hostile = await openUsage('\u202eevil');
-    const run = hostile.querySelector('bdi') as HTMLElement;
-    expect(run.textContent).toBe('\\u202eevil');
-    expect(hostile.textContent).not.toContain('\u202e');
-    expect(hostile.textContent).toContain('Counting the copy in \\u202eevil.');
+  // Spec: §13.10 (Usage), §4.6 (Layer IDs) — the page states which copy it
+  // counts, drawing the layer as its own isolated run. The layer comes from
+  // whoever wrote the link, and a layer part that breaks the layer ID rule,
+  // such as a bidirectional override or an over-long value, names no layer,
+  // so the page counts the serving copy and states no copy.
+  it('states a valid layer and refuses one that breaks the rule', async () => {
+    const note = await openUsage('team-finance');
+    expect((note.querySelector('bdi') as HTMLElement).textContent).toBe('team-finance');
+    expect(note.textContent).toContain('Counting the copy in team-finance.');
 
-    cleanup();
-    const long = 'a'.repeat(3000);
-    const note = await openUsage(long);
-    const bounded = note.querySelector('bdi') as HTMLElement;
-    expect(bounded.textContent).toHaveLength(96);
-    expect(bounded.getAttribute('title')).toBe(long);
+    for (const hostile of ['\u202eevil', 'a'.repeat(3000), 'Team-Finance']) {
+      cleanup();
+      stubRegistry(shellStubs());
+      window.location.hash = usageHref(id, hostile);
+      render(<App />);
+      await screen.findByRole('heading', { name: 'Usage' });
+      expect(screen.queryByTestId('usage-copy')).toBeNull();
+      expect(document.body.textContent).not.toContain('\u202e');
+    }
   });
 });
 
@@ -1138,17 +1140,17 @@ describe('the Attestations tab of a copy', () => {
 
   // Spec: §13.10 (Artifact viewer), §4.2 (Layer-qualified references),
   // §4.7.9 — the command names the copy on the page: on an address that names
-  // a layer it carries `@layer:` and the canonical layer-ref, and its note
+  // a layer it carries `@layer:` and the layer ID, and its note
   // names the latest version of that copy rather than of the copy the reader
   // is served.
   it('names the copy on the page in the verify command and its note', async () => {
-    const viewer = await openViewer(artifactHref(id, { version: '1.0.0', layer: 'acme/legal', tab: 'attestations' }), {
-      [loadURL('1.0.0', 'acme/legal')]: { body: copyOf('acme/legal', '1.0.0', verifiedCopy) },
-      [loadURL('', 'acme/legal')]: { body: copyOf('acme/legal', '2.0.0', verifiedCopy) },
+    const viewer = await openViewer(artifactHref(id, { version: '1.0.0', layer: 'acme.legal', tab: 'attestations' }), {
+      [loadURL('1.0.0', 'acme.legal')]: { body: copyOf('acme.legal', '1.0.0', verifiedCopy) },
+      [loadURL('', 'acme.legal')]: { body: copyOf('acme.legal', '2.0.0', verifiedCopy) },
       [loadURL()]: { body: copyOf('alice-personal', '3.0.0', verifiedCopy) },
     });
     await within(viewer).findByTestId('attestations-tab');
-    expect(screen.getByTestId('attest-command').textContent).toBe('podium verify finance/ap/pay-invoice@layer:acme%2Flegal');
+    expect(screen.getByTestId('attest-command').textContent).toBe('podium verify finance/ap/pay-invoice@layer:acme.legal');
     await waitFor(() => {
       expect(screen.getByTestId('attest-verify').textContent).toContain('The command checks the latest version, v2.0.0.');
     });

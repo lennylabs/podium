@@ -26,7 +26,7 @@ func TestAttestationMembers_ListTheServedCopysLinksAlone(t *testing.T) {
 	}
 	at := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
 	var layers []layer.Layer
-	for i, l := range []string{"L", "M"} {
+	for i, l := range []string{"l", "m"} {
 		if err := st.PutLayerConfig(ctx, store.LayerConfig{TenantID: "t", ID: l, SourceType: "local", LocalPath: "/x", Public: true, Order: i + 1}); err != nil {
 			t.Fatal(err)
 		}
@@ -59,8 +59,8 @@ func TestAttestationMembers_ListTheServedCopysLinksAlone(t *testing.T) {
 		}
 		return out
 	}
-	got := view("L") + " | " + view("M") + " | " + view("")
-	if want := "L: 1 | M: 2 | M: 2"; got != want {
+	got := view("l") + " | " + view("m") + " | " + view("")
+	if want := "l: 1 | m: 2 | m: 2"; got != want {
 		t.Errorf("attestation members = %q, want %q", got, want)
 	}
 }

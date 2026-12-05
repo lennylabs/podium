@@ -238,7 +238,10 @@ func TestResolution_UnlistedLayersRankByID(t *testing.T) {
 
 // Spec: §4.6 (Resolution order) — two layers of one class that store one
 // order rank by layer ID compared byte by byte, the greater ID higher, and a
-// higher stored order ranks above both.
+// higher stored order ranks above both. The pair a0 and a.b orders one way
+// byte by byte ('0' is 0x30 and '.' is 0x2e) and the other way under a
+// collation that ignores punctuation (a0 before ab), so a store or a sort
+// that compares by collation fails here.
 func TestResolution_EqualOrdersRankByLayerID(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -246,17 +249,17 @@ func TestResolution_EqualOrdersRankByLayerID(t *testing.T) {
 	if err := st.CreateTenant(ctx, store.Tenant{ID: resTenant}); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
-	resLayer(t, st, store.LayerConfig{ID: "Zeta", Order: 5, Organization: true})
-	resLayer(t, st, store.LayerConfig{ID: "alpha", Order: 5, Organization: true})
+	resLayer(t, st, store.LayerConfig{ID: "a.b", Order: 5, Organization: true})
+	resLayer(t, st, store.LayerConfig{ID: "a0", Order: 5, Organization: true})
 	resLayer(t, st, store.LayerConfig{ID: "beta", Order: 4, Organization: true})
-	resRow(t, st, "Zeta", resID, "1.0.0", 3)
-	resRow(t, st, "alpha", resID, "2.0.0", 1)
+	resRow(t, st, "a.b", resID, "1.0.0", 3)
+	resRow(t, st, "a0", resID, "2.0.0", 1)
 	resRow(t, st, "beta", resID, "3.0.0", 9)
 	reg, err := core.New(st, resTenant, nil).WithLayerRows(ctx, resTenant)
 	if err != nil {
 		t.Fatalf("WithLayerRows: %v", err)
 	}
-	if got, want := resServed(t, reg, "carol", core.LoadArtifactOptions{}), "alpha 2.0.0 [Zeta,beta]"; got != want {
+	if got, want := resServed(t, reg, "carol", core.LoadArtifactOptions{}), "a0 2.0.0 [a.b,beta]"; got != want {
 		t.Errorf("served %q, want %q", got, want)
 	}
 }

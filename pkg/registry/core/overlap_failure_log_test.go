@@ -38,13 +38,13 @@ func captureLog(t *testing.T) *bytes.Buffer {
 func TestComputeOverlap_FailureLogNamesTheStep(t *testing.T) {
 	buf := captureLog(t)
 	key := func(id string) []vector.RowKey {
-		return []vector.RowKey{{Layer: "L", ArtifactID: id, Version: "1.0.0"}}
+		return []vector.RowKey{{Layer: "l", ArtifactID: id, Version: "1.0.0"}}
 	}
 
-	f := newOverlapFixture(t, []layer.Layer{publicLayer("L")})
-	f.put("a", "1.0.0", "L", "alpha", "", true)
-	f.put("b", "1.0.0", "L", "bravo", "", true)
-	f.put("n", "1.0.0", "L", "novector", "", false)
+	f := newOverlapFixture(t, []layer.Layer{publicLayer("l")})
+	f.put("a", "1.0.0", "l", "alpha", "", true)
+	f.put("b", "1.0.0", "l", "bravo", "", true)
+	f.put("n", "1.0.0", "l", "novector", "", false)
 	if res, _ := f.reg.ComputeOverlap(f.ctx, key("n")); res.Failed != 1 {
 		t.Fatalf("missing vector: %+v, want one failure", res)
 	}
@@ -53,10 +53,10 @@ func TestComputeOverlap_FailureLogNamesTheStep(t *testing.T) {
 		t.Fatalf("failing query: %+v, want one failure", res)
 	}
 
-	g := newOverlapFixture(t, []layer.Layer{publicLayer("L")})
+	g := newOverlapFixture(t, []layer.Layer{publicLayer("l")})
 	g.reg.WithVectorSearch(failingScorer{vector.NewMemory(4)}, overlapEmbedder{table: overlapVectors, model: "m1"})
-	g.put("a", "1.0.0", "L", "alpha", "", true)
-	g.put("b", "1.0.0", "L", "bravo", "", true)
+	g.put("a", "1.0.0", "l", "alpha", "", true)
+	g.put("b", "1.0.0", "l", "bravo", "", true)
 	if res, _ := g.reg.ComputeOverlap(g.ctx, key("a")); res.Failed != 1 {
 		t.Fatalf("failing scorer: %+v, want one failure", res)
 	}
@@ -78,7 +78,7 @@ func TestComputeOverlap_FailureLogNamesTheStep(t *testing.T) {
 	if !errors.Is(stepErr, errNoStoredVector) || stepErr.Error() != "stored-vector read: "+errNoStoredVector.Error() {
 		t.Errorf("step error = %q, want it to wrap the cause after the step name", stepErr)
 	}
-	logOverlapFailure(f.put("z", "1.0.0", "L", "zulu", "", false), errors.New("plain"))
+	logOverlapFailure(f.put("z", "1.0.0", "l", "zulu", "", false), errors.New("plain"))
 	if !strings.Contains(buf.String(), "computation for z@1.0.0 failed: plain") {
 		t.Errorf("an error without a step is not logged as a computation failure:\n%s", buf.String())
 	}

@@ -59,7 +59,7 @@ func TestIngest_ConcurrentConflict_SQLiteReportsConflicts(t *testing.T) {
 			<-ready
 			res, err := ingest.Ingest(ctx, st, ingest.Request{
 				TenantID: "t",
-				LayerID:  "L",
+				LayerID:  "l",
 				Files:    files,
 			})
 			if err != nil {
@@ -116,7 +116,7 @@ func TestStore_ImmutableViolation_IsStructured(t *testing.T) {
 		Type:        "skill",
 		Description: "desc",
 		Sensitivity: "low",
-		Layer:       "L",
+		Layer:       "l",
 		Frontmatter: []byte("---\ntype: skill\n---\n"),
 		Body:        []byte("body"),
 	}

@@ -402,6 +402,9 @@ func TestLayerEndpoint_RequestAndResponseAgreeOnNames(t *testing.T) {
 		// Spec: §4.7.11 (Visibility of a path-bootstrapped layer) — read-only
 		// members a start and a cycle write.
 		"visibility_source": true, "visibility_pending": true,
+		// Spec: §7.3.1 (The layer object) — marks a stored layer whose ID
+		// breaks the §4.6 layer ID rule; a registration cannot set it.
+		"invalid_id": true,
 	}
 
 	req := jsonTagNames(reflect.TypeOf(server.LayerRegisterRequest{}))

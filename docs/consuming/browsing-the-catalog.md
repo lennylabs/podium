@@ -402,7 +402,7 @@ type:
   holds the ID, the overlay answers the read, as it answers a `load_artifact`
   call that names no layer.
 - `podium://artifact/<id>@layer:<layer-ref>` reads one layer's copy, where
-  `<layer-ref>` is the layer ID in the canonical encoding that
+  `<layer-ref>` is the layer ID as
   [layer-qualified includes](../reference/cli#layer-qualified-includes)
   describe.
 

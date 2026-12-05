@@ -30,7 +30,7 @@ func deprecationFixture(t *testing.T, overrides map[string]func(*store.ManifestR
 	for _, v := range []string{"1.0.0", "2.0.0"} {
 		rec := store.ManifestRecord{
 			TenantID: tenant, ArtifactID: "team/x", Version: v,
-			ContentHash: "sha256:" + v, Type: "skill", Layer: "L",
+			ContentHash: "sha256:" + v, Type: "skill", Layer: "l",
 		}
 		if f := overrides[v]; f != nil {
 			f(&rec)
@@ -39,7 +39,7 @@ func deprecationFixture(t *testing.T, overrides map[string]func(*store.ManifestR
 			t.Fatalf("Put %s: %v", v, err)
 		}
 	}
-	return core.New(st, tenant, []layer.Layer{{ID: "L", Precedence: 1, Visibility: layer.Visibility{Public: true}}}), st
+	return core.New(st, tenant, []layer.Layer{{ID: "l", Precedence: 1, Visibility: layer.Visibility{Public: true}}}), st
 }
 
 func loadX(t *testing.T, reg *core.Registry, opts core.LoadArtifactOptions) *core.LoadArtifactResult {
@@ -123,9 +123,9 @@ func TestLoadArtifact_NewerWarningOmitsTheTargetOfAnUnadmittedRow(t *testing.T) 
 	if err := st.CreateTenant(ctx, store.Tenant{ID: "t"}); err != nil {
 		t.Fatal(err)
 	}
-	live := storetest.Seal(t, store.ManifestRecord{TenantID: "t", ArtifactID: "team/x", Version: "1.0.0", Type: "skill", Layer: "L"}, nil, nil)
+	live := storetest.Seal(t, store.ManifestRecord{TenantID: "t", ArtifactID: "team/x", Version: "1.0.0", Type: "skill", Layer: "l"}, nil, nil)
 	newer := storetest.Seal(t, store.ManifestRecord{
-		TenantID: "t", ArtifactID: "team/x", Version: "2.0.0", Type: "skill", Layer: "L", Deprecated: true,
+		TenantID: "t", ArtifactID: "team/x", Version: "2.0.0", Type: "skill", Layer: "l", Deprecated: true,
 		Frontmatter: []byte("---\ntype: skill\nversion: 2.0.0\ndeprecated: true\nreplaced_by: team/y\n---\n"),
 	}, nil, nil)
 	// The stored bytes now differ from the bytes the content hash covers.
@@ -135,7 +135,7 @@ func TestLoadArtifact_NewerWarningOmitsTheTargetOfAnUnadmittedRow(t *testing.T) 
 			t.Fatal(err)
 		}
 	}
-	reg := core.New(st, "t", []layer.Layer{{ID: "L", Precedence: 1, Visibility: layer.Visibility{Public: true}}})
+	reg := core.New(st, "t", []layer.Layer{{ID: "l", Precedence: 1, Visibility: layer.Visibility{Public: true}}})
 	got := loadX(t, reg, core.LoadArtifactOptions{})
 	if got.ReplacedBy != "" || got.DeprecationWarning != "version 2.0.0 of team/x is deprecated; this load serves version 1.0.0" {
 		t.Errorf("replaced_by=%q warning=%q, want no upgrade target from the unadmitted row", got.ReplacedBy, got.DeprecationWarning)

@@ -218,7 +218,7 @@ func layerUpdate(args []string) int {
 	if expected != nil {
 		body["expected_trust_requirements"] = expected
 	}
-	out, status := doJSON(*registry+"/v1/layers/update?id="+*id, "PUT", body)
+	out, status := doJSON(*registry+"/v1/layers/update?id="+neturl.QueryEscape(*id), "PUT", body)
 	if status >= 400 {
 		fmt.Fprintf(os.Stderr, "update failed: HTTP %d\n%s\n", status, out)
 		return 1
@@ -264,7 +264,7 @@ func layerWatch(args []string) int {
 		fmt.Fprintln(os.Stderr, "error: --interval must be positive")
 		return 2
 	}
-	url := *registry + "/v1/layers/reingest?id=" + id
+	url := *registry + "/v1/layers/reingest?id=" + neturl.QueryEscape(id)
 	for {
 		out, status := doJSON(url, "POST", nil)
 		if status >= 400 {
@@ -509,7 +509,7 @@ func layerUnregister(args []string) int {
 		fmt.Fprintln(os.Stderr, "error: --registry is required")
 		return 2
 	}
-	out, status := doJSON(*registry+"/v1/layers?id="+id, "DELETE", nil)
+	out, status := doJSON(*registry+"/v1/layers?id="+neturl.QueryEscape(id), "DELETE", nil)
 	if status >= 400 {
 		fmt.Fprintf(os.Stderr, "unregister failed: HTTP %d\n%s\n", status, out)
 		return 1
@@ -537,7 +537,7 @@ func layerRestore(args []string) int {
 		fmt.Fprintln(os.Stderr, "error: --registry is required")
 		return 2
 	}
-	out, status := doJSON(*registry+"/v1/layers/restore?id="+id, "POST", nil)
+	out, status := doJSON(*registry+"/v1/layers/restore?id="+neturl.QueryEscape(id), "POST", nil)
 	if status >= 400 {
 		fmt.Fprintf(os.Stderr, "restore failed: HTTP %d\n%s\n", status, out)
 		return 1
@@ -607,7 +607,7 @@ func layerReingest(args []string) int {
 	if len(req) > 0 {
 		body = req
 	}
-	out, status := doJSON(*registry+"/v1/layers/reingest?id="+id, "POST", body)
+	out, status := doJSON(*registry+"/v1/layers/reingest?id="+neturl.QueryEscape(id), "POST", body)
 	if status >= 400 {
 		writeRefusedRemovals(os.Stdout, out)
 		fmt.Fprintf(os.Stderr, "reingest failed: HTTP %d\n%s\n", status, out)

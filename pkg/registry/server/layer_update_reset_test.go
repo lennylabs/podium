@@ -429,8 +429,8 @@ func TestLayerUpdate_MarkResetEvents(t *testing.T) {
 		name, class string
 		cfg         store.LayerConfig
 	}{
-		{"admin-defined", "layer.config_changed", store.LayerConfig{TenantID: "t", ID: "L", SourceType: "git", Repo: trustRepo, Ref: "main", Public: true}},
-		{"user-defined", "layer.user_registered", store.LayerConfig{TenantID: "t", ID: "L", SourceType: "git", Repo: trustRepo, Ref: "main",
+		{"admin-defined", "layer.config_changed", store.LayerConfig{TenantID: "t", ID: "l", SourceType: "git", Repo: trustRepo, Ref: "main", Public: true}},
+		{"user-defined", "layer.user_registered", store.LayerConfig{TenantID: "t", ID: "l", SourceType: "git", Repo: trustRepo, Ref: "main",
 			UserDefined: true, Owner: "alice", Users: []string{"alice"}}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -439,14 +439,14 @@ func TestLayerUpdate_MarkResetEvents(t *testing.T) {
 			if err := h.st.PutLayerConfig(context.Background(), c.cfg); err != nil {
 				t.Fatal(err)
 			}
-			seedRecord(t, h.st, "L", strings.Repeat("a", 40))
+			seedRecord(t, h.st, "l", strings.Repeat("a", 40))
 			var got []string
 			seen := 0
 			for _, body := range []map[string]any{
 				{"reset_attestation_mark": true},
 				{"trust_mode": "none", "reset_attestation_mark": true},
 			} {
-				if resp, out := mustPut(t, h.base, "/v1/layers/update?id=L", body); resp.StatusCode != http.StatusOK {
+				if resp, out := mustPut(t, h.base, "/v1/layers/update?id=l", body); resp.StatusCode != http.StatusOK {
 					t.Fatalf("%v: %d %s", body, resp.StatusCode, out)
 				}
 				events := auditEvents(t, h)

@@ -25,16 +25,16 @@ func newSessionFixture(t *testing.T) *httptest.Server {
 	}
 	for _, m := range []store.ManifestRecord{
 		{TenantID: "default", ArtifactID: "team/a", Version: "1.0.0",
-			ContentHash: "sha256:a", Type: "skill", Layer: "L"},
+			ContentHash: "sha256:a", Type: "skill", Layer: "l"},
 		{TenantID: "default", ArtifactID: "team/b", Version: "1.0.0",
-			ContentHash: "sha256:b", Type: "skill", Layer: "L"},
+			ContentHash: "sha256:b", Type: "skill", Layer: "l"},
 	} {
 		if err := st.PutManifest(context.Background(), storetest.Seal(t, m, nil, nil)); err != nil {
 			t.Fatalf("PutManifest: %v", err)
 		}
 	}
 	reg := core.New(st, "default", []layer.Layer{
-		{ID: "L", Precedence: 1, Visibility: layer.Visibility{Public: true}},
+		{ID: "l", Precedence: 1, Visibility: layer.Visibility{Public: true}},
 	})
 	srv := server.New(reg)
 	ts := httptest.NewServer(srv.Handler())

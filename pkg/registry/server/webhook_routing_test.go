@@ -91,7 +91,7 @@ func TestPublishEvent_WindowlessReceiverGetsSingleEvent(t *testing.T) {
 	srv, _ := newRoutingServer(t, wstore, rr.srv.Client())
 
 	ctx := withAuditMeta(context.Background(), AuditMeta{TraceID: "trace-1", Email: "alice@acme.com"})
-	srv.PublishEvent(ctx, core.EventScope{TenantID: "default", Layers: []string{"L"}}, "artifact.published", map[string]any{"id": "finance/run"})
+	srv.PublishEvent(ctx, core.EventScope{TenantID: "default", Layers: []string{"l"}}, "artifact.published", map[string]any{"id": "finance/run"})
 
 	if !waitFor(t, func() bool { return rr.hits.Load() == 1 }) {
 		t.Fatalf("deliveries = %d, want 1", rr.hits.Load())
@@ -249,7 +249,7 @@ func TestPublishEvent_ListErrorSkipsOutboundDelivery(t *testing.T) {
 	srv := New(core.New(st, "default", nil), WithWebhooks(worker))
 
 	// Must not panic, and the bus publish proceeds.
-	srv.PublishEvent(context.Background(), core.EventScope{TenantID: "default", Layers: []string{"L"}}, "artifact.published", map[string]any{"id": "x"})
+	srv.PublishEvent(context.Background(), core.EventScope{TenantID: "default", Layers: []string{"l"}}, "artifact.published", map[string]any{"id": "x"})
 	// Give the fan-out goroutine time to hit the List error and return.
 	time.Sleep(100 * time.Millisecond)
 }

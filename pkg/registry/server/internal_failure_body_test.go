@@ -191,20 +191,20 @@ func TestInternalFailure_ReembedReasonsHideDependencies(t *testing.T) {
 	}
 	if err := st.PutManifest(context.Background(), storetest.Seal(t, store.ManifestRecord{
 		TenantID: "default", ArtifactID: "alpha", Version: "1.0.0",
-		Description: "alpha desc", Body: []byte("body alpha"), Layer: "L",
+		Description: "alpha desc", Body: []byte("body alpha"), Layer: "l",
 	}, nil, nil)); err != nil {
 		t.Fatal(err)
 	}
 	// A DOMAIN.md record of layer D, so the pass re-embeds a domain row too.
 	ctx := context.Background()
-	if err := st.PutLayerConfig(ctx, store.LayerConfig{TenantID: "default", ID: "D", SourceType: "local", LocalPath: t.TempDir(), Public: true}); err != nil {
+	if err := st.PutLayerConfig(ctx, store.LayerConfig{TenantID: "default", ID: "d", SourceType: "local", LocalPath: t.TempDir(), Public: true}); err != nil {
 		t.Fatal(err)
 	}
-	claim, _, _, err := ingest.ClaimLayer(ctx, st, "default", "D")
+	claim, _, _, err := ingest.ClaimLayer(ctx, st, "default", "d")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.PutDomain(ctx, store.DomainRecord{TenantID: "default", Path: "team", Layer: "D", Raw: []byte("---\ndescription: The team domain.\n---\n")}, claim); err != nil {
+	if err := st.PutDomain(ctx, store.DomainRecord{TenantID: "default", Path: "team", Layer: "d", Raw: []byte("---\ndescription: The team domain.\n---\n")}, claim); err != nil {
 		t.Fatal(err)
 	}
 	reg := core.New(st, "default", nil).WithVectorSearch(vector.NewMemory(8), leakingEmbedder{})
@@ -254,7 +254,7 @@ func TestInternalFailure_LoggedErrorCannotForgeALine(t *testing.T) {
 	if err := mem.CreateTenant(context.Background(), store.Tenant{ID: "t"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := mem.PutLayerConfig(context.Background(), store.LayerConfig{TenantID: "t", ID: "L", SourceType: "git", Repo: "https://git.acme.com/l.git", Public: true}); err != nil {
+	if err := mem.PutLayerConfig(context.Background(), store.LayerConfig{TenantID: "t", ID: "l", SourceType: "git", Repo: "https://git.acme.com/l.git", Public: true}); err != nil {
 		t.Fatal(err)
 	}
 	forged := errors.New("refused\nregistry: GET \"/v1/forged\": registry.unavailable (trace_id=00000000000000000000000000000001): forged")
@@ -266,7 +266,7 @@ func TestInternalFailure_LoggedErrorCannotForgeALine(t *testing.T) {
 	admin := httptest.NewServer(server.NewLayerEndpoint(mem, "t", nil).
 		WithAdminAuth(func(*http.Request) error { return errors.Join(core.ErrUnavailable, forged) }).Handler())
 	t.Cleanup(admin.Close)
-	if status, raw := call(t, http.MethodPost, reingest.URL+"/v1/layers/reingest?id=L", "", nil); status != http.StatusInternalServerError {
+	if status, raw := call(t, http.MethodPost, reingest.URL+"/v1/layers/reingest?id=l", "", nil); status != http.StatusInternalServerError {
 		t.Fatalf("reingest = %d %s, want 500", status, raw)
 	}
 	if status, raw := call(t, http.MethodPost, admin.URL+"/v1/layers", `{"id":"fresh","source_type":"local","local_path":"/srv/fresh"}`, nil); status != http.StatusForbidden {

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/lennylabs/podium/pkg/layer/layerid"
 	"github.com/lennylabs/podium/pkg/manifest"
 	"github.com/lennylabs/podium/pkg/version"
 )
@@ -52,6 +53,17 @@ func CheckRequestedID(id string) error {
 		return fail(CodeRequestMismatch, ConstraintIDForm, "the requested ID "+why, nil)
 	}
 	return nil
+}
+
+// RefuseRequestedLayerRef is the refusal of a requested reference whose
+// layer qualifier breaks the §4.6 layer ID rule, such as one that an earlier
+// release wrote with a percent-encoded byte. It is the
+// materialize.request_mismatch Failure with the constraint id_form that every
+// other malformed reference receives, with a reason that names the qualifier.
+//
+// Spec: §4.2 (Layer-qualified references), §4.7.11 (Well-formed requests)
+func RefuseRequestedLayerRef() error {
+	return fail(CodeRequestMismatch, ConstraintIDForm, "the layer qualifier of the requested reference breaks the layer ID rule: "+layerid.Rule, nil)
 }
 
 // CheckResourcePath applies the §4.7.11 well-formed rule to one resource

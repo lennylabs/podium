@@ -31,12 +31,12 @@ func quotaUsageFixture(t *testing.T, st store.Store, id layer.Identity) *httptes
 		body := []byte(strings.Repeat("b", n))
 		if err := st.PutManifest(ctx, store.ManifestRecord{
 			TenantID: "default", ArtifactID: id, Version: "1.0.0", ContentHash: "sha256:" + id,
-			Type: "agent", Layer: "L", Frontmatter: body, Body: body,
+			Type: "agent", Layer: "l", Frontmatter: body, Body: body,
 		}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	srv := server.New(core.New(st, "default", []layer.Layer{{ID: "L", Visibility: layer.Visibility{Public: true}}}),
+	srv := server.New(core.New(st, "default", []layer.Layer{{ID: "l", Visibility: layer.Visibility{Public: true}}}),
 		server.WithIdentityResolver(func(*http.Request) layer.Identity { return id }))
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
@@ -101,7 +101,7 @@ func TestQuota_FailedUsageReadIsUnavailable(t *testing.T) {
 	} {
 		st := quotaFailStore{store.NewMemory()}
 		ts := quotaUsageFixture(t, st.Store, id)
-		srv := server.New(core.New(st, "default", []layer.Layer{{ID: "L", Visibility: layer.Visibility{Public: true}}}),
+		srv := server.New(core.New(st, "default", []layer.Layer{{ID: "l", Visibility: layer.Visibility{Public: true}}}),
 			server.WithIdentityResolver(func(*http.Request) layer.Identity { return id }))
 		ts.Config.Handler = srv.Handler()
 		status, body := readQuota(t, ts)

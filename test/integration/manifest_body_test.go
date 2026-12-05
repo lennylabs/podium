@@ -49,7 +49,7 @@ func TestManifestBody_PresignedRoundTripSQLite(t *testing.T) {
 	doc := []byte("---\ntype: agent\nversion: 1.0.0\ndescription: Big glossary.\n---\n\n" + body)
 	if err := st.PutManifest(ctx, storetest.Seal(t, store.ManifestRecord{
 		TenantID: "default", ArtifactID: "finance/glossary", Version: "1.0.0",
-		ContentHash: "sha256:c", Type: "agent", Layer: "L",
+		ContentHash: "sha256:c", Type: "agent", Layer: "l",
 		Frontmatter: doc, Body: []byte(body),
 	}, nil, nil)); err != nil {
 		t.Fatalf("PutManifest: %v", err)
@@ -60,7 +60,7 @@ func TestManifestBody_PresignedRoundTripSQLite(t *testing.T) {
 		t.Fatalf("objectstore.Open: %v", err)
 	}
 	reg := core.New(st, "default", []layer.Layer{
-		{ID: "L", Precedence: 1, Visibility: layer.Visibility{Public: true}},
+		{ID: "l", Precedence: 1, Visibility: layer.Visibility{Public: true}},
 	})
 	srv := server.New(reg, server.WithObjectStore(objStore, "placeholder", time.Hour))
 	ts := httptest.NewServer(srv.Handler())

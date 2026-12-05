@@ -203,7 +203,7 @@ func TestVectorOutbox_RetriesTransientFailureToConsistentState(t *testing.T) {
 	}
 	res, err := ingest.Ingest(ctx, st, ingest.Request{
 		TenantID: "acme",
-		LayerID:  "L",
+		LayerID:  "l",
 		Files:    vectorOutboxFixture(),
 		Embedder: embedOne,
 		VectorPut: func(c context.Context, tid, layerID, id, ver string, v []float32) error {
@@ -211,7 +211,7 @@ func TestVectorOutbox_RetriesTransientFailureToConsistentState(t *testing.T) {
 		},
 		DomainVectorPut: func(c context.Context, tid, layerID, path string, v []float32) error {
 			if v == nil {
-				return vec.Delete(c, tid, "L", path, core.DomainVectorVersion(layerID))
+				return vec.Delete(c, tid, "l", path, core.DomainVectorVersion(layerID))
 			}
 			return vec.Put(c, tid, layerID, path, core.DomainVectorVersion(layerID), v)
 		},
@@ -292,7 +292,7 @@ func TestVectorOutbox_RetriesTransientFailureToConsistentState(t *testing.T) {
 	// landed and a configured backend, search is not degraded and the artifact
 	// is retrievable by a semantic query that matches its description.
 	reg := core.New(st, "acme", []layer.Layer{
-		{ID: "L", Visibility: layer.Visibility{Public: true}, Precedence: 1},
+		{ID: "l", Visibility: layer.Visibility{Public: true}, Precedence: 1},
 	}).WithVectorSearch(vec, emb)
 	id := layer.Identity{IsPublic: true}
 

@@ -228,7 +228,7 @@ func (acmeForge) Verify(_ []byte, signature, secret string) error {
 
 // trHookID needs escaping in a path segment, so the advertised URL pins that
 // each segment round-trips.
-const trHookID = "team space/hook"
+const trHookID = "team-space.hook"
 
 // deliver posts a GitHub-signed delivery to path, signed with secret.
 func (f *trFixture) deliver(t *testing.T, path, secret string) (int, []byte) {

@@ -21,7 +21,7 @@ func TestServer_SearchQPSRateLimited(t *testing.T) {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	reg := core.New(st, "default", []layer.Layer{
-		{ID: "L", Precedence: 1, Visibility: layer.Visibility{Public: true}},
+		{ID: "l", Precedence: 1, Visibility: layer.Visibility{Public: true}},
 	})
 	srv := server.New(reg,
 		server.WithQuotaLimiter(server.NewQuotaLimiter(server.QuotaLimits{SearchQPS: 1})),
@@ -54,7 +54,7 @@ func TestServer_LoadArtifactRateLimited(t *testing.T) {
 	st := store.NewMemory()
 	_ = st.CreateTenant(context.Background(), store.Tenant{ID: "default"})
 	reg := core.New(st, "default", []layer.Layer{
-		{ID: "L", Precedence: 1, Visibility: layer.Visibility{Public: true}},
+		{ID: "l", Precedence: 1, Visibility: layer.Visibility{Public: true}},
 	})
 	srv := server.New(reg,
 		server.WithQuotaLimiter(server.NewQuotaLimiter(server.QuotaLimits{MaterializeRate: 1})),

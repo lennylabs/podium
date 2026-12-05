@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"net/url"
@@ -183,6 +184,12 @@ func resolveArtifactSignature(registry, artifactID string) (servedAttestation, [
 // negotiation), §4.7.11 (Well-formed requests and records)
 func verifyRequest(arg string) (attest.Request, error) {
 	ref, err := version.ParseReference(arg)
+	// A qualifier that breaks the §4.6 layer ID rule, such as an earlier
+	// release's percent-encoded one, is refused with a reason that names it
+	// rather than the @ the well-formed rule reads.
+	if errors.Is(err, version.ErrInvalidLayerRef) && attest.CheckRequestedID(strings.SplitN(arg, "@", 2)[0]) == nil {
+		return attest.Request{}, attest.RefuseRequestedLayerRef()
+	}
 	if err != nil || ref.Pin != "" {
 		if err := attest.CheckRequestedID(arg); err != nil {
 			return attest.Request{}, err

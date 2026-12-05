@@ -26,7 +26,7 @@ func (listFailStore) ListLayerConfigs(context.Context, string) ([]store.LayerCon
 func TestAttestationServing_FloorDecisions(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	st, _ := attFixture(t, store.LayerConfig{TenantID: "t", ID: "L", SourceType: "local"}, store.LayerConfig{TenantID: "t", ID: "M", SourceType: "local", TrustMode: "warn"})
+	st, _ := attFixture(t, store.LayerConfig{TenantID: "t", ID: "l", SourceType: "local"}, store.LayerConfig{TenantID: "t", ID: "m", SourceType: "local", TrustMode: "warn"})
 	var checkErr error
 	check := func(_ context.Context, lc store.LayerConfig) (string, error) {
 		if lc.TrustMode == "warn" {
@@ -34,9 +34,9 @@ func TestAttestationServing_FloorDecisions(t *testing.T) {
 		}
 		return "", checkErr
 	}
-	reg := core.New(st, "t", []layer.Layer{{ID: "L", Visibility: layer.Visibility{Public: true}}}).WithAttestationPolicyCheck(check)
+	reg := core.New(st, "t", []layer.Layer{{ID: "l", Visibility: layer.Visibility{Public: true}}}).WithAttestationPolicyCheck(check)
 	invalid, err := reg.InvalidTrustLayers(ctx, "t")
-	if err != nil || len(invalid) != 1 || invalid[0] != (core.InvalidTrustLayer{ID: "M", Constraint: "below_floor"}) {
+	if err != nil || len(invalid) != 1 || invalid[0] != (core.InvalidTrustLayer{ID: "m", Constraint: "below_floor"}) {
 		t.Errorf("InvalidTrustLayers = %+v, %v", invalid, err)
 	}
 	checkErr = errors.New("floor refused")

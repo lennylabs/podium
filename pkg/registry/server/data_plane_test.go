@@ -55,7 +55,7 @@ func dataPlaneFixture(t *testing.T) (*httptest.Server, []byte, string) {
 	}
 	if err := st.PutManifest(context.Background(), storetest.Seal(t, store.ManifestRecord{
 		TenantID: "default", ArtifactID: "finance/run", Version: "1.0.0",
-		Type: "skill", Layer: "L",
+		Type: "skill", Layer: "l",
 		Resources: []store.ResourceRef{
 			{Path: "scripts/run.py", ContentHash: hashOf(small), Size: int64(len(small)), ContentType: "application/octet-stream", Inline: small},
 			{Path: "data/big.bin", ContentHash: hashOf(large), Size: int64(len(large)), ContentType: "application/octet-stream"},
@@ -66,7 +66,7 @@ func dataPlaneFixture(t *testing.T) (*httptest.Server, []byte, string) {
 	// Spec: §13.4 — admission reads the object-held body from the same
 	// object store the server presigns against.
 	reg := core.New(st, "default", []layer.Layer{
-		{ID: "L", Precedence: 1, Visibility: layer.Visibility{Public: true}},
+		{ID: "l", Precedence: 1, Visibility: layer.Visibility{Public: true}},
 	}).WithAdmission(nil, objStore, objectstore.DefaultReadTimeout)
 	srv := server.New(reg, server.WithObjectStore(objStore, "placeholder", time.Hour))
 	ts := httptest.NewServer(srv.Handler())

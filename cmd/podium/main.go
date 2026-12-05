@@ -1337,7 +1337,9 @@ func lintCmd(args []string) int {
 //
 // Spec: §7.3.1, §4.1, §4.6
 func runLint(ctx context.Context, stdout, stderr io.Writer, registry string, offline, asJSON bool, failOn lint.Severity) int {
-	reg, err := filesystem.Open(registry)
+	// Spec: §4.6 (Layer IDs) — lint refuses no directory name, so it runs
+	// on the workspace overlay and on a directory that derives no layer ID.
+	reg, err := filesystem.OpenForLint(registry)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
 		return 1

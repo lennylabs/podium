@@ -1417,6 +1417,11 @@ func run(ctx context.Context, stop func()) error {
 	if err := warnUndeclaredLayers(context.Background(), st, tenantID, cfg, log.Printf); err != nil {
 		return err
 	}
+	// Spec: §4.6 (Stored layers whose ID breaks the rule) — one warning per
+	// live layer an earlier release stored under an ID the rule refuses.
+	if err := warnInvalidLayerIDs(context.Background(), st, tenantID, log.Printf); err != nil {
+		return err
+	}
 	// PODIUM_LAYER_PATH: when set, ingest a filesystem registry at
 	// startup. Mirrors server.NewFromFilesystem for the pieces needed
 	// for search and load_artifact, and additionally persists a
@@ -3582,6 +3587,11 @@ func (c *Config) validate() error {
 	// check above, because it reads the configured instances.
 	if c.layerTrust.err != nil {
 		return c.layerTrust.err
+	}
+	// §4.6, §7.3.1: a declared layer whose id breaks the layer ID rule
+	// refuses the start with config.invalid.
+	if err := c.declaredLayerIDErr(); err != nil {
+		return err
 	}
 	if err := c.declaredLayerTrustErr(); err != nil {
 		return err

@@ -19,8 +19,8 @@ func newReembedHarness(t *testing.T) (*core.Registry, *fakeEmbedderRE, *vector.M
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	for _, m := range []store.ManifestRecord{
-		{TenantID: "t", ArtifactID: "a", Version: "1.0.0", Description: "a desc", Body: []byte("body a"), Layer: "L"},
-		{TenantID: "t", ArtifactID: "b", Version: "1.0.0", Description: "b desc", Body: []byte("body b"), Layer: "L"},
+		{TenantID: "t", ArtifactID: "a", Version: "1.0.0", Description: "a desc", Body: []byte("body a"), Layer: "l"},
+		{TenantID: "t", ArtifactID: "b", Version: "1.0.0", Description: "b desc", Body: []byte("body b"), Layer: "l"},
 	} {
 		if err := st.PutManifest(context.Background(), m); err != nil {
 			t.Fatalf("PutManifest: %v", err)
@@ -73,7 +73,7 @@ func TestReembed_OnlyMissingSkipsExisting(t *testing.T) {
 	t.Parallel()
 	reg, _, v := newReembedHarness(t)
 	// Pre-seed a vector for artifact "a" so the missing check skips it.
-	_ = v.Put(context.Background(), "t", "L", "a", "1.0.0", make([]float32, 8))
+	_ = v.Put(context.Background(), "t", "l", "a", "1.0.0", make([]float32, 8))
 	res, err := reg.Reembed(context.Background(), core.ReembedOptions{OnlyIfMissing: true})
 	if err != nil {
 		t.Fatalf("Reembed: %v", err)
@@ -102,7 +102,7 @@ func TestReembed_OnlyMissingScalesPast100Artifacts(t *testing.T) {
 		id := fmt.Sprintf("a%03d", i)
 		if err := st.PutManifest(context.Background(), store.ManifestRecord{
 			TenantID: "t", ArtifactID: id, Version: "1.0.0",
-			Description: id + " desc", Layer: "L",
+			Description: id + " desc", Layer: "l",
 		}); err != nil {
 			t.Fatalf("PutManifest: %v", err)
 		}
@@ -140,9 +140,9 @@ func TestReembed_SinceFiltersByIngestedAt(t *testing.T) {
 	}
 	cutoff := time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)
 	for _, m := range []store.ManifestRecord{
-		{TenantID: "t", ArtifactID: "old", Version: "1.0.0", Description: "old", Layer: "L", IngestedAt: cutoff.Add(-time.Hour)},
-		{TenantID: "t", ArtifactID: "fresh", Version: "1.0.0", Description: "fresh", Layer: "L", IngestedAt: cutoff.Add(time.Hour)},
-		{TenantID: "t", ArtifactID: "edge", Version: "1.0.0", Description: "edge", Layer: "L", IngestedAt: cutoff},
+		{TenantID: "t", ArtifactID: "old", Version: "1.0.0", Description: "old", Layer: "l", IngestedAt: cutoff.Add(-time.Hour)},
+		{TenantID: "t", ArtifactID: "fresh", Version: "1.0.0", Description: "fresh", Layer: "l", IngestedAt: cutoff.Add(time.Hour)},
+		{TenantID: "t", ArtifactID: "edge", Version: "1.0.0", Description: "edge", Layer: "l", IngestedAt: cutoff},
 	} {
 		if err := st.PutManifest(context.Background(), m); err != nil {
 			t.Fatalf("PutManifest: %v", err)
@@ -230,7 +230,7 @@ func TestReembedOne_EveryCopyOfTheVersion(t *testing.T) {
 	if err := st.CreateTenant(ctx, store.Tenant{ID: "t"}); err != nil {
 		t.Fatal(err)
 	}
-	for _, l := range []string{"L", "M"} {
+	for _, l := range []string{"l", "m"} {
 		if err := st.PutManifest(ctx, store.ManifestRecord{TenantID: "t", ArtifactID: "a", Version: "1.0.0", Description: "a of " + l,
 			ContentHash: "sha256:" + l, Layer: l}); err != nil {
 			t.Fatal(err)
@@ -243,7 +243,7 @@ func TestReembedOne_EveryCopyOfTheVersion(t *testing.T) {
 		t.Fatalf("ReembedOne: %v", err)
 	}
 	var layers []string
-	for _, l := range []string{"L", "M"} {
+	for _, l := range []string{"l", "m"} {
 		if _, _, err := v.StoredVector(ctx, "t", l, "a", "1.0.0"); err == nil {
 			layers = append(layers, l)
 		}
@@ -252,5 +252,41 @@ func TestReembedOne_EveryCopyOfTheVersion(t *testing.T) {
 	failed := reg.ReembedOne(ctx, "a", "1.0.0")
 	if len(layers) != 2 || e.hits != 3 || failed == nil {
 		t.Errorf("vectors written for %v after %d embeddings, failure %v; want both copies and a failed call", layers, e.hits, failed)
+	}
+}
+
+// Spec: §4.6 (Stored layers whose ID breaks the rule) — a re-embed writes no
+// vector for an artifact or a DOMAIN.md of a layer whose ID breaks the layer
+// ID rule, because the registry serves nothing from that layer.
+func TestReembed_SkipsLayersWhoseIDBreaksTheRule(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := store.NewMemory()
+	if err := st.CreateTenant(ctx, store.Tenant{ID: "t"}); err != nil {
+		t.Fatalf("CreateTenant: %v", err)
+	}
+	for _, m := range []store.ManifestRecord{
+		{TenantID: "t", ArtifactID: "a", Version: "1.0.0", Description: "a desc", Body: []byte("body a"), Layer: "l"},
+		{TenantID: "t", ArtifactID: "b", Version: "1.0.0", Description: "b desc", Body: []byte("body b"), Layer: "Team Finance"},
+	} {
+		if err := st.PutManifest(ctx, m); err != nil {
+			t.Fatalf("PutManifest: %v", err)
+		}
+	}
+	for _, d := range []store.DomainRecord{
+		{TenantID: "t", Layer: "l", Path: "finance", Raw: []byte("---\ndescription: finance\n---\n")},
+		{TenantID: "t", Layer: "Team Finance", Path: "payroll", Raw: []byte("---\ndescription: payroll\n---\n")},
+	} {
+		if err := st.PutDomain(ctx, d, ""); err != nil {
+			t.Fatalf("PutDomain: %v", err)
+		}
+	}
+	reg := core.New(st, "t", nil).WithVectorSearch(vector.NewMemory(8), &fakeEmbedderRE{dim: 8})
+	res, err := reg.Reembed(ctx, core.ReembedOptions{})
+	if err != nil {
+		t.Fatalf("Reembed: %v", err)
+	}
+	if res.Total != 2 || res.Succeeded != 2 || len(res.Failed) != 0 {
+		t.Errorf("Reembed = %+v, want the artifact and the DOMAIN.md of layer l alone", res)
 	}
 }

@@ -364,9 +364,9 @@ func TestSearchArtifacts_VectorOnlyMatchSurfaces(t *testing.T) {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	for _, m := range []store.ManifestRecord{
-		{TenantID: "t", ArtifactID: "alpha", Version: "1.0.0", ContentHash: "sha256:1", Type: "skill", Description: "alpha skill", Layer: "L"},
-		{TenantID: "t", ArtifactID: "beta", Version: "1.0.0", ContentHash: "sha256:2", Type: "skill", Description: "beta skill", Layer: "L"},
-		{TenantID: "t", ArtifactID: "gamma", Version: "1.0.0", ContentHash: "sha256:3", Type: "skill", Description: "unrelated widget", Layer: "L"},
+		{TenantID: "t", ArtifactID: "alpha", Version: "1.0.0", ContentHash: "sha256:1", Type: "skill", Description: "alpha skill", Layer: "l"},
+		{TenantID: "t", ArtifactID: "beta", Version: "1.0.0", ContentHash: "sha256:2", Type: "skill", Description: "beta skill", Layer: "l"},
+		{TenantID: "t", ArtifactID: "gamma", Version: "1.0.0", ContentHash: "sha256:3", Type: "skill", Description: "unrelated widget", Layer: "l"},
 	} {
 		if err := st.PutManifest(ctx, m); err != nil {
 			t.Fatalf("PutManifest: %v", err)
@@ -377,11 +377,11 @@ func TestSearchArtifacts_VectorOnlyMatchSurfaces(t *testing.T) {
 	// gamma's stored vector equals the query embedding (the semantic
 	// neighbor); alpha and beta sit on orthogonal axes. gamma shares no
 	// query term, so BM25 never scores it.
-	_ = v.Put(ctx, "t", "L", "gamma", "1.0.0", basis(dim, 2))
-	_ = v.Put(ctx, "t", "L", "alpha", "1.0.0", basis(dim, 0))
-	_ = v.Put(ctx, "t", "L", "beta", "1.0.0", basis(dim, 1))
+	_ = v.Put(ctx, "t", "l", "gamma", "1.0.0", basis(dim, 2))
+	_ = v.Put(ctx, "t", "l", "alpha", "1.0.0", basis(dim, 0))
+	_ = v.Put(ctx, "t", "l", "beta", "1.0.0", basis(dim, 1))
 	e := scriptedEmbedder{dim: dim, vecs: map[string][]float32{"alpha skill": basis(dim, 2)}}
-	reg := core.New(st, "t", []layer.Layer{{ID: "L", Visibility: layer.Visibility{Public: true}}}).
+	reg := core.New(st, "t", []layer.Layer{{ID: "l", Visibility: layer.Visibility{Public: true}}}).
 		WithVectorSearch(v, e)
 	res, err := reg.SearchArtifacts(ctx, publicID, core.SearchArtifactsOptions{Query: "alpha skill", TopK: 5})
 	if err != nil {

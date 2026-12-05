@@ -336,3 +336,19 @@ describe('capabilitiesOf', () => {
     ).toEqual({ manage_any_layer: true });
   });
 });
+
+// Spec: §7.3.1 (Layer IDs). A stored layer whose ID breaks the layer ID rule
+// takes no write but its unregister, for every caller, so every surface that
+// reads these predicates withholds the other controls.
+describe('a layer whose ID breaks the rule', () => {
+  const admin = { manage_any_layer: true } as Parameters<typeof mayTake>[2];
+  const target = { invalid_id: true, source_type: 'git' };
+  it('takes only an unregister', () => {
+    for (const op of ['update', 'restore', 'reingest', 'reorder', 'register'] as const) {
+      expect(mayTake(op, target, admin, 'erin')).toBe(false);
+    }
+    expect(mayTake('unregister', target, admin, 'erin')).toBe(true);
+    expect(mayChangeTrust(updateTarget(target), admin, 'erin')).toBe(false);
+    expect(mayChangeTrust(updateTarget({ source_type: 'git' }), admin, 'erin')).toBe(true);
+  });
+});

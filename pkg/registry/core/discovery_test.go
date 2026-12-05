@@ -24,13 +24,13 @@ func freshRegistry(t *testing.T, n int) *core.Registry {
 		if err := st.PutManifest(context.Background(), store.ManifestRecord{
 			TenantID: "t", ArtifactID: id, Version: "1.0.0",
 			ContentHash: "sha256:" + id, Type: "agent",
-			Layer: "L",
+			Layer: "l",
 		}); err != nil {
 			t.Fatalf("PutManifest %d: %v", i, err)
 		}
 	}
 	return core.New(st, "t", []layer.Layer{
-		{ID: "L", Visibility: layer.Visibility{Public: true}, Precedence: 1},
+		{ID: "l", Visibility: layer.Visibility{Public: true}, Precedence: 1},
 	})
 }
 
@@ -145,7 +145,7 @@ func nestedRegistry(t *testing.T) *core.Registry {
 	put := func(id string) {
 		if err := st.PutManifest(context.Background(), store.ManifestRecord{
 			TenantID: "t", ArtifactID: id, Version: "1.0.0",
-			ContentHash: "sha256:" + id, Type: "skill", Layer: "L",
+			ContentHash: "sha256:" + id, Type: "skill", Layer: "l",
 		}); err != nil {
 			t.Fatalf("PutManifest %s: %v", id, err)
 		}
@@ -156,7 +156,7 @@ func nestedRegistry(t *testing.T) *core.Registry {
 	put("finance/cap-markets/beta")
 	put("finance/cap-markets/gamma")
 	return core.New(st, "t", []layer.Layer{
-		{ID: "L", Visibility: layer.Visibility{Public: true}},
+		{ID: "l", Visibility: layer.Visibility{Public: true}},
 	})
 }
 
@@ -205,11 +205,11 @@ func TestLoadDomain_FoldPassthroughChains(t *testing.T) {
 	for _, leaf := range []string{"x", "y"} {
 		_ = st.PutManifest(context.Background(), store.ManifestRecord{
 			TenantID: "t", ArtifactID: "a/b/c/d/" + leaf,
-			Version: "1.0.0", ContentHash: "sha256:" + leaf, Type: "skill", Layer: "L",
+			Version: "1.0.0", ContentHash: "sha256:" + leaf, Type: "skill", Layer: "l",
 		})
 	}
 	reg := core.New(st, "t", []layer.Layer{
-		{ID: "L", Visibility: layer.Visibility{Public: true}},
+		{ID: "l", Visibility: layer.Visibility{Public: true}},
 	})
 	tru := true
 	res, err := reg.LoadDomain(context.Background(), publicID, "a", core.LoadDomainOptions{
@@ -232,11 +232,11 @@ func TestLoadDomain_FoldPassthroughDisabled(t *testing.T) {
 	for _, leaf := range []string{"x", "y"} {
 		_ = st.PutManifest(context.Background(), store.ManifestRecord{
 			TenantID: "t", ArtifactID: "a/b/c/d/" + leaf,
-			Version: "1.0.0", ContentHash: "sha256:" + leaf, Type: "skill", Layer: "L",
+			Version: "1.0.0", ContentHash: "sha256:" + leaf, Type: "skill", Layer: "l",
 		})
 	}
 	reg := core.New(st, "t", []layer.Layer{
-		{ID: "L", Visibility: layer.Visibility{Public: true}},
+		{ID: "l", Visibility: layer.Visibility{Public: true}},
 	})
 	off := false
 	res, err := reg.LoadDomain(context.Background(), publicID, "a", core.LoadDomainOptions{

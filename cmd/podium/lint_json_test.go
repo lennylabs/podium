@@ -410,3 +410,25 @@ func TestLintCmd_FailOnUsage(t *testing.T) {
 		t.Errorf("stderr = %q, want the usage error before the registry is opened", out)
 	}
 }
+
+// Spec: §4.6 (Layer IDs), §7.3.1 (podium lint output) — podium lint runs on
+// the workspace overlay, whose directory name is the reserved layer ID, and
+// on a directory whose name derives no layer ID, as a registry start and a
+// filesystem-source sync would refuse to.
+func TestRunLint_DirectoryNamesItCannotDerive(t *testing.T) {
+	parent := t.TempDir()
+	for _, name := range []string{"overlay", "日本"} {
+		root := filepath.Join(parent, name)
+		if err := os.MkdirAll(filepath.Join(root, "team", "notes"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		body := "---\ntype: agent\nversion: 1.0.0\ndescription: Prepares the notes the team keeps for its weekly planning meeting.\n---\n\nNotes.\n"
+		if err := os.WriteFile(filepath.Join(root, "team", "notes", "ARTIFACT.md"), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		var stdout, stderr bytes.Buffer
+		if rc := runLint(context.Background(), &stdout, &stderr, root, true, false, lint.SeverityError); rc != 0 {
+			t.Errorf("runLint(%s) = %d; stderr=%q", name, rc, stderr.String())
+		}
+	}
+}

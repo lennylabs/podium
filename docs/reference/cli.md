@@ -554,7 +554,7 @@ The lock file is written to `<target>/.podium/sync.lock`, at version 2. Each ent
 | Status | Cause |
 |:--|:--|
 | `1` | The run refused a record under the author attestation check, the request binding, the layer member check, or the well-formed rule, a version 2 record failed the target under the [record version floor](#record-version-floor) (see [Author attestation in `podium sync`](../signing-and-attestation/consumers/podium-sync)), the run dropped an artifact (see [Dropped artifacts](#dropped-artifacts)), the listing estimate exceeded its budget or an entry exceeded `max_entry_chars` under `check: error` (see [Listing budget](#listing-budget)), a delivery check failed on a one-shot sync, a `--config` target failed, or a `sync.yaml` scope failed to load on a `listing_budgets` value of the wrong YAML type. Under `--watch`, the command exits 1 on interrupt when any cycle it reported failed, dropped an artifact, or reported a listing excess or an entry that exceeded `max_entry_chars` under `check: error`. |
-| `2` | A scope that the run refuses as configuration (`config.invalid`): an exclude pattern with a layer qualifier, an include whose qualifier is not in the canonical encoding, or two layer-qualified includes that select two layers for one ID. The layer verification setting holds a value other than `true` or `false` (see [Layer verification](#layer-verification)). The consumer trust policy did not load (`config.attestation_policy_unavailable`), including when a `sync.yaml` scope or the `--config` file exists and cannot be read, is not valid YAML, holds a value the schema does not accept, or holds a YAML anchor or alias, `--on-unparseable`, `PODIUM_SYNC_ON_UNPARSEABLE`, or `defaults.on_unparseable` holds a value other than `keep` or `remove`, the signature policy or the verification key set did not resolve (see [Delivery verification](#delivery-verification)), or the `listing_budgets` entry for the run's harness is invalid. The entry check covers `--preview`, and a run that sets no harness runs the `none` adapter, so a `listing_budgets.none` entry exits 2 on it. |
+| `2` | A scope that the run refuses as configuration (`config.invalid`): an exclude pattern with a layer qualifier, an include whose qualifier breaks the [layer ID rule](../deployment/content/layers#layer-ids), or two layer-qualified includes that select two layers for one ID. The layer verification setting holds a value other than `true` or `false` (see [Layer verification](#layer-verification)). The consumer trust policy did not load (`config.attestation_policy_unavailable`), including when a `sync.yaml` scope or the `--config` file exists and cannot be read, is not valid YAML, holds a value the schema does not accept, or holds a YAML anchor or alias, `--on-unparseable`, `PODIUM_SYNC_ON_UNPARSEABLE`, or `defaults.on_unparseable` holds a value other than `keep` or `remove`, the signature policy or the verification key set did not resolve (see [Delivery verification](#delivery-verification)), or the `listing_budgets` entry for the run's harness is invalid. The entry check covers `--preview`, and a run that sets no harness runs the `none` adapter, so a `listing_budgets.none` entry exits 2 on it. |
 
 A drop and a listing report under `check: error` each add a cause for exit status 1 and leave the command's other exit statuses unchanged.
 
@@ -587,14 +587,14 @@ After a deliberate change, such as moving the target to a registry before 0.8.0 
 
 ##### Layer-qualified includes
 
-An include pattern can end in a layer qualifier, `@layer:<layer-ref>`, such as `finance/ap/pay-invoice@layer:team-finance` or `finance/**@layer:team-finance`. `<layer-ref>` is the layer ID in the canonical encoding: each ASCII letter, digit, `-`, `.`, `_`, and `~` is written as itself, and every other byte of the ID's UTF-8 encoding is written as `%` followed by two uppercase hexadecimal digits, so the layer `team finance` is written `team%20finance`. The qualifier is lowercase.
+An include pattern can end in a layer qualifier, `@layer:<layer-ref>`, such as `finance/ap/pay-invoice@layer:team-finance` or `finance/**@layer:team-finance`. `<layer-ref>` is the layer ID written as it is. The [layer ID rule](../deployment/content/layers#layer-ids) admits only lowercase letters, digits, `-`, `_`, and `.`, so a layer ID needs no encoding, and a qualifier that holds any other character, such as `%`, `~`, or an uppercase letter, is refused. The qualifier is lowercase.
 
 - A qualified include selects the named layer's copy of each matching ID that the caller can see, in place of the copy of the serving layer, and the sync loads that copy by naming the layer.
 - A qualified include of a layer that holds no copy of a matching ID selects nothing for that ID. An unqualified include that also matches the ID still selects the serving copy.
 - The workspace overlay does not replace the copy that a qualified include selects, nor the copy that a `toggles.add` entry recording a layer selects.
 - Against a local catalog, a qualified include selects the named layer's copy even when a higher-precedence layer overrides it, which is the copy a server started on the same directory serves for the include, and the lock records the named layer. The `overridden:` line then names the named layer's copy as the kept one and each other copy as overridden.
 - Two qualified includes that select copies from two layers for one ID make the run exit 2, and the message names the ID.
-- An exclude pattern with a qualifier, and a qualifier that is not in the canonical encoding, make the run exit 2 with `config.invalid` before any request.
+- An exclude pattern with a qualifier, and a qualifier that breaks the layer ID rule, make the run exit 2 with `config.invalid` before any request.
 
 `scope.include` in the lock records each pattern verbatim, a qualified one included. A release before 0.8.0 reads a qualified include as a glob that matches nothing.
 
@@ -773,7 +773,7 @@ podium sync override --add <id> --dry-run
 
 | Flag | Effect |
 |:--|:--|
-| `--add <id>` | Artifact ID to materialize on top of the profile. Repeatable. `<id>@layer:<layer-ref>`, with the layer in the canonical encoding of [Layer-qualified includes](#layer-qualified-includes), materializes that layer's copy in place of the serving copy. |
+| `--add <id>` | Artifact ID to materialize on top of the profile. Repeatable. `<id>@layer:<layer-ref>`, with the layer ID as [Layer-qualified includes](#layer-qualified-includes) describe, materializes that layer's copy in place of the serving copy. |
 | `--remove <id>` | Artifact ID to drop from the profile. Repeatable. It takes a bare ID, because a target holds one copy of an ID, and an ID with a qualifier is refused. |
 | `--reset` | Clear all toggles. |
 | `--dry-run` | Resolve and report. Writes nothing, runs no re-materialization, and reports no drop. |
@@ -1139,7 +1139,7 @@ podium layer register --id <id> --repo <git-url> [--ref <ref>] [--root <subpath>
 
 | Flag | Effect |
 |:--|:--|
-| `--id <id>` | Layer ID. Required. |
+| `--id <id>` | Layer ID. Required. 1 to 64 lowercase ASCII letters, digits, `-`, `_`, and `.`, beginning and ending with a letter or a digit, and not `overlay`, as [Layer IDs](../deployment/content/layers#layer-ids) describes. The registry refuses another ID with `registry.invalid_argument` and `details.constraint: "layer_id"`. |
 | `--repo <git-url>` | Git repository URL, for a `git` source. |
 | `--ref <ref>` | Git ref. |
 | `--root <subpath>` | Subpath under the repository. |
@@ -1288,6 +1288,8 @@ The caller's identity determines which layers appear:
 | A caller holding the per-tenant `admin` role | Every layer in the tenant. |
 | Any other authenticated caller | The layers that caller's identity admits, including that caller's own user-defined layers. |
 | A caller the registry resolves as anonymous | None. |
+
+A layer that a release before 0.8.0 stored under an ID the [layer ID rule](../deployment/content/layers#layer-ids) refuses carries `"invalid_id": true`. Such a layer is listed to a tenant admin and to the owner of a user-defined layer alone, and the registry serves nothing from it.
 | A caller whose credential fails verification | None. The request is refused rather than answered with an empty list. |
 | Any caller of an unauthenticated registry | Every layer in the tenant. |
 
@@ -1349,6 +1351,8 @@ podium layer unregister <id>
 | User-defined | The layer's stored owner, or a tenant admin. |
 
 A caller authorized on neither arm is rejected with `auth.forbidden`. An unauthenticated registry admits the request.
+
+The command sends `<id>` byte for byte, so it removes a layer that a release before 0.8.0 stored under an ID the layer ID rule refuses. Quote such an ID for the shell, as in `podium layer unregister 'Team Finance'`. Update, reorder, reingest, and restore refuse such a layer with `details.constraint: "layer_id"`.
 
 ### `podium layer restore`
 
@@ -2023,7 +2027,7 @@ podium verify --content-hash sha256:<hex> --signature <envelope> [--provider <na
 
 The `<artifact>` form asks the registry for a version 3 delivery record. It resolves the layer verification setting from `PODIUM_REQUIRE_LAYER_VERIFICATION`, then `defaults.require_layer_verification` in `sync.yaml`, then `false`, after it loads the consumer trust policy and before it sends the request. Under `true`, a version 2 record fails the request binding with `materialize.request_mismatch` and the constraint `delivery_record`, and the command exits 1. Under `false`, a version 2 record passes the binding. [Configuration](configuration#layer-verification-setting) describes the setting.
 
-The `<artifact>` argument can name one layer's copy as `<id>@layer:<layer-ref>`, with the layer in the canonical encoding of [layer-qualified includes](#layer-qualified-includes), such as `podium verify finance/close-books@layer:team-finance`. The command then reads that layer's copy and binds the record to that layer whatever the layer verification setting: a version 2 record, or a record of another layer, fails the request binding with `materialize.request_mismatch`, and the command exits 1. The argument takes no version: a pin, with or without a layer, and a layer-ref that is not canonical fail with `materialize.request_mismatch` and exit 1 before the request. An ID the named layer does not hold, or a layer the caller cannot see, is answered `404` and the command exits 1.
+The `<artifact>` argument can name one layer's copy as `<id>@layer:<layer-ref>`, with the layer ID as [layer-qualified includes](#layer-qualified-includes) describe, such as `podium verify finance/close-books@layer:team-finance`. The command then reads that layer's copy and binds the record to that layer whatever the layer verification setting: a version 2 record, or a record of another layer, fails the request binding with `materialize.request_mismatch`, and the command exits 1. The argument takes no version: a pin, with or without a layer, fails with `materialize.request_mismatch` and exits 1 before the request, and so does a layer qualifier that breaks the [layer ID rule](../deployment/content/layers#layer-ids), such as `@layer:team%20finance`, whose message states that the qualifier breaks the rule. An ID the named layer does not hold, or a layer the caller cannot see, is answered `404` and the command exits 1.
 
 The `<artifact>` form also reports the request binding and the author attestation check on standard output, under the consumer trust policy that `podium sync` loads. See [`podium verify`](../signing-and-attestation/consumers/podium-sync#check-one-artifact-with-podium-verify).
 

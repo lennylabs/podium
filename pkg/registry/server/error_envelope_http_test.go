@@ -33,7 +33,7 @@ func TestServer_SearchQPSEnvelope_RetryableWithHint(t *testing.T) {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	reg := core.New(st, "default", []layer.Layer{
-		{ID: "L", Precedence: 1, Visibility: layer.Visibility{Public: true}},
+		{ID: "l", Precedence: 1, Visibility: layer.Visibility{Public: true}},
 	})
 	srv := server.New(reg,
 		server.WithQuotaLimiter(server.NewQuotaLimiter(server.QuotaLimits{SearchQPS: 1})),

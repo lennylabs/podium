@@ -42,7 +42,10 @@ func TestReferenceRegistry_OpensAndWalks(t *testing.T) {
 	if reg.Mode != filesystem.ModeMultiLayer {
 		t.Errorf("Mode = %s, want multi-layer", reg.Mode)
 	}
-	wantLayers := []string{"org-defaults", "_shared", "team-finance", "personal"}
+	// Spec: §4.6 (Layer IDs) — each layer takes the derived ID of its
+	// directory name, so the directory _shared is the layer shared, and
+	// layer_order still names the directory.
+	wantLayers := []string{"org-defaults", "shared", "team-finance", "personal"}
 	if len(reg.Layers) != len(wantLayers) {
 		t.Fatalf("got %d layers, want %d", len(reg.Layers), len(wantLayers))
 	}

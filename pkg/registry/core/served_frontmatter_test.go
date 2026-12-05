@@ -17,7 +17,7 @@ import (
 func plainSkillRow(t *testing.T, id, ver string) store.ManifestRecord {
 	t.Helper()
 	return storetest.Seal(t, store.ManifestRecord{
-		TenantID: admTenant, ArtifactID: id, Version: ver, Layer: "L", Type: "skill",
+		TenantID: admTenant, ArtifactID: id, Version: ver, Layer: "l", Type: "skill",
 		Description: "The admitted description.", Body: []byte("Admitted skill prose.\n"),
 		SkillRaw: []byte(admPlainSkillMD),
 	}, nil, nil)

@@ -27,7 +27,8 @@ func warnUndeclaredLayers(ctx context.Context, st store.Store, tenantID string, 
 	}
 	for _, l := range layers {
 		if l.Declared && !declared[l.ID] {
-			logf("warning: layer %s was declared in registry.yaml and no longer is; it stays registered with its stored visibility and source; remove it with `podium layer unregister %s`", l.ID, l.ID)
+			id := logLayerID(l.ID)
+			logf("warning: layer %s was declared in registry.yaml and no longer is; it stays registered with its stored visibility and source; remove it with `podium layer unregister %s`", id, id)
 		}
 	}
 	return nil

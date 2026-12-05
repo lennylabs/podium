@@ -293,7 +293,10 @@ function DeletedRow({
   onRestore: (id: string) => void;
 }) {
   const window = recoveryWindow(layer);
-  const mayRestore = mayTake('restore', layer, caps, subject);
+  // Spec: §7.3.1 (Layer IDs). The registry refuses the restore of a layer
+  // whose ID breaks the layer ID rule, so its row offers none and says why.
+  const invalidID = layer.invalid_id === true;
+  const mayRestore = !invalidID && mayTake('restore', layer, caps, subject);
   return (
     <tr>
       <td className="mono layer-name">{layer.id}</td>
@@ -350,6 +353,11 @@ function DeletedRow({
             is read out of its row by a screen reader and every button sounds
             alike. The accessible name carries the layer the way the layer
             panel's per-row controls do. */}
+        {invalidID && (
+          <span className="quiet" data-testid={`restore-invalid-id-${layer.id}`}>
+            Its ID breaks the layer ID rule, so it cannot be restored.
+          </span>
+        )}
         {mayRestore && (
           <button
             type="button"

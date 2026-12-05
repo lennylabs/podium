@@ -39,7 +39,7 @@ func TestIngest_PublishedSkillPatternsAreIngested(t *testing.T) {
 	}
 	res, err := ingest.Ingest(ctx, st, ingest.Request{
 		TenantID: "t",
-		LayerID:  "L",
+		LayerID:  "l",
 		Files:    files,
 		Linter:   lint.NewIngestLinter(true),
 	})

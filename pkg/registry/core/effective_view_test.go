@@ -21,15 +21,15 @@ func TestEffectiveView_ListsLatestPerIDSorted(t *testing.T) {
 	for _, v := range []string{"1.0.0", "2.0.0"} {
 		_ = st.PutManifest(context.Background(), store.ManifestRecord{
 			TenantID: tenant, ArtifactID: "b/glossary", Version: v,
-			ContentHash: "sha256:" + v, Type: "agent", Layer: "L",
+			ContentHash: "sha256:" + v, Type: "agent", Layer: "l",
 		})
 	}
 	_ = st.PutManifest(context.Background(), store.ManifestRecord{
 		TenantID: tenant, ArtifactID: "a/policy", Version: "1.0.0",
-		ContentHash: "sha256:p", Type: "agent", Layer: "L",
+		ContentHash: "sha256:p", Type: "agent", Layer: "l",
 	})
 	reg := core.New(st, tenant, []layer.Layer{
-		{ID: "L", Visibility: layer.Visibility{Public: true}, Precedence: 1},
+		{ID: "l", Visibility: layer.Visibility{Public: true}, Precedence: 1},
 	})
 
 	view, err := reg.EffectiveView(context.Background(), publicID)
@@ -46,7 +46,7 @@ func TestEffectiveView_ListsLatestPerIDSorted(t *testing.T) {
 	if view[1].Version != "2.0.0" {
 		t.Errorf("b/glossary version = %q, want 2.0.0 (latest)", view[1].Version)
 	}
-	if view[0].Layer != "L" {
+	if view[0].Layer != "l" {
 		t.Errorf("a/policy layer = %q, want L", view[0].Layer)
 	}
 }
@@ -99,7 +99,7 @@ func TestEffectiveView_EmptyRegistry(t *testing.T) {
 	st := store.NewMemory()
 	_ = st.CreateTenant(context.Background(), store.Tenant{ID: tenant})
 	reg := core.New(st, tenant, []layer.Layer{
-		{ID: "L", Visibility: layer.Visibility{Public: true}, Precedence: 1},
+		{ID: "l", Visibility: layer.Visibility{Public: true}, Precedence: 1},
 	})
 	view, err := reg.EffectiveView(context.Background(), publicID)
 	if err != nil {

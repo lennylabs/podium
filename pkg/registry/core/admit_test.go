@@ -128,7 +128,7 @@ func (f *admFixture) admRow(t *testing.T, id string) store.ManifestRecord {
 	t.Helper()
 	big := bytes.Repeat([]byte("z"), objectstore.InlineCutoff+16)
 	return storetest.Seal(t, store.ManifestRecord{
-		TenantID: admTenant, ArtifactID: id, Version: "1.0.0", Layer: "L",
+		TenantID: admTenant, ArtifactID: id, Version: "1.0.0", Layer: "l",
 		Type: "agent", Frontmatter: admManifest("1.0.0", "sensitivity: medium\n"),
 		Resources: []store.ResourceRef{
 			{Path: "a.txt", Inline: []byte("small inline bytes")},
@@ -185,7 +185,7 @@ func TestAdmit_RefusesAndAdmitsStoredRows(t *testing.T) {
 		big := strings.Repeat("y", objectstore.InlineCutoff+32)
 		art := "---\ntype: agent\nversion: 1.0.0\ndescription: ingested\nsensitivity: high\ndeprecated: true\nreplaced_by: other/next\naudit_redact: [version]\n---\n\ningested body\n"
 		if _, err := ingest.Ingest(context.Background(), f.st, ingest.Request{
-			TenantID: admTenant, LayerID: "L",
+			TenantID: admTenant, LayerID: "l",
 			Files: fstest.MapFS{
 				"ops/x/ARTIFACT.md":  &fstest.MapFile{Data: []byte(art)},
 				"ops/x/data/big.bin": &fstest.MapFile{Data: []byte(big)},
@@ -430,7 +430,7 @@ func TestAdmit_RefusesAndAdmitsStoredRows(t *testing.T) {
 		t.Parallel()
 		f := newAdmFixture(t)
 		rec := storetest.Seal(t, store.ManifestRecord{
-			TenantID: admTenant, ArtifactID: "ops/bare", Version: "1.0.0", Layer: "L",
+			TenantID: admTenant, ArtifactID: "ops/bare", Version: "1.0.0", Layer: "l",
 			Type: "agent", Sensitivity: "high", ReplacedBy: "ops/next", Body: []byte("stored body"),
 		}, nil, f.key)
 		f.put(t, rec)
@@ -472,7 +472,7 @@ func (f *admFixture) registryWithFaults(signer sign.Provider) *core.Registry {
 func (f *admFixture) admPlainRow(t *testing.T, id, ver, extra string, signer sign.Provider) store.ManifestRecord {
 	t.Helper()
 	return storetest.Seal(t, store.ManifestRecord{
-		TenantID: admTenant, ArtifactID: id, Version: ver, Layer: "L", Type: "agent",
+		TenantID: admTenant, ArtifactID: id, Version: ver, Layer: "l", Type: "agent",
 		Frontmatter: admManifest(ver, extra),
 	}, nil, signer)
 }
@@ -604,7 +604,7 @@ func TestLoadArtifact_RevalidatedReadEventRedactsKeys(t *testing.T) {
 		t.Parallel()
 		f := newAdmFixture(t)
 		f.put(t, storetest.Seal(t, store.ManifestRecord{
-			TenantID: admTenant, ArtifactID: "ops/broken", Version: "1.0.0", Layer: "L", Type: "agent",
+			TenantID: admTenant, ArtifactID: "ops/broken", Version: "1.0.0", Layer: "l", Type: "agent",
 			Frontmatter: []byte("---\ntype: [unclosed\n---\n\nbody\n"),
 			AuditRedact: []string{"version"},
 		}, nil, nil))
@@ -622,7 +622,7 @@ func TestLoadArtifact_EmptyManifestKeepsStoredFields(t *testing.T) {
 	t.Parallel()
 	f := newAdmFixture(t)
 	f.put(t, storetest.Seal(t, store.ManifestRecord{
-		TenantID: admTenant, ArtifactID: "base/p", Version: "1.0.0", Layer: "L", Type: "agent",
+		TenantID: admTenant, ArtifactID: "base/p", Version: "1.0.0", Layer: "l", Type: "agent",
 		Frontmatter: nil,
 		AuditRedact: []string{"version"}, Deprecated: true, ReplacedBy: "base/q",
 	}, nil, nil))
@@ -713,7 +713,7 @@ const admPlainSkillMD = "---\nname: plain\ndescription: The admitted description
 func admTamperedPlainSkill(t *testing.T, id, skillRaw string) store.ManifestRecord {
 	t.Helper()
 	rec := storetest.Seal(t, store.ManifestRecord{
-		TenantID: admTenant, ArtifactID: id, Version: "1.0.0", Layer: "L",
+		TenantID: admTenant, ArtifactID: id, Version: "1.0.0", Layer: "l",
 		SkillRaw: []byte(skillRaw),
 	}, nil, nil)
 	rec.Type = "agent"
@@ -850,7 +850,7 @@ func TestAdmit_PlainSkillRowWithTagsOnlyServesEmptyFields(t *testing.T) {
 func admBothFilesSkill(t *testing.T, id, artifactExtra, column string) store.ManifestRecord {
 	t.Helper()
 	rec := storetest.Seal(t, store.ManifestRecord{
-		TenantID: admTenant, ArtifactID: id, Version: "1.0.0", Layer: "L", Type: "skill",
+		TenantID: admTenant, ArtifactID: id, Version: "1.0.0", Layer: "l", Type: "skill",
 		Frontmatter: []byte("---\ntype: skill\nversion: 1.0.0\n" + artifactExtra + "---\n"),
 		SkillRaw:    []byte("---\nname: both\ndescription: Both files.\nmetadata:\n  sensitivity: high\n---\n\nBoth-files prose.\n"),
 	}, nil, nil)
@@ -915,7 +915,7 @@ func TestLoadArtifact_SkillWithUnparseableSkillMDKeepsStoredFields(t *testing.T)
 	t.Parallel()
 	f := newAdmFixture(t)
 	f.put(t, storetest.Seal(t, store.ManifestRecord{
-		TenantID: admTenant, ArtifactID: "ops/legacy", Version: "1.0.0", Layer: "L", Type: "skill",
+		TenantID: admTenant, ArtifactID: "ops/legacy", Version: "1.0.0", Layer: "l", Type: "skill",
 		Sensitivity: "low", Body: []byte("Stored body.\n"),
 		Frontmatter: []byte("---\ntype: skill\nversion: 1.0.0\nsensitivity: high\ndeprecated: true\nreplaced_by: ops/next\n---\n"),
 		SkillRaw:    []byte("---\nname: [unclosed\n---\n\nBody.\n"),

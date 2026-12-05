@@ -36,7 +36,7 @@ func (l *limitedIndex) Query(ctx context.Context, tenant string, vec []float32, 
 func selfRowsThen(n int, tail ...vector.Match) []vector.Match {
 	out := make([]vector.Match, 0, n+len(tail))
 	for i := 0; i < n; i++ {
-		out = append(out, vector.Match{Layer: "L", ArtifactID: "a", Version: fmt.Sprintf("0.0.%d", i)})
+		out = append(out, vector.Match{Layer: "l", ArtifactID: "a", Version: fmt.Sprintf("0.0.%d", i)})
 	}
 	return append(out, tail...)
 }
@@ -46,11 +46,11 @@ func selfRowsThen(n int, tail ...vector.Match) []vector.Match {
 // b@1.0.0, and c@1.0.0.
 func limitedFixture(t *testing.T, idx *limitedIndex, neighbors int) *overlapFixture {
 	t.Helper()
-	f := newOverlapFixture(t, []layer.Layer{publicLayer("L")})
+	f := newOverlapFixture(t, []layer.Layer{publicLayer("l")})
 	f.reg.WithVectorSearch(idx, overlapEmbedder{model: "m1"}).
 		WithOverlapChecks(lint.Thresholds{}, lint.SemanticConfig{Enabled: true, Neighbors: neighbors})
 	for _, id := range []string{"a", "b", "c"} {
-		f.put(id, "1.0.0", "L", id, "", false)
+		f.put(id, "1.0.0", "l", id, "", false)
 	}
 	return f
 }
@@ -62,12 +62,12 @@ func limitedFixture(t *testing.T, idx *limitedIndex, neighbors int) *overlapFixt
 func TestComputeOverlap_WideningClampedToBackendLimit(t *testing.T) {
 	t.Parallel()
 	idx := &limitedIndex{
-		managedIndex: newManagedIndex(selfRowsThen(7, vector.Match{Layer: "L", ArtifactID: "b", Version: "1.0.0", Distance: 0.1},
-			vector.Match{Layer: "L", ArtifactID: "c", Version: "1.0.0", Distance: 0.2})),
+		managedIndex: newManagedIndex(selfRowsThen(7, vector.Match{Layer: "l", ArtifactID: "b", Version: "1.0.0", Distance: 0.1},
+			vector.Match{Layer: "l", ArtifactID: "c", Version: "1.0.0", Distance: 0.2})),
 		maxRows: 8, failAbove: 8,
 	}
 	f := limitedFixture(t, idx, 2)
-	res, err := f.reg.ComputeOverlap(f.ctx, []vector.RowKey{{Layer: "L", ArtifactID: "a", Version: "1.0.0"}})
+	res, err := f.reg.ComputeOverlap(f.ctx, []vector.RowKey{{Layer: "l", ArtifactID: "a", Version: "1.0.0"}})
 	if err != nil || res != (OverlapComputeResult{Computed: 1}) || ownedSummary(f.records()) != "a>b" {
 		t.Fatalf("ComputeOverlap = %+v, %v; records %s; want a computed with its one peer within 8 rows",
 			res, err, ownedSummary(f.records()))
@@ -87,15 +87,15 @@ func TestComputeOverlap_WideningClampedToBackendLimit(t *testing.T) {
 func TestComputeOverlap_LaterQueryFailureKeepsPeers(t *testing.T) {
 	t.Parallel()
 	matches := []vector.Match{
-		{Layer: "L", ArtifactID: "a", Version: "0.9.0"},
-		{Layer: "L", ArtifactID: "b", Version: "1.0.0", Distance: 0.1},
-		{Layer: "L", ArtifactID: "a", Version: "0.8.0"},
-		{Layer: "L", ArtifactID: "a", Version: "0.7.0"},
-		{Layer: "L", ArtifactID: "c", Version: "1.0.0", Distance: 0.3},
+		{Layer: "l", ArtifactID: "a", Version: "0.9.0"},
+		{Layer: "l", ArtifactID: "b", Version: "1.0.0", Distance: 0.1},
+		{Layer: "l", ArtifactID: "a", Version: "0.8.0"},
+		{Layer: "l", ArtifactID: "a", Version: "0.7.0"},
+		{Layer: "l", ArtifactID: "c", Version: "1.0.0", Distance: 0.3},
 	}
 	idx := &limitedIndex{managedIndex: newManagedIndex(matches), failAbove: 3}
 	f := limitedFixture(t, idx, 2)
-	key := []vector.RowKey{{Layer: "L", ArtifactID: "a", Version: "1.0.0"}}
+	key := []vector.RowKey{{Layer: "l", ArtifactID: "a", Version: "1.0.0"}}
 	res, err := f.reg.ComputeOverlap(f.ctx, key)
 	runs, _ := f.st.ListOverlapComputations(f.ctx, "t")
 	if err != nil || res != (OverlapComputeResult{Computed: 1}) || ownedSummary(f.records()) != "a>b" || len(runs) != 1 {
@@ -117,14 +117,14 @@ func TestComputeOverlap_LaterQueryFailureKeepsPeers(t *testing.T) {
 // newer version is ingested while the computation queries the index.
 func TestComputeOverlap_SupersededVersionStoresNothing(t *testing.T) {
 	t.Parallel()
-	f := newOverlapFixture(t, []layer.Layer{publicLayer("L")})
-	f.put("a", "1.0.0", "L", "alpha", "", true)
-	f.put("b", "1.0.0", "L", "bravo", "", true)
+	f := newOverlapFixture(t, []layer.Layer{publicLayer("l")})
+	f.put("a", "1.0.0", "l", "alpha", "", true)
+	f.put("b", "1.0.0", "l", "bravo", "", true)
 	f.idx.onQuery = func() {
 		f.idx.onQuery = nil
-		f.put("a", "2.0.0", "L", "alpha", "", false)
+		f.put("a", "2.0.0", "l", "alpha", "", false)
 	}
-	res, err := f.reg.ComputeOverlap(f.ctx, []vector.RowKey{{Layer: "L", ArtifactID: "a", Version: "1.0.0"}})
+	res, err := f.reg.ComputeOverlap(f.ctx, []vector.RowKey{{Layer: "l", ArtifactID: "a", Version: "1.0.0"}})
 	runs, _ := f.st.ListOverlapComputations(f.ctx, "t")
 	if err != nil || res != (OverlapComputeResult{}) || len(f.records()) != 0 || len(runs) != 0 {
 		t.Errorf("ComputeOverlap = %+v, %v; records %+v, entries %+v; want nothing stored and no failure counted",
@@ -138,14 +138,14 @@ func TestComputeOverlap_SupersededVersionStoresNothing(t *testing.T) {
 // set it read at its start.
 func TestRefreshOverlap_KeepsNewerComputation(t *testing.T) {
 	t.Parallel()
-	f := newOverlapFixture(t, []layer.Layer{publicLayer("L")})
-	f.put("a", "1.0.0", "L", "alpha", "", true)
-	f.put("b", "1.0.0", "L", "bravo", "", true)
+	f := newOverlapFixture(t, []layer.Layer{publicLayer("l")})
+	f.put("a", "1.0.0", "l", "alpha", "", true)
+	f.put("b", "1.0.0", "l", "bravo", "", true)
 	var nested error
 	f.idx.onQuery = func() {
 		f.idx.onQuery = nil
-		f.put("a", "2.0.0", "L", "alpha", "", true)
-		_, nested = f.reg.ComputeOverlap(f.ctx, []vector.RowKey{{Layer: "L", ArtifactID: "a", Version: "2.0.0"}})
+		f.put("a", "2.0.0", "l", "alpha", "", true)
+		_, nested = f.reg.ComputeOverlap(f.ctx, []vector.RowKey{{Layer: "l", ArtifactID: "a", Version: "2.0.0"}})
 	}
 	res, err := f.reg.RefreshOverlap(f.ctx)
 	runs, _ := f.st.ListOverlapComputations(f.ctx, "t")
@@ -185,16 +185,16 @@ func (s *hookedOverlapStore) ListOverlapRecords(ctx context.Context, tenant stri
 // and its computation entry.
 func TestRefreshOverlap_KeepsArtifactComputedMidPass(t *testing.T) {
 	t.Parallel()
-	f := newOverlapFixture(t, []layer.Layer{publicLayer("L")})
-	f.put("a", "1.0.0", "L", "alpha", "", true)
+	f := newOverlapFixture(t, []layer.Layer{publicLayer("l")})
+	f.put("a", "1.0.0", "l", "alpha", "", true)
 	hs := &hookedOverlapStore{Memory: f.st}
-	reg := New(hs, "t", []layer.Layer{publicLayer("L")}).
+	reg := New(hs, "t", []layer.Layer{publicLayer("l")}).
 		WithVectorSearch(f.idx, overlapEmbedder{table: overlapVectors, model: "m1"}).
 		WithOverlapChecks(lint.Thresholds{}, lint.SemanticConfig{Enabled: true})
 	var computeErr error
 	hs.beforeRecords = func() {
-		f.put("x", "1.0.0", "L", "bravo", "", true)
-		_, computeErr = reg.ComputeOverlap(f.ctx, []vector.RowKey{{Layer: "L", ArtifactID: "x", Version: "1.0.0"}})
+		f.put("x", "1.0.0", "l", "bravo", "", true)
+		_, computeErr = reg.ComputeOverlap(f.ctx, []vector.RowKey{{Layer: "l", ArtifactID: "x", Version: "1.0.0"}})
 	}
 	if _, err := reg.RefreshOverlap(f.ctx); err != nil || computeErr != nil {
 		t.Fatalf("RefreshOverlap: %v (mid-pass computation: %v)", err, computeErr)
@@ -213,14 +213,14 @@ func TestRefreshOverlap_KeepsArtifactComputedMidPass(t *testing.T) {
 // neither computed nor failed.
 func TestComputeOverlap_StoreRefusalIsNotAFailure(t *testing.T) {
 	t.Parallel()
-	f := newOverlapFixture(t, []layer.Layer{publicLayer("L")})
-	f.put("a", "1.0.0", "L", "alpha", "", true)
-	f.put("b", "1.0.0", "L", "bravo", "", true)
-	newer := store.OverlapComputation{Layer: "L", ArtifactID: "a", Version: "9.0.0", ModelID: "m1", ComputedAt: overlapNow.Add(1)}
+	f := newOverlapFixture(t, []layer.Layer{publicLayer("l")})
+	f.put("a", "1.0.0", "l", "alpha", "", true)
+	f.put("b", "1.0.0", "l", "bravo", "", true)
+	newer := store.OverlapComputation{Layer: "l", ArtifactID: "a", Version: "9.0.0", ModelID: "m1", ComputedAt: overlapNow.Add(1)}
 	if err := f.st.ReplaceOverlapRecords(f.ctx, "t", newer, nil); err != nil {
 		t.Fatalf("ReplaceOverlapRecords: %v", err)
 	}
-	res, err := f.reg.ComputeOverlap(f.ctx, []vector.RowKey{{Layer: "L", ArtifactID: "a", Version: "1.0.0"}})
+	res, err := f.reg.ComputeOverlap(f.ctx, []vector.RowKey{{Layer: "l", ArtifactID: "a", Version: "1.0.0"}})
 	runs, _ := f.st.ListOverlapComputations(f.ctx, "t")
 	if err != nil || res != (OverlapComputeResult{}) || len(runs) != 1 || runs[0].Version != "9.0.0" || len(f.records()) != 0 {
 		t.Errorf("ComputeOverlap = %+v, %v; entries %+v; want the refusal skipped and the newer entry kept", res, err, runs)
@@ -248,13 +248,13 @@ func (s *listingCountStore) ListManifests(ctx context.Context, tenant string) ([
 // each of its computations as failed.
 func TestRebuildOverlap_ConfirmsPerChunk(t *testing.T) {
 	t.Parallel()
-	f := newOverlapFixture(t, []layer.Layer{publicLayer("L")})
+	f := newOverlapFixture(t, []layer.Layer{publicLayer("l")})
 	n := overlapConfirmChunk + 1
 	for i := 0; i < n; i++ {
-		f.put(fmt.Sprintf("a%02d", i), "1.0.0", "L", "alpha", "", true)
+		f.put(fmt.Sprintf("a%02d", i), "1.0.0", "l", "alpha", "", true)
 	}
 	cs := &listingCountStore{Memory: f.st}
-	reg := New(cs, "t", []layer.Layer{publicLayer("L")}).
+	reg := New(cs, "t", []layer.Layer{publicLayer("l")}).
 		WithVectorSearch(f.idx, overlapEmbedder{table: overlapVectors, model: "m1"}).
 		WithOverlapChecks(lint.Thresholds{}, lint.SemanticConfig{Enabled: true})
 	res, err := reg.RebuildOverlap(f.ctx)

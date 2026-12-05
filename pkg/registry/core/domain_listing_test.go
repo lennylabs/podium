@@ -50,7 +50,7 @@ func seedListing(t *testing.T, st store.Store, w listingWorld) *core.Registry {
 	for _, r := range w.rows {
 		lay := r.layer
 		if lay == "" {
-			lay = "L1"
+			lay = "l1"
 		}
 		ver := r.version
 		if ver == "" {
@@ -80,7 +80,7 @@ func seedListing(t *testing.T, st store.Store, w listingWorld) *core.Registry {
 	}
 	layers := w.layers
 	if layers == nil {
-		layers = []layer.Layer{{ID: "L1", Visibility: layer.Visibility{Public: true}, Precedence: 1}}
+		layers = []layer.Layer{{ID: "l1", Visibility: layer.Visibility{Public: true}, Precedence: 1}}
 	}
 	return core.New(st, "t", layers)
 }
@@ -102,11 +102,11 @@ func foldWorld() listingWorld {
 		"y/ext",
 	}
 	w := listingWorld{domains: map[string]string{
-		"L1\x00x":     "---\ninclude:\n  - y/ext\n  - x/big/b1\nexclude:\n  - x/excl\ndiscovery:\n  fold_below_artifacts: 6\n  featured:\n    - x/a1\n    - x/big/b2\n---\n",
-		"L1\x00x/s":   "---\nexclude:\n  - x/s/gone\n---\n",
-		"L1\x00x/s/u": "---\nunlisted: true\n---\n",
-		"L1\x00x/s/t": "---\ninclude:\n  - x/s/u/imported\n---\n",
-		"L1\x00x/big": "---\ndiscovery:\n  featured:\n    - x/big/b3\n---\n",
+		"l1\x00x":     "---\ninclude:\n  - y/ext\n  - x/big/b1\nexclude:\n  - x/excl\ndiscovery:\n  fold_below_artifacts: 6\n  featured:\n    - x/a1\n    - x/big/b2\n---\n",
+		"l1\x00x/s":   "---\nexclude:\n  - x/s/gone\n---\n",
+		"l1\x00x/s/u": "---\nunlisted: true\n---\n",
+		"l1\x00x/s/t": "---\ninclude:\n  - x/s/u/imported\n---\n",
+		"l1\x00x/big": "---\ndiscovery:\n  featured:\n    - x/big/b3\n---\n",
 	}}
 	for _, id := range ids {
 		w.rows = append(w.rows, listingRow{id: id})
@@ -547,8 +547,8 @@ func TestDomainListing_NotFound(t *testing.T) {
 	t.Parallel()
 	w := foldWorld()
 	w.rows = append(w.rows, listingRow{id: "z/u/hidden"})
-	w.domains["L1\x00z/u"] = "---\nunlisted: true\n---\n"
-	w.domains["L1\x00only"] = "---\ndescription: a domain with no artifact\n---\n"
+	w.domains["l1\x00z/u"] = "---\nunlisted: true\n---\n"
+	w.domains["l1\x00only"] = "---\ndescription: a domain with no artifact\n---\n"
 	reg := seedListing(t, store.NewMemory(), w)
 	ctx := context.Background()
 	for _, path := range []string{"nope", "x/s/u", "x/s/u/deeper", "z", "z/u", "x/a1"} {
@@ -680,8 +680,8 @@ func TestDomainListing_StoreBackends(t *testing.T) {
 			counter := core.NewUsageCounter(clock.NewFrozen(listingBase.Add(10 * 24 * time.Hour)))
 			reg = reg.WithUsageCounts(counter)
 			if err := st.AddUsageCounts(context.Background(), "t", []store.UsageCount{
-				{Day: "2026-11-05", Layer: "L1", ArtifactID: "x/big/b4", Client: "mcp", Harness: "claude-code", Loads: 7},
-				{Day: "2026-11-06", Layer: "L1", ArtifactID: "x/s/keep", Client: "mcp", Harness: "claude-code", Loads: 2},
+				{Day: "2026-11-05", Layer: "l1", ArtifactID: "x/big/b4", Client: "mcp", Harness: "claude-code", Loads: 7},
+				{Day: "2026-11-06", Layer: "l1", ArtifactID: "x/s/keep", Client: "mcp", Harness: "claude-code", Loads: 2},
 			}); err != nil {
 				t.Fatal(err)
 			}

@@ -105,11 +105,11 @@ func TestNamesHiddenVersion_ComparesVisibleRowsAndHiddenLayers(t *testing.T) {
 // it and the other copy of x nearer still.
 func copyFixture(t *testing.T) *overlapFixture {
 	t.Helper()
-	f := newOverlapFixture(t, []layer.Layer{publicLayer("L"), publicLayer("M")})
-	f.put("x", "1.0.0", "L", "alpha copy in L", "", true)
-	f.put("x", "2.0.0", "M", "alpha copy in M", "", true)
-	f.put("b", "1.0.0", "L", "bravo", "", true)
-	f.put("c", "1.0.0", "M", "delta", "", true)
+	f := newOverlapFixture(t, []layer.Layer{publicLayer("l"), publicLayer("m")})
+	f.put("x", "1.0.0", "l", "alpha copy in L", "", true)
+	f.put("x", "2.0.0", "m", "alpha copy in M", "", true)
+	f.put("b", "1.0.0", "l", "bravo", "", true)
+	f.put("c", "1.0.0", "m", "delta", "", true)
 	return f
 }
 
@@ -147,13 +147,13 @@ func TestComputeOverlap_PerCopy(t *testing.T) {
 	t.Parallel()
 	f := copyFixture(t)
 	keys := []vector.RowKey{
-		{Layer: "L", ArtifactID: "x", Version: "1.0.0"},
-		{Layer: "M", ArtifactID: "x", Version: "2.0.0"},
-		{Layer: "M", ArtifactID: "x", Version: "1.0.0"},
+		{Layer: "l", ArtifactID: "x", Version: "1.0.0"},
+		{Layer: "m", ArtifactID: "x", Version: "2.0.0"},
+		{Layer: "m", ArtifactID: "x", Version: "1.0.0"},
 	}
 	res, err := f.reg.ComputeOverlap(f.ctx, keys)
 	got := fmt.Sprintf("%+v %v | %s | %s", res, err, recordSummary(f.records()), entrySummary(t, f))
-	want := "{Computed:2 Failed:0} <nil> | L/x>L/b M/x>L/b L/x>M/c M/x>M/c | L/x@1.0.0 M/x@2.0.0"
+	want := "{Computed:2 Failed:0} <nil> | l/x>l/b m/x>l/b l/x>m/c m/x>m/c | l/x@1.0.0 m/x@2.0.0"
 	if got != want {
 		t.Errorf("per-copy computation:\n got  %s\n want %s", got, want)
 	}
@@ -167,11 +167,11 @@ func TestIngestSemanticOverlap_NamesEachPeerCopy(t *testing.T) {
 	t.Parallel()
 	f := copyFixture(t)
 	keys := []vector.RowKey{
-		{Layer: "L", ArtifactID: "x", Version: "1.0.0"},
-		{Layer: "M", ArtifactID: "x", Version: "2.0.0"},
-		{Layer: "L", ArtifactID: "b", Version: "1.0.0"},
+		{Layer: "l", ArtifactID: "x", Version: "1.0.0"},
+		{Layer: "m", ArtifactID: "x", Version: "2.0.0"},
+		{Layer: "l", ArtifactID: "b", Version: "1.0.0"},
 	}
-	diags := f.reg.IngestSemanticOverlap(f.ctx, "L", keys)
+	diags := f.reg.IngestSemanticOverlap(f.ctx, "l", keys)
 	var got []string
 	for _, d := range diags {
 		peers := make([]string, 0, len(d.Peers))
@@ -195,13 +195,13 @@ func TestRefreshOverlap_PerCopy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RefreshOverlap: %v", err)
 	}
-	if err := f.st.SoftDeleteArtifacts(f.ctx, "t", "M", []string{"x"}, overlapNow, ""); err != nil {
+	if err := f.st.SoftDeleteArtifacts(f.ctx, "t", "m", []string{"x"}, overlapNow, ""); err != nil {
 		t.Fatalf("SoftDeleteArtifacts: %v", err)
 	}
 	second, err := f.reg.RefreshOverlap(f.ctx)
 	got := fmt.Sprintf("%+v %+v %v | %s | %s", first, second, err, recordSummary(f.records()), entrySummary(t, f))
 	want := "{OverlapComputeResult:{Computed:4 Failed:0} Pending:0} {OverlapComputeResult:{Computed:2 Failed:0} Pending:0} <nil> | " +
-		"L/b>M/c L/b>L/x M/c>L/b M/c>L/x L/x>L/b L/x>M/c | L/b@1.0.0 M/c@1.0.0 L/x@1.0.0"
+		"l/b>m/c l/b>l/x m/c>l/b m/c>l/x l/x>l/b l/x>m/c | l/b@1.0.0 m/c@1.0.0 l/x@1.0.0"
 	if got != want {
 		t.Errorf("per-copy sweep:\n got  %s\n want %s", got, want)
 	}
@@ -213,14 +213,14 @@ func TestRefreshOverlap_PerCopy(t *testing.T) {
 func oracleWorld(t *testing.T, hidden bool) *overlapFixture {
 	t.Helper()
 	f := newOverlapFixture(t, []layer.Layer{
-		publicLayer("L"),
-		{ID: "H", Visibility: layer.Visibility{Groups: []string{"eng"}}},
+		publicLayer("l"),
+		{ID: "h", Visibility: layer.Visibility{Groups: []string{"eng"}}},
 	})
-	f.put("x", "1.0.0", "L", "alpha reconciles vendor invoices", "", true)
-	f.put("b", "1.0.0", "L", "bravo reconciles vendor invoices", "", true)
-	f.put("c", "1.0.0", "L", "charlie files expense reports", "", true)
+	f.put("x", "1.0.0", "l", "alpha reconciles vendor invoices", "", true)
+	f.put("b", "1.0.0", "l", "bravo reconciles vendor invoices", "", true)
+	f.put("c", "1.0.0", "l", "charlie files expense reports", "", true)
 	if hidden {
-		f.put("x", "2.0.0", "H", "delta hidden copy of x", "", true)
+		f.put("x", "2.0.0", "h", "delta hidden copy of x", "", true)
 	}
 	return f
 }
@@ -237,14 +237,14 @@ func TestOverlapOracle_HiddenCopyOfAVisibleID(t *testing.T) {
 	run := func(hidden bool) string {
 		f := oracleWorld(t, hidden)
 		keys := []vector.RowKey{
-			{Layer: "L", ArtifactID: "x", Version: "1.0.0"},
-			{Layer: "L", ArtifactID: "b", Version: "1.0.0"},
-			{Layer: "L", ArtifactID: "c", Version: "1.0.0"},
+			{Layer: "l", ArtifactID: "x", Version: "1.0.0"},
+			{Layer: "l", ArtifactID: "b", Version: "1.0.0"},
+			{Layer: "l", ArtifactID: "c", Version: "1.0.0"},
 		}
 		if hidden {
-			keys = append(keys, vector.RowKey{Layer: "H", ArtifactID: "x", Version: "2.0.0"})
+			keys = append(keys, vector.RowKey{Layer: "h", ArtifactID: "x", Version: "2.0.0"})
 		}
-		diags, err := json.Marshal(f.reg.IngestSemanticOverlap(f.ctx, "L", keys))
+		diags, err := json.Marshal(f.reg.IngestSemanticOverlap(f.ctx, "l", keys))
 		if err != nil {
 			t.Fatalf("encode diagnostics: %v", err)
 		}
@@ -274,12 +274,12 @@ func TestOverlapOracle_HiddenCopyOfAVisibleID(t *testing.T) {
 func TestCatalogOverlap_SkipsOverriddenCopies(t *testing.T) {
 	t.Parallel()
 	f := newOverlapFixture(t, []layer.Layer{
-		{ID: "A", Visibility: layer.Visibility{Public: true}},
-		{ID: "U", UserDefined: true, Visibility: layer.Visibility{Users: []string{"alice"}}},
+		{ID: "a", Visibility: layer.Visibility{Public: true}},
+		{ID: "u", UserDefined: true, Visibility: layer.Visibility{Users: []string{"alice"}}},
 	})
-	f.put("x", "1.0.0", "A", "alpha admin copy", "", true)
-	f.put("x", "2.0.0", "U", "alpha personal copy", "", true)
-	f.put("b", "1.0.0", "A", "bravo", "", true)
+	f.put("x", "1.0.0", "a", "alpha admin copy", "", true)
+	f.put("x", "2.0.0", "u", "alpha personal copy", "", true)
+	f.put("b", "1.0.0", "a", "bravo", "", true)
 	if _, err := f.reg.RebuildOverlap(f.ctx); err != nil {
 		t.Fatalf("RebuildOverlap: %v", err)
 	}
@@ -295,7 +295,7 @@ func TestCatalogOverlap_SkipsOverriddenCopies(t *testing.T) {
 	}
 	sort.Strings(layers)
 	got := fmt.Sprintf("%s computed=%d total=%d", strings.Join(layers, ","), *r.SemanticOverlap.Computed, *r.SemanticOverlap.Total)
-	if want := "b@A>x@A,x@A>b@A computed=2 total=2"; got != want {
+	if want := "b@a>x@a,x@a>b@a computed=2 total=2"; got != want {
 		t.Errorf("alice's report = %s, want %s", got, want)
 	}
 }

@@ -51,9 +51,9 @@ func TestSearchArtifacts_HybridFusionEngages(t *testing.T) {
 	}
 	dim := 16
 	for _, m := range []store.ManifestRecord{
-		{TenantID: "t", ArtifactID: "alpha", Version: "1.0.0", ContentHash: "sha256:1", Type: "skill", Description: "alpha skill", Layer: "L"},
-		{TenantID: "t", ArtifactID: "beta", Version: "1.0.0", ContentHash: "sha256:2", Type: "skill", Description: "beta skill", Layer: "L"},
-		{TenantID: "t", ArtifactID: "gamma", Version: "1.0.0", ContentHash: "sha256:3", Type: "skill", Description: "gamma skill", Layer: "L"},
+		{TenantID: "t", ArtifactID: "alpha", Version: "1.0.0", ContentHash: "sha256:1", Type: "skill", Description: "alpha skill", Layer: "l"},
+		{TenantID: "t", ArtifactID: "beta", Version: "1.0.0", ContentHash: "sha256:2", Type: "skill", Description: "beta skill", Layer: "l"},
+		{TenantID: "t", ArtifactID: "gamma", Version: "1.0.0", ContentHash: "sha256:3", Type: "skill", Description: "gamma skill", Layer: "l"},
 	} {
 		_ = st.PutManifest(context.Background(), m)
 	}
@@ -63,9 +63,9 @@ func TestSearchArtifacts_HybridFusionEngages(t *testing.T) {
 		{"alpha", "alpha skill"}, {"beta", "beta skill"}, {"gamma", "gamma skill"},
 	} {
 		vecs, _ := e.Embed(context.Background(), []string{m.body})
-		_ = v.Put(context.Background(), "t", "L", m.id, "1.0.0", vecs[0])
+		_ = v.Put(context.Background(), "t", "l", m.id, "1.0.0", vecs[0])
 	}
-	reg := core.New(st, "t", []layer.Layer{{ID: "L", Visibility: layer.Visibility{Public: true}}}).
+	reg := core.New(st, "t", []layer.Layer{{ID: "l", Visibility: layer.Visibility{Public: true}}}).
 		WithVectorSearch(v, e)
 	res, err := reg.SearchArtifacts(context.Background(), publicID, core.SearchArtifactsOptions{
 		Query: "alpha skill", TopK: 5,
@@ -102,16 +102,16 @@ func TestSearchArtifacts_TotalMatchedCountsVectorOnlyHits(t *testing.T) {
 	for _, d := range docs {
 		_ = st.PutManifest(context.Background(), store.ManifestRecord{
 			TenantID: "t", ArtifactID: d.id, Version: "1.0.0",
-			ContentHash: "sha256:" + d.id, Type: "skill", Description: d.desc, Layer: "L",
+			ContentHash: "sha256:" + d.id, Type: "skill", Description: d.desc, Layer: "l",
 		})
 	}
 	v := vector.NewMemory(dim)
 	e := fakeEmbedder{dim: dim}
 	for _, d := range docs {
 		vecs, _ := e.Embed(context.Background(), []string{d.desc})
-		_ = v.Put(context.Background(), "t", "L", d.id, "1.0.0", vecs[0])
+		_ = v.Put(context.Background(), "t", "l", d.id, "1.0.0", vecs[0])
 	}
-	reg := core.New(st, "t", []layer.Layer{{ID: "L", Visibility: layer.Visibility{Public: true}}}).
+	reg := core.New(st, "t", []layer.Layer{{ID: "l", Visibility: layer.Visibility{Public: true}}}).
 		WithVectorSearch(v, e)
 	// "xyzzy" appears in no artifact text, so BM25 matches nothing; the
 	// vector store still returns its nearest neighbours by cosine.
@@ -142,9 +142,9 @@ func TestSearchArtifacts_DegradesWithoutVectorStore(t *testing.T) {
 	_ = st.CreateTenant(context.Background(), store.Tenant{ID: "t"})
 	_ = st.PutManifest(context.Background(), store.ManifestRecord{
 		TenantID: "t", ArtifactID: "x", Version: "1.0.0",
-		ContentHash: "sha256:x", Type: "skill", Description: "x", Layer: "L",
+		ContentHash: "sha256:x", Type: "skill", Description: "x", Layer: "l",
 	})
-	reg := core.New(st, "t", []layer.Layer{{ID: "L", Visibility: layer.Visibility{Public: true}}})
+	reg := core.New(st, "t", []layer.Layer{{ID: "l", Visibility: layer.Visibility{Public: true}}})
 	res, err := reg.SearchArtifacts(context.Background(), publicID, core.SearchArtifactsOptions{
 		Query: "x", TopK: 5,
 	})
@@ -165,9 +165,9 @@ func TestSearchArtifacts_DegradesOnEmbedderFailure(t *testing.T) {
 	_ = st.CreateTenant(context.Background(), store.Tenant{ID: "t"})
 	_ = st.PutManifest(context.Background(), store.ManifestRecord{
 		TenantID: "t", ArtifactID: "x", Version: "1.0.0",
-		ContentHash: "sha256:x", Type: "skill", Description: "x", Layer: "L",
+		ContentHash: "sha256:x", Type: "skill", Description: "x", Layer: "l",
 	})
-	reg := core.New(st, "t", []layer.Layer{{ID: "L", Visibility: layer.Visibility{Public: true}}}).
+	reg := core.New(st, "t", []layer.Layer{{ID: "l", Visibility: layer.Visibility{Public: true}}}).
 		WithVectorSearch(vector.NewMemory(16), fakeEmbedder{dim: 16, err: errors.New("offline")})
 	res, err := reg.SearchArtifacts(context.Background(), publicID, core.SearchArtifactsOptions{
 		Query: "x", TopK: 5,
@@ -192,12 +192,12 @@ func TestReembed_AllManifests(t *testing.T) {
 	for _, id := range []string{"a", "b", "c"} {
 		_ = st.PutManifest(context.Background(), store.ManifestRecord{
 			TenantID: "t", ArtifactID: id, Version: "1.0.0",
-			ContentHash: "sha256:" + id, Type: "skill", Description: id, Layer: "L",
+			ContentHash: "sha256:" + id, Type: "skill", Description: id, Layer: "l",
 		})
 	}
 	v := vector.NewMemory(16)
 	e := fakeEmbedder{dim: 16}
-	reg := core.New(st, "t", []layer.Layer{{ID: "L", Visibility: layer.Visibility{Public: true}}}).
+	reg := core.New(st, "t", []layer.Layer{{ID: "l", Visibility: layer.Visibility{Public: true}}}).
 		WithVectorSearch(v, e)
 	r, err := reg.Reembed(context.Background(), core.ReembedOptions{})
 	if err != nil {

@@ -21,7 +21,7 @@ func catalogFixture(t *testing.T) *httptest.Server {
 	put := func(id, typ, desc string) {
 		if err := st.PutManifest(t.Context(), store.ManifestRecord{
 			TenantID: "default", ArtifactID: id, Version: "1.0.0", ContentHash: "sha256:" + id,
-			Type: typ, Description: desc, Layer: "L",
+			Type: typ, Description: desc, Layer: "l",
 		}); err != nil {
 			t.Fatalf("PutManifest: %v", err)
 		}
@@ -30,7 +30,7 @@ func catalogFixture(t *testing.T) *httptest.Server {
 	put("finance/close/run", "agent", "close the books")
 	put("other/thing", "skill", "unrelated")
 	reg := core.New(st, "default", []layer.Layer{
-		{ID: "L", Precedence: 1, Visibility: layer.Visibility{Public: true}},
+		{ID: "l", Precedence: 1, Visibility: layer.Visibility{Public: true}},
 	})
 	ts := httptest.NewServer(server.New(reg).Handler())
 	t.Cleanup(ts.Close)
@@ -65,8 +65,8 @@ func TestHandleCatalog_ScopeFilter(t *testing.T) {
 	for _, a := range out.Artifacts {
 		if a.ID == "finance/ap/pay" {
 			found = true
-			if a.Type != "skill" || a.Summary != "pay vendors" || a.Layer != "L" {
-				t.Errorf("descriptor = %+v, want type, summary, and the serving layer L", a)
+			if a.Type != "skill" || a.Summary != "pay vendors" || a.Layer != "l" {
+				t.Errorf("descriptor = %+v, want type, summary, and the serving layer l", a)
 			}
 		}
 		if a.ID == "other/thing" {
@@ -122,12 +122,12 @@ func TestHandleCatalog_ScopeNamesOneArtifact(t *testing.T) {
 	_ = st.CreateTenant(t.Context(), store.Tenant{ID: "default"})
 	for _, id := range []string{"finance/ap/pay", "finance/ap/payroll", "finance/ap/pay/sub"} {
 		if err := st.PutManifest(t.Context(), store.ManifestRecord{
-			TenantID: "default", ArtifactID: id, Version: "1.0.0", ContentHash: "sha256:" + id, Type: "skill", Layer: "L",
+			TenantID: "default", ArtifactID: id, Version: "1.0.0", ContentHash: "sha256:" + id, Type: "skill", Layer: "l",
 		}); err != nil {
 			t.Fatalf("PutManifest: %v", err)
 		}
 	}
-	reg := core.New(st, "default", []layer.Layer{{ID: "L", Precedence: 1, Visibility: layer.Visibility{Public: true}}})
+	reg := core.New(st, "default", []layer.Layer{{ID: "l", Precedence: 1, Visibility: layer.Visibility{Public: true}}})
 	ts := httptest.NewServer(server.New(reg).Handler())
 	t.Cleanup(ts.Close)
 	resp, err := http.Get(ts.URL + "/v1/catalog?scope=finance/ap/pay")

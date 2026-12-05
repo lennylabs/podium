@@ -61,11 +61,11 @@ def _header(stub, name: str) -> str | None:
 # names a layer sends it in the layer parameter, every load asks for version
 # 3, and the result reports the attested serving layer.
 def test_load_names_the_layer_and_asks_for_version_3(stub_server):
-    stub_server.next_response = _v3("team finance")
-    art = _client(stub_server).load_artifact("finance/ap/pay-invoice", layer="team finance")
-    assert _query(stub_server)["layer"] == ["team finance"]
+    stub_server.next_response = _v3("acme.legal_2")
+    art = _client(stub_server).load_artifact("finance/ap/pay-invoice", layer="acme.legal_2")
+    assert _query(stub_server)["layer"] == ["acme.legal_2"]
     assert _header(stub_server, "X-Podium-Delivery-Record") == "3"
-    assert art.layer == "team finance"
+    assert art.layer == "acme.legal_2"
     assert art.delivery_record == 3
 
 

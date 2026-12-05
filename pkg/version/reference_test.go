@@ -6,18 +6,18 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-	"unicode/utf8"
 
 	"github.com/lennylabs/podium/pkg/version"
 )
 
-// Spec: §4.2 (Layer-qualified references) — the canonical encoding writes
-// each unreserved byte as itself and every other byte as % and two
-// uppercase hexadecimal digits, and decoding reverses it.
+// Spec: §4.2 (Layer-qualified references), §6.5 — the key encoding of a
+// served layer ID is the ID itself for every ID that meets the §4.6 layer ID
+// rule, and escapes every other byte, so a key never holds @ or NUL.
 func TestEncodeLayerRef(t *testing.T) {
 	t.Parallel()
 	for raw, want := range map[string]string{
 		"team-finance":   "team-finance",
+		"acme.legal":     "acme.legal",
 		"team finance":   "team%20finance",
 		"acme/legal":     "acme%2Flegal",
 		"A.b_c~9":        "A.b_c~9",
@@ -25,30 +25,25 @@ func TestEncodeLayerRef(t *testing.T) {
 		"x@y":            "x%40y",
 		"nul\x00byte":    "nul%00byte",
 		"":               "",
-		"100%":           "100%25",
 		"layer:inner@ok": "layer%3Ainner%40ok",
 	} {
-		got := version.EncodeLayerRef(raw)
-		if got != want {
+		if got := version.EncodeLayerRef(raw); got != want {
 			t.Errorf("EncodeLayerRef(%q) = %q, want %q", raw, got, want)
-		}
-		if raw == "" {
-			continue
-		}
-		back, err := version.DecodeLayerRef(got)
-		if err != nil || back != raw {
-			t.Errorf("DecodeLayerRef(%q) = %q, %v; want %q", got, back, err, raw)
 		}
 	}
 }
 
-// Spec: §4.2 (Layer-qualified references) — a parser refuses every form
-// other than the canonical one.
-func TestDecodeLayerRef_RefusesNonCanonical(t *testing.T) {
+// Spec: §4.2 (Layer-qualified references), §4.6 (Layer IDs) — a layer-ref
+// is the layer ID as it is, and a parser refuses every value that breaks the
+// layer ID rule, a percent-encoded byte and the reserved ID included.
+func TestParseLayerRef(t *testing.T) {
 	t.Parallel()
-	for _, ref := range []string{"", "team%2ffinance", "team%2", "team%", "%2D", "team%20%7e", "a b", "a@b", "a/b", "%G0"} {
-		if _, err := version.DecodeLayerRef(ref); !errors.Is(err, version.ErrInvalidLayerRef) {
-			t.Errorf("DecodeLayerRef(%q) err = %v, want ErrInvalidLayerRef", ref, err)
+	if got, err := version.ParseLayerRef("team-finance"); err != nil || got != "team-finance" {
+		t.Fatalf("ParseLayerRef(team-finance) = %q, %v", got, err)
+	}
+	for _, ref := range []string{"", "team%20finance", "team%2Dfinance", "Team", "a~b", "overlay", "a b", "a@b", "a/b"} {
+		if _, err := version.ParseLayerRef(ref); !errors.Is(err, version.ErrInvalidLayerRef) {
+			t.Errorf("ParseLayerRef(%q) err = %v, want ErrInvalidLayerRef", ref, err)
 		}
 	}
 }
@@ -66,8 +61,8 @@ func TestParseReference(t *testing.T) {
 		{"finance/ap/pay-invoice@1.2.0", version.Reference{ID: "finance/ap/pay-invoice", Pin: "1.2.0"}},
 		{"finance/ap/pay-invoice@layer:team-finance", version.Reference{ID: "finance/ap/pay-invoice", Layer: "team-finance"}},
 		{"finance/ap/pay-invoice@layer:team-finance@1.2.0", version.Reference{ID: "finance/ap/pay-invoice", Layer: "team-finance", Pin: "1.2.0"}},
-		{"finance/ap/pay-invoice@layer:team%20finance@1.x", version.Reference{ID: "finance/ap/pay-invoice", Layer: "team finance", Pin: "1.x"}},
-		{"x@layer:acme%2Flegal@sha256:9f", version.Reference{ID: "x", Layer: "acme/legal", Pin: "sha256:9f"}},
+		{"finance/ap/pay-invoice@layer:acme.legal@1.x", version.Reference{ID: "finance/ap/pay-invoice", Layer: "acme.legal", Pin: "1.x"}},
+		{"x@layer:team_finance@sha256:9f", version.Reference{ID: "x", Layer: "team_finance", Pin: "sha256:9f"}},
 		{"x@Layer:y", version.Reference{ID: "x", Pin: "Layer:y"}},
 	}
 	for _, c := range ok {
@@ -80,7 +75,7 @@ func TestParseReference(t *testing.T) {
 			t.Errorf("String() = %q, want %q", got.String(), c.in)
 		}
 	}
-	for _, in := range []string{"", "@1.0.0", "x@", "x@@1", "x@1.0.0@2.0.0", "x@1.0.0@layer:a", "x@layer:a@layer:b", "x@layer:", "x@layer:a%2d"} {
+	for _, in := range []string{"", "@1.0.0", "x@", "x@@1", "x@1.0.0@2.0.0", "x@1.0.0@layer:a", "x@layer:a@layer:b", "x@layer:", "x@layer:a%2d", "x@layer:team%20finance", "x@layer:Team", "x@layer:a~b", "x@layer:overlay", "x@layer:Team-Finance@1.0.0"} {
 		if _, err := version.ParseReference(in); !errors.Is(err, version.ErrInvalidReference) {
 			t.Errorf("ParseReference(%q) err = %v, want ErrInvalidReference", in, err)
 		}
@@ -90,21 +85,16 @@ func TestParseReference(t *testing.T) {
 	}
 }
 
-// layerRefVectors is the vector file the web UI's encoding is tested against
+// layerRefVectors is the vector file the web UI's parser is tested against
 // as well (web/ui/src/layerref.test.ts), so both sides give the same answers.
 type layerRefVectors struct {
-	Encode []struct {
-		Raw string `json:"raw"`
-		Ref string `json:"ref"`
-	} `json:"encode"`
-	Refuse  []string `json:"refuse"`
-	NotText []string `json:"not_text"`
+	Valid  []string `json:"valid"`
+	Refuse []string `json:"refuse"`
 }
 
-// Spec: §4.2 (Layer-qualified references) — the shared vectors: each raw
-// layer ID encodes to its canonical layer-ref and decodes back, each value
-// outside the canonical encoding is refused, and each canonical value whose
-// bytes are not UTF-8 decodes to those bytes, which the web UI refuses.
+// Spec: §4.2 (Layer-qualified references), §4.6 (Layer IDs) — the shared
+// vectors: each valid layer-ref parses to itself, and each value that breaks
+// the layer ID rule is refused.
 func TestLayerRefVectors(t *testing.T) {
 	t.Parallel()
 	raw, err := os.ReadFile(filepath.Join("testdata", "layer_ref_vectors.json"))
@@ -115,29 +105,20 @@ func TestLayerRefVectors(t *testing.T) {
 	if err := json.Unmarshal(raw, &v); err != nil {
 		t.Fatal(err)
 	}
-	if len(v.Encode) == 0 || len(v.Refuse) == 0 || len(v.NotText) == 0 {
+	if len(v.Valid) == 0 || len(v.Refuse) == 0 {
 		t.Fatalf("vector file holds an empty list: %+v", v)
 	}
-	for _, c := range v.Encode {
-		if got := version.EncodeLayerRef(c.Raw); got != c.Ref {
-			t.Errorf("EncodeLayerRef(%q) = %q, want %q", c.Raw, got, c.Ref)
+	for _, ref := range v.Valid {
+		if got, err := version.ParseLayerRef(ref); err != nil || got != ref {
+			t.Errorf("ParseLayerRef(%q) = %q, %v; want it unchanged", ref, got, err)
 		}
-		if c.Raw == "" {
-			continue
-		}
-		if back, err := version.DecodeLayerRef(c.Ref); err != nil || back != c.Raw {
-			t.Errorf("DecodeLayerRef(%q) = %q, %v; want %q", c.Ref, back, err, c.Raw)
+		if got := version.EncodeLayerRef(ref); got != ref {
+			t.Errorf("EncodeLayerRef(%q) = %q; a valid ID is its own key", ref, got)
 		}
 	}
 	for _, ref := range v.Refuse {
-		if _, err := version.DecodeLayerRef(ref); !errors.Is(err, version.ErrInvalidLayerRef) {
-			t.Errorf("DecodeLayerRef(%q) err = %v, want ErrInvalidLayerRef", ref, err)
-		}
-	}
-	for _, ref := range v.NotText {
-		got, err := version.DecodeLayerRef(ref)
-		if err != nil || utf8.ValidString(got) || version.EncodeLayerRef(got) != ref {
-			t.Errorf("DecodeLayerRef(%q) = %q, %v; want bytes that are not UTF-8 and encode back", ref, got, err)
+		if _, err := version.ParseLayerRef(ref); !errors.Is(err, version.ErrInvalidLayerRef) {
+			t.Errorf("ParseLayerRef(%q) err = %v, want ErrInvalidLayerRef", ref, err)
 		}
 	}
 }

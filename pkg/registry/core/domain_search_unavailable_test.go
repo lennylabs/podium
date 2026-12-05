@@ -22,7 +22,7 @@ func (domainOutageStore) ListDomains(context.Context, string) ([]store.DomainRec
 func TestSearchDomains_StoreFailureMapsToUnavailable(t *testing.T) {
 	t.Parallel()
 	reg := core.New(domainOutageStore{Store: store.NewMemory()}, "t",
-		[]layer.Layer{{ID: "L", Visibility: layer.Visibility{Public: true}}})
+		[]layer.Layer{{ID: "l", Visibility: layer.Visibility{Public: true}}})
 	if _, err := reg.SearchDomains(context.Background(), publicID, core.SearchDomainsOptions{Query: "x"}); !errors.Is(err, core.ErrUnavailable) {
 		t.Errorf("SearchDomains = %v, want ErrUnavailable", err)
 	}

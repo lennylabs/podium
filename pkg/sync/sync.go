@@ -902,6 +902,11 @@ func applyOverlay(base []materialRecord, overlayPath string, att *Attestation, q
 // the copies the composition overrode (§13.11.3).
 func filesystemRecords(opts Options, att *Attestation) ([]materialRecord, []layer.Drop, []filesystem.Shadow, error) {
 	reg, err := filesystem.Open(opts.RegistryPath)
+	if errors.Is(err, filesystem.ErrLayerID) {
+		// Spec: §4.6 (Layer IDs) — a layer directory that derives no
+		// distinct layer ID is a configuration error, exit status 2.
+		return nil, nil, nil, &ScopeError{Err: err}
+	}
 	if err != nil {
 		return nil, nil, nil, err
 	}

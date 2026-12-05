@@ -80,7 +80,7 @@ func TestDrainVectorRekey_MovesEachEntrysOwnPointAfterCopies(t *testing.T) {
 			if err := st.CreateTenant(ctx, store.Tenant{ID: "t"}); err != nil {
 				t.Fatal(err)
 			}
-			for _, row := range [][2]string{{"L", "x"}, {"M", "z"}} {
+			for _, row := range [][2]string{{"l", "x"}, {"m", "z"}} {
 				if err := st.PutManifest(ctx, store.ManifestRecord{TenantID: "t", Layer: row[0], ArtifactID: row[1], Version: "1.0.0",
 					ContentHash: "sha256:" + row[0] + row[1], Type: "agent", Description: row[1]}); err != nil {
 					t.Fatal(err)
@@ -120,11 +120,11 @@ func TestDrainVectorRekey_MovesEachEntrysOwnPointAfterCopies(t *testing.T) {
 				t.Fatalf("parts=%v copies recorded=%v entries=%d, want layer-copies-1 recorded beside two pending entries", report.Parts, recorded, len(entries))
 			}
 
-			if err := st.PutManifest(ctx, store.ManifestRecord{TenantID: "t", Layer: "M", ArtifactID: "x", Version: "1.0.0",
+			if err := st.PutManifest(ctx, store.ManifestRecord{TenantID: "t", Layer: "m", ArtifactID: "x", Version: "1.0.0",
 				ContentHash: "sha256:Mx", Type: "agent", Description: "x"}); err != nil {
 				t.Fatalf("store M's copy of x@1.0.0: %v", err)
 			}
-			if err := vec.Put(ctx, "t", "M", "x", "1.0.0", basis(rekeyDim, 2)); err != nil {
+			if err := vec.Put(ctx, "t", "m", "x", "1.0.0", basis(rekeyDim, 2)); err != nil {
 				t.Fatal(err)
 			}
 			reg := core.New(st, "t", pubLayer).WithVectorSearch(vec, scriptedEmbedder{dim: rekeyDim})
@@ -140,7 +140,7 @@ func TestDrainVectorRekey_MovesEachEntrysOwnPointAfterCopies(t *testing.T) {
 				return fmt.Sprint(v)
 			}
 			left, _ := st.ListVectorRekey(ctx, nil, 0)
-			got := fmt.Sprintf("%+v L/x=%s M/x=%s M/z=%s old x=%v z=%v entries=%d", res, point("L", "x"), point("M", "x"), point("M", "z"),
+			got := fmt.Sprintf("%+v L/x=%s M/x=%s M/z=%s old x=%v z=%v entries=%d", res, point("l", "x"), point("m", "x"), point("m", "z"),
 				vec.HasOld("t", "x", "1.0.0"), vec.HasOld("t", "z", "1.0.0"), len(left))
 			want := fmt.Sprintf("{Moved:2 Queued:0 Dropped:0 Failed:0} L/x=%v M/x=%v M/z=%v old x=false z=false entries=0",
 				basis(rekeyDim, 0), basis(rekeyDim, 2), basis(rekeyDim, 1))

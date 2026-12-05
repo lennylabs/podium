@@ -289,11 +289,11 @@ func TestLoadArtifact_MajorPin(t *testing.T) {
 	for _, v := range []string{"1.0.0", "1.5.2", "1.5.10", "2.0.0"} {
 		_ = st.PutManifest(context.Background(), storetest.Seal(t, store.ManifestRecord{
 			TenantID: tenant, ArtifactID: "x", Version: v,
-			ContentHash: "sha256:" + v, Type: "agent", Layer: "L",
+			ContentHash: "sha256:" + v, Type: "agent", Layer: "l",
 		}, nil, nil))
 	}
 	reg := core.New(st, tenant, []layer.Layer{
-		{ID: "L", Visibility: layer.Visibility{Public: true}, Precedence: 1},
+		{ID: "l", Visibility: layer.Visibility{Public: true}, Precedence: 1},
 	})
 	got, err := reg.LoadArtifact(context.Background(), publicID, "x", core.LoadArtifactOptions{Version: "1.x"})
 	if err != nil {

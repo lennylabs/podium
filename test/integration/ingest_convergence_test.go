@@ -123,7 +123,7 @@ func TestIngestConvergence_SameContentConverges(t *testing.T) {
 					<-ready
 					res, err := ingest.Ingest(ctx, st, ingest.Request{
 						TenantID: "t",
-						LayerID:  "L",
+						LayerID:  "l",
 						Files:    files,
 					})
 					if err != nil {
@@ -204,7 +204,7 @@ func TestIngestConvergence_DifferentContentConvergesToOneWinner(t *testing.T) {
 					<-ready
 					res, err := ingest.Ingest(ctx, st, ingest.Request{
 						TenantID: "t",
-						LayerID:  "L",
+						LayerID:  "l",
 						Files:    files,
 					})
 					if err != nil {
@@ -254,7 +254,7 @@ func assertSingleDurableManifest(t *testing.T, st store.Store, tenant, id, versi
 	t.Helper()
 	ctx := context.Background()
 
-	rec, err := st.GetManifest(ctx, tenant, "L", id, version)
+	rec, err := st.GetManifest(ctx, tenant, "l", id, version)
 	if err != nil {
 		t.Fatalf("GetManifest after race: %v", err)
 	}
@@ -292,7 +292,7 @@ func assertSingleDurableManifest(t *testing.T, st store.Store, tenant, id, versi
 		rg.Add(1)
 		go func(r int) {
 			defer rg.Done()
-			got, err := st.GetManifest(ctx, tenant, "L", id, version)
+			got, err := st.GetManifest(ctx, tenant, "l", id, version)
 			if err != nil {
 				t.Errorf("concurrent reader %d GetManifest: %v", r, err)
 				return
@@ -326,12 +326,12 @@ func contentHashIsACandidate(t *testing.T, hash string) bool {
 		files := fstest.MapFS{"x/ARTIFACT.md": &fstest.MapFile{Data: artifactBytes(byte('A' + i))}}
 		if _, err := ingest.Ingest(ctx, st, ingest.Request{
 			TenantID: "probe",
-			LayerID:  "L",
+			LayerID:  "l",
 			Files:    files,
 		}); err != nil {
 			t.Fatalf("probe ingest %d: %v", i, err)
 		}
-		rec, err := st.GetManifest(ctx, "probe", "L", "x", "1.0.0")
+		rec, err := st.GetManifest(ctx, "probe", "l", "x", "1.0.0")
 		if err != nil {
 			t.Fatalf("probe GetManifest %d: %v", i, err)
 		}

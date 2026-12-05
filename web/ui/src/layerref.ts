@@ -1,21 +1,18 @@
-// The canonical encoding of a layer ID inside a reference, which the web UI's
-// artifact address writes after its `@layer:` qualifier. It mirrors
-// EncodeLayerRef and DecodeLayerRef in pkg/version/reference.go, and the
-// shared vectors in pkg/version/testdata/layer_ref_vectors.json pin both
-// sides to the same answers.
-//
-// encodeURIComponent does not produce this encoding: it leaves `!`, `'`,
-// `(`, `)`, and `*` unescaped and writes nothing for a lone surrogate, so an
-// address the UI wrote that way would name a layer-ref that no other surface
-// writes for the same layer.
+// The layer ID inside a reference, which the web UI's artifact address writes
+// after its `@layer:` qualifier. A layer-ref is the layer ID as it is under the
+// §4.6 layer ID rule. parseLayerRef mirrors ParseLayerRef in
+// pkg/version/reference.go, and the shared vectors in
+// pkg/version/testdata/layer_ref_vectors.json pin both sides to the same
+// answers. encodeLayerRef mirrors EncodeLayerRef: it writes a valid ID as it
+// is and escapes every other byte, so an address never carries a raw control
+// character even for an ID the rule refuses.
 //
 // Spec: §4.2 (Layer-qualified references), §13.10
 
-/** upperHex is the digit set of a %-escape in the canonical encoding. */
+/** upperHex is the digit set of a %-escape. */
 const upperHex = '0123456789ABCDEF';
 
-/** unreservedByte reports whether b is in the RFC 3986 unreserved set, which
- * the canonical encoding writes as itself. */
+/** unreservedByte reports whether b is in the RFC 3986 unreserved set. */
 function unreservedByte(b: number): boolean {
   return (
     (b >= 0x41 && b <= 0x5a) ||
@@ -28,10 +25,11 @@ function unreservedByte(b: number): boolean {
   );
 }
 
-/** encodeLayerRef returns the canonical encoding of a raw layer ID: each
- * unreserved byte of its UTF-8 encoding as itself, and every other byte as %
- * and two uppercase hexadecimal digits. The empty layer ID encodes as the
- * empty string, which names no layer.
+/** encodeLayerRef writes a layer ID for an address: an ID that meets the §4.6
+ * rule as itself, and for any other ID each unreserved byte of its UTF-8
+ * encoding as itself and every other byte as % and two uppercase hexadecimal
+ * digits, which parseLayerRef refuses. The empty layer ID encodes as the empty
+ * string, which names no layer.
  *
  * Spec: §4.2 (Layer-qualified references) */
 export function encodeLayerRef(layerID: string): string {
@@ -42,44 +40,36 @@ export function encodeLayerRef(layerID: string): string {
   return out;
 }
 
-/** decodeLayerRef returns the raw layer ID of a canonical layer-ref, or null
- * for every other form: an empty value, a byte outside the unreserved set and
- * %, a % that two hexadecimal digits do not follow, a lowercase hexadecimal
- * digit, and an escaped unreserved byte such as %2D. It also answers null for
- * escapes whose bytes are not UTF-8: a layer ID is text, so such bytes are the
- * canonical encoding of no layer ID, and a browser string cannot hold them to
- * send. encodeLayerRef of a result reproduces ref.
+/** layerIDMaxLength is the longest layer ID under the §4.6 rule. */
+export const layerIDMaxLength = 64;
+
+/** reservedLayerID names the workspace overlay in the MCP server's responses
+ * (§6.4), so no registry layer takes it. */
+export const reservedLayerID = 'overlay';
+
+const layerIDPattern = /^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$/;
+
+/** layerIDRule states the §4.6 layer ID rule for a form's message. */
+export const layerIDRule =
+  'A layer ID is 1 to 64 characters: lowercase letters, digits, "-", "_", and ".", beginning and ending with a letter or a digit. "overlay" is reserved.';
+
+/** validLayerID reports whether id meets the §4.6 layer ID rule: 1 to 64
+ * characters, each a lowercase ASCII letter, an ASCII digit, `-`, `_`, or
+ * `.`, a letter or a digit first and last, and not the reserved ID. It mirrors
+ * layerid.Valid in pkg/layer/layerid.
  *
- * Spec: §4.2 (Layer-qualified references) */
-export function decodeLayerRef(ref: string): string | null {
-  if (ref === '') {
-    return null;
-  }
-  const bytes: number[] = [];
-  for (let i = 0; i < ref.length; i++) {
-    const c = ref.charCodeAt(i);
-    if (unreservedByte(c)) {
-      bytes.push(c);
-      continue;
-    }
-    if (c !== 0x25 || i + 2 >= ref.length) {
-      return null;
-    }
-    const hi = upperHex.indexOf(ref[i + 1]);
-    const lo = upperHex.indexOf(ref[i + 2]);
-    if (hi < 0 || lo < 0) {
-      return null;
-    }
-    const decoded = (hi << 4) | lo;
-    if (unreservedByte(decoded)) {
-      return null;
-    }
-    bytes.push(decoded);
-    i += 2;
-  }
-  try {
-    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(new Uint8Array(bytes));
-  } catch {
-    return null;
-  }
+ * Spec: §4.6 (Layer IDs) */
+export function validLayerID(id: string): boolean {
+  return layerIDPattern.test(id) && id !== reservedLayerID;
+}
+
+/** parseLayerRef returns the layer ID a layer-ref names, or null for a value
+ * that breaks the §4.6 layer ID rule. A layer-ref is the layer ID written as
+ * it is, so a percent-encoded byte, `~`, an uppercase letter, white space, and
+ * the reserved ID are all refused. It mirrors ParseLayerRef in
+ * pkg/version/reference.go.
+ *
+ * Spec: §4.2 (Layer-qualified references), §4.6 (Layer IDs) */
+export function parseLayerRef(ref: string): string | null {
+  return validLayerID(ref) ? ref : null;
 }

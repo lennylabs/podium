@@ -14,6 +14,7 @@ import (
 	"github.com/lennylabs/podium/internal/clock"
 	"github.com/lennylabs/podium/pkg/audit"
 	"github.com/lennylabs/podium/pkg/layer"
+	"github.com/lennylabs/podium/pkg/layer/layerid"
 	"github.com/lennylabs/podium/pkg/sign"
 	"github.com/lennylabs/podium/pkg/store"
 )
@@ -217,6 +218,12 @@ func (c *AttestationConfig) ReevaluateStoredLayers(ctx context.Context, st store
 	}
 	var first error
 	for _, lc := range layers {
+		// Spec: §4.6 (Stored layers whose ID breaks the rule) — the registry
+		// serves nothing from such a layer, so the start re-evaluates none
+		// of its versions.
+		if !layerid.Valid(lc.ID) {
+			continue
+		}
 		if err := c.reevaluateClaimless(ctx, st, lc, clk, emit, reevalCauseStart, rows); err != nil && first == nil {
 			first = err
 		}

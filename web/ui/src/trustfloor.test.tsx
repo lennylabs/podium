@@ -448,6 +448,20 @@ describe('the update control', () => {
     expect((control as HTMLButtonElement).disabled).toBe(false);
   });
 
+  // Spec: §7.3.1 (Layer IDs), §13.10 (Trust floor). The floor read lists a
+  // live layer whose ID breaks the layer ID rule, and the registry refuses
+  // every update of it, so its entry carries no Update policy control and
+  // says why, while a valid layer keeps the control.
+  it('is absent on a layer whose ID breaks the rule, for a tenant admin', async () => {
+    renderPage(
+      { body: floor([invalid('Team Finance'), invalid('team-tools')]) },
+      { body: { layers: [layerRecord('Team Finance', { invalid_id: true }), layerRecord('team-tools')] } },
+    );
+    await screen.findByRole('button', { name: 'Update policy of team-tools' });
+    expect(within(entryOf('Team Finance')).queryByRole('button')).toBeNull();
+    expect(within(entryOf('Team Finance')).getByTestId('floor-invalid-id').textContent).toContain('breaks the layer ID rule');
+  });
+
   // Spec: §13.10 (Layer panel). The owner of a user-defined layer may update
   // it on the owner arm, and the same caller may not update an admin-defined
   // layer.

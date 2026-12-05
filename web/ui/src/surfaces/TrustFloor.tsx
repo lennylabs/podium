@@ -352,6 +352,12 @@ function InvalidLayer({
           applies at its next start.
         </p>
       )}
+      {record?.invalid_id === true && (
+        <p className="quiet trust-note" data-testid="floor-invalid-id">
+          This ID breaks the layer ID rule, so the registry serves nothing from this layer and takes no update of its
+          policy. Unregister it with <code>podium layer unregister</code>.
+        </p>
+      )}
       {bootstrapped && (
         <p className="quiet trust-note" data-testid="floor-bootstrap">
           Where <code>PODIUM_LAYER_TRUST_REQUIREMENTS_FILE</code> is set, each start gives this layer the{' '}

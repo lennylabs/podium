@@ -209,9 +209,9 @@ func bootReembedServer(t *testing.T, failMarker string) *httptest.Server {
 	}
 	for _, m := range []store.ManifestRecord{
 		{TenantID: "default", ArtifactID: "alpha", Version: "1.0.0",
-			Description: "alpha desc", Body: []byte("body alpha"), Layer: "L"},
+			Description: "alpha desc", Body: []byte("body alpha"), Layer: "l"},
 		{TenantID: "default", ArtifactID: "beta", Version: "1.0.0",
-			Description: "beta desc", Body: []byte("body beta"), Layer: "L"},
+			Description: "beta desc", Body: []byte("body beta"), Layer: "l"},
 	} {
 		if err := st.PutManifest(context.Background(), storetest.Seal(t, m, nil, nil)); err != nil {
 			t.Fatalf("PutManifest: %v", err)

@@ -19,6 +19,7 @@
 // is refused here, which fails closed. Go refuses an anchor or an alias as
 // this reader does (§7.5.2 YAML anchors and aliases).
 
+import { LAYER_ID_RULE, validLayerID } from "../layerid.js";
 import { CODE_POLICY_UNAVAILABLE, fail, type AttestationFailure } from "./failure.js";
 import { excludedSubjectCodePoint } from "./record.js";
 import { parseGoDuration, parseGoDurationNs } from "./record_lock.js";
@@ -917,6 +918,9 @@ function decodeBlock(node: Node, where: string): AttestationKeys {
         // such as 123, true, or ~, is a value of another type (§7.5).
         if (tagOf(e.key) !== "str") refuse("defaults.attestation.layer_roots: want layer ID strings");
         if (e.value.kind !== "scalar" || tagOf(e.value) !== "str") refuse("defaults.attestation.layer_roots: want root strings");
+        // A key that breaks the §4.6 layer ID rule names no layer, so the
+        // policy does not load.
+        if (!validLayerID(e.key.value)) refuse(`defaults.attestation.layer_roots: layer ${JSON.stringify(e.key.value)}: ${LAYER_ID_RULE}`);
         if (Object.hasOwn(roots, e.key.value)) refuse(`defaults.attestation.layer_roots: layer ${JSON.stringify(e.key.value)} is given twice`);
         if (!checkLayerRoot((e.value as Scalar).value)) refuse(`defaults.attestation.layer_roots: layer ${JSON.stringify(e.key.value)} has an invalid root`);
         roots[e.key.value] = (e.value as Scalar).value;

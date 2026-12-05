@@ -8,7 +8,7 @@ import type { RefObject } from 'react';
 
 import { bounded, escapeControls } from './attestation';
 import { heldRoute, takeFocus } from './components/focus';
-import { decodeLayerRef, encodeLayerRef } from './layerref';
+import { encodeLayerRef, parseLayerRef } from './layerref';
 
 export type Route =
   // subtree holds the domain table's "Including subdomains" choice, so the
@@ -200,7 +200,7 @@ function artifactRoute(encoded: string): Route | null {
       if (layer !== null || version !== null) {
         return null;
       }
-      layer = decodeLayerRef(part.slice(layerMark.length));
+      layer = parseLayerRef(part.slice(layerMark.length));
       if (layer === null) {
         return null;
       }
@@ -321,7 +321,7 @@ function usageRoute(encoded: string): Route {
     return { name: 'usage', query: decodeURIComponent(encoded), copy: '' };
   }
   const part = encoded.slice(at + versionMark.length);
-  const copy = part.startsWith(layerMark) ? decodeLayerRef(part.slice(layerMark.length)) : null;
+  const copy = part.startsWith(layerMark) ? parseLayerRef(part.slice(layerMark.length)) : null;
   return { name: 'usage', query: decodeURIComponent(encoded.slice(0, at)), copy: copy ?? '' };
 }
 

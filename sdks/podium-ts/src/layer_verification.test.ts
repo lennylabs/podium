@@ -137,10 +137,10 @@ async function refusal(p: Promise<unknown>): Promise<RegistryError> {
 describe("layer-qualified loadArtifact", () => {
   // Spec: §7.2 (Load request, Delivery record version), §7.6
   it("sends the layer and asks for a version 3 record", async () => {
-    const reg = registry(() => record("finance/pay", "team finance"));
+    const reg = registry(() => record("finance/pay", "acme.legal_2"));
     const c = new Client({ registry: "http://reg", fetcher: reg.fetcher });
-    await c.loadArtifact("finance/pay", undefined, { layer: "team finance" });
-    expect(reg.sent[0].url.searchParams.get("layer")).toBe("team finance");
+    await c.loadArtifact("finance/pay", undefined, { layer: "acme.legal_2" });
+    expect(reg.sent[0].url.searchParams.get("layer")).toBe("acme.legal_2");
     expect(reg.sent[0].recordHeader).toBe("3");
   });
 

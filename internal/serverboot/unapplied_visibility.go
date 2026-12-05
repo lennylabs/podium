@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/lennylabs/podium/pkg/layer/layerid"
 	"github.com/lennylabs/podium/pkg/store"
 )
 
@@ -67,6 +68,11 @@ func unappliedVisibilityLayers(ctx context.Context, st store.Store, tenantID str
 	}
 	var ids []string
 	for _, l := range layers {
+		// Spec: §4.6 (Stored layers whose ID breaks the rule) — no caller
+		// sees such a layer, and warnInvalidLayerIDs names it.
+		if !layerid.Valid(l.ID) {
+			continue
+		}
 		if !l.Public {
 			ids = append(ids, l.ID)
 		}

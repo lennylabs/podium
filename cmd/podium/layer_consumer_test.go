@@ -214,8 +214,8 @@ func copyVerifyStub(t *testing.T, v3 bool, served string, signer func(string) st
 // explicit request: a version 3 record of that layer passes, a version 2
 // record and a record of another layer fail with status 1 and
 // materialize.request_mismatch, whatever the layer verification setting. A
-// pin, with or without a layer, and a layer-ref that is not canonical are
-// refused before any request. Standard error reads verify ok only when the
+// pin, with or without a layer, and a layer-ref that breaks the §4.6 layer ID
+// rule, a percent-encoded one included, are refused before any request. Standard error reads verify ok only when the
 // command exits 0, so a refused binding beside a delivery signature that
 // verifies does not read as success.
 // Matrix: §6.10 (materialize.request_mismatch)
@@ -231,8 +231,8 @@ func TestVerifyCmd_LayerQualifiedArgument(t *testing.T) {
 	}{
 		{"a version 3 record of the layer", "finance/pay@layer:team-finance", "team-finance", true, 0,
 			"request binding: ok", "id=finance%2Fpay&layer=team-finance"},
-		{"the raw layer ID of an escaped layer-ref", "finance/pay@layer:acme%2Flegal", "acme/legal", true, 0,
-			"request binding: ok", "id=finance%2Fpay&layer=acme%2Flegal"},
+		{"a layer ID with a dot and an underscore", "finance/pay@layer:acme.legal_2", "acme.legal_2", true, 0,
+			"request binding: ok", "id=finance%2Fpay&layer=acme.legal_2"},
 		{"a version 2 record", "finance/pay@layer:team-finance", "team-finance", false, 1,
 			"materialize.request_mismatch (delivery_record)", "id=finance%2Fpay&layer=team-finance"},
 		{"a record of another layer", "finance/pay@layer:team-finance", "org-defaults", true, 1,
@@ -259,7 +259,7 @@ func TestVerifyCmd_LayerQualifiedArgument(t *testing.T) {
 			}
 		})
 	}
-	for _, arg := range []string{"finance/pay@layer:team-finance@1.0.0", "finance/pay@1.0.0", "finance/pay@layer:team%2dfinance", "finance/pay@layer:"} {
+	for _, arg := range []string{"finance/pay@layer:team-finance@1.0.0", "finance/pay@1.0.0", "finance/pay@layer:team%2dfinance", "finance/pay@layer:", "finance/pay@layer:acme%2Flegal", "finance/pay@layer:Team-Finance", "finance/pay@layer:overlay"} {
 		t.Run("refuses "+arg, func(t *testing.T) {
 			srv, queries := copyVerifyStub(t, true, "team-finance", sign)
 			var code int

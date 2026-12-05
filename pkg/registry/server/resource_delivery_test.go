@@ -34,13 +34,13 @@ func noStoreFixture(t *testing.T, refs []store.ResourceRef) *httptest.Server {
 	}
 	if err := st.PutManifest(context.Background(), storetest.Seal(t, store.ManifestRecord{
 		TenantID: "default", ArtifactID: "finance/run", Version: "1.0.0",
-		ContentHash: "sha256:c", Type: "skill", Layer: "L",
+		ContentHash: "sha256:c", Type: "skill", Layer: "l",
 		Resources: refs,
 	}, nil, nil)); err != nil {
 		t.Fatalf("PutManifest: %v", err)
 	}
 	reg := core.New(st, "default", []layer.Layer{
-		{ID: "L", Precedence: 1, Visibility: layer.Visibility{Public: true}},
+		{ID: "l", Precedence: 1, Visibility: layer.Visibility{Public: true}},
 	})
 	srv := server.New(reg) // no WithObjectStore
 	ts := httptest.NewServer(srv.Handler())
@@ -247,14 +247,14 @@ func TestResourceDelivery_InlineRefAboveCutoffServedInlineWithObjectStore(t *tes
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	if err := st.PutManifest(context.Background(), storetest.Seal(t, store.ManifestRecord{
-		TenantID: "default", ArtifactID: "finance/run", Version: "1.0.0", Type: "agent", Layer: "L",
+		TenantID: "default", ArtifactID: "finance/run", Version: "1.0.0", Type: "agent", Layer: "l",
 		Resources: []store.ResourceRef{{Path: "data/big.txt", Inline: big}},
 	}, nil, nil)); err != nil {
 		t.Fatalf("PutManifest: %v", err)
 	}
 	objects := objectstore.NewMemory()
 	reg := core.New(st, "default", []layer.Layer{
-		{ID: "L", Precedence: 1, Visibility: layer.Visibility{Public: true}},
+		{ID: "l", Precedence: 1, Visibility: layer.Visibility{Public: true}},
 	}).WithAdmission(nil, objects, objectstore.DefaultReadTimeout)
 	ts := httptest.NewServer(server.New(reg, server.WithObjectStore(objects, "placeholder", 0)).Handler())
 	t.Cleanup(ts.Close)
@@ -355,7 +355,7 @@ func objectHeldFixture(t *testing.T, path string, body []byte) *httptest.Server 
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	if err := st.PutManifest(context.Background(), storetest.Seal(t, store.ManifestRecord{
-		TenantID: "default", ArtifactID: "finance/run", Version: "1.0.0", Type: "agent", Layer: "L",
+		TenantID: "default", ArtifactID: "finance/run", Version: "1.0.0", Type: "agent", Layer: "l",
 		Resources: []store.ResourceRef{{
 			Path:        path,
 			ContentHash: "sha256:" + digest,
@@ -365,7 +365,7 @@ func objectHeldFixture(t *testing.T, path string, body []byte) *httptest.Server 
 		t.Fatalf("PutManifest: %v", err)
 	}
 	reg := core.New(st, "default", []layer.Layer{
-		{ID: "L", Precedence: 1, Visibility: layer.Visibility{Public: true}},
+		{ID: "l", Precedence: 1, Visibility: layer.Visibility{Public: true}},
 	}).WithAdmission(nil, objects, objectstore.DefaultReadTimeout)
 	ts := httptest.NewServer(server.New(reg, server.WithObjectStore(objects, "placeholder", 0)).Handler())
 	t.Cleanup(ts.Close)

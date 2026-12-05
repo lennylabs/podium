@@ -27,16 +27,16 @@ func newBatchFixture(t *testing.T, opts ...server.Option) (*httptest.Server, sto
 	}
 	for _, m := range []store.ManifestRecord{
 		{TenantID: "default", ArtifactID: "team/a", Version: "1.0.0",
-			ContentHash: "sha256:a", Type: "skill", Layer: "L", Sensitivity: "low"},
+			ContentHash: "sha256:a", Type: "skill", Layer: "l", Sensitivity: "low"},
 		{TenantID: "default", ArtifactID: "team/b", Version: "1.0.0",
-			ContentHash: "sha256:b", Type: "skill", Layer: "L"},
+			ContentHash: "sha256:b", Type: "skill", Layer: "l"},
 	} {
 		if err := st.PutManifest(context.Background(), storetest.Seal(t, m, nil, nil)); err != nil {
 			t.Fatalf("PutManifest: %v", err)
 		}
 	}
 	reg := core.New(st, "default", []layer.Layer{
-		{ID: "L", Precedence: 1, Visibility: layer.Visibility{Public: true}},
+		{ID: "l", Precedence: 1, Visibility: layer.Visibility{Public: true}},
 	})
 	srv := server.New(reg, opts...)
 	ts := httptest.NewServer(srv.Handler())
@@ -186,7 +186,7 @@ func TestBatchLoad_VersionPinsHonored(t *testing.T) {
 	// Add a v2 of team/a.
 	if err := st.PutManifest(context.Background(), storetest.Seal(t, store.ManifestRecord{
 		TenantID: "default", ArtifactID: "team/a", Version: "2.0.0",
-		ContentHash: "sha256:a2", Type: "skill", Layer: "L",
+		ContentHash: "sha256:a2", Type: "skill", Layer: "l",
 	}, nil, nil)); err != nil {
 		t.Fatalf("PutManifest: %v", err)
 	}

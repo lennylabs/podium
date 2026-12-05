@@ -10,6 +10,7 @@ import (
 
 	"github.com/lennylabs/podium/internal/yamlsafe"
 	"github.com/lennylabs/podium/pkg/layer"
+	"github.com/lennylabs/podium/pkg/layer/layerid"
 	"github.com/lennylabs/podium/pkg/sign"
 	"github.com/lennylabs/podium/pkg/store"
 )
@@ -245,6 +246,13 @@ func logUnrequiredTrustLayers(ctx context.Context, st store.Store, tenants []str
 			continue
 		}
 		for _, l := range layers {
+			// Spec: §4.6 (Stored layers whose ID breaks the rule) — such a
+			// layer runs no ingest cycle and takes no update, and the start
+			// warning of warnInvalidLayerIDs names it with the command that
+			// removes it.
+			if !layerid.Valid(l.ID) {
+				continue
+			}
 			if l.TrustMode == "" && len(l.TrustRequirements) == 0 {
 				logf("warning: layer trust: layer %s (tenant %s) resolves to trust mode %s through %s and has no trust requirement; set one with `podium layer update --id %s --trust-signer ...`, or set its trust_mode",
 					l.ID, tenant, def, layerTrustDefaultEnv, l.ID)

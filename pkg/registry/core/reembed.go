@@ -88,6 +88,10 @@ func (r *Registry) Reembed(ctx context.Context, opts ReembedOptions) (*ReembedRe
 	if err != nil {
 		return nil, fmt.Errorf("reembed: list domains: %w", err)
 	}
+	// Spec: §4.6 (Stored layers whose ID breaks the rule) — a layer whose ID
+	// breaks the rule serves nothing, so a pass embeds none of its rows.
+	manifests = servableManifests(manifests)
+	domainRecs = servableDomains(domainRecs)
 	// spec: §4.7 `--since <timestamp>` — drop artifacts ingested before
 	// the cutoff so a post-model-change pass only re-embeds recent work.
 	if !opts.Since.IsZero() {
@@ -267,6 +271,9 @@ func (r *Registry) RewriteServedVectors(ctx context.Context, tenantID string, ro
 	}
 	var failed []ReembedFailure
 	for _, v := range rows.Versions {
+		if !servableLayer(v.Layer) {
+			continue
+		}
 		m, err := r.store.GetManifest(ctx, tenantID, v.Layer, v.ArtifactID, v.Version)
 		if errors.Is(err, store.ErrNotFound) {
 			continue
@@ -293,7 +300,7 @@ func (r *Registry) RewriteServedVectors(ctx context.Context, tenantID string, ro
 		selected[store.DomainKey{Layer: d.Layer, Path: d.Path}] = true
 	}
 	var served []store.DomainRecord
-	for _, dr := range recs {
+	for _, dr := range servableDomains(recs) {
 		if selected[store.DomainKey{Layer: dr.Layer, Path: dr.Path}] {
 			served = append(served, dr)
 		}

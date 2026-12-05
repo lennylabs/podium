@@ -422,7 +422,7 @@ func TestAttestDigest_SymbolicLinksInsideAPackage(t *testing.T) {
 	}
 
 	fileLink := build(t, "../../shared/refs/common.md", "common.md")
-	fsLayer, err := filesystem.LayerContent(filesystem.Layer{ID: "L", Path: fileLink})
+	fsLayer, err := filesystem.LayerContent(filesystem.Layer{ID: "l", Path: fileLink})
 	if err != nil {
 		t.Fatalf("filesystem.LayerContent with a file link: %v", err)
 	}
@@ -443,7 +443,7 @@ func TestAttestDigest_SymbolicLinksInsideAPackage(t *testing.T) {
 	}
 
 	dirLink := build(t, "../../shared/refs", "refs")
-	if _, err := filesystem.LayerContent(filesystem.Layer{ID: "L", Path: dirLink}); err == nil {
+	if _, err := filesystem.LayerContent(filesystem.Layer{ID: "l", Path: dirLink}); err == nil {
 		t.Errorf("filesystem.LayerContent with a directory link = nil, want a failed walk")
 	}
 	if _, err := ingest.LayerContent(os.DirFS(dirLink)); err == nil {

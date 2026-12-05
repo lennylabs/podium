@@ -46,7 +46,7 @@ func TestLoadArtifact_SessionPinIsPerTenant(t *testing.T) {
 			t.Fatalf("CreateTenant: %v", err)
 		}
 		if err := st.PutLayerConfig(ctx, store.LayerConfig{
-			TenantID: tenant, ID: "L", SourceType: "local", Order: 1, Public: true,
+			TenantID: tenant, ID: "l", SourceType: "local", Order: 1, Public: true,
 		}); err != nil {
 			t.Fatalf("PutLayerConfig: %v", err)
 		}
@@ -55,7 +55,7 @@ func TestLoadArtifact_SessionPinIsPerTenant(t *testing.T) {
 		t.Helper()
 		if err := st.PutManifest(ctx, storetest.Seal(t, store.ManifestRecord{
 			TenantID: tenant, ArtifactID: "x", Version: ver,
-			ContentHash: "sha256:" + tenant + ver, Type: "agent", Layer: "L",
+			ContentHash: "sha256:" + tenant + ver, Type: "agent", Layer: "l",
 			IngestedAt: revAt(offset),
 		}, nil, nil)); err != nil {
 			t.Fatalf("PutManifest %s x@%s: %v", tenant, ver, err)
@@ -161,11 +161,11 @@ func TestLoadArtifact_SessionPinRecheckedAgainstCurrentView(t *testing.T) {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	reg := core.New(st, "t", []layer.Layer{
-		{ID: "L", Visibility: layer.Visibility{Public: true}, Precedence: 1},
+		{ID: "l", Visibility: layer.Visibility{Public: true}, Precedence: 1},
 		{ID: "eng", Visibility: layer.Visibility{Groups: []string{"eng"}}, Precedence: 2},
 	})
 	for _, m := range []store.ManifestRecord{
-		{TenantID: "t", ArtifactID: "x", Version: "1.0.0", ContentHash: "sha256:a", Type: "agent", Layer: "L", IngestedAt: revAt(1)},
+		{TenantID: "t", ArtifactID: "x", Version: "1.0.0", ContentHash: "sha256:a", Type: "agent", Layer: "l", IngestedAt: revAt(1)},
 		{TenantID: "t", ArtifactID: "x", Version: "2.0.0", ContentHash: "sha256:b", Type: "agent", Layer: "eng", IngestedAt: revAt(2)},
 	} {
 		if err := st.PutManifest(ctx, storetest.Seal(t, m, nil, nil)); err != nil {

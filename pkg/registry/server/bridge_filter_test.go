@@ -24,14 +24,14 @@ func bridgeServer(t *testing.T) *httptest.Server {
 		t.Fatal(err)
 	}
 	for _, m := range []store.ManifestRecord{
-		{TenantID: "default", ArtifactID: "ops/greet", Version: "1.0.0", ContentHash: "sha256:g", Type: "skill", Description: "acme session helper", Layer: "L"},
-		{TenantID: "default", ArtifactID: "ops/db", Version: "1.0.0", ContentHash: "sha256:d", Type: "mcp-server", Description: "acme session database", Layer: "L"},
+		{TenantID: "default", ArtifactID: "ops/greet", Version: "1.0.0", ContentHash: "sha256:g", Type: "skill", Description: "acme session helper", Layer: "l"},
+		{TenantID: "default", ArtifactID: "ops/db", Version: "1.0.0", ContentHash: "sha256:d", Type: "mcp-server", Description: "acme session database", Layer: "l"},
 	} {
 		if err := st.PutManifest(t.Context(), storetest.Seal(t, m, nil, nil)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	reg := core.New(st, "default", []layer.Layer{{ID: "L", Precedence: 1, Visibility: layer.Visibility{Public: true}}})
+	reg := core.New(st, "default", []layer.Layer{{ID: "l", Precedence: 1, Visibility: layer.Visibility{Public: true}}})
 	ts := httptest.NewServer(server.New(reg).Handler())
 	t.Cleanup(ts.Close)
 	return ts
