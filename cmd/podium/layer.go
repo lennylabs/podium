@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lennylabs/podium/pkg/manifest"
+
 	"github.com/lennylabs/podium/pkg/audit"
 	"github.com/lennylabs/podium/pkg/layer"
 	"github.com/lennylabs/podium/pkg/registry/filesystem"
@@ -646,7 +648,7 @@ func writeRefusedRemovals(stdout io.Writer, body []byte) {
 	}
 	// §4.2: a row an earlier release stored can hold a control character.
 	for _, id := range envelope.Details.Removed {
-		_, _ = fmt.Fprintf(stdout, "removed: %s\n", quoteForLine(id))
+		_, _ = fmt.Fprintf(stdout, "removed: %s\n", manifest.QuoteForLine(id))
 	}
 }
 
@@ -744,27 +746,27 @@ func writeIngestReport(stdout, stderr io.Writer, layerID string, body []byte) (d
 	// accepted or unchanged artifact. §4.2: an accepted ID can hold a format
 	// character such as U+202E, so it is quoted when it needs to be.
 	for _, a := range report.Artifacts {
-		_, _ = fmt.Fprintf(stdout, "artifact: %s@%s   layer: %s\n", quoteForLine(a.ID), a.Version, layer)
+		_, _ = fmt.Fprintf(stdout, "artifact: %s@%s   layer: %s\n", manifest.QuoteForLine(a.ID), a.Version, layer)
 	}
 	// §4.6 / §3.3: a non-blocking advisory (for example a cross-layer license
 	// change) is reported without changing the exit status. §4.2: the ID and
 	// the message, which can name other IDs, are quoted when they need to be.
 	for _, a := range report.Advisories {
-		_, _ = fmt.Fprintf(stdout, "advisory: %s [%s] %s (%s)\n", quoteForLine(a.ArtifactID), a.Severity, quoteForLine(a.Message), a.Code)
+		_, _ = fmt.Fprintf(stdout, "advisory: %s [%s] %s (%s)\n", manifest.QuoteForLine(a.ArtifactID), a.Severity, manifest.QuoteForLine(a.Message), a.Code)
 	}
 	// §7.3.1 (Removed artifacts): a soft-deleted artifact is reported without
 	// changing the exit status; restoring its package recovers it.
 	// §4.2: the soft-deleted row can be one an earlier release stored with a
 	// control character in its ID.
 	for _, id := range report.Removed {
-		_, _ = fmt.Fprintf(stdout, "removed: %s\n", quoteForLine(id))
+		_, _ = fmt.Fprintf(stdout, "removed: %s\n", manifest.QuoteForLine(id))
 	}
 	// §7.3.1: a same-version content conflict is rejected as
 	// ingest.immutable_violation even when sibling artifacts ingested. Name each
 	// so the author sees which artifact must have its version bumped. A snapshot
 	// with only conflicts surfaces as a 409 through the transport arm.
 	for _, c := range report.Conflicts {
-		_, _ = fmt.Fprintf(stderr, "conflict: %s@%s rejected (%s); bump the version\n", quoteForLine(c.ArtifactID), c.Version, c.Code)
+		_, _ = fmt.Fprintf(stderr, "conflict: %s@%s rejected (%s); bump the version\n", manifest.QuoteForLine(c.ArtifactID), c.Version, c.Code)
 	}
 	// §13.10 / §4.6 / §4.7.8: an artifact dropped for a non-conflict reason
 	// (sensitivity floor, a declared extends:, quota, or a data-plane
@@ -791,7 +793,7 @@ func writeIngestReport(stdout, stderr io.Writer, layerID string, body []byte) (d
 	// release stored can hold a control character in its ID, so the ID and
 	// the reason are escaped.
 	for _, ef := range report.EmbeddingFailures {
-		_, _ = fmt.Fprintf(stderr, "embedding failure: %s@%s: %s\n", quoteForLine(ef.ArtifactID), ef.Version, quoteForLine(ef.Reason))
+		_, _ = fmt.Fprintf(stderr, "embedding failure: %s@%s: %s\n", manifest.QuoteForLine(ef.ArtifactID), ef.Version, manifest.QuoteForLine(ef.Reason))
 	}
 	return len(report.Conflicts) + len(report.Rejected) + report.LintFailures, true
 }
@@ -805,7 +807,7 @@ func writeIngestReport(stdout, stderr io.Writer, layerID string, body []byte) (d
 //
 // Spec: §4.2 (Artifact IDs in command output), §7.3.1, §13.11.3
 func printRejected(w io.Writer, id, code, reason, note string) {
-	_, _ = fmt.Fprintf(w, "rejected: %s (%s): %s%s\n", quoteForLine(id), code, quoteForLine(reason), note)
+	_, _ = fmt.Fprintf(w, "rejected: %s (%s): %s%s\n", manifest.QuoteForLine(id), code, manifest.QuoteForLine(reason), note)
 }
 
 // reportDropped prints a rejected line for each artifact a filesystem-source
@@ -845,7 +847,7 @@ func reportDropped(w io.Writer, dropped []layer.Drop, dryRun bool) bool {
 // Spec: §4.6 (Same-ID copies), §13.11.3
 func reportShadowed(w io.Writer, shadows []filesystem.Shadow) {
 	for _, s := range shadows {
-		_, _ = fmt.Fprintf(w, "overridden: %s in layer %q; the copy of layer %q is kept\n", quoteForLine(s.ArtifactID), s.Overridden, s.Layer)
+		_, _ = fmt.Fprintf(w, "overridden: %s in layer %q; the copy of layer %q is kept\n", manifest.QuoteForLine(s.ArtifactID), s.Overridden, s.Layer)
 	}
 }
 

@@ -912,7 +912,7 @@ func printMarketplaceHuman(r *sync.RunResult, dryRun bool) {
 	if len(r.Render.ChangedArtifacts) > 0 {
 		_, _ = fmt.Fprintln(os.Stdout, "artifacts:")
 		for _, id := range r.Render.ChangedArtifacts {
-			_, _ = fmt.Fprintf(os.Stdout, "  - %s\n", quoteForLine(id))
+			_, _ = fmt.Fprintf(os.Stdout, "  - %s\n", manifest.QuoteForLine(id))
 		}
 	}
 	_, _ = fmt.Fprintf(os.Stdout, "published: %t\n", r.Published)
@@ -1276,7 +1276,7 @@ func formatToggles(toggles []sync.LockToggle) string {
 		// qualified reference.
 		// §4.2: the reference begins with the ID, so quoting the whole
 		// reference quotes an ID that needs it.
-		out = append(out, quoteForLine(version.Reference{ID: t.ID, Layer: t.Layer}.String()))
+		out = append(out, manifest.QuoteForLine(version.Reference{ID: t.ID, Layer: t.Layer}.String()))
 	}
 	return strings.Join(out, ", ")
 }
@@ -1296,11 +1296,11 @@ func printHuman(res *sync.Result, dryRun bool) {
 	_, _ = fmt.Fprintf(os.Stdout, "target:  %s\n", res.Target)
 	_, _ = fmt.Fprintf(os.Stdout, "artifacts:\n")
 	for _, a := range res.Artifacts {
-		_, _ = fmt.Fprintf(os.Stdout, "  - %s  [%s]\n", quoteForLine(a.ID), a.Layer)
+		_, _ = fmt.Fprintf(os.Stdout, "  - %s  [%s]\n", manifest.QuoteForLine(a.ID), a.Layer)
 		// §4.2: a written path holds the ID, so it is quoted under the same
 		// rule as the ID it lists.
 		for _, f := range a.Files {
-			_, _ = fmt.Fprintf(os.Stdout, "      %s\n", quoteForLine(f))
+			_, _ = fmt.Fprintf(os.Stdout, "      %s\n", manifest.QuoteForLine(f))
 		}
 	}
 }
@@ -1996,7 +1996,7 @@ func printSearchHuman(w io.Writer, body []byte) {
 	}
 	_, _ = fmt.Fprintf(w, "Showing %d of %d results\n\n", len(resp.Results), resp.TotalMatched)
 	for _, r := range resp.Results {
-		_, _ = fmt.Fprintf(w, "  %s  [%s]\n", quoteForLine(r.ID), r.Type)
+		_, _ = fmt.Fprintf(w, "  %s  [%s]\n", manifest.QuoteForLine(r.ID), r.Type)
 		if r.Description != "" {
 			_, _ = fmt.Fprintf(w, "      %s\n", r.Description)
 		}

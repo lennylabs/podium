@@ -6,6 +6,8 @@ import (
 	"os"
 	"strings"
 
+	"github.com/lennylabs/podium/pkg/manifest"
+
 	"github.com/lennylabs/podium/pkg/sync"
 )
 
@@ -32,7 +34,7 @@ func newSyncLayerVerification(startDir string) sync.LayerVerificationFunc {
 // Spec: §7.5, §4.7.11 (Reported strings)
 func reportLayerChanges(w io.Writer, changes []sync.LayerChange) {
 	for _, c := range changes {
-		_, _ = fmt.Fprintf(w, "%s: served from %s (was %s)\n", quoteForLine(c.ID), escapeLine(c.Layer), escapeLine(c.Previous))
+		_, _ = fmt.Fprintf(w, "%s: served from %s (was %s)\n", manifest.QuoteForLine(c.ID), escapeLine(c.Layer), escapeLine(c.Previous))
 	}
 }
 

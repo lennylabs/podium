@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/lennylabs/podium/pkg/manifest"
+
 	"github.com/lennylabs/podium/pkg/materialize"
 )
 
@@ -128,7 +130,7 @@ func (a *staleAttack) verify(t *testing.T, stderr string) {
 		}
 	}
 	for _, e := range a.entries {
-		if !strings.Contains(stderr, `"`+e.MaterializedPath+`"`) {
+		if !namesSkipped(stderr, e.MaterializedPath) {
 			t.Errorf("stderr must name the skipped entry %q; stderr = %q", e.MaterializedPath, stderr)
 		}
 	}
@@ -220,11 +222,19 @@ func TestReconcile_RefusesUnfilteredHostilePaths(t *testing.T) {
 		}
 	}
 	for _, e := range attack.entries {
-		if !strings.Contains(stderr, `"`+e.MaterializedPath+`"`) {
+		if !namesSkipped(stderr, e.MaterializedPath) {
 			t.Errorf("stderr must name the skipped entry %q; stderr = %q", e.MaterializedPath, stderr)
 		}
 	}
 	if _, err := os.Lstat(filepath.Join(checkout, "stale", "a")); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("the valid stale path must still be removed; lstat err = %v", err)
 	}
+}
+
+// namesSkipped reports whether stderr names path on a stale-file cleanup line,
+// either the line for a lock entry the recorded-path rule refuses or the line
+// for a path the removal skips, each writing the path under §4.2.
+func namesSkipped(stderr, path string) bool {
+	q := manifest.QuoteForLine(path)
+	return strings.Contains(stderr, "skipping lock entry "+q) || strings.Contains(stderr, "skipping "+q+":")
 }

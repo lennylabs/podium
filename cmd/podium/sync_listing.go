@@ -6,6 +6,8 @@ import (
 	"io"
 	"os"
 
+	"github.com/lennylabs/podium/pkg/manifest"
+
 	"github.com/lennylabs/podium/pkg/adapter"
 	"github.com/lennylabs/podium/pkg/sync"
 )
@@ -79,7 +81,7 @@ func reportListing(w io.Writer, rep *sync.ListingReport) bool {
 	}
 	for _, o := range rep.Oversized {
 		_, _ = fmt.Fprintf(w, "%slisting: %s description is %d characters, above max_entry_chars %d\n",
-			prefix, quoteForLine(o.ID), o.Chars, rep.MaxEntryChars)
+			prefix, manifest.QuoteForLine(o.ID), o.Chars, rep.MaxEntryChars)
 	}
 	return rep.Failed()
 }

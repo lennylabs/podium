@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"os"
 
+	"github.com/lennylabs/podium/pkg/manifest"
+
 	"github.com/lennylabs/podium/pkg/adapter"
 	"github.com/lennylabs/podium/pkg/materialize"
 )
@@ -27,7 +29,9 @@ func dropUnsafeLockPaths(lock *LockFile) *LockFile {
 	for _, a := range lock.Artifacts {
 		if a.MaterializedPath != "" {
 			if err := materialize.CheckRecordedPath(a.MaterializedPath); err != nil {
-				fmt.Fprintf(os.Stderr, "sync: stale-file cleanup: skipping lock entry %q (id %q): %v\n", a.MaterializedPath, a.ID, err)
+				// §4.2: the path and the ID are written as themselves
+				// unless they need quoting.
+				fmt.Fprintf(os.Stderr, "sync: stale-file cleanup: skipping lock entry %s (id %s): %v\n", manifest.QuoteForLine(a.MaterializedPath), manifest.QuoteForLine(a.ID), err)
 				continue
 			}
 		}
@@ -60,7 +64,7 @@ func dropUnrecordablePaths(owner string, files []adapter.File) []adapter.File {
 // names the refused path and its owner on standard error when it does not.
 func recordable(owner, path string) bool {
 	if err := materialize.CheckRecordedPath(path); err != nil {
-		fmt.Fprintf(os.Stderr, "sync: refusing to write %q for %s: %v\n", path, owner, err)
+		fmt.Fprintf(os.Stderr, "sync: refusing to write %s for %s: %v\n", manifest.QuoteForLine(path), manifest.QuoteForLine(owner), err)
 		return false
 	}
 	return true
