@@ -48,6 +48,10 @@ export interface LayerTarget {
   stored_source_type?: string;
   stored_local_path?: string;
   stored_repo?: string;
+  /** invalid_id marks a stored layer whose ID breaks the §4.6 layer ID rule.
+   * The registry refuses every write on it but its unregister (§7.3.1 Layer
+   * IDs). */
+  invalid_id?: boolean;
 }
 
 /** ownedByCaller is the panel's ownership marker. It is a property of a
@@ -104,6 +108,7 @@ export function updateTarget(layer: LayerTarget & { repo?: string }): LayerTarge
   return {
     user_defined: layer.user_defined,
     owner: layer.owner,
+    invalid_id: layer.invalid_id,
     stored_source_type: layer.source_type,
     stored_local_path: layer.local_path,
     stored_repo: layer.repo,
@@ -117,7 +122,8 @@ export function updateTarget(layer: LayerTarget & { repo?: string }): LayerTarge
  * registry host, a local layer or a git repository on the file transport,
  * puts it on the local-source rule's admin arm, as a reingest of that layer
  * is. The dialog's Trust section and the trust floor page's Update policy
- * control read it.
+ * control read it. It is false for a layer whose ID breaks the §4.6 layer ID
+ * rule, through mayTake, because the registry refuses every update of one.
  *
  * Spec: §7.3.1 (Local-source authorization), §13.10 (Layer panel) */
 export function mayChangeTrust(
@@ -198,6 +204,11 @@ export function mayTake(
   caps: LayerCapabilities,
   subject: string,
 ): boolean {
+  // Spec: §7.3.1 (Layer IDs). A stored layer whose ID breaks the layer ID
+  // rule takes no write but its unregister, whoever the caller is.
+  if (target.invalid_id === true && op !== "unregister") {
+    return false;
+  }
   const authorized = caps.manage_any_layer || ownedByCaller(target, subject);
   return (
     authorized &&
