@@ -13340,6 +13340,10 @@ describe("the layer write flows", () => {
     expect(container.classList.contains("table-scroll")).toBe(true);
     expect(container.tabIndex).toBe(0);
     expect(container.getAttribute("aria-label")).toBe("Recoverable layers");
+    // The pinned columns paint over an outline drawn on the scroll container,
+    // so the region's focus ring is drawn by the frame around it, which does
+    // not scroll.
+    expect(container.parentElement?.className).toBe("table-frame");
   });
 
   // The restore table names its rows the same way the layer panel does, so

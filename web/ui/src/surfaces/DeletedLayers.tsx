@@ -25,6 +25,7 @@ import { mayTake } from './layerrights';
 import type { LayerRecord } from '../api';
 import { ApiError, listDeletedLayers, listLayers, restoreLayer } from '../api';
 import { useAsync, useReachReport } from '../useAsync';
+import { TableRegion } from '../components/TableRegion';
 
 /** RecoveryHead is the surface's trail and title. The trail leads back to the
  * panel, which is where the reader came from and where the layer this surface
@@ -155,7 +156,7 @@ export function DeletedLayers({
         // "Unregistered" header ran out of its cell and abutted "Erased on",
         // and the header row read as one token. The container is focusable so
         // a keyboard reaches the scroll it owns.
-        <div className="table-scroll" tabIndex={0} role="region" aria-label="Recoverable layers">
+        <TableRegion label="Recoverable layers">
           <table className="data-table restore-table">
             <thead>
               <tr>
@@ -204,7 +205,7 @@ export function DeletedLayers({
               ))}
             </tbody>
           </table>
-        </div>
+        </TableRegion>
       )}
       {/* The live region is rendered on every state of the surface, empty
           until a restore lands, and it becomes the visible outcome banner

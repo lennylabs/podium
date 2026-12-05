@@ -15,6 +15,7 @@ import type { UsageCell } from '../usage';
 import { formatCount, usageHints, useArtifactUsage } from '../usage';
 import { useAsync, useDebounced } from '../useAsync';
 import { FilterField } from './DomainAtScale';
+import { TableRegion } from '../components/TableRegion';
 
 /** tablePage is how many rows one read of the listing asks for (§13.10). */
 export const tablePage = 25;
@@ -160,7 +161,7 @@ export function DomainTable({
         <ListingFailure error={list.error} />
       ) : (
         <>
-          <div className="table-scroll" tabIndex={0} role="region" aria-label="Artifacts of this domain">
+          <TableRegion label="Artifacts of this domain">
             <table className="data-table artifact-rows" aria-label="Artifacts" ref={retry.table}>
               <thead>
                 <tr>
@@ -212,7 +213,7 @@ export function DomainTable({
                 ))}
               </tbody>
             </table>
-          </div>
+          </TableRegion>
           {/* The sentinel sits under the last row. Coming within a screen of
               the viewport, it reads the next page (useReach). */}
           {first !== null && paged.next !== null && (
@@ -234,7 +235,13 @@ export function DomainTable({
                   <span className="usage-more-status" role="alert">
                     The next artifacts did not load.
                   </span>
-                  <button type="button" className="button" ref={retry.button} onClick={retry.press}>
+                  <button
+                    type="button"
+                    className="button"
+                    ref={retry.button}
+                    onPointerUp={retry.pointerUp}
+                    onClick={retry.press}
+                  >
                     Try again
                   </button>
                 </>
@@ -365,6 +372,17 @@ interface Pages {
  * again. A page that adds no row moves focus to the table's scroll region. A
  * pointer press leaves focus where the pointer put it.
  *
+ * The click's `detail` does not tell the two apart: a keyboard activation
+ * carries 0, but an assistive tool that activates the control sends a full
+ * click with a detail of 1, and read from `detail` that reader lost their
+ * place as a pointer would. Where the browser delivers the click as a pointer
+ * event, its `pointerType` names the input, and it is empty for a key and for
+ * an assistive activation. Where it does not, the press is a pointer press
+ * only when a pointer was released on the control in the same task as the
+ * click, which is how a browser dispatches a pointer's click. A pointer that
+ * went down on the control and was cancelled, as a swipe that starts on it
+ * is, or released elsewhere, leaves nothing that outlives the task.
+ *
  * Spec: §13.10 (Domain browser) */
 function useRetryFocus(paged: Pages) {
   const button = useRef<HTMLButtonElement | null>(null);
@@ -384,9 +402,17 @@ function useRetryFocus(paged: Pages) {
     }
     setTarget(null);
   }, [target, paged.moreFailed, paged.rows.length]);
+  const pointer = useRef(false);
+  const pointerUp = () => {
+    pointer.current = true;
+    window.setTimeout(() => {
+      pointer.current = false;
+    }, 0);
+  };
   const press = (event: React.MouseEvent<HTMLButtonElement>) => {
-    // A keyboard activation of a button fires a click whose detail is 0.
-    const keyboard = event.detail === 0;
+    const type: unknown = (event.nativeEvent as Partial<PointerEvent>).pointerType;
+    const keyboard = typeof type === 'string' ? type === '' : !pointer.current;
+    pointer.current = false;
     paged.showMore(
       keyboard
         ? (added) => {
@@ -395,7 +421,7 @@ function useRetryFocus(paged: Pages) {
         : undefined,
     );
   };
-  return { button, table, press };
+  return { button, table, press, pointerUp };
 }
 
 /** useReach reads the next page when the sentinel under the last row comes
