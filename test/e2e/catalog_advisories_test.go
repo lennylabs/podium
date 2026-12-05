@@ -276,3 +276,81 @@ func TestCatalogAdvisories_JSONCopiesReportShadowedArtifact(t *testing.T) {
 		t.Errorf("stderr reports a collision:\n%s", res.Stderr)
 	}
 }
+
+// copiesRegistry writes a two-layer filesystem registry in which layer-a and
+// layer-b each hold a copy of ops/rotate, so a filesystem-source sync keeps
+// the layer-b copy and overrides the layer-a copy. Both copies carry the thin
+// description "rotate keys", and their skill bodies share the runbook, so
+// they would draw lint.colliding_descriptions and lint.near_duplicate_content
+// against each other if two copies of one ID counted as two artifacts.
+// ops/rotate-copy in layer-b carries the same description, so it collides
+// with both copies.
+func copiesRegistry(t *testing.T) string {
+	t.Helper()
+	return writeRegistry(t, map[string]string{
+		".registry-config": solofsRegistryConfig("layer-a", "layer-b"),
+		"layer-a/ops/rotate/SKILL.md": advisorySkill("rotate", "rotate keys",
+			"Page the on-call database engineer when a read replica lags behind the primary."),
+		"layer-b/ops/rotate/SKILL.md": advisorySkill("rotate", "rotate keys",
+			"Notify the security channel whenever a signing key is revoked ahead of schedule."),
+		"layer-b/ops/rotate-copy/ARTIFACT.md": agentArtifact("rotate keys"),
+	})
+}
+
+// Spec: §7.3.1 (Catalog advisories), §4.6 (Same-ID copies), §4.2
+// (Layer-qualified references) — `podium lint` runs the catalog advisories
+// over the copy a filesystem-source sync overrides as well as the kept copy.
+// The overridden copy's diagnostics carry the canonical ID and name its layer
+// in the message, a peer that is an overridden copy is named
+// <id>@layer:<layer-ref>, and the two copies of one ID never draw a pairwise
+// advisory against each other.
+func TestCatalogAdvisories_LintAdvisesOverriddenCopies(t *testing.T) {
+	t.Parallel()
+	reg := copiesRegistry(t)
+	res := runPodium(t, "", nil, "lint", "--registry", reg)
+	cliWantExit(t, res, 0, "lint over two copies of one ID")
+	const remedy = "; give each artifact a distinct summary so search and load_domain can tell them apart (lint.colliding_descriptions)"
+	for _, want := range []string{
+		`[warning] ops/rotate: description is thin (11 chars, 2 words)`,
+		`[warning] ops/rotate: overridden copy in layer "layer-a": description is thin (11 chars, 2 words)`,
+		"[warning] ops/rotate: description overlaps ops/rotate-copy (100%)" + remedy,
+		`[warning] ops/rotate: overridden copy in layer "layer-a": description overlaps ops/rotate-copy (100%)` + remedy,
+		"[warning] ops/rotate-copy: description overlaps ops/rotate (100%), ops/rotate@layer:layer-a (100%)" + remedy,
+		`[warning] ops/rotate: layer "layer-a" holds a copy of "ops/rotate" that layer "layer-b" overrides`,
+	} {
+		cliContains(t, res.Stdout, want, "lint stdout")
+	}
+	if strings.Contains(res.Stdout, "lint.near_duplicate_content") {
+		t.Errorf("lint reports a near duplicate between two copies of one ID:\n%s", res.Stdout)
+	}
+	if n := strings.Count(res.Stdout, "(lint.colliding_descriptions)"); n != 3 {
+		t.Errorf("lint reports %d lint.colliding_descriptions warnings, want 3 (no warning between the copies of ops/rotate):\n%s", n, res.Stdout)
+	}
+}
+
+// Spec: §7.3.1 (Catalog advisories, podium lint output) — under --json the
+// overridden copy's thin-description warning carries the canonical ID as
+// artifact_id and names the copy's layer in the message, and the counts
+// include it.
+func TestCatalogAdvisories_JSONAdvisesOverriddenCopies(t *testing.T) {
+	t.Parallel()
+	reg := copiesRegistry(t)
+	res := runPodium(t, "", nil, "lint", "--registry", reg, "--json")
+	cliWantExit(t, res, 0, "lint --json over two copies of one ID")
+	env := decodeLintEnvelope(t, res.Stdout)
+	var thin []string
+	for _, d := range env.Diagnostics {
+		if d.ArtifactID == "ops/rotate" && d.Code == "lint.thin_description" && d.Severity == "warning" {
+			thin = append(thin, d.Message)
+		}
+	}
+	if len(thin) != 2 || strings.HasPrefix(thin[0], "overridden copy") ||
+		!strings.HasPrefix(thin[1], `overridden copy in layer "layer-a": description is thin (11 chars, 2 words)`) {
+		t.Errorf("ops/rotate thin-description messages = %q, want the kept copy's and then the layer-a copy's\nstdout:\n%s", thin, res.Stdout)
+	}
+	// Warnings: three thin descriptions, three colliding descriptions, and
+	// one shadowed artifact.
+	if env.Counts["warning"] != 7 || env.Counts["error"] != 0 || len(env.Rejected) != 0 {
+		t.Errorf("counts = %v, rejected = %v, want 7 warnings and nothing else\nstdout:\n%s", env.Counts, env.Rejected, res.Stdout)
+	}
+}
