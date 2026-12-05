@@ -23,6 +23,8 @@ type responseVector struct {
 	ServedHash    string            `json:"served_hash,omitempty"`
 	RecordVersion int               `json:"record_version,omitempty"`
 	Layer         string            `json:"layer,omitempty"`
+	// Served is the record version a codeRecordVersion refusal reports.
+	Served int `json:"served,omitempty"`
 }
 
 // revision is the ingest time most cases frame. It differs from every
@@ -61,6 +63,9 @@ type responseCase struct {
 	edit   func(object) object
 	raw    func([]byte) []byte
 	refuse bool
+	// unsupported is the served record version of a case refused with
+	// codeRecordVersion rather than codeMismatch.
+	unsupported int
 }
 
 // rule returns a rule record with no resources, the base most cases edit.
@@ -232,6 +237,7 @@ func (c responseCase) vector(t *testing.T) responseVector {
 	}
 	v := responseVector{Name: c.name, BodyBase64: b64(body), Fetched: c.spec.fetched(), Outcome: codeMismatch}
 	rec, hash, err := verifyResponse(body, v.Fetched)
+	v.Outcome, v.Served = refusalOutcome(t, "responses/"+c.name, err, c.unsupported)
 	switch {
 	case c.refuse && err == nil:
 		t.Errorf("responses/%s: Go accepted a body the case declares refused", c.name)
@@ -303,6 +309,25 @@ func fetch(fetched map[string]string, url string) ([]byte, error) {
 		return nil, fmt.Errorf("%w: %s", errNotFetched, url)
 	}
 	return version.DecodeBase64(enc)
+}
+
+// refusalOutcome returns the outcome and served version a refused case
+// carries, and asserts that Go refuses a case declared unsupported with a
+// RecordVersionUnsupportedError naming that version and refuses no other case
+// with one.
+func refusalOutcome(t *testing.T, where string, err error, unsupported int) (string, int) {
+	var rv *version.RecordVersionUnsupportedError
+	isRV := errors.As(err, &rv)
+	switch {
+	case unsupported != 0 && (!isRV || rv.Served != unsupported):
+		t.Errorf("%s: Go refused with %v, want a record version %d refusal", where, err, unsupported)
+	case unsupported == 0 && isRV:
+		t.Errorf("%s: Go refused a malformed record as a record version refusal: %v", where, err)
+	}
+	if unsupported != 0 {
+		return codeRecordVersion, unsupported
+	}
+	return codeMismatch, 0
 }
 
 // recordVersionOf returns the record version a verified record carries, 2

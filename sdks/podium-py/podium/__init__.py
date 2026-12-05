@@ -1,6 +1,7 @@
 """Podium Python SDK — thin HTTP client over the registry API."""
 
 from ._attest_failure import AttestationFailure, AttestationWarning
+from ._errors import RecordVersionUnsupported
 from ._oauth import DeviceCodeError, PendingLogin, Tokens
 from .client import (
     BatchResult,
@@ -30,6 +31,7 @@ __all__ = [
     "LoadedArtifact",
     "MaterializeError",
     "PendingLogin",
+    "RecordVersionUnsupported",
     "RegistryError",
     "RegistryReadOnly",
     "Tokens",
