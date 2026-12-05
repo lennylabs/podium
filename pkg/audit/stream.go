@@ -164,6 +164,33 @@ func newStream(opts OpenOptions) *Stream {
 	return &Stream{opts: opts, drops: newDropLog(opts.Clock), rand: &lockedReader{r: opts.Rand}}
 }
 
+// CheckConfig makes the refusals of Open that the configuration decides: it
+// parses the destination list value and loads the transport settings, which
+// reads the headers and TLS files opts names. It opens no destination and
+// writes no file, so a caller refuses an unusable configuration before any
+// side effect of its start. An error is the one Open returns for the same
+// value and opts, and wraps ErrConfig. Open still refuses a file destination
+// that cannot be opened for appending. fileDest reports whether the list
+// names a file destination, the default file of an empty value included.
+//
+// Spec: §8.3, §13.12
+func CheckConfig(value string, opts OpenOptions) (fileDest bool, err error) {
+	opts = opts.withDefaults()
+	specs, err := parseDestinations(value, opts)
+	if err != nil {
+		return false, err
+	}
+	if _, err := loadTransport(opts); err != nil {
+		return false, err
+	}
+	for _, spec := range specs {
+		if spec.kind == kindFile {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // Open parses the destination list value and opens a stream over it. Every
 // error wraps ErrConfig, a file destination that cannot be opened for
 // appending included, so no process runs with no audit stream (§13.12).

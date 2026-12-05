@@ -2574,7 +2574,9 @@ than serving an unverifiable or forgeable registry.
 `config.invalid_idp_group_mapping`, and `config.trusted_headers_public_bind`
 startup guards, including the audience guard against a comma-separated list
 whose every entry is blank and the group-mapping guard against a non-empty value
-that resolves to no entry (§6.3.1, §6.3.3, §13.10, §13.12).
+that resolves to no entry, and the order of each refusal ahead of the listener
+bind, the standalone default files, the store, and the signing key (§6.3.1,
+§6.3.3, §13.10, §13.12).
 
 **Steps.**
 
@@ -2642,6 +2644,14 @@ that resolves to no entry (§6.3.1, §6.3.3, §13.10, §13.12).
    echo "exit=$?"
    ```
 
+6. List what the refused starts left in the home and at the store, signing
+   key, and audit log paths the isolation block names.
+
+   ```bash
+   ls -A "$HOME"
+   ls "$PODIUM_SQLITE_PATH" "$PODIUM_SIGN_KEY_PATH" "$PODIUM_AUDIT_LOG_PATH"
+   ```
+
 **Expected.**
 
 - Step 2 exits non-zero and prints `config.invalid_issuer_scheme`.
@@ -2658,6 +2668,14 @@ that resolves to no entry (§6.3.1, §6.3.3, §13.10, §13.12).
 - Step 5 exits non-zero and prints `config.invalid_idp_group_mapping` again on
   the run with `PODIUM_IDP_GROUP_MAPPING=" , "`, because the value is non-empty
   and resolves to no entry.
+- Steps 2 to 5 print no `podium-server listening on` line and no
+  `standalone: wrote` line.
+- Step 6 prints nothing for `ls -A "$HOME"`, and `ls` reports each of the
+  three paths as absent. Each refusal is decided by the configuration alone,
+  so it comes before the registry binds its listener, writes
+  `~/.podium/sync.yaml` and `~/.podium/registry.yaml`, opens the store, or
+  loads or generates the signing key, and a refused start writes nothing
+  (§13.12, Values the registry refuses).
 - Each server refuses to start, so no background process is left to stop.
 
 **Cleanup.** `rm -rf "$WORK"`.
@@ -9194,8 +9212,11 @@ not show the operator's terminal: that the message names the path or the
    echo "exit=$?"
    ```
 
-   **Expect.** `exit=1`, and the output contains `config.audit_anchor_key_shared`,
-   a 16-character hexadecimal `key_id`, and both key paths. The output does not
+   **Expect.** `exit=1`, and the output contains `config.audit_anchor_key_shared`
+   and names `$PODIUM_SIGN_KEY_PATH` for both variables. Both variables name the
+   same file, so the configuration alone decides the refusal, which comes
+   before the registry reads either key and names the file in place of a
+   `key_id` (§13.12, `PODIUM_AUDIT_SIGNING_KEY_PATH`). The output does not
    contain the `private:` value from `$PODIUM_SIGN_KEY_PATH`.
 
 5. An anchor key file with no `private:` line is refused while anchoring is
@@ -9242,8 +9263,9 @@ not show the operator's terminal: that the message names the path or the
 
 - Steps 2 and 3 exit 1 with `config.scim_store_unavailable`. A wrong build
   prints `warning: SCIM persistence disabled` and starts.
-- Step 4 exits 1 with `config.audit_anchor_key_shared` and a `key_id`. A wrong
-  build starts and anchors with the registry key.
+- Step 4 exits 1 with `config.audit_anchor_key_shared`, naming the shared file
+  rather than a `key_id`. A wrong build starts and anchors with the registry
+  key.
 - Step 5 exits 1 with `config.audit_anchor_key_unavailable`. A wrong build
   prints `warning: audit anchor disabled (signer)` and starts unanchored.
 - Step 6 starts and leaves the key file unchanged. A wrong build refuses or

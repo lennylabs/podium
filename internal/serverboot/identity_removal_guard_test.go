@@ -384,26 +384,9 @@ func TestRun_RefusedStartLeavesStoreAndLiveReplicaUnchanged(t *testing.T) {
 	}
 }
 
-// Spec: §13.10 (Identity provider removed between starts), §6.3.2 — a
-// provider the registry recognises but does not verify at request time is
-// refused with config.identity_provider_unverified whether or not the store
-// holds the record, because acknowledging a removal cannot admit it. The
-// refusal reads and writes nothing.
-func TestRefuseIdentityProviderRemoval_UnverifiedProviderTakesPrecedence(t *testing.T) {
-	t.Parallel()
-	for _, recorded := range []bool{true, false} {
-		st := &recordStore{recorded: recorded}
-		cfg := &Config{identityProvider: "oauth-device-code", allowIdentityProviderRemoval: true}
-		_, err := refuseIdentityProviderRemoval(context.Background(), st, cfg)
-		if err == nil || !strings.Contains(err.Error(), "config.identity_provider_unverified") || strings.Contains(err.Error(), "config.identity_provider_removed") || len(st.writes) != 0 {
-			t.Errorf("record %v: err = %v, writes %v; want config.identity_provider_unverified and no write", recorded, err, st.writes)
-		}
-	}
-}
-
 // Spec: §13.10 (Identity provider removed between starts), §6.3.2 — after a
 // verified start, a start naming oauth-device-code over the same store is
-// refused with config.identity_provider_unverified before its bootstrap, so
+// refused with config.identity_provider_unverified before the store opens, so
 // the tenants, the layer configuration, the admin grants, and the record are
 // unchanged.
 func TestRun_UnverifiedProviderOverRecordedStoreWritesNothing(t *testing.T) {

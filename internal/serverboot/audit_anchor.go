@@ -29,11 +29,21 @@ import (
 //
 // Spec: §8.3, §13.8, §13.12
 func openAuditStream(cfg *Config, obs audit.Observer) (*audit.Stream, error) {
-	queueMax, err := audit.ParseQueueMaxBytes(envValue("PODIUM_AUDIT_QUEUE_MAX_BYTES"))
+	opts, err := auditOpenOptions(obs)
 	if err != nil {
 		return nil, err
 	}
-	return audit.Open(context.Background(), cfg.auditLogPath, audit.OpenOptions{
+	return audit.Open(context.Background(), cfg.auditLogPath, opts)
+}
+
+// auditOpenOptions reads the §13.12 transport and queue settings of the
+// audit stream from the environment.
+func auditOpenOptions(obs audit.Observer) (audit.OpenOptions, error) {
+	queueMax, err := audit.ParseQueueMaxBytes(envValue("PODIUM_AUDIT_QUEUE_MAX_BYTES"))
+	if err != nil {
+		return audit.OpenOptions{}, err
+	}
+	return audit.OpenOptions{
 		Service:       "podium-registry",
 		TracingStdout: envValue("PODIUM_TRACING") == "stdout",
 		HeadersFile:   envValue("PODIUM_AUDIT_HEADERS_FILE"),
@@ -42,7 +52,103 @@ func openAuditStream(cfg *Config, obs audit.Observer) (*audit.Stream, error) {
 		KeyFile:       envValue("PODIUM_AUDIT_TLS_KEY_FILE"),
 		QueueMaxBytes: queueMax,
 		Observer:      obs,
-	})
+	}, nil
+}
+
+// auditConfigError makes the config.audit_sink_unavailable refusals that the
+// configuration decides, without opening the stream: the queue bound, the
+// destination list, and the headers and TLS files. openAuditStream still
+// refuses a file destination that cannot be opened for appending, because
+// opening it creates the file. fileDest reports whether the list names a
+// file destination, which §8.6 anchoring needs.
+//
+// Spec: §8.3, §13.12
+func auditConfigError(cfg *Config) (fileDest bool, err error) {
+	opts, err := auditOpenOptions(nil)
+	if err == nil {
+		fileDest, err = audit.CheckConfig(cfg.auditLogPath, opts)
+	}
+	if err != nil {
+		return false, auditSinkUnavailable(err)
+	}
+	return fileDest, nil
+}
+
+// sharedAnchorKeyPathError refuses a start whose audit anchor key and
+// registry signing key name one file while anchoring runs: anchoring on, a
+// file destination to anchor, and signing on. The anchor loader reads the
+// file the signing loader reads or generates, so the anchor key is the
+// signing key whatever the file holds, and loadAnchorSigner would refuse with
+// config.audit_anchor_key_shared after the store opened and the key was
+// loaded or generated. The configuration alone decides it, so the check reads
+// no key: the refusal names the shared file rather than a key_id, whether the
+// file exists or not. A path that does not resolve is left to the loaders,
+// which refuse it with their own codes.
+//
+// Spec: §8.6, §13.12 (PODIUM_AUDIT_SIGNING_KEY_PATH, Values the registry refuses)
+func sharedAnchorKeyPathError(cfg *Config, fileDest bool) error {
+	if cfg.auditAnchorInterval <= 0 || !fileDest || !registrySigningEnabled(cfg.signMode) {
+		return nil
+	}
+	anchorPath, err := auditKeyPath(cfg.auditSigningKeyPath)
+	if err != nil {
+		return nil
+	}
+	signPath, err := registrySigningKeyPath(envValue("PODIUM_SIGN_KEY_PATH"))
+	if err != nil || !sameFile(anchorPath, signPath) {
+		return nil
+	}
+	return fmt.Errorf("config.audit_anchor_key_shared: PODIUM_AUDIT_SIGNING_KEY_PATH (%s) and PODIUM_SIGN_KEY_PATH (%s) name the same file, so the audit anchor key would be the registry signing key; the anchor signature carries no purpose label, so generate a separate keypair for PODIUM_AUDIT_SIGNING_KEY_PATH", anchorPath, signPath)
+}
+
+// sameFile reports whether a and b name one file. When both exist, it
+// compares the files os.Stat reaches, so a symbolic link or a hard link to
+// the other path is the same file. When either is absent, it compares the
+// paths after resolveLinks, so a link whose target does not exist yet, or a
+// linked parent directory, still names the file the registry would create.
+// It reads no file's content.
+func sameFile(a, b string) bool {
+	ai, aerr := os.Stat(a)
+	bi, berr := os.Stat(b)
+	if aerr == nil && berr == nil {
+		return os.SameFile(ai, bi)
+	}
+	return resolveLinks(a, 0) == resolveLinks(b, 0)
+}
+
+// maxLinkDepth bounds resolveLinks, as the kernel bounds a lookup, so a link
+// cycle ends.
+const maxLinkDepth = 40
+
+// resolveLinks returns path made absolute and cleaned, with every symbolic
+// link it can follow resolved: the whole path when it exists, a dangling
+// link's target, and otherwise the deepest existing parent directory. Past
+// maxLinkDepth links, or when the working directory cannot be read, it
+// returns the path as far as it resolved.
+func resolveLinks(path string, depth int) string {
+	if abs, err := filepath.Abs(path); err == nil {
+		path = abs
+	}
+	path = filepath.Clean(path)
+	if depth >= maxLinkDepth {
+		return path
+	}
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		return resolved
+	}
+	if fi, err := os.Lstat(path); err == nil && fi.Mode()&fs.ModeSymlink != 0 {
+		if target, err := os.Readlink(path); err == nil {
+			if !filepath.IsAbs(target) {
+				target = filepath.Join(filepath.Dir(path), target)
+			}
+			return resolveLinks(target, depth+1)
+		}
+	}
+	dir := filepath.Dir(path)
+	if dir == path {
+		return path
+	}
+	return filepath.Join(resolveLinks(dir, depth+1), filepath.Base(path))
 }
 
 // auditSinkUnavailable builds the config.audit_sink_unavailable refusal of
@@ -207,18 +313,28 @@ func startVerifyScheduler(ctx context.Context, cfg *Config, stream *audit.Stream
 // is ignored because the anchor key is not rotated through a verification key
 // set.
 func loadOrGenerateAuditSigner(path string) (sign.RegistryManagedKey, string, error) {
-	if path == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return sign.RegistryManagedKey{}, "", err
-		}
-		path = filepath.Join(home, ".podium", "standalone", "audit.key")
+	path, err := auditKeyPath(path)
+	if err != nil {
+		return sign.RegistryManagedKey{}, "", err
 	}
 	kf, err := readOrCreateKeyFile(path)
 	if err != nil {
 		return sign.RegistryManagedKey{}, path, err
 	}
 	return sign.RegistryManagedKey{PrivateKey: kf.Private, PublicKey: kf.Public}, path, nil
+}
+
+// auditKeyPath resolves the anchor key file: path when it is set, and
+// ~/.podium/standalone/audit.key otherwise.
+func auditKeyPath(path string) (string, error) {
+	if path != "" {
+		return path, nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".podium", "standalone", "audit.key"), nil
 }
 
 // readOrCreateKeyFile reads the signing key file at path, or generates a

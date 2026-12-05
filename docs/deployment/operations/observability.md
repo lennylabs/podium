@@ -510,7 +510,7 @@ This refusal applies only when `PODIUM_AUDIT_ANCHOR_INTERVAL_SECONDS` is above `
 
 ### The registry refuses to start with `config.audit_anchor_key_shared`
 
-- **Cause.** The anchor key is also the registry signing key or one of its `verify:` keys. The anchor signature carries no purpose label, so an external verifier must not trust one key for both purposes.
+- **Cause.** The anchor key is also the registry signing key or one of its `verify:` keys, or `PODIUM_AUDIT_SIGNING_KEY_PATH` names the `PODIUM_SIGN_KEY_PATH` file itself. The anchor signature carries no purpose label, so an external verifier must not trust one key for both purposes.
 - **Fix.** Generate a separate keypair for `PODIUM_AUDIT_SIGNING_KEY_PATH`.
 
 ### The audit queue keeps growing

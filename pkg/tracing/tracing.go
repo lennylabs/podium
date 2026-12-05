@@ -71,7 +71,16 @@ func newProvider(exp sdktrace.SpanExporter, service string) *sdktrace.TracerProv
 	)
 }
 
-// newExporter builds the configured span exporter, or nil when tracing is off.
+// exporterKind is the span exporter the environment selects.
+type exporterKind int
+
+const (
+	exporterNone exporterKind = iota
+	exporterStdout
+	exporterOTLP
+)
+
+// selectExporter reads the exporter the environment selects.
 //
 //   - PODIUM_TRACING=stdout writes spans to stdout (debugging and tests).
 //   - PODIUM_TRACING=otlp, or a set OTEL_EXPORTER_OTLP[_TRACES]_ENDPOINT, uses
@@ -79,7 +88,7 @@ func newProvider(exp sdktrace.SpanExporter, service string) *sdktrace.TracerProv
 //   - unset / off / none / false leaves tracing disabled. A value of white
 //     space alone counts as unset, as it does for every server variable
 //     (§13.12).
-func newExporter(ctx context.Context) (sdktrace.SpanExporter, error) {
+func selectExporter() (exporterKind, error) {
 	mode := os.Getenv("PODIUM_TRACING")
 	if strings.TrimSpace(mode) == "" {
 		mode = ""
@@ -88,12 +97,39 @@ func newExporter(ctx context.Context) (sdktrace.SpanExporter, error) {
 		os.Getenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT") != ""
 	switch {
 	case mode == "stdout":
-		return stdouttrace.New()
+		return exporterStdout, nil
 	case mode == "otlp" || (otlpSet && mode == ""):
-		return otlptracehttp.New(ctx)
+		return exporterOTLP, nil
 	case mode == "" || mode == "off" || mode == "none" || mode == "false":
-		return nil, nil
+		return exporterNone, nil
 	default:
-		return nil, fmt.Errorf("unknown PODIUM_TRACING value %q (want stdout, otlp, or off)", mode)
+		return exporterNone, fmt.Errorf("unknown PODIUM_TRACING value %q (want stdout, otlp, or off)", mode)
+	}
+}
+
+// CheckConfig returns the error Init returns for a PODIUM_TRACING value it
+// does not recognize, without building an exporter or installing anything,
+// so the registry refuses such a value before any side effect of its start.
+//
+// Spec: §13.12
+func CheckConfig() error {
+	_, err := selectExporter()
+	return err
+}
+
+// newExporter builds the span exporter selectExporter names, or nil when
+// tracing is off.
+func newExporter(ctx context.Context) (sdktrace.SpanExporter, error) {
+	kind, err := selectExporter()
+	if err != nil {
+		return nil, err
+	}
+	switch kind {
+	case exporterStdout:
+		return stdouttrace.New()
+	case exporterOTLP:
+		return otlptracehttp.New(ctx)
+	default:
+		return nil, nil
 	}
 }
