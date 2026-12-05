@@ -248,7 +248,7 @@ The command walks every artifact of every layer under the root. To lint a single
 
 The command refuses each artifact whose `ARTIFACT.md` or `SKILL.md` frontmatter does not parse, each artifact whose `ARTIFACT.md` declares `extends:` or a removed type (`command` or `context`), each `mcp-server` whose declared `name` is not 1 to 64 ASCII letters, digits, `_`, or `-`, and each artifact whose canonical ID holds a control character, before it runs any lint rule. Without `--json`, the command prints a `rejected: <id> (ingest.invalid_artifact): <reason>` line on standard error for each refused artifact. With `--json`, the artifact appears in `rejected` with `details.constraint: "manifest_unparseable"` for frontmatter that does not parse, `details.constraint: "extends_removed"` for an `extends:` refusal, `details.constraint: "type_removed"` for a removed type, `details.constraint: "mcp_server_name"` for an `mcp-server` name, and `details.constraint: "id_control_character"` for an ID with a control character. The checks run in that order, so an `ARTIFACT.md` that declares both `extends:` and a removed type reports `extends_removed`. In every case the command lints the remaining artifacts and exits 1. `PODIUM_LINT_*` environment variables set the size and similarity thresholds, as [Lint](configuration#lint) in the configuration reference lists.
 
-Without `--json`, each diagnostic prints on standard output as `[<severity>] <artifact-id>: <message> (<rule-code>)`, and each refused artifact prints on standard error as `rejected: <id> (<code>): <reason>`. A run with no diagnostic and no refused artifact prints `lint: no issues.`.
+Without `--json`, each diagnostic prints on standard output as `[<severity>] <artifact-id>: <message> (<rule-code>)`, and each refused artifact prints on standard error as `rejected: <id> (<code>): <reason>`. An ID or a reason that holds a control character (U+0000 to U+001F, U+007F to U+009F, U+2028, or U+2029) prints as a quoted string in which each such character is an escape sequence, such as `"ops/bad\nname"` for a directory name with a line feed, so the line cannot split or write a terminal escape sequence. Any other ID or reason prints as itself. `--json` output carries both as JSON strings. A run with no diagnostic and no refused artifact prints `lint: no issues.`.
 
 With `--json`, standard output carries one JSON object and nothing else, and a refused artifact is not named on standard error:
 
@@ -613,7 +613,7 @@ See [Publishing marketplace repositories](../deployment/content/publishing) for 
 
 #### Dropped artifacts
 
-Against a local catalog, `podium sync` drops the artifacts the table below lists and reports each one on standard error, in the format `podium layer reingest` uses:
+Against a local catalog, `podium sync` drops the artifacts the table below lists and reports each one on standard error, in the format `podium layer reingest` uses, with a control character in the ID or the reason escaped as [`podium lint`](#podium-lint) describes:
 
 | Cause | Artifact dropped | Report line |
 |:--|:--|:--|
@@ -1385,7 +1385,7 @@ During a freeze window, ingest is blocked unless `--break-glass` is passed with 
 The command reports each artifact of the cycle:
 
 - Standard output carries one line per accepted and unchanged artifact, and a `removed: <id>` line per artifact the cycle soft-deleted because its folder is no longer in the source. A removed artifact does not change the exit status. [Remove an artifact](../managing/lifecycle#remove-an-artifact) describes recovery.
-- Standard error carries one line per conflicted or rejected artifact, with that artifact's identifier, its error code, and its reason.
+- Standard error carries one line per conflicted or rejected artifact, with that artifact's identifier, its error code, and its reason. A rejected artifact prints as `rejected: <id> (<code>): <reason>`, and an artifact whose embedding call failed as `embedding failure: <id>@<version>: <reason>`. On both lines, an ID or a reason that holds a control character prints as a quoted string with each such character escaped, as [`podium lint`](#podium-lint) describes.
 - Standard error also carries a `lint failures: <n>` line with the number of lint diagnostics the cycle raised.
 - When a store write of the cycle stopped it before it finished, standard error carries a `superseded:` line naming the causes: a later ingest cycle of the layer, an unregister of the layer, a change of its attestation record or trust policy, or a write that changed the layer and cleared the claim. A write that clears the claim is a registration under the layer's ID, an update that changes the `ref` of a `git` layer, or a start that writes a declared layer a different `ref` or `repo`. This ingest stopped at that point and recorded no reference, and the line does not change the exit status.
 - When the registry answers the request with an error, the command prints that error response on standard error instead of the per-artifact lines.

@@ -765,7 +765,7 @@ func writeIngestReport(stdout, stderr io.Writer, layerID string, body []byte) (d
 	// (sensitivity floor, a declared extends:, quota, or a data-plane
 	// resource-store failure).
 	for _, rj := range report.Rejected {
-		printRejected(stderr, rj.ArtifactID, rj.Code, rj.Reason)
+		printRejected(stderr, rj.ArtifactID, rj.Code, rj.Reason, "")
 	}
 	if report.LintFailures > 0 {
 		_, _ = fmt.Fprintf(stderr, "lint failures: %d\n", report.LintFailures)
@@ -782,18 +782,25 @@ func writeIngestReport(stdout, stderr io.Writer, layerID string, body []byte) (d
 		_, _ = fmt.Fprintf(stderr, "superseded: a later ingest cycle of layer %s, an unregister of the layer, a change of its attestation record or trust policy, or a write that changed the layer and cleared the claim stopped this cycle before it finished; this cycle stopped there and recorded no reference\n", layer)
 	}
 	// §4.7: the artifact is stored and served, so a failed embedding call is
-	// reported without changing the exit status.
+	// reported without changing the exit status. §4.2: a row an earlier
+	// release stored can hold a control character in its ID, so the ID and
+	// the reason are escaped.
 	for _, ef := range report.EmbeddingFailures {
-		_, _ = fmt.Fprintf(stderr, "embedding failure: %s@%s: %s\n", ef.ArtifactID, ef.Version, ef.Reason)
+		_, _ = fmt.Fprintf(stderr, "embedding failure: %s@%s: %s\n", escapeIDControl(ef.ArtifactID), ef.Version, escapeIDControl(ef.Reason))
 	}
 	return len(report.Conflicts) + len(report.Rejected) + report.LintFailures, true
 }
 
 // printRejected writes one rejected-artifact line in the format `podium layer
 // reingest` and a filesystem-source `podium sync` share, so a reader matches the
-// same line from either command.
-func printRejected(w io.Writer, id, code, reason string) {
-	_, _ = fmt.Fprintf(w, "rejected: %s (%s): %s\n", id, code, reason)
+// same line from either command. The ID and the reason are escaped under §4.2,
+// because a refused ID can hold a control character and a reason can name a
+// path that holds the ID. note is the command's own text after the reason,
+// which holds no such character, so it stays outside the quoted reason.
+//
+// Spec: §4.2 (Refused IDs in command output), §7.3.1, §13.11.3
+func printRejected(w io.Writer, id, code, reason, note string) {
+	_, _ = fmt.Fprintf(w, "rejected: %s (%s): %s%s\n", escapeIDControl(id), code, escapeIDControl(reason), note)
 }
 
 // reportDropped prints a rejected line for each artifact a filesystem-source
@@ -813,13 +820,13 @@ func reportDropped(w io.Writer, dropped []layer.Drop, dryRun bool) bool {
 		note = keptOutputDryRunNote
 	}
 	for _, d := range dropped {
-		reason := d.Reason
 		// Spec: §13.11.3 — a sync that kept an unparseable artifact's previous
 		// output says so on the artifact's rejected line.
+		kept := ""
 		if d.PreviousOutputKept {
-			reason += note
+			kept = note
 		}
-		printRejected(w, d.ArtifactID, d.Code, reason)
+		printRejected(w, d.ArtifactID, d.Code, d.Reason, kept)
 	}
 	return len(dropped) > 0
 }
