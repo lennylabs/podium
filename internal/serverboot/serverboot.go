@@ -2340,10 +2340,20 @@ func run(ctx context.Context, stop func()) error {
 // connections and drains the in-flight requests. The background daemons share
 // ctx and stop with it. stop() restores the default signal handler so a second
 // SIGINT or SIGTERM aborts a stuck drain and terminates the process. It returns
-// nil on a clean drain, srv.Shutdown's error if the drain times out, or
-// srv.Serve's error when the accept loop stops on its own. The caller opens
-// the listener, so a bind failure is reported before this runs.
+// nil on a clean drain, an error wrapping srv.Shutdown's if the drain times
+// out, or srv.Serve's error when the accept loop stops on its own. The caller
+// opens the listener, so a bind failure is reported before this runs. It
+// wraps srv's handler to count the requests in flight, so a drain that stops
+// at the deadline logs the method and path of each request still running.
+//
+// Spec: §13.12 (PODIUM_SHUTDOWN_TIMEOUT)
 func serveUntilShutdown(ctx context.Context, stop func(), srv *http.Server, ln net.Listener, drain time.Duration) error {
+	inflight := &inflightRequests{}
+	handler := srv.Handler
+	if handler == nil {
+		handler = http.DefaultServeMux
+	}
+	srv.Handler = inflight.wrap(handler)
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- srv.Serve(ln) }()
 	select {
@@ -2354,8 +2364,30 @@ func serveUntilShutdown(ctx context.Context, stop func(), srv *http.Server, ln n
 		log.Printf("podium-server shutting down")
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), drain)
 		defer cancel()
-		return srv.Shutdown(shutdownCtx)
+		if err := srv.Shutdown(shutdownCtx); err != nil {
+			logStoppedDrain(err, inflight.still())
+			return fmt.Errorf("shutdown: drain the requests in flight: %w", err)
+		}
+		return nil
 	}
+}
+
+// logStoppedDrain logs the requests still running when the drain stopped at
+// the shutdown deadline. A drain can also stop on a connection that carries
+// no request a handler is serving, such as one still sending its request
+// headers, so the line says so when no request is running.
+//
+// Spec: §13.12 (PODIUM_SHUTDOWN_TIMEOUT)
+func logStoppedDrain(err error, running []string) {
+	if !errors.Is(err, context.DeadlineExceeded) {
+		return
+	}
+	if len(running) == 0 {
+		log.Printf("shutdown: stopped waiting at the %s deadline for connections still open with no request being handled", shutdownTimeoutEnv)
+		return
+	}
+	log.Printf("shutdown: stopped waiting at the %s deadline for requests still in flight: %s",
+		shutdownTimeoutEnv, strings.Join(running, ", "))
 }
 
 // emitStartupBanner writes the §13.2.2 / §13.10 public-mode warning to w

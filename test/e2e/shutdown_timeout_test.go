@@ -1,8 +1,10 @@
 package e2e
 
 import (
+	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Spec: §13.12 — through the binary, `podium config show --server` reports
@@ -33,5 +35,37 @@ func TestShutdownTimeout_StartupRefusesBadValues(t *testing.T) {
 		if out.Exit == 0 || !strings.Contains(combined, "config.invalid: PODIUM_SHUTDOWN_TIMEOUT") {
 			t.Errorf("serve with PODIUM_SHUTDOWN_TIMEOUT=%s: exit=%d\n%s", v, out.Exit, combined)
 		}
+	}
+}
+
+// Spec: §13.12 (PODIUM_SHUTDOWN_TIMEOUT) — through the binary, a registry
+// stopped while a request is still open stops waiting for the drain at the
+// deadline and logs the method and path of the request still in flight, here
+// an open GET /v1/events stream, and no part of its query string.
+func TestShutdownTimeout_DrainLogsRequestsStillInFlight(t *testing.T) {
+	t.Parallel()
+	srv := startServerArgs(t, []string{"HOME=" + t.TempDir(), "PODIUM_SHUTDOWN_TIMEOUT=1s"}, "serve", "--standalone")
+	stream := openEventStreamAs(t, srv, nil, "artifact.published")
+
+	start := time.Now()
+	if err := srv.cmd.Process.Signal(os.Interrupt); err != nil {
+		t.Fatalf("signal the server: %v", err)
+	}
+	select {
+	case <-srv.exited:
+	case <-time.After(20 * time.Second):
+		t.Fatalf("the server did not stop after the shutdown deadline\nlog:\n%s", srv.log())
+	}
+	stream.close()
+	if took := time.Since(start); took < time.Second {
+		t.Errorf("the server stopped after %s, before the 1s deadline, with a request open", took)
+	}
+	log := srv.log()
+	want := "shutdown: stopped waiting at the PODIUM_SHUTDOWN_TIMEOUT deadline for requests still in flight: GET /v1/events"
+	if !strings.Contains(log, want) {
+		t.Errorf("log does not name the request still in flight\nwant %q\nlog:\n%s", want, log)
+	}
+	if strings.Contains(log, "artifact.published") {
+		t.Errorf("log holds the request's query string:\n%s", log)
 	}
 }
