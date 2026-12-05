@@ -20403,9 +20403,9 @@ container on 127.0.0.1:8670 so stopping it affects no other run, and binds
    ```bash
    docker stop "$PG" > /dev/null
    TP="00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
-   for path in "v1/load_artifact?id=ops/greet" "v1/search_artifacts?query=greet" "v1/quota" "v1/layers"; do
-     st=$(curl -s -o "$WORK/body.json" -w '%{http_code}' -H "traceparent: $TP" "$URL/$path")
-     echo "$path $st $(jq -c '{code, message, trace_id}' "$WORK/body.json")"
+   for rpath in "v1/load_artifact?id=ops/greet" "v1/search_artifacts?query=greet" "v1/quota" "v1/layers"; do
+     st=$(curl -s -o "$WORK/body.json" -w '%{http_code}' -H "traceparent: $TP" "$URL/$rpath")
+     echo "$rpath $st $(jq -c '{code, message, trace_id}' "$WORK/body.json")"
      echo "  leaked terms: $(grep -i -c -E '8670|127\.0\.0\.1|dial|refused|postgres|pgx|sql|org_|select ' "$WORK/body.json")"
    done
    grep -c '4bf92f3577b34da6a3ce929d0e0e4736' "$WORK/srv.log"
