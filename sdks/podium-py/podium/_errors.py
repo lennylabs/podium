@@ -91,6 +91,44 @@ class ClientVersionUnsupported(RegistryError):
         return self.message
 
 
+# spec: §4.7.10, §6.10 — the code of a served record whose version is above
+# the highest version this release implements, that version, and the highest
+# version a consumer reports as one it does not implement.
+CODE_RECORD_VERSION_UNSUPPORTED = "materialize.record_version_unsupported"
+RECORD_VERSION_IMPLEMENTED = 3
+RECORD_VERSION_MAX = 2147483647
+
+
+class RecordVersionUnsupported(RegistryError):
+    """Raised when the registry serves a delivery record of a version this SDK
+    release does not implement (the §6.10
+    ``materialize.record_version_unsupported`` code, §4.7.10).
+
+    It is a subclass of :class:`RegistryError`. ``details`` carries ``served``,
+    the served version, and ``implemented``, the highest version this release
+    implements; ``retryable`` is false; and the string form is the message
+    alone, so a program that prints the error shows the upgrade notice.
+    """
+
+    def __init__(self, served: int) -> None:
+        message = (
+            f"The registry served delivery record version {served}, which this "
+            "release of the Podium client does not implement; update the client."
+        )
+        super().__init__(
+            CODE_RECORD_VERSION_UNSUPPORTED,
+            message,
+            False,
+            details={"served": served, "implemented": RECORD_VERSION_IMPLEMENTED},
+            suggested_action=f"Update the client to a release that implements delivery record version {served}.",
+        )
+        self.served = served
+        self.args = (message,)
+
+    def __str__(self) -> str:
+        return self.message
+
+
 def _floor_refusal_from_body(body: bytes) -> ClientVersionUnsupported | None:
     """Return the ClientVersionUnsupported a response body carries, or None.
 

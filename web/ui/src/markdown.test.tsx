@@ -425,6 +425,15 @@ describe("a body's sideways-scrolling regions", () => {
     expect(container.querySelector('table')?.getAttribute('role')).toBeNull();
   });
 
+  // The region's focus ring is drawn by a frame that does not scroll, as for
+  // the tables the UI draws itself, so the ring stays whole at every scroll
+  // position.
+  it('frames the table region so its focus ring is drawn outside the scroll', () => {
+    const container = renderBody('| Layer | Scope |\n| --- | --- |\n| base | org |\n');
+    const region = container.querySelector('.table-scroll');
+    expect(region?.parentElement?.className).toBe('table-frame');
+  });
+
   it('bounds the name of a wide table instead of reciting every header', () => {
     const headers = Array.from({ length: 12 }, (_, index) => `column_number_${index}_with_a_long_header`);
     const row = `| ${headers.join(' | ')} |\n`;

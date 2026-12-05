@@ -16,6 +16,7 @@ import { EmptyState, ErrorState, Loading } from '../components/primitives';
 import { criticalTypes, failedClause, percentLabel, riskOrder, verifiedShare } from '../coverage';
 import { artifactHref, layersHref } from '../route';
 import { useAsync, useErrorReport } from '../useAsync';
+import { TableRegion } from '../components/TableRegion';
 
 /** failedShown is how many failed artifacts a layer's cell lists before it
  * offers the rest behind a control. The list wraps inside its cell, so on a
@@ -130,7 +131,7 @@ function CoverageBody({ report, modes }: { report: AttestationCoverage; modes: M
           </li>
         )}
       </ul>
-      <div className="table-scroll" tabIndex={0} role="region" aria-label="Coverage by layer">
+      <TableRegion label="Coverage by layer">
         <table className="data-table coverage-table">
           <caption className="assistive-only">
             Attestation coverage by layer, layers with a failed hook or MCP server first, then by lowest verified
@@ -163,7 +164,7 @@ function CoverageBody({ report, modes }: { report: AttestationCoverage; modes: M
             ))}
           </tbody>
         </table>
-      </div>
+      </TableRegion>
     </>
   );
 }

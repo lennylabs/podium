@@ -753,6 +753,7 @@ export function ErrorState({
   title = 'The registry did not answer this request.',
   testID,
   children,
+  actions,
   write = false,
 }: {
   error: unknown;
@@ -760,6 +761,12 @@ export function ErrorState({
   title?: string;
   testID?: string;
   children?: ReactNode;
+  /** actions are controls that stand beside the retry. Where the caller
+   * passes them, null included, the banner states its children first and
+   * ends with one row holding the retry and the actions, so a banner with a
+   * line of its own under the error does not stack one control above that
+   * line and another below it. The row is left out when it holds nothing. */
+  actions?: ReactNode;
   /** The banner reports a write's refusal rather than a read's. A write names
    * something the caller already knows is there, so its permission refusal
    * conceals nothing and the caller is told the decision that was made: the
@@ -771,30 +778,52 @@ export function ErrorState({
   const envelope = shown instanceof ApiError ? shown : null;
   const retryable = envelope === null || envelope.retryable;
   const retryControl = useRetryFocus<HTMLButtonElement>();
+  const retryButton = (
+    <button
+      type="button"
+      ref={retryControl}
+      onClick={() => {
+        requestRetryFocus();
+        onRetry?.();
+      }}
+    >
+      Try again
+    </button>
+  );
   return (
     <div className="banner banner-danger" role="alert" data-testid={testID}>
       <p className="banner-title">{title}</p>
       {envelope !== null && <p className="mono banner-code">{envelope.label}</p>}
       <p>{envelope !== null ? envelopeMessage(envelope) : String(shown)}</p>
       {envelope !== null && envelope.suggestedAction !== '' && <p className="quiet">{envelope.suggestedAction}</p>}
-      {onRetry !== undefined &&
-        (retryable ? (
-          <button
-            type="button"
-            ref={retryControl}
-            onClick={() => {
-              requestRetryFocus();
-              onRetry();
-            }}
-          >
-            Try again
-          </button>
-        ) : (
-          <p className="quiet" data-testid="not-retryable">
-            Retrying does not clear this condition.
-          </p>
-        ))}
-      {children}
+      {actions === undefined ? (
+        <>
+          {onRetry !== undefined &&
+            (retryable ? (
+              retryButton
+            ) : (
+              <p className="quiet" data-testid="not-retryable">
+                Retrying does not clear this condition.
+              </p>
+            ))}
+          {children}
+        </>
+      ) : (
+        <>
+          {children}
+          {onRetry !== undefined && !retryable && (
+            <p className="quiet" data-testid="not-retryable">
+              Retrying does not clear this condition.
+            </p>
+          )}
+          {((onRetry !== undefined && retryable) || (actions !== null && actions !== false)) && (
+            <div className="banner-actions">
+              {onRetry !== undefined && retryable && retryButton}
+              {actions}
+            </div>
+          )}
+        </>
+      )}
     </div>
   );
 }

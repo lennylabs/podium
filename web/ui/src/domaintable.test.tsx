@@ -647,7 +647,18 @@ describe('the domain table', () => {
     });
   });
 
-  it('leaves focus alone after a pointer "Try again"', async () => {
+  it.each([
+    ['a pointer released on the control', (button: HTMLElement) => {
+      fireEvent.pointerDown(button);
+      fireEvent.pointerUp(button);
+      fireEvent.click(button, { detail: 1 });
+    }],
+    ['a click that names a mouse as its pointer', (button: HTMLElement) => {
+      const click = new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 });
+      Object.defineProperty(click, 'pointerType', { value: 'mouse' });
+      fireEvent(button, click);
+    }],
+  ])('leaves focus alone after "Try again" pressed by %s', async (_name, activate) => {
     const rows = artifactsOf('big', 30);
     let failures = 1;
     const answer = listingAnswer('big', rows, rows);
@@ -669,13 +680,78 @@ describe('the domain table', () => {
     inReach = false;
     const button = await screen.findByRole('button', { name: 'Try again' });
     await act(async () => {
-      fireEvent.click(button, { detail: 1 });
+      activate(button);
     });
     const added = await within(table()).findByRole('link', { name: 'a25' });
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 20));
     });
     expect(document.activeElement).not.toBe(added);
+  });
+
+
+  // An assistive tool that activates "Try again" sends a full click, whose
+  // detail is 1 as a pointer's is, with no pointer released on the control.
+  // A touch swipe that starts on the control ends in pointercancel, and a
+  // mouse press released outside it ends with no pointerup on it; neither
+  // leaves a pointer press behind for a later assistive click. A click the
+  // browser delivers as a pointer event names its input, and an empty
+  // pointerType is a key or an assistive activation.
+  it.each([
+    ['an assistive full click', (button: HTMLElement) => {
+      fireEvent.click(button, { detail: 1 });
+    }],
+    ['an assistive click after a touch swipe that started on the control', async (button: HTMLElement) => {
+      fireEvent.pointerDown(button, { pointerType: 'touch' });
+      fireEvent.pointerCancel(button, { pointerType: 'touch' });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      fireEvent.click(button, { detail: 1 });
+    }],
+    ['an assistive click after a mouse press released outside the control', async (button: HTMLElement) => {
+      fireEvent.pointerDown(button, { pointerType: 'mouse' });
+      fireEvent.pointerUp(document.body, { pointerType: 'mouse' });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      fireEvent.click(button, { detail: 1 });
+    }],
+    ['an assistive click a task after a pointer was released on the control', async (button: HTMLElement) => {
+      fireEvent.pointerUp(button, { pointerType: 'mouse' });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      fireEvent.click(button, { detail: 1 });
+    }],
+    ['a click whose pointerType is empty', (button: HTMLElement) => {
+      const click = new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 });
+      Object.defineProperty(click, 'pointerType', { value: '' });
+      fireEvent(button, click);
+    }],
+  ])('moves focus to the first added row after %s on "Try again"', async (_name, activate) => {
+    const rows = artifactsOf('big', 30);
+    let failures = 1;
+    const answer = listingAnswer('big', rows, rows);
+    stubRegistry({
+      '/v1/load_domain': { body: { path: 'big', subdomains: [], notable: [] } },
+      '/v1/catalog': { body: { ids: rows.map((r) => r.id) } },
+      '/v1/domain_artifacts': (url) => {
+        if (url.searchParams.has('cursor') && failures > 0) {
+          failures -= 1;
+          return { status: 503, body: { code: 'registry.unavailable', message: 'down' } };
+        }
+        return answer(url);
+      },
+      '/v1/usage': usageEmpty,
+    });
+    await openPage(domainHref('big'));
+    await within(table()).findByRole('link', { name: 'a24' });
+    await reach();
+    inReach = false;
+    const button = await screen.findByRole('button', { name: 'Try again' });
+    button.focus();
+    await act(async () => {
+      await activate(button);
+    });
+    const added = await within(table()).findByRole('link', { name: 'a25' });
+    await waitFor(() => {
+      expect(document.activeElement).toBe(added);
+    });
   });
 
   // Spec: §13.10 — when a page adds rows, the page announces the number of

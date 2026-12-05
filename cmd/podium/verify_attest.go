@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -42,6 +43,15 @@ func verifyArtifact(stdout, stderr io.Writer, att *sync.Attestation, registry st
 	defer cancel()
 	token := readCLIToken(registry)
 	served, err := sync.DecodeServed(ctx, doJSONClient, token, body)
+	// Spec: §4.7.10 step 2 — a record of a later version is not bound,
+	// because this build cannot read it, and the refusal is the upgrade
+	// notice rather than a decoding failure.
+	var unsupported *version.RecordVersionUnsupportedError
+	if errors.As(err, &unsupported) {
+		_, _ = fmt.Fprintf(stdout, "request binding: not run: the registry served delivery record version %d, which this client does not implement\n", unsupported.Served)
+		_, _ = fmt.Fprintf(stderr, "verify failed: %v\n", err)
+		return 1
+	}
 	if err != nil {
 		_, _ = fmt.Fprintf(stdout, "request binding: refused: the response does not decode: %v\n", err)
 		_, _ = fmt.Fprintf(stderr, "verify failed: %v\n", err)

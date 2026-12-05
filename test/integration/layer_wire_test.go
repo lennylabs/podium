@@ -474,11 +474,13 @@ func lwServedRecord(t *testing.T, s version.Served) version.DeliveryRecord {
 	return rec
 }
 
-// Spec: §7.2 (Delivery record version), §4.7.10 — a load that sends
-// X-Podium-Delivery-Record: 3 receives a version 3 record, which frames the
-// serving layer and carries delivery_record 3; every other request, another
-// header value included, receives a version 2 record with no delivery_record
-// member, and both delivery hashes recompute from the body.
+// Spec: §7.2 (Delivery record version), §4.7.10 (Record version negotiation)
+// — the header names the highest record version the client implements, so a
+// load whose X-Podium-Delivery-Record holds 3, 4, or 2147483647 receives a
+// version 3 record, which frames the serving layer and carries
+// delivery_record 3; every other request, a header that holds 2, 03, +4,
+// 4.0, or 2147483648 included, receives a version 2 record with no
+// delivery_record member, and both delivery hashes recompute from the body.
 func TestLayerWire_DeliveryRecordNegotiationOnLoad(t *testing.T) {
 	t.Parallel()
 	e := newLWEnv(t, lwWorld{personal: "holds"})
@@ -488,9 +490,14 @@ func TestLayerWire_DeliveryRecordNegotiationOnLoad(t *testing.T) {
 		want   int
 	}{
 		{map[string]string{lwRecordHeader: "3"}, version.DeliveryRecordV3},
+		{map[string]string{lwRecordHeader: "4"}, version.DeliveryRecordV3},
+		{map[string]string{lwRecordHeader: "2147483647"}, version.DeliveryRecordV3},
 		{nil, version.DeliveryRecordV2},
 		{map[string]string{lwRecordHeader: "2"}, version.DeliveryRecordV2},
-		{map[string]string{lwRecordHeader: "4"}, version.DeliveryRecordV2},
+		{map[string]string{lwRecordHeader: "03"}, version.DeliveryRecordV2},
+		{map[string]string{lwRecordHeader: "+4"}, version.DeliveryRecordV2},
+		{map[string]string{lwRecordHeader: "4.0"}, version.DeliveryRecordV2},
+		{map[string]string{lwRecordHeader: "2147483648"}, version.DeliveryRecordV2},
 	} {
 		r := e.do(t, http.MethodGet, path, "alice", c.header, nil)
 		served, err := version.ParseLoadResponse(r.body)
@@ -518,10 +525,11 @@ func TestLayerWire_DeliveryRecordNegotiationOnLoad(t *testing.T) {
 	}
 }
 
-// Spec: §7.2 (Delivery record version), §7.6.2 — a batch whose body carries
-// delivery_record 3 receives version 3 entries, each naming its layer, and
-// layer_pins reads the named layer's copy; a batch without the member, or
-// with another value, receives version 2 entries that still name the layer.
+// Spec: §7.2 (Delivery record version), §7.6.2 — a batch whose body names 3,
+// 4, or 4.0 as the highest record version its client implements receives
+// version 3 entries, each naming its layer, and layer_pins reads the named
+// layer's copy; a batch without the member, or with 2, 3.5, 2147483648, or a
+// string, receives version 2 entries that still name the layer.
 func TestLayerWire_DeliveryRecordNegotiationOnBatch(t *testing.T) {
 	t.Parallel()
 	e := newLWEnv(t, lwWorld{personal: "holds"})
@@ -530,9 +538,14 @@ func TestLayerWire_DeliveryRecordNegotiationOnBatch(t *testing.T) {
 		want   int
 	}{
 		{3, version.DeliveryRecordV3},
+		{4, version.DeliveryRecordV3},
+		{json.RawMessage("4.0"), version.DeliveryRecordV3},
 		{nil, version.DeliveryRecordV2},
 		{"3", version.DeliveryRecordV2},
+		{"4", version.DeliveryRecordV2},
 		{2, version.DeliveryRecordV2},
+		{3.5, version.DeliveryRecordV2},
+		{2147483648, version.DeliveryRecordV2},
 	} {
 		req := map[string]any{"ids": []string{lwID, "alice/none"}, "layer_pins": map[string]string{lwID: "alice-personal"}}
 		if c.member != nil {

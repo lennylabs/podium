@@ -35,7 +35,7 @@ from dataclasses import dataclass, field
 from typing import Any, Mapping
 
 from . import _config
-from ._errors import RegistryError
+from ._errors import RECORD_VERSION_IMPLEMENTED, RECORD_VERSION_MAX, RecordVersionUnsupported, RegistryError
 
 # Error codes the SDK raises for the delivery check (§6.10).
 CODE_MISMATCH = "materialize.content_hash_mismatch"
@@ -419,8 +419,10 @@ def _record_version(m: Mapping[str, Any]) -> int:
 
     An absent or null member is a version 2 record and the number 3 a version
     3 record. The number is compared by value, as ``pkg/version`` compares
-    it, so ``3.0`` and ``3e0`` are 3; every other value, ``true`` and the
-    string ``"3"`` included, is refused.
+    it, so ``3.0`` and ``3e0`` are 3. An integer above 3 and at most
+    2147483647 is a record version this release does not implement and
+    raises :class:`RecordVersionUnsupported`, the upgrade notice. Every other
+    value, ``true`` and the string ``"3"`` included, is refused as malformed.
 
     Spec: §4.7.10 (Record version negotiation, Verification procedure step 2)
     """
@@ -428,15 +430,24 @@ def _record_version(m: Mapping[str, Any]) -> int:
     if v is None:
         return RECORD_V2
     # The JSON parser admitted v.text as a number, so float() reads it; a
-    # literal beyond the double range reads as an infinity, which is not 3.
-    if isinstance(v, _JsonNumber) and float(v.text) == RECORD_V3:
-        return RECORD_V3
+    # literal beyond the double range reads as an infinity, which is not 3
+    # and is no integer.
+    if isinstance(v, _JsonNumber):
+        f = float(v.text)
+        if f == RECORD_V3:
+            return RECORD_V3
+        if f.is_integer() and RECORD_VERSION_IMPLEMENTED < f <= RECORD_VERSION_MAX:
+            raise RecordVersionUnsupported(int(f))
     raise _malformed("delivery_record holds a value other than the number 3")
 
 
 def _read_record_members(m: Mapping[str, Any]) -> Served:
+    # Spec: §4.7.10 step 2 — delivery_record is read before every other
+    # member, so a record of a later version raises the upgrade notice
+    # whatever its other members hold.
+    record_version = _record_version(m)
     record: dict[str, Any] = {name: _opt_str(m, name) for name in _RECORD_FIELDS}
-    record["record_version"] = _record_version(m)
+    record["record_version"] = record_version
     # A version 2 record frames no layer and no digest, so its layer and
     # content_digest members stay outside the record whatever they hold.
     v3 = record["record_version"] == RECORD_V3

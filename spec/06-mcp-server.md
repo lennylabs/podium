@@ -550,7 +550,8 @@ The MCP server is a stdio subprocess spawned by its host. The host is responsibl
 | Signature verification failure | Fail with `materialize.signature_invalid`; do not write to disk. The check runs before any gate reads the manifest (§6.6 step 2). A record served from the §6.5 content cache that fails this check is handled by the §6.5 cache-miss rule. |
 | Required signature absent | Fail with `materialize.signature_missing`; do not write to disk. Required on every registry-served artifact under `always` |
 | A policy above `never` and no verification material | Refuse to start with `config.signature_provider_unavailable`, naming each source tried. Applies to `noop` under any such policy, and to `registry-managed` when `PODIUM_SIGNATURE_VERIFY_KEY` is unset and the key file does not resolve, or `PODIUM_SIGNATURE_VERIFY_KEY` is set to a non-empty value and an entry is empty or does not decode to an Ed25519 public key (§6.2). The consumer supplies material or sets `PODIUM_VERIFY_SIGNATURES=never` |
-| Delivery-hash mismatch at the §6.6 step-2 check, a fetched body that fails the §4.7.10 step 6 check at step 1, or a response that fails §4.7.10 steps 1 to 4 | Fail with `materialize.content_hash_mismatch`; do not cache and do not write to disk. |
+| Delivery-hash mismatch at the §6.6 step-2 check, a fetched body that fails the §4.7.10 step 6 check at step 1, or a response that fails §4.7.10 steps 1 to 4 for a reason other than its record version | Fail with `materialize.content_hash_mismatch`; do not cache and do not write to disk. |
+| Delivery record version above the highest version the consumer implements (§4.7.10 step 2) | Fail with `materialize.record_version_unsupported`; do not cache and do not write to disk. The message names the served version and the update of the client as the remedy. |
 | Latest resolution older than the revision mark of its layer | Fail with `materialize.stale_resolution`; do not cache, index, or write to disk. The envelope names the artifact, the served version, the served artifact revision, and the reference revision the answer was compared with, which is the session reference or the mark (§6.5). A pinned request is never compared with the mark. |
 | Unknown `PODIUM_HARNESS` value                | Refuse to start; CLI lists the available adapter values.                                                                                                    |
 | Adapter cannot translate an artifact          | Fail with structured error naming the missing translation; suggest `harness: none` for raw output.                                                          |
@@ -563,7 +564,7 @@ The MCP server is a stdio subprocess spawned by its host. The host is responsibl
 | Runtime requirement unsatisfiable             | When the host advertises runtime capabilities or opts into enforcement (§4.4.1), fail with `materialize.runtime_unavailable`; lists the unsatisfied requirement. |
 | Materialization hook fails, or the manifest a hook receives does not decode (§6.6) | Fail with `materialize.hook_failed`; do not write to disk. A manifest that does not decode fails the load before any hook runs. |
 
-Server-source `podium sync` and the language SDKs surface the signature, delivery-hash, and verification-material failures above with the same codes, as §7.5 and §7.6.3 state.
+Server-source `podium sync` and the language SDKs surface the signature, delivery-hash, record version, and verification-material failures above with the same codes, as §7.5 and §7.6.3 state.
 
 ## 6.10 Error Model
 
@@ -681,6 +682,18 @@ The client version floor (§7.2.3) adds `registry.client_version_unsupported`, a
   "details": { "client": "cli", "version": "0.7.0", "minimum": "0.8.0" },
   "retryable": false,
   "suggested_action": "Update the client to version 0.8.0 or later."
+}
+```
+
+The §4.7.10 record version rule adds `materialize.record_version_unsupported`. A consumer raises it on a `load_artifact` response or a §7.6.2 batch entry whose `delivery_record` names a record version above the highest version the consumer implements (§4.7.10 *Verification procedure*, step 2), before it verifies the record, under every §4.7.9 policy and every attestation mode. Its `message` is the sentence `The registry served delivery record version {served}, which this release of the Podium client does not implement; update the client.` with the served version in place of `{served}`, and its `details` carry `served`, the served version, and `implemented`, the highest version the consumer implements. It carries `retryable: false`, because the same client release refuses every record of that version. The consumer caches, returns, and writes nothing from the record. The MCP server returns the refusal as the meta-tool error result of the call (§6.1.1), and the language SDKs raise `RecordVersionUnsupported` (§7.6):
+
+```json
+{
+  "code": "materialize.record_version_unsupported",
+  "message": "The registry served delivery record version 4, which this release of the Podium client does not implement; update the client.",
+  "details": { "served": 4, "implemented": 3 },
+  "retryable": false,
+  "suggested_action": "Update the client to a release that implements delivery record version 4."
 }
 ```
 
