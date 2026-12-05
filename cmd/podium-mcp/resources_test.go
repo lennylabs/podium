@@ -77,43 +77,49 @@ func TestResources_ListMirrorsEffectiveView(t *testing.T) {
 	}
 }
 
-// spec: §5.0 — resources/read returns the manifest (frontmatter + body)
-// as the resource content, the read-only mirror of load_artifact.
+// Spec: §5.0 — the text of a resources/read result is the artifact's file
+// once: the ARTIFACT.md the registry serves in frontmatter, which already
+// holds the manifest body, and the SKILL.md of a skill.
 func TestResources_ReadReturnsManifestBody(t *testing.T) {
 	t.Parallel()
-	fm := "---\ntype: agent\nname: glossary\nversion: 1.0.0\n---\n"
+	doc := "---\ntype: agent\nname: glossary\nversion: 1.0.0\n---\n\nTerm definitions.\n"
+	skillDoc := "---\ntype: skill\nversion: 1.0.0\n---\n\n<!-- body -->\n"
+	skillMD := "---\nname: runbook\ndescription: d\n---\n\nRun the book.\n"
+	served := func(rec loadArtifactResponse) map[string]any {
+		rec.ContentHash = "sha256:" + version.CanonicalContentHash([]byte(rec.Frontmatter), []byte(rec.SkillRaw), nil)
+		m := map[string]any{
+			"id": rec.ID, "type": rec.Type, "frontmatter": rec.Frontmatter, "manifest_body": rec.ManifestBody,
+			"content_hash": rec.ContentHash, "delivery_hash": deliveryHashOf(rec),
+		}
+		if rec.SkillRaw != "" {
+			m["skill_raw"] = rec.SkillRaw
+		}
+		return m
+	}
 	ts := resourcesFixture(t, map[string]map[string]any{
-		"docs/glossary": {
-			"id":            "docs/glossary",
-			"type":          "agent",
-			"frontmatter":   fm,
-			"manifest_body": "Term definitions.",
-			"content_hash":  "sha256:" + version.CanonicalContentHash([]byte(fm), nil, nil),
-			"delivery_hash": deliveryHashOf(loadArtifactResponse{
-				ID: "docs/glossary", Type: "agent", Frontmatter: fm, ManifestBody: "Term definitions.",
-				ContentHash: "sha256:" + version.CanonicalContentHash([]byte(fm), nil, nil),
-			}),
-		},
+		"docs/glossary": served(loadArtifactResponse{ID: "docs/glossary", Type: "agent", Frontmatter: doc, ManifestBody: "Term definitions.\n"}),
+		"ops/runbook":   served(loadArtifactResponse{ID: "ops/runbook", Type: "skill", Frontmatter: skillDoc, ManifestBody: "Run the book.\n", SkillRaw: skillMD}),
+		// A skill whose response carries no SKILL.md is read as its
+		// ARTIFACT.md.
+		"ops/legacy": served(loadArtifactResponse{ID: "ops/legacy", Type: "skill", Frontmatter: skillDoc, ManifestBody: "<!-- body -->\n"}),
 	})
 	s := &mcpServer{cfg: &config{registry: ts.URL, verifyPolicy: sign.PolicyNever}, http: &http.Client{}}
-	out := s.handleResourcesRead(json.RawMessage(`{"uri":"podium://artifact/docs/glossary"}`))
-	m, ok := out.(map[string]any)
-	if !ok {
-		t.Fatalf("got %T, want map", out)
-	}
-	contents, ok := m["contents"].([]map[string]any)
-	if !ok {
-		t.Fatalf("contents = %T", m["contents"])
-	}
-	if len(contents) != 1 {
-		t.Fatalf("len(contents) = %d, want 1", len(contents))
-	}
-	text, _ := contents[0]["text"].(string)
-	if !strings.Contains(text, "type: agent") || !strings.Contains(text, "Term definitions.") {
-		t.Errorf("text missing manifest content: %q", text)
-	}
-	if contents[0]["uri"] != "podium://artifact/docs/glossary" {
-		t.Errorf("uri = %v", contents[0]["uri"])
+	for id, want := range map[string]string{"docs/glossary": doc, "ops/runbook": skillMD, "ops/legacy": skillDoc} {
+		out := s.handleResourcesRead(json.RawMessage(`{"uri":"podium://artifact/` + id + `"}`))
+		m, ok := out.(map[string]any)
+		if !ok {
+			t.Fatalf("%s: got %T, want map", id, out)
+		}
+		contents, ok := m["contents"].([]map[string]any)
+		if !ok || len(contents) != 1 {
+			t.Fatalf("%s: contents = %v", id, m)
+		}
+		if text, _ := contents[0]["text"].(string); text != want {
+			t.Errorf("%s: text = %q, want %q", id, text, want)
+		}
+		if contents[0]["uri"] != "podium://artifact/"+id {
+			t.Errorf("%s: uri = %v", id, contents[0]["uri"])
+		}
 	}
 }
 

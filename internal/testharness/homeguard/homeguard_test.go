@@ -2,7 +2,9 @@ package homeguard
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -22,9 +24,75 @@ func writeFile(t *testing.T, path, content string) {
 	}
 }
 
+// tempHome returns a temporary directory to serve as HOME, with the go
+// command's telemetry turned off under it. isolate runs the go command under
+// the caller's HOME to read its directory defaults, and with telemetry on the
+// detached upload child that command starts can still be writing into the
+// directory when the test removes it.
+func tempHome(t *testing.T) string {
+	t.Helper()
+	home := t.TempDir()
+	if err := disableGoTelemetry(home); err != nil {
+		t.Fatal(err)
+	}
+	return home
+}
+
+// goWrote reports the files the go command's telemetry wrote under home: any
+// entry of its telemetry directory other than the mode file.
+func goWrote(t *testing.T, home string) []string {
+	t.Helper()
+	var wrote []string
+	dir := filepath.Join(goConfigDir(runtime.GOOS, home), "go", "telemetry")
+	_ = filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && d.Name() != "mode" {
+			wrote = append(wrote, p)
+		}
+		return nil
+	})
+	return wrote
+}
+
+// The go command writes nothing into the temporary home isolate makes, nor
+// into a home tempHome makes, so removing either cannot race a telemetry
+// upload child. Without the mode file the go command writes its counter files
+// and upload token under the home before it exits.
+func TestIsolate_GoCommandWritesNothingIntoTheHome(t *testing.T) {
+	if _, err := exec.LookPath("go"); err != nil {
+		t.Skip("no go command")
+	}
+	home := tempHome(t)
+	if goConfigDir(runtime.GOOS, home) == "" {
+		t.Skip("the go command keeps its configuration outside HOME on this platform")
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("XDG_CONFIG_HOME", "")
+	// Unset GOENV so isolate asks the go command for its default.
+	t.Setenv("GOENV", "")
+	if err := os.Unsetenv("GOENV"); err != nil {
+		t.Fatal(err)
+	}
+	restore, err := isolate([]string{home}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restore()
+	tmp := os.Getenv("HOME")
+	if out, err := exec.Command("go", "env", "GOROOT").CombinedOutput(); err != nil {
+		t.Fatalf("go env under the temporary home: %v: %s", err, out)
+	}
+	if w := goWrote(t, tmp); len(w) != 0 {
+		t.Errorf("the go command wrote into the temporary home: %v", w)
+	}
+	if w := goWrote(t, home); len(w) != 0 {
+		t.Errorf("the go command wrote into the caller's home: %v", w)
+	}
+}
+
 // A run that leaves every .podium as it found it returns the code of fn.
 func TestRun_UnchangedHomePassesTheCodeThrough(t *testing.T) {
-	home := t.TempDir()
+	home := tempHome(t)
 	writeFile(t, filepath.Join(home, ".podium", "sync.yaml"), "defaults: {}\n")
 	for _, code := range []int{0, 3} {
 		if got := run([]string{home}, false, func() int { return code }); got != code {
@@ -56,7 +124,7 @@ func TestRun_WriteUnderTheRealPodiumFailsTheRun(t *testing.T) {
 	}
 	for name, change := range cases {
 		t.Run(name, func(t *testing.T) {
-			home := t.TempDir()
+			home := tempHome(t)
 			podium := filepath.Join(home, ".podium")
 			writeFile(t, filepath.Join(podium, "sync.yaml"), "defaults: {}\n")
 			if got := run([]string{home}, false, func() int { change(t, podium); return 0 }); got != 1 {
@@ -83,7 +151,7 @@ func change2(t *testing.T, podium string) {
 // A .podium that the run creates under a home that had none fails the run,
 // and the guard itself creates nothing when the directory is absent.
 func TestRun_CreatedPodiumFailsAndAbsentStaysAbsent(t *testing.T) {
-	home := t.TempDir()
+	home := tempHome(t)
 	if got := run([]string{home}, false, func() int { return 0 }); got != 0 {
 		t.Fatalf("run over an absent .podium = %d, want 0", got)
 	}
@@ -102,7 +170,7 @@ func TestRun_CreatedPodiumFailsAndAbsentStaysAbsent(t *testing.T) {
 // The disable variable turns the check off and keeps the isolation.
 func TestRun_DisableVarSkipsTheCheck(t *testing.T) {
 	t.Setenv(DisableVar, "0")
-	home := t.TempDir()
+	home := tempHome(t)
 	got := run([]string{home}, false, func() int {
 		writeFile(t, filepath.Join(home, ".podium", "x"), "x")
 		if h := os.Getenv("HOME"); h == home {
@@ -119,7 +187,7 @@ func TestRun_DisableVarSkipsTheCheck(t *testing.T) {
 // variable that names a path inside a guarded .podium, keeps one that does
 // not, and restores all of them.
 func TestIsolate_MovesTheHomeAndRestoresIt(t *testing.T) {
-	home := t.TempDir()
+	home := tempHome(t)
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("PODIUM_CACHE_DIR", filepath.Join(home, ".podium", "cache"))
@@ -163,7 +231,7 @@ func TestIsolate_MovesTheHomeAndRestoresIt(t *testing.T) {
 
 // RealHomes names the platform home that HOME selects, once.
 func TestRealHomes_IncludesThePlatformHome(t *testing.T) {
-	home := t.TempDir()
+	home := tempHome(t)
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	homes := RealHomes()
@@ -213,7 +281,7 @@ func TestRun_InHomeMovesTheWorkingDirectory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	home := t.TempDir()
+	home := tempHome(t)
 	got := run([]string{home}, true, func() int {
 		wd, err := os.Getwd()
 		if err != nil {
@@ -248,7 +316,7 @@ func TestGoDirDefaults_AllSetReturnsNothing(t *testing.T) {
 // Without a go command on PATH, goDirDefaults reports the failure, and
 // isolate still moves the home.
 func TestIsolate_WithoutTheGoCommand(t *testing.T) {
-	home := t.TempDir()
+	home := tempHome(t)
 	t.Setenv("HOME", home)
 	t.Setenv("GOCACHE", "")
 	if err := os.Unsetenv("GOCACHE"); err != nil {
@@ -273,7 +341,7 @@ func TestRun_UnreadablePodiumFailsClosed(t *testing.T) {
 	if os.Getuid() == 0 {
 		t.Skip("root reads a directory of mode 000")
 	}
-	home := t.TempDir()
+	home := tempHome(t)
 	podium := filepath.Join(home, ".podium")
 	writeFile(t, filepath.Join(podium, "cache", "x"), "x")
 	if err := os.Chmod(filepath.Join(podium, "cache"), 0); err != nil {

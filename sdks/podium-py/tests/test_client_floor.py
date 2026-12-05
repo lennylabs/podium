@@ -6,6 +6,7 @@ import base64
 import http.server
 import json
 import socket
+import struct
 import threading
 import time
 import warnings
@@ -156,19 +157,20 @@ def _raw_server(response: bytes, hold: float):
     return srv.getsockname()[1]
 
 
-# spec: §7.2.3, §4.7.11 — the body of a 400 is read inside the bundle fetch's
-# deadline: a registry that sends the headers of a 400 and then stalls cannot
-# hold the fetch past the deadline.
+# spec: §7.2.3, §4.7.11 (Attestation check step 8) — the body of a 400 is read
+# inside the bundle fetch's deadline: a registry that sends the headers of a
+# 400 and then stalls cannot hold the fetch past the deadline. The status of
+# the answer decides its outcome, so the stalled 400 is
+# materialize.attestation_invalid with the constraint fetch, as in the Go and
+# TypeScript consumers.
 def test_refusal_body_is_read_inside_the_fetch_deadline():
     port = _raw_server(b"HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: 100000\r\n\r\n{", 3.0)
     fetch = ac.http_bundle_fetcher(f"http://127.0.0.1:{port}", dict, 1 << 20, 0.5)
     start = time.monotonic()
     with pytest.raises(RegistryError) as info:
         fetch("sha256:" + "c" * 64)
-    # The body read and the fetch deadline end at the same time: the fetch
-    # either reaches its deadline (unreachable) or finds the 400 body
-    # unreadable (invalid, fetch). Either way it ends within the deadline.
-    assert info.value.code in ("network.registry_unreachable", "materialize.attestation_invalid")
+    assert info.value.code == "materialize.attestation_invalid"
+    assert info.value.details.get("constraint") == "fetch"
     assert not isinstance(info.value, ClientVersionUnsupported)
     assert time.monotonic() - start < 2.5
 
@@ -225,6 +227,45 @@ def test_truncated_bundle_body_is_a_transport_failure(response):
     with pytest.raises(RegistryError) as info:
         fetch("sha256:" + "f" * 64)
     assert info.value.code == "network.registry_unreachable"
+
+
+def _resetting_server(head: bytes):
+    """Serve one connection: send head, then reset the connection."""
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(1)
+
+    def serve() -> None:
+        conn, _ = srv.accept()
+        conn.recv(65536)
+        conn.sendall(head)
+        time.sleep(0.05)
+        # SO_LINGER with a zero timeout makes close() send a reset.
+        conn.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+        conn.close()
+        srv.close()
+
+    threading.Thread(target=serve, daemon=True).start()
+    return srv.getsockname()[1]
+
+
+# spec: §4.7.11 (Attestation check step 8) — a connection the registry resets
+# while the body is read: the status of a 400 decides it, so it is invalid
+# (fetch), and a 200 whose body cannot be read in full is a transport failure.
+@pytest.mark.parametrize(
+    ("head", "code"),
+    [
+        (b"HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: 1000\r\n\r\n{", "materialize.attestation_invalid"),
+        (b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 1000\r\n\r\n{", "network.registry_unreachable"),
+    ],
+    ids=["400", "200"],
+)
+def test_reset_bundle_fetch(head, code):
+    port = _resetting_server(head)
+    fetch = ac.http_bundle_fetcher(f"http://127.0.0.1:{port}", dict, 1 << 20, 5.0)
+    with pytest.raises(RegistryError) as info:
+        fetch("sha256:" + "9" * 64)
+    assert info.value.code == code
 
 
 class _TwoReferenceRegistry(http.server.BaseHTTPRequestHandler):

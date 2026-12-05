@@ -54,6 +54,21 @@ jobs:
       - uses: azure/setup-helm@v5
         with:
           version: v4.1.4
+      # The end-to-end tests drive both SDKs as subprocesses. The Python SDK
+      # needs its verify extra (cryptography) to check delivery signatures
+      # under the always policy, and node 22 runs the TypeScript SDK source
+      # with --experimental-transform-types; without them those subtests skip
+      # or fall back to the never policy.
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: sdks/podium-py/pyproject.toml
+      - name: Install the Python SDK's dependencies for the e2e tests
+        run: python -m pip install -e './sdks/podium-py[verify]'
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
       - name: Cache go build
         uses: actions/cache@v6
         with:
@@ -110,12 +125,24 @@ jobs:
           PODIUM_S3_BUCKET: podium
           PODIUM_S3_ACCESS_KEY_ID: minioadmin
           PODIUM_S3_SECRET_ACCESS_KEY: minioadmin
+          # The job provisions node and Python above, so an SDK test that
+          # cannot find its toolchain fails rather than skipping silently.
+          PODIUM_E2E_REQUIRE_SDKS: "1"
         run: |
           go test -count=1 -coverprofile=coverage.out -coverpkg=./... ./...
           echo "--- coverage.out (in-process) ---"
           ls -la coverage.out
           echo "lines: $(wc -l < coverage.out)"
           head -1 coverage.out
+      - name: List the SDK end-to-end tests
+        # The coverage run above prints no per-test lines, so this run names
+        # each SDK test and its outcome in the log.
+        env:
+          PODIUM_E2E_REQUIRE_SDKS: "1"
+        run: |
+          set -o pipefail
+          go test -count=1 -v -run 'TestSDK_|TestArtifactResponse_(TS|Py)|TestDeliveryDigest_SDKs' ./test/e2e/ \
+            | grep -E '^\s*--- (PASS|FAIL|SKIP)|^(ok|FAIL)\s'
       - name: Collect e2e subprocess coverage
         # The end-to-end tests drive the real podium binary as a subprocess, so the
         # in-process profile above never records the boot path, configuration

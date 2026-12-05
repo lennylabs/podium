@@ -19,6 +19,7 @@ package e2e
 // assert the discrepancy (a TypeError / AttributeError) and document the gap.
 
 import (
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -49,7 +50,7 @@ func csPython(t *testing.T) string {
 			return bin
 		}
 	}
-	t.Skip("no Python >=3.10 that can import podium-sdk (host interpreter predates PEP 604 union syntax used by the SDK)")
+	csSkip(t, "no Python >=3.10 that can import podium-sdk (host interpreter predates PEP 604 union syntax used by the SDK)")
 	return ""
 }
 
@@ -90,23 +91,54 @@ func csTSImport(t *testing.T) string {
 	return strconv.Quote(filepath.Join(repoRoot(t), "sdks", "podium-ts", "src", "index.ts"))
 }
 
+// csNodeArgs are the node flags that run the TypeScript SDK from its source:
+// the type transform, which compiles the parameter properties that strip-only
+// mode rejects, and the resolve hooks under testdata/tsloader, which map the
+// SDK's ".js" import specifiers to its ".ts" files. node 22.7 and later accept
+// the transform flag. Warnings stay on, so the SDK's own process.emitWarning
+// output reaches the test's stderr.
+func csNodeArgs(t *testing.T) []string {
+	t.Helper()
+	register := filepath.Join(repoRoot(t), "test", "e2e", "testdata", "tsloader", "register.mjs")
+	u := url.URL{Scheme: "file", Path: filepath.ToSlash(register)}
+	if !strings.HasPrefix(u.Path, "/") {
+		// A Windows path such as C:/x becomes file:///C:/x.
+		u.Path = "/" + u.Path
+	}
+	return []string{"--experimental-transform-types", "--import", u.String()}
+}
+
+// csRequireSDKs reports whether PODIUM_E2E_REQUIRE_SDKS is set, which the CI
+// job that provisions node and Python sets, so a missing toolchain fails the
+// SDK tests there rather than skipping them silently.
+func csRequireSDKs() bool { return os.Getenv("PODIUM_E2E_REQUIRE_SDKS") != "" }
+
+// csSkip skips the test, or fails it when csRequireSDKs reports true.
+func csSkip(t *testing.T, reason string) {
+	t.Helper()
+	if csRequireSDKs() {
+		t.Fatalf("PODIUM_E2E_REQUIRE_SDKS is set: %s", reason)
+	}
+	t.Skip(reason)
+}
+
 // csNode returns the node binary if it can execute the TS SDK source, else skips.
 func csNode(t *testing.T) string {
 	t.Helper()
 	node, err := exec.LookPath("node")
 	if err != nil {
-		t.Skip("node not installed")
+		csSkip(t, "node not installed")
 	}
 	probe := filepath.Join(t.TempDir(), "probe.ts")
 	src := "import { Client } from " + csTSImport(t) + ";\nconsole.log(\"PROBE_OK\", typeof Client);\n"
 	if err := os.WriteFile(probe, []byte(src), 0o644); err != nil {
 		t.Fatalf("write probe: %v", err)
 	}
-	res := runBin(t, node, "", nil, nil, 30*time.Second, probe)
+	res := runBin(t, node, "", nil, nil, 30*time.Second, append(csNodeArgs(t), probe)...)
 	if res.Exit == 0 && strings.Contains(res.Stdout, "PROBE_OK") {
 		return node
 	}
-	t.Skip("node cannot run the TypeScript SDK source (strip-only mode rejects parameter properties; a transpiler or built dist is required)")
+	csSkip(t, "node cannot run the TypeScript SDK source; node 22.7 or later is required for --experimental-transform-types")
 	return ""
 }
 
@@ -117,7 +149,7 @@ func csRunTS(t *testing.T, node, registry, script string, extraEnv ...string) cl
 		t.Fatalf("write ts: %v", err)
 	}
 	env := append([]string{"PODIUM_REGISTRY=" + registry}, extraEnv...)
-	return runBin(t, node, "", env, nil, 60*time.Second, f)
+	return runBin(t, node, "", env, nil, 60*time.Second, append(csNodeArgs(t), f)...)
 }
 
 func csWantStdout(t *testing.T, res cliResult, want string) {
@@ -189,16 +221,16 @@ func TestSDK_TSFromEnv(t *testing.T) {
 	node := csNode(t)
 	srv := startServer(t, csSkillReg(t))
 	res := csRunTS(t, node, srv.BaseURL,
-		"import { Client } from "+csTSImport(t)+";\nconst c = Client.fromEnv();\nconsole.log('REG', c.registry);\n")
+		"import { Client } from "+csTSImport(t)+";\nconst c = await Client.fromEnv();\nconsole.log('REG', c.registry);\n")
 	csWantStdout(t, res, "REG "+srv.BaseURL)
 }
 
-// TypeScript fromEnv throws when PODIUM_REGISTRY is absent.
+// TypeScript fromEnv rejects when PODIUM_REGISTRY is absent.
 func TestSDK_TSFromEnvMissing(t *testing.T) {
 	t.Parallel()
 	node := csNode(t)
 	res := csRunTS(t, node, "",
-		"import { Client } from "+csTSImport(t)+";\ntry { Client.fromEnv(); console.log('NO_ERROR'); } catch (e) { console.log('ERROR_OK', String(e).includes('PODIUM_REGISTRY')); }\n",
+		"import { Client } from "+csTSImport(t)+";\ntry { await Client.fromEnv(); console.log('NO_ERROR'); } catch (e) { console.log('ERROR_OK', String(e).includes('PODIUM_REGISTRY')); }\n",
 		"PODIUM_REGISTRY=")
 	csWantStdout(t, res, "ERROR_OK true")
 }
@@ -592,14 +624,15 @@ func TestSDK_TSLoadArtifact(t *testing.T) {
 	csWantStdout(t, res, "ID finance/close-reporting/run-variance-analysis FM true")
 }
 
-// TypeScript loadArtifacts handles partial failure.
+// Spec: §7.6.2 — TypeScript loadArtifacts handles partial failure, and an ID
+// the caller cannot see comes back as visibility.denied, as in Python.
 func TestSDK_TSBulkPartial(t *testing.T) {
 	t.Parallel()
 	node := csNode(t)
 	srv := startServer(t, csSkillReg(t))
 	res := csRunTS(t, node, srv.BaseURL,
 		"import { Client } from "+csTSImport(t)+";\nconst c = new Client({ registry: process.env.PODIUM_REGISTRY });\nconst r = await c.loadArtifacts(['finance/ap/pay-invoice','does/not/exist']);\nconst m = Object.fromEntries(r.map(x => [x.id, x]));\nconsole.log('OK', m['finance/ap/pay-invoice'].status, m['does/not/exist'].status, m['does/not/exist'].error?.code);\n")
-	csWantStdout(t, res, "OK ok error registry.not_found")
+	csWantStdout(t, res, "OK ok error visibility.denied")
 }
 
 // TypeScript dependentsOf returns dependency edges.
