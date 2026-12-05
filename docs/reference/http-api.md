@@ -1386,6 +1386,7 @@ The operations below are authorized to a caller holding the per-tenant `admin` r
 - Patching a stored layer's filesystem path.
 - Restoring a stored layer that names a filesystem path.
 - Reingesting a stored layer that names a filesystem path.
+- Changing the trust policy of a stored layer that names a filesystem path, because the update requests an ingest cycle that re-reads the path. An update whose trust policy members restate the stored policy requests no cycle and is not refused for them.
 
 Any other caller is refused with `403 auth.forbidden` carrying `details.constraint: "local_source"`, and the refusal names no filesystem path. A registry started with no identity provider configured authenticates no caller. No caller can hold the admin role there, so these operations are admitted, on the same reading the [layer write authorization](#layer-write-authorization) rule states for its own arms. On a registry started in public mode, the [operator token](#operator-token-in-public-mode) rule decides the admin arm.
 
