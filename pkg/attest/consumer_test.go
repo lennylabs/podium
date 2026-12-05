@@ -506,6 +506,45 @@ func TestChecker_EveryBundleThatMeetsARequirement(t *testing.T) {
 	}
 }
 
+// brokenRoot is a public-good root source that cannot load its root.
+type brokenRoot struct{}
+
+// AttestationRoot reports a load failure that is no refusal reason.
+func (brokenRoot) AttestationRoot(context.Context) (*sign.AttestationRoot, error) {
+	return nil, errors.New("test: the root cannot be loaded")
+}
+
+// Spec: §4.7.11 (Attestation check, step 10), §7.5.3 (Attestation members)
+// — a signer whose root cannot be loaded does not fail a requirement that
+// another signer's bundle meets, whatever their order, and fails it with
+// materialize.attestation_invalid when no bundle meets it. The bundles of
+// a second requirement carry its number.
+func TestChecker_UnloadableRootBesideAMetRequirement(t *testing.T) {
+	t.Parallel()
+	f := newConsumerFixture(t)
+	key := sh.NewSigningKey(t)
+	pem, _ := json.Marshal(sh.PublicKeyPEM(t, &key.PublicKey))
+	b := f.h.DSSEBundle(sh.Statement(t, slsaType, sh.Subject{Name: "finance/pay@2.0.0", SHA256: strings.TrimPrefix(f.digest, "sha256:")}), sh.WithSigningKey(key))
+	f.src.bundles[attest.AttestationDigest(b)] = b
+	f.setReferences(t, b, f.bundle)
+	pg := `{"issuer":"i","identity":"alice@acme.com"}`
+	rule := `{"ids":["finance/**"],"mode":"require","requirements":[{"signers":[` + pg + `,{"public_key":` + string(pem) + `}]},` +
+		`{"predicate_type":"` + slsaType + `","signers":[` + emailSignerJSON + `]}]}`
+	c := f.checkerWith(t, attest.ModeNone, sign.AttestationInstance{Root: brokenRoot{}}, rule)
+	res, err := f.verify(c, "finance/pay", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Accepted) != 2 || res.Accepted[0].Digest != attest.AttestationDigest(b) || res.Accepted[0].Requirement != 1 ||
+		res.Accepted[1].Digest != attest.AttestationDigest(f.bundle) || res.Accepted[1].Requirement != 2 {
+		t.Fatalf("accepted = %+v", res.Accepted)
+	}
+	alone := `{"ids":["finance/**"],"mode":"require","requirements":[{"signers":[` + pg + `]}]}`
+	c = f.checkerWith(t, attest.ModeNone, sign.AttestationInstance{Root: brokenRoot{}}, alone)
+	_, err = f.verify(c, "finance/pay", "")
+	wantFailure(t, err, attest.CodeAttestationInvalid, "")
+}
+
 // Spec: §4.7.11 (Attestation check) — concurrent deliveries share the
 // verification memo without a race.
 func TestChecker_Concurrent(t *testing.T) {
