@@ -198,6 +198,70 @@ func TestSearchArtifacts_OverlayHitsCarryTheOverlayLayer(t *testing.T) {
 	}
 }
 
+// Spec: §5, §6.4 (Collisions with registry-side artifacts, Overlay layer
+// label) — a registry result whose ID the overlay holds describes the
+// overlay's copy, as load_artifact does, whether or not the overlay's text
+// matches the query: the overlay's type, version, description, and tags, the
+// layer `overlay`, and no registry-only member. A result whose overlay copy
+// fails the type filter is dropped.
+func TestSearchArtifacts_OverlayCopyReplacesTheRegistryResult(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, query, overlayDesc string
+	}{
+		{"overlay text misses the query", "budget", "an unrelated local draft text"},
+		{"overlay text matches the query", "budget", "local budget draft"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"query":         tc.query,
+					"total_matched": 2,
+					"results": []map[string]any{
+						{"id": "shared/variance", "type": "skill", "version": "1.0.0", "description": "budget helper",
+							"tags": []string{"registry"}, "layer": "team", "score": 0.9, "attestation_outcome": map[string]any{"outcome": "verified"}},
+						{"id": "shared/other", "type": "skill", "version": "1.0.0", "description": "budget other", "layer": "team"},
+					},
+				})
+			}))
+			t.Cleanup(ts.Close)
+			srv := &mcpServer{
+				cfg:  &config{registry: ts.URL},
+				http: &http.Client{},
+				overlay: []filesystem.ArtifactRecord{{ID: "shared/variance", Artifact: &manifest.Artifact{
+					Type: manifest.TypeSkill, Version: "9.0.0", Description: tc.overlayDesc, Tags: []string{"local"}}}},
+			}
+			body := srv.searchArtifacts(map[string]any{"query": tc.query, "top_k": float64(10)}).(map[string]any)
+			byID := map[string]map[string]any{}
+			for _, r := range body["results"].([]map[string]any) {
+				byID[r["id"].(string)] = r
+			}
+			got := byID["shared/variance"]
+			if got == nil || got["layer"] != "overlay" || got["version"] != "9.0.0" || got["description"] != tc.overlayDesc ||
+				got["overlay"] != true || got["attestation_outcome"] != nil {
+				t.Errorf("shared/variance = %v, want the overlay copy labelled overlay", got)
+			}
+			// The registry's score only ranks the result, so it stays.
+			if got["score"] != 0.9 {
+				t.Errorf("shared/variance score = %v, want the registry's 0.9", got["score"])
+			}
+			if tags, _ := got["tags"].([]string); len(tags) != 1 || tags[0] != "local" {
+				t.Errorf("shared/variance tags = %v, want the overlay's", got["tags"])
+			}
+			if byID["shared/other"]["layer"] != "team" {
+				t.Errorf("shared/other = %v, want the registry copy", byID["shared/other"])
+			}
+			typed := srv.searchArtifacts(map[string]any{"query": tc.query, "type": "agent", "top_k": float64(10)}).(map[string]any)
+			for _, r := range typed["results"].([]map[string]any) {
+				if r["id"] == "shared/variance" {
+					t.Errorf("type agent kept %v, whose overlay copy is a skill", r)
+				}
+			}
+		})
+	}
+}
+
 // Spec: §6.4.1 — an overlay-only draft (absent from the registry's
 // returned results) adds exactly one to the registry's pre-truncation total.
 func TestSearchArtifacts_OverlayOnlyAddsOne(t *testing.T) {

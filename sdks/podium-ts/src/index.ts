@@ -278,6 +278,21 @@ function overlayHasDomainContent(
   return records.some((r) => underRest(r.id, path) !== "");
 }
 
+// overlaySearchDescriptor maps an overlay artifact to a search result ranked
+// at score. The overlay serves the result, so its layer is the overlay label
+// and it carries no registry-only member (§5, §6.4 Overlay layer label).
+function overlaySearchDescriptor(a: OverlayArtifact, score: number): ArtifactDescriptor {
+  return {
+    id: a.id,
+    type: a.type,
+    version: a.version,
+    description: a.description,
+    tags: [...a.tags],
+    score,
+    layer: RESERVED_LAYER_ID,
+  };
+}
+
 // overlayArtifactDescriptor maps an overlay artifact to a load_domain notable
 // descriptor, tagged as overlay-sourced (§4.5.5). Its layer is the overlay
 // label, the serving layer §5 requires on every notable entry (§6.4 Overlay
@@ -2151,31 +2166,34 @@ export class Client {
     opts: { type?: string; scope?: string; tags?: string[]; topK?: number; sessionID?: string },
   ): Promise<SearchResult> {
     const index = await this.overlayIndex(opts.sessionID ?? "");
-    const registryResults = body.results ?? [];
-    if (!index) return { ...body, results: registryResults };
+    if (!index) return { ...body, results: body.results ?? [] };
     const topK = opts.topK ?? 10;
+    const filters = { type: opts.type, scope: opts.scope, tags: opts.tags };
+    // spec: §5, §6.4 (Collisions with registry-side artifacts) — the overlay
+    // replaces the registry's copy of every ID it holds, whether or not the
+    // overlay's own text matches the query, so each such registry result
+    // describes the overlay copy, as loadArtifact does, and one whose overlay
+    // copy fails the filters leaves the results.
+    const eligible = new Set(index.search("", { ...filters, topK: Math.max(index.artifacts.size, 1) }).map((a) => a.id));
+    const served: ArtifactDescriptor[] = [];
+    for (const r of body.results ?? []) {
+      const held = index.get(r.id);
+      if (!held) served.push(r);
+      else if (eligible.has(r.id)) served.push(overlaySearchDescriptor(held, r.score ?? 0));
+    }
+    const total = Math.max((body.total_matched ?? 0) - ((body.results ?? []).length - served.length), 0);
+    const registryResults = served;
     // spec §6.4: thread `scope` into the overlay search so a scoped query
     // excludes out-of-scope overlay artifacts, matching the registry stream
     // and the Go MCP server.
-    const hits = index.search(query, { type: opts.type, scope: opts.scope, tags: opts.tags, topK });
-    if (hits.length === 0) return { ...body, results: registryResults };
+    const hits = index.search(query, { ...filters, topK });
+    if (hits.length === 0) return { ...body, results: registryResults, total_matched: total };
     const overlayIDs = hits.map((h) => h.id);
     const registryIDs = registryResults.map((r) => r.id);
     const fused = rrfFuse([overlayIDs, registryIDs]);
     const byID = new Map<string, ArtifactDescriptor>();
     for (const r of registryResults) byID.set(r.id, { ...r });
-    for (const h of hits) {
-      byID.set(h.id, {
-        id: h.id,
-        type: h.type,
-        version: h.version,
-        description: h.description,
-        tags: [...h.tags],
-        score: fused.get(h.id) ?? 0,
-        // spec: §5, §6.4 (Overlay layer label) — the overlay serves the hit.
-        layer: RESERVED_LAYER_ID,
-      });
-    }
+    for (const h of hits) byID.set(h.id, overlaySearchDescriptor(h, fused.get(h.id) ?? 0));
     for (const r of registryResults) {
       if (!overlayIDs.includes(r.id)) {
         const d = byID.get(r.id);
@@ -2186,7 +2204,7 @@ export class Client {
       .sort((a, b) => (b.score ?? 0) - (a.score ?? 0) || (a.id < b.id ? -1 : 1))
       .slice(0, topK);
     const extra = overlayIDs.filter((id) => !registryIDs.includes(id)).length;
-    return { ...body, results: merged, total_matched: (body.total_matched ?? 0) + extra };
+    return { ...body, results: merged, total_matched: total + extra };
   }
 
   // spec: §7.6.1 — load_artifact accepts session_id for consistent latest

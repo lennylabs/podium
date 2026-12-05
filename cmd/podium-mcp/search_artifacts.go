@@ -6,6 +6,7 @@ import (
 	"sort"
 
 	"github.com/lennylabs/podium/pkg/layer/layerid"
+	"github.com/lennylabs/podium/pkg/registry/filesystem"
 )
 
 // searchArtifacts fans the §5 search_artifacts call out to the
@@ -76,6 +77,9 @@ func (s *mcpServer) searchArtifacts(args map[string]any) any {
 	scope, _ := args["scope"].(string)
 	tags := tagsArg(args)
 	topK := topKArg(args)
+	var dropped int
+	registry.Results, dropped = serveOverlayCopies(registry.Results, s.overlaySnapshot(), typeFilter, scope, tags)
+	registry.TotalMatched = max(registry.TotalMatched-dropped, 0)
 	local := localSearch(overlayRecords, query, typeFilter, scope, tags, topK)
 
 	// §9.1 LocalSearchProvider: when an overlay semantic backend is
@@ -95,6 +99,62 @@ func (s *mcpServer) searchArtifacts(args map[string]any) any {
 		"total_matched": fusedTotalMatched(registry.TotalMatched, registry.Results, local, semantic),
 		"results":       fused,
 	}
+}
+
+// serveOverlayCopies replaces each registry result whose ID the workspace
+// overlay holds with a descriptor of the overlay's copy, because the overlay
+// replaces the registry's copy in the consumer's view whether or not the
+// overlay's own text matches the query. The descriptor carries the overlay's
+// type, version, description, and tags, the layer `overlay`, and the
+// registry's score, which only ranks the result. A result whose overlay copy
+// the bridge hides, or which fails the type, scope, or tag filter, is
+// dropped, and the count of dropped results is returned so total_matched can
+// be lowered.
+//
+// Spec: §5, §6.4 (Collisions with registry-side artifacts, Overlay layer label)
+func serveOverlayCopies(results []map[string]any, overlay []filesystem.ArtifactRecord, typeFilter, scope string, tags []string) ([]map[string]any, int) {
+	byID := make(map[string]filesystem.ArtifactRecord, len(overlay))
+	for _, rec := range overlay {
+		byID[rec.ID] = rec
+	}
+	out := results[:0]
+	dropped := 0
+	for _, r := range results {
+		id, _ := r["id"].(string)
+		rec, held := byID[id]
+		if !held {
+			out = append(out, r)
+			continue
+		}
+		if rec.Artifact == nil || hiddenFromBridge(string(rec.Artifact.Type)) || !overlayRecordMatches(rec, typeFilter, scope, tags) {
+			dropped++
+			continue
+		}
+		desc := overlayDescriptor(descriptorFor(rec))
+		if score, ok := r["score"]; ok {
+			desc["score"] = score
+		}
+		out = append(out, desc)
+	}
+	return out, dropped
+}
+
+// overlayDescriptor is the search result of an overlay copy: its §5
+// descriptor members, the layer `overlay`, and the overlay marker.
+func overlayDescriptor(r localSearchResult) map[string]any {
+	desc := map[string]any{
+		"id":          r.ID,
+		"type":        r.Type,
+		"version":     r.Version,
+		"description": r.Description,
+		"score":       r.Score,
+		"layer":       layerid.Reserved,
+		"overlay":     true,
+	}
+	if len(r.Tags) > 0 {
+		desc["tags"] = r.Tags
+	}
+	return desc
 }
 
 // lowerTotalMatched subtracts the n descriptors the bridge dropped from the
@@ -281,13 +341,10 @@ func rrfFuse(registry []map[string]any, topK int, locals ...[]localSearchResult)
 			by[id] = e
 			order = append(order, id)
 		} else if fromLocal && e.descriptor["overlay"] != true {
-			// Annotate the merged descriptor when the local stream
-			// supplies it so the host knows the hit also lives on
-			// the workspace overlay. The overlay replaces the registry's
-			// copy of the ID (§6.4), so the overlay serves the hit and
-			// its §5 layer is the overlay label.
-			e.descriptor["overlay"] = true
-			e.descriptor["layer"] = layerid.Reserved
+			// The overlay replaces the registry's copy of the ID (§6.4),
+			// so a registry descriptor that serveOverlayCopies did not
+			// already replace gives way to the overlay's descriptor.
+			e.descriptor = desc
 		}
 		e.score += 1.0 / (k + float64(rank+1))
 	}
@@ -300,19 +357,7 @@ func rrfFuse(registry []map[string]any, topK int, locals ...[]localSearchResult)
 	}
 	for _, local := range locals {
 		for i, r := range local {
-			desc := map[string]any{
-				"id":          r.ID,
-				"type":        r.Type,
-				"version":     r.Version,
-				"description": r.Description,
-				"score":       r.Score,
-				"layer":       layerid.Reserved,
-				"overlay":     true,
-			}
-			if len(r.Tags) > 0 {
-				desc["tags"] = r.Tags
-			}
-			add(r.ID, desc, i, true)
+			add(r.ID, overlayDescriptor(r), i, true)
 		}
 	}
 	out := make([]*entry, 0, len(order))

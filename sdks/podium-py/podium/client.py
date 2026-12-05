@@ -787,6 +787,23 @@ def _overlay_artifact_descriptor(art: "_overlay.OverlayArtifact") -> dict[str, A
     }
 
 
+def _overlay_search_descriptor(art: "_overlay.OverlayArtifact", score: float) -> ArtifactDescriptor:
+    """Map an overlay artifact to a search result ranked at score.
+
+    spec: §5, §6.4 (Overlay layer label) — the overlay serves the result, so
+    its layer is the overlay label and it carries no registry-only member.
+    """
+    return ArtifactDescriptor(
+        id=art.id,
+        type=art.type,
+        version=art.version,
+        description=art.description,
+        tags=list(art.tags),
+        score=score,
+        layer=RESERVED_LAYER_ID,
+    )
+
+
 def _merge_notable(
     reg: list[dict[str, Any]],
     candidates: list[dict[str, Any]],
@@ -1741,6 +1758,26 @@ class Client:
         index = self._overlay_index(session_id)
         if index is None:
             return registry_results, registry_total
+        # spec: §5, §6.4 (Collisions with registry-side artifacts) — the
+        # overlay replaces the registry's copy of every ID it holds, whether
+        # or not the overlay's own text matches the query, so each such
+        # registry result describes the overlay copy, as load_artifact does,
+        # and one whose overlay copy fails the filters leaves the results.
+        eligible = {
+            a.id
+            for a in index.search(
+                "", type_filter=type_filter, scope=scope, tags_filter=tags, top_k=max(len(index.artifacts), 1)
+            )
+        }
+        served: list[ArtifactDescriptor] = []
+        for r in registry_results:
+            held = index.get(r.id)
+            if held is None:
+                served.append(r)
+            elif r.id in eligible:
+                served.append(_overlay_search_descriptor(held, r.score))
+        registry_total = max(registry_total - (len(registry_results) - len(served)), 0)
+        registry_results = served
         overlay_hits = index.search(
             query, type_filter=type_filter, scope=scope, tags_filter=tags, top_k=top_k
         )
@@ -1752,17 +1789,7 @@ class Client:
         by_id: dict[str, ArtifactDescriptor] = {r.id: r for r in registry_results}
         for art in overlay_hits:
             # Overlay precedence: overwrite any same-id registry descriptor.
-            # spec: §5, §6.4 (Overlay layer label) — the overlay serves the
-            # hit, so its layer is the overlay label.
-            by_id[art.id] = ArtifactDescriptor(
-                id=art.id,
-                type=art.type,
-                version=art.version,
-                description=art.description,
-                tags=list(art.tags),
-                score=fused.get(art.id, 0.0),
-                layer=RESERVED_LAYER_ID,
-            )
+            by_id[art.id] = _overlay_search_descriptor(art, fused.get(art.id, 0.0))
         for desc in registry_results:
             if desc.id in by_id and desc.id not in overlay_ids:
                 by_id[desc.id].score = fused.get(desc.id, desc.score)
