@@ -98,8 +98,8 @@ func TestSourceIngest_ResetChecksTheStoredSource(t *testing.T) {
 	_, err := ingest.SourceIngestWithOptions(ctx, st, nil, store.LayerConfig{TenantID: "t", ID: "no-ref", SourceType: "git"},
 		ingest.SourceIngestOptions{ProviderFor: resolve, MarkReset: reset})
 	lc, gerr := st.GetLayerConfig(ctx, "t", "no-ref")
-	if !errors.Is(err, source.ErrInvalidConfig) || gerr != nil || lc.AttestationRecord.Commit != commit {
-		t.Errorf("reset of a git layer with no ref = %v; recorded commit %q (%v), want ErrInvalidConfig and %q", err, lc.AttestationRecord.Commit, gerr, commit)
+	if !errors.Is(err, source.ErrInvalidConfig) || gerr != nil || lc.Commit != commit {
+		t.Errorf("reset of a git layer with no ref = %v; recorded commit %q (%v), want ErrInvalidConfig and %q", err, lc.Commit, gerr, commit)
 	}
 }
 

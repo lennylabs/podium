@@ -96,7 +96,7 @@ func recordedCommit(t *testing.T, st store.Store, id string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return lc.AttestationRecord.Commit
+	return lc.Commit
 }
 
 // localLayerDir returns a directory that holds one artifact.
