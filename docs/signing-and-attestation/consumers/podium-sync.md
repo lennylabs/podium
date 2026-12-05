@@ -138,10 +138,12 @@ refuses the record with `materialize.attestation_untrusted` and the constraint
 lock, or run one sync without `pin_signers`.
 
 The comparison reads the bundles that the run fetched. A bundle that the
-registry answers with a `5xx` status is unusable for that run, so its signer is
-named as removed even when the bundle still meets the requirement. With
-`pin_signers: true`, the record is then refused and its earlier output is kept
-until a run fetches the bundle again.
+registry answers with a `5xx` status or with not found, or that the run cannot
+fetch because the registry is unreachable, is unusable for that run. Its signer
+is then named as removed even when the bundle still meets the requirement,
+unless another fetched bundle of that signer meets it. With `pin_signers:
+true`, the record is then refused and its earlier output is kept until a run
+fetches the bundle again.
 
 The lock lies in the target, which a workspace can commit, so every party who
 can push to the repository can edit it. Pinning therefore constrains a change
