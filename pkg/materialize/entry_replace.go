@@ -25,10 +25,11 @@ import (
 // unit key is in gone, and keep false when nothing of the fragment is left,
 // so a fragment whose named entries are all gone, and which carries nothing
 // else, is left out whole. A fragment with no lost entry is returned as it
-// is.
+// is. whole reports a TOML block left out although it keeps content,
+// because the lost tables could not be cut from its text (tomlWithout).
 //
 // Spec: §6.6.1 (Contested units)
-func withoutEntries(f adapter.File, gone map[string]bool) (out adapter.File, keep bool) {
+func withoutEntries(f adapter.File, gone map[string]bool) (out adapter.File, keep, whole bool) {
 	var lost [][]string
 	entries := adapter.NamedEntries([]adapter.File{f})
 	for _, e := range entries {
@@ -37,20 +38,20 @@ func withoutEntries(f adapter.File, gone map[string]bool) (out adapter.File, kee
 		}
 	}
 	if len(lost) == 0 {
-		return f, true
+		return f, true, false
 	}
 	var content []byte
 	var empty bool
 	if f.Op == adapter.OpMergeJSON {
 		content, empty = jsonWithout(f.Content, lost)
 	} else {
-		content, empty = tomlWithout(f.Content, lost)
+		content, empty, whole = tomlWithout(f.Content, lost)
 	}
-	if empty {
-		return f, false
+	if empty || whole {
+		return f, false, whole
 	}
 	f.Content = content
-	return f, true
+	return f, true, false
 }
 
 // jsonWithout removes each entry path of lost from a JSON merge fragment,
@@ -112,13 +113,15 @@ func emptyJSON(v any) bool {
 // write the parent table [top] explicitly, which a file that already
 // declares [top] then declares twice. A cut whose result does not decode to
 // the block without the lost tables, such as one that a table header inside
-// a multi-line string misled, leaves out the whole block.
-func tomlWithout(frag []byte, lost [][]string) ([]byte, bool) {
+// a multi-line string misled, or one of a table that an inline table or a
+// dotted key defines, leaves out the whole block and reports whole, so the
+// caller drops the block's kept entries from the units and warns.
+func tomlWithout(frag []byte, lost [][]string) (content []byte, empty, whole bool) {
 	var want map[string]any
 	if _, err := toml.Decode(string(frag), &want); err != nil {
 		// Unreachable: withoutEntries found a named table, which only a
 		// block that decodes names.
-		return nil, true
+		return nil, true, false
 	}
 	for _, name := range lost {
 		if sub, ok := want[name[0]].(map[string]any); ok {
@@ -129,7 +132,7 @@ func tomlWithout(frag []byte, lost [][]string) ([]byte, bool) {
 		}
 	}
 	if len(want) == 0 {
-		return nil, true
+		return nil, true, false
 	}
 	var out strings.Builder
 	cutting := false
@@ -155,9 +158,9 @@ func tomlWithout(frag []byte, lost [][]string) ([]byte, bool) {
 	}
 	var got map[string]any
 	if _, err := toml.Decode(out.String(), &got); err != nil || !reflect.DeepEqual(got, want) {
-		return nil, true
+		return nil, false, true
 	}
-	return []byte(out.String()), false
+	return []byte(out.String()), false, false
 }
 
 // tableHeader returns the key of line when line is a table header, [a.b]

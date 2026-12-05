@@ -113,7 +113,11 @@ func replaceSameRule(adapted []adaptedRecord, att *Attestation, refused map[stri
 	replaced := map[string]bool{}
 	for id, lost := range out.Lost {
 		ar := &adapted[at[id]]
-		ar.files, ar.units = materialize.WithoutUnits(ar.files, ar.units, lost)
+		var whole []string
+		ar.files, ar.units, whole = materialize.WithoutUnits(ar.files, ar.units, lost)
+		for _, p := range whole {
+			res.Warnings = append(res.Warnings, materialize.WholeBlockFailure(id, p).Error())
+		}
 		replaced[id] = true
 	}
 	return replaced

@@ -62,7 +62,7 @@ func TestWithoutUnits_SyncFragmentsWriteOneEntry(t *testing.T) {
 	}
 	lost := []Unit{{Kind: UnitEntry, Path: ".mcp.json", Entry: "mcpServers.db"}, {Kind: UnitEntry, Path: ".codex/config.toml", Entry: "mcp_servers.db"}}
 	devFiles := []adapter.File{mcpFragment("dev/db", "@acme/dev-db"), codexFragment("dev/db", "@acme/dev-db")}
-	devFiles, _ = WithoutUnits(devFiles, nil, lost)
+	devFiles, _, _ = WithoutUnits(devFiles, nil, lost)
 	other := adapter.File{Path: ".codex/config.toml", Op: adapter.OpInject, Key: "dev/cache", Content: []byte("[mcp_servers.cache]\ncommand = \"c\"\n")}
 	files := append(devFiles, other, mcpFragment("ops/db", "@acme/ops-db"), codexFragment("ops/db", "@acme/ops-db"))
 	if err := Write(dest, files); err != nil {
@@ -179,7 +179,10 @@ func TestWithoutUnits(t *testing.T) {
 		{Kind: UnitEntry, Path: "x.json", Entry: "m.a"},
 		{Kind: UnitEntry, Path: "c.toml", Entry: "t.a"},
 	}
-	keptFiles, keptUnits := WithoutUnits(files, units, lost)
+	keptFiles, keptUnits, whole := WithoutUnits(files, units, lost)
+	if len(whole) != 0 {
+		t.Fatalf("whole = %v", whole)
+	}
 	var paths []string
 	for _, f := range keptFiles {
 		paths = append(paths, f.Path)
@@ -215,8 +218,8 @@ func TestWithoutUnits_PartialTOMLBlockKeepsItsText(t *testing.T) {
 		return adapter.File{Path: ".codex/config.toml", Op: adapter.OpInject, Key: key, Content: []byte(
 			"[mcp_servers.db]\ncommand = \"npx\"\n[mcp_servers.db.env]\nX = \"1\"\n# the " + other + " server\n[mcp_servers." + other + "]\ncommand = \"uvx\"\n")}
 	}
-	a, keepA := withoutEntries(block("dev/a", "alpha"), lost)
-	b, keepB := withoutEntries(block("dev/b", "beta"), lost)
+	a, keepA, _ := withoutEntries(block("dev/a", "alpha"), lost)
+	b, keepB, _ := withoutEntries(block("dev/b", "beta"), lost)
 	if !keepA || !keepB || string(a.Content) != "# the alpha server\n[mcp_servers.alpha]\ncommand = \"uvx\"\n" {
 		t.Fatalf("block = %q (%v, %v)", a.Content, keepA, keepB)
 	}
@@ -243,8 +246,8 @@ func TestWithoutUnits_PartialTOMLBlockKeepsItsText(t *testing.T) {
 	}
 	tricky := adapter.File{Path: ".codex/config.toml", Op: adapter.OpInject, Key: "dev/c", Content: []byte(
 		"[mcp_servers.other]\ncommand = \"\"\"\n[mcp_servers.db]\n\"\"\"\n[mcp_servers.db]\ncommand = \"npx\"\n")}
-	if _, keep := withoutEntries(tricky, lost); keep {
-		t.Fatal("a misled cut was kept")
+	if _, keep, whole := withoutEntries(tricky, lost); keep || !whole {
+		t.Fatalf("a misled cut: keep %v whole %v", keep, whole)
 	}
 }
 
@@ -257,5 +260,22 @@ func TestBlockEntries(t *testing.T) {
 	}
 	if got := BlockEntries(doc, "c.toml", "srv/b"); got != nil {
 		t.Fatalf("srv/b = %+v", got)
+	}
+}
+
+// Spec: §6.6.1 (Contested units), §6.6.2 (Content) — WithoutUnits leaves
+// out a TOML block whose lost table the text cut cannot separate from a
+// kept one, reports its path, and drops the kept entry from the units, so
+// the output record lists no entry the file does not hold.
+func TestWithoutUnits_WholeBlockDropsKeptEntries(t *testing.T) {
+	files := []adapter.File{{Path: ".codex/config.toml", Op: adapter.OpInject, Key: "dev/x",
+		Content: []byte("[mcp_servers]\ndb.command = \"npx\"\nkeep.command = \"uvx\"\n")}}
+	units := OutputUnits("dev/x", files, adapter.Units{Entries: adapter.NamedEntries(files)})
+	if len(units) != 2 {
+		t.Fatalf("units = %+v", units)
+	}
+	keptFiles, keptUnits, whole := WithoutUnits(files, units, []Unit{{Kind: UnitEntry, Path: ".codex/config.toml", Entry: "mcp_servers.db"}})
+	if len(keptFiles) != 0 || len(keptUnits) != 0 || !slices.Equal(whole, []string{".codex/config.toml"}) {
+		t.Fatalf("files %+v units %+v whole %v", keptFiles, keptUnits, whole)
 	}
 }

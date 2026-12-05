@@ -181,7 +181,12 @@ func underAny(p string, dirs []string) bool {
 // output record lists those units under the greatest ID alone.
 //
 // Spec: §6.6.1 (Contested units), §6.6.2
-func WithoutUnits(files []adapter.File, units, lost []Unit) ([]adapter.File, []Unit) {
+//
+// whole lists the paths of the TOML blocks left out although they kept a
+// table, because the lost tables could not be cut from their text. The
+// kept entries of such a block leave the unit list as well, so the output
+// record matches the file, and the caller warns (WholeBlockFailure).
+func WithoutUnits(files []adapter.File, units, lost []Unit) (keptFiles []adapter.File, keptUnits []Unit, whole []string) {
 	gone := map[string]bool{}
 	var dirs []string
 	for _, u := range lost {
@@ -193,25 +198,44 @@ func WithoutUnits(files []adapter.File, units, lost []Unit) ([]adapter.File, []U
 	lostFile := func(p string) bool {
 		return gone[Unit{Kind: UnitFile, Path: p}.key()] || underAny(FoldPath(p), dirs)
 	}
-	keptUnits := make([]Unit, 0, len(units))
-	for _, u := range units {
-		if gone[u.key()] || (u.Kind == UnitFile && underAny(FoldPath(u.Path), dirs)) {
-			continue
-		}
-		keptUnits = append(keptUnits, u)
-	}
-	keptFiles := make([]adapter.File, 0, len(files))
+	keptFiles = make([]adapter.File, 0, len(files))
+	wholeAt := map[string]bool{}
 	for _, f := range files {
 		if f.Op == adapter.OpWrite && lostFile(f.Path) {
 			continue
 		}
 		if f.Op != adapter.OpWrite {
-			var keep bool
-			if f, keep = withoutEntries(f, gone); !keep {
+			var keep, w bool
+			if f, keep, w = withoutEntries(f, gone); w {
+				whole = append(whole, f.Path)
+				wholeAt[FoldPath(f.Path)] = true
+			}
+			if !keep {
 				continue
 			}
 		}
 		keptFiles = append(keptFiles, f)
 	}
-	return keptFiles, keptUnits
+	keptUnits = make([]Unit, 0, len(units))
+	for _, u := range units {
+		switch {
+		case gone[u.key()], u.Kind == UnitFile && underAny(FoldPath(u.Path), dirs):
+			continue
+		case u.Kind == UnitEntry && wholeAt[FoldPath(u.Path)]:
+			continue
+		}
+		keptUnits = append(keptUnits, u)
+	}
+	return keptFiles, keptUnits, whole
+}
+
+// WholeBlockFailure returns the materialize.output_conflict warning of a
+// replaced ID whose TOML block at path a sync left out whole, because the
+// tables the greatest ID takes could not be cut from its text, so the
+// tables the ID kept are not written either.
+//
+// Spec: §6.6.1 (Contested units)
+func WholeBlockFailure(id, path string) *attest.Failure {
+	return attest.NewFailure(attest.CodeOutputConflict, attest.ConstraintEntry,
+		fmt.Sprintf("%s loses its whole block in %s, because the tables another ID replaces could not be cut from it", id, attest.ReportString(path)))
 }

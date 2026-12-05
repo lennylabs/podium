@@ -13,6 +13,7 @@ import (
 
 	"github.com/lennylabs/podium/internal/testharness"
 	sh "github.com/lennylabs/podium/internal/testharness/sigstoreharness"
+	"github.com/lennylabs/podium/pkg/adapter"
 	"github.com/lennylabs/podium/pkg/attest"
 	"github.com/lennylabs/podium/pkg/materialize"
 )
@@ -434,5 +435,40 @@ func TestRun_ReplacedIDDroppedUnderKeepHasNoKeptOutput(t *testing.T) {
 	}
 	if got := lockEntriesOf(t, target, "dev/plain"); len(got) != 1 || got[0].MaterializedPath != "" {
 		t.Fatalf("dev/plain lock entries after the drop = %+v", got)
+	}
+}
+
+// Spec: §6.6.1 (Contested units), §6.6.2 (Content) — a replaced ID whose
+// TOML block defines the lost table and a kept one through dotted keys,
+// which the text cut cannot separate, has the whole block left out. The
+// tables it kept leave its units as well, so the output record matches the
+// file, and the run warns once that the block was left out whole, beside
+// the replacement warning.
+func TestReplaceSameRule_WholeBlockLeftOut(t *testing.T) {
+	t.Parallel()
+	const path = ".codex/config.toml"
+	record := func(id string, content string) adaptedRecord {
+		files := []adapter.File{{Path: path, Op: adapter.OpInject, Key: id, Content: []byte(content)}}
+		return adaptedRecord{rec: materialRecord{ID: id}, files: files,
+			units: materialize.OutputUnits(id, files, adapter.Units{Entries: adapter.NamedEntries(files)})}
+	}
+	adapted := []adaptedRecord{
+		record("dev/x", "[mcp_servers]\ndb.command = \"npx\"\nkeep.command = \"uvx\"\n"),
+		record("ops/x", "[mcp_servers.db]\ncommand = \"npx\"\n"),
+	}
+	res := &Result{}
+	replaceSameRule(adapted, nil, map[string]bool{}, res)
+	want := []string{
+		"materialize.output_conflict (entry): ops/x replaces the output of dev/x at mcp_servers.db in .codex/config.toml",
+		"materialize.output_conflict (entry): dev/x loses its whole block in .codex/config.toml, because the tables another ID replaces could not be cut from it",
+	}
+	if !slices.Equal(res.Warnings, want) {
+		t.Fatalf("warnings = %q", res.Warnings)
+	}
+	if len(adapted[0].files) != 0 || len(adapted[0].units) != 0 {
+		t.Fatalf("dev/x keeps files %+v units %+v", adapted[0].files, adapted[0].units)
+	}
+	if len(adapted[1].units) != 1 {
+		t.Fatalf("ops/x units = %+v", adapted[1].units)
 	}
 }
