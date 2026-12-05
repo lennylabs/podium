@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -28,7 +29,13 @@ func TestServeUntilShutdown_DeadlineLogsRequestsInFlight(t *testing.T) {
 	}
 	entered := make(chan struct{}, 2)
 	release := make(chan struct{})
-	defer close(release)
+	// The handlers and the clients end before the test returns, so a later
+	// goroutine-leak check in the package does not attribute them to itself.
+	var clients sync.WaitGroup
+	defer func() {
+		close(release)
+		clients.Wait()
+	}()
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/events", func(w http.ResponseWriter, r *http.Request) {
 		entered <- struct{}{}
@@ -41,7 +48,9 @@ func TestServeUntilShutdown_DeadlineLogsRequestsInFlight(t *testing.T) {
 
 	client := &http.Client{Timeout: 10 * time.Second}
 	for i := 0; i < 2; i++ {
+		clients.Add(1)
 		go func() {
+			defer clients.Done()
 			if resp, err := client.Get("http://" + ln.Addr().String() + "/v1/events?token=secret-value"); err == nil {
 				_ = resp.Body.Close()
 			}
