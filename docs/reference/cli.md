@@ -638,7 +638,7 @@ The rules below apply to every drop in the table:
 
 #### Artifacts that write one output
 
-The built-in adapters name an output by the last segment of the artifact's ID, or by the `name` of an `mcp-server`, so `dev/plain` and `ops/plain` both write `.claude/agents/plain.md`, and two `mcp-server` artifacts named `db` both write `mcpServers.db` in `.mcp.json`. When such IDs resolve to one consumer trust policy rule, which includes every ID of a run with no policy, `podium sync` writes them in ascending byte order of the ID, so the output of the ID that sorts last replaces the others:
+The built-in adapters name an output by the last segment of the artifact's ID, or by the `name` of an `mcp-server`, so `dev/plain` and `ops/plain` both write `.claude/agents/plain.md`, and two `mcp-server` artifacts named `db` both write `mcpServers.db` in `.mcp.json`. When such IDs resolve to one consumer trust policy rule, which includes every ID of a run with no policy, or to different rules none of which is `require`, `podium sync` writes them in ascending byte order of the ID, so the output of the ID that sorts last replaces the others:
 
 - A file and an owned directory, such as `.claude/skills/pay/`, hold only the output of that ID. A file that a replaced ID bundles in the directory is not written.
 - A named entry of a shared file, such as `mcpServers.db` in `.mcp.json`, `.cursor/mcp.json`, or `.gemini/settings.json`, `mcp.db` in `opencode.json`, or `[mcp_servers.db]` in `.codex/config.toml`, holds only that ID's entry. The entries are never merged, so the file holds one entry under the name and still parses.
@@ -648,10 +648,10 @@ The built-in adapters name an output by the last segment of the artifact's ID, o
   warning: materialize.output_conflict (file): ops/plain replaces the output of dev/plain at .claude/agents/plain.md
   ```
 
-  The constraint in parentheses is `file`, `entry`, or `directory`.
-- The listing and the lock file record the output under the ID that sorts last alone. Under a policy that keeps the output record `.podium/outputs.json`, the record lists it under that ID alone, so `podium output release` of a replaced ID removes nothing of its output.
+  The constraint in parentheses is `file`, `entry`, or `directory`. When one of the rules is `warn` and the IDs resolve to different rules, the command also prints the warning of the contest, such as `warning: dev/plain: materialize.output_conflict (constraint file)`.
+- The listing and the lock file record the output under the ID that sorts last alone. A replaced ID that loses every output stays in the listing with no paths and has no entry in the lock file. Under a policy that keeps the output record `.podium/outputs.json`, the record lists it under that ID alone, so `podium output release` of a replaced ID removes nothing of its output.
 
-IDs under different policy rules contest the output instead, as [Output ownership](../signing-and-attestation/consumers/podium-sync#output-ownership) describes. To write both artifacts, rename one of them or give the `mcp-server` a distinct `name`. To choose the one that is written, exclude the other ID from the scope of the target.
+When one of two IDs under different rules is under `require`, the IDs contest the output instead, as [Output ownership](../signing-and-attestation/consumers/podium-sync#output-ownership) describes. To write both artifacts, rename one of them or give the `mcp-server` a distinct `name`. To choose the one that is written, exclude the other ID from the scope of the target.
 
 #### Copies of one ID in several layers
 
