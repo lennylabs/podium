@@ -63,7 +63,9 @@ export function loadConfig(overrides: Partial<SiteConfig> = {}): SiteConfig {
     // verify argument then took the merged index to 307,500 bytes (300.3kB),
     // and 304kB leaves a small margin. The client version floor and the
     // JSON-RPC errors of MCP resource requests then took the merged index to
-    // 311,586 bytes (304.3kB), and the budget became 308kB. The figure is
+    // 311,586 bytes (304.3kB), and the budget became 308kB. The layer ID
+    // rule, the registry and client fix bundles, and the record version
+    // upgrade notice then took it past 308kB, and the budget became 320kB. The figure is
     // the CI toolchain's (Node 20). A Node linked against an older zlib
     // compresses the same index to about 310.5kB, so a local check can fail
     // where CI passes; run the site check under Node 20.
@@ -72,7 +74,7 @@ export function loadConfig(overrides: Partial<SiteConfig> = {}): SiteConfig {
     // over statistics of the whole collection, so every query needs every
     // section file, and the split files together were about 11% larger than
     // the single index.
-    searchIndexLimitGzipBytes: 308 * 1024,
+    searchIndexLimitGzipBytes: 320 * 1024,
     ...overrides,
   };
 }
