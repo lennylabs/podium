@@ -15,7 +15,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/lennylabs/podium/internal/testharness"
@@ -133,5 +135,40 @@ func TestRecordVersion_RegistryAnswersALaterVersionWithVersion3_E2E(t *testing.T
 		if got := body["delivery_record"] == float64(3); got != want || resp.StatusCode != http.StatusOK {
 			t.Errorf("header %s: status %d delivery_record %v, want version 3 = %v", header, resp.StatusCode, body["delivery_record"], want)
 		}
+	}
+}
+
+// Spec: §7.5.3 (Record version floor), §6.10 — podium sync on a target whose
+// lock records delivery_record 4, a floor a later release recorded, exits 1
+// with materialize.record_version_unsupported and the upgrade notice before
+// it sends any request, and leaves the lock as it was.
+// Matrix: §6.10 (materialize.record_version_unsupported)
+func TestRecordVersion_LockFloorAboveImplemented_E2E(t *testing.T) {
+	t.Parallel()
+	var requests atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		http.Error(w, `{"code":"registry.unavailable","message":"x"}`, http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(srv.Close)
+	target := t.TempDir()
+	lockPath := filepath.Join(target, ".podium", "sync.lock")
+	if err := os.MkdirAll(filepath.Dir(lockPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	lock := "version: 2\nprofile: null\ndelivery_record: 4\n"
+	if err := os.WriteFile(lockPath, []byte(lock), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res := runPodium(t, "", []string{"HOME=" + t.TempDir(), "PODIUM_VERIFY_SIGNATURES=never"},
+		"sync", "--registry", srv.URL, "--target", target, "--harness", "none")
+	if res.Exit != 1 || !strings.Contains(res.Stderr, "sync failed: "+version.CodeRecordVersionUnsupported+": "+rvUpgradeNotice) {
+		t.Errorf("sync exit=%d stderr=%s, want exit 1 and the record version refusal", res.Exit, res.Stderr)
+	}
+	if got, _ := os.ReadFile(lockPath); string(got) != lock {
+		t.Errorf("the refused sync changed the lock to %q", got)
+	}
+	if n := requests.Load(); n != 0 {
+		t.Errorf("the refused sync sent %d requests, want none", n)
 	}
 }

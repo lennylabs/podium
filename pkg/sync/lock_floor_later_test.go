@@ -1,0 +1,130 @@
+package sync
+
+import (
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/lennylabs/podium/pkg/version"
+)
+
+// countedStub serves stub behind a handler that counts every request.
+func countedStub(t *testing.T, stub *copiesStub) (string, *atomic.Int64) {
+	t.Helper()
+	var n atomic.Int64
+	h := stub.handler(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n.Add(1)
+		h.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL, &n
+}
+
+// writeLaterFloor writes a lock to target whose top-level delivery_record is
+// floor and returns its bytes.
+func writeLaterFloor(t *testing.T, target string, floor int) []byte {
+	t.Helper()
+	if err := os.MkdirAll(target+"/.podium", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	lock := "version: 2\nprofile: null\ndelivery_record: " + strconv.Itoa(floor) + "\n"
+	if err := os.WriteFile(LockFilePath(target), []byte(lock), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return []byte(lock)
+}
+
+// wantLaterFloorRefusal fails unless err is the record version refusal of a
+// lock floor of served.
+func wantLaterFloorRefusal(t *testing.T, err error, served int) {
+	t.Helper()
+	var rv *version.RecordVersionUnsupportedError
+	if !errors.As(err, &rv) || rv.Served != served {
+		t.Fatalf("err = %v, want a record version %d refusal", err, served)
+	}
+	if !strings.Contains(err.Error(), version.CodeRecordVersionUnsupported+": The registry served delivery record version "+strconv.Itoa(served)) {
+		t.Errorf("error text %q does not carry the code and the message", err)
+	}
+	if d := rv.Details(); d["served"] != served || d["implemented"] != version.DeliveryRecordImplemented {
+		t.Errorf("details = %v", d)
+	}
+}
+
+// Spec: §7.5.3 (Record version floor), §7.5, §6.10 — a lock whose
+// delivery_record names a version above the one this client implements is a
+// floor a later release recorded: a server-source sync, a watch cycle, a
+// filesystem-source sync, an override, and a render refuse the target with
+// materialize.record_version_unsupported before any request, and leave the
+// lock and the target as they were.
+// Matrix: §6.10 (materialize.record_version_unsupported)
+func TestLockFloorAboveImplemented_Refused(t *testing.T) {
+	t.Parallel()
+	for _, floor := range []int{4, version.DeliveryRecordMax} {
+		t.Run(strconv.Itoa(floor), func(t *testing.T) {
+			t.Parallel()
+			url, requests := countedStub(t, payInvoiceCopies())
+			check := func(name, target string, before []byte, err error) {
+				t.Helper()
+				wantLaterFloorRefusal(t, err, floor)
+				if after, _ := os.ReadFile(LockFilePath(target)); string(after) != string(before) {
+					t.Errorf("%s: the refused run changed the lock to %s", name, after)
+				}
+				if entries, _ := os.ReadDir(target); len(entries) != 1 {
+					t.Errorf("%s: the refused run wrote %v beside .podium", name, entries)
+				}
+			}
+			for name, o := range map[string]Options{
+				"sync":       {RegistryPath: url, Delivery: neverDelivery, AdapterID: "none"},
+				"watch":      {RegistryPath: url, Delivery: neverDelivery, AdapterID: "none", PreserveToggles: true, LastSyncedBy: "watch"},
+				"filesystem": {RegistryPath: twoAgentLayer(t), AdapterID: "none"},
+			} {
+				o.Target = t.TempDir()
+				before := writeLaterFloor(t, o.Target, floor)
+				_, err := Run(o)
+				check(name, o.Target, before, err)
+			}
+
+			target := t.TempDir()
+			before := writeLaterFloor(t, target, floor)
+			_, err := Override(OverrideOptions{Target: target, Add: []string{"finance/ap/pay-invoice"}, RegistryPath: url, AdapterID: "none", Delivery: neverDelivery})
+			check("override", target, before, err)
+
+			workdir := t.TempDir()
+			before = writeLaterFloor(t, workdir, floor)
+			_, err = Render(t.Context(), RenderOptions{OutputID: "acme", Registry: url, Workdir: workdir,
+				Harnesses: []string{"claude-code"}, Delivery: neverDelivery,
+				Plugins: []PluginFilter{{Name: "p", Include: []string{"finance/**"}}}})
+			check("render", workdir, before, err)
+
+			if n := requests.Load(); n != 0 {
+				t.Errorf("the refused runs sent %d requests, want none", n)
+			}
+		})
+	}
+}
+
+// Spec: §7.5.3 (Record version floor) — a lock value below 3 records no
+// floor: the run accepts version 2 records and the next write of the lock
+// replaces the value as for a lock that records none.
+func TestLockFloorBelowThree_RecordsNoFloor(t *testing.T) {
+	t.Parallel()
+	stub := payInvoiceCopies()
+	stub.legacy = true
+	url := stub.start(t)
+	for _, floor := range []int{0, 2, -1} {
+		target := t.TempDir()
+		writeLaterFloor(t, target, floor)
+		if _, err := Run(Options{RegistryPath: url, Delivery: neverDelivery, Target: target, AdapterID: "none"}); err != nil {
+			t.Fatalf("floor %d: Run = %v, want version 2 records accepted", floor, err)
+		}
+		if got := mustLock(t, target).DeliveryRecord; got != 0 {
+			t.Errorf("floor %d: lock records %d, want none", floor, got)
+		}
+	}
+}

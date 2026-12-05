@@ -47,7 +47,9 @@ type LockFile struct {
 	LastSyncedBy string      `yaml:"last_synced_by,omitempty"`
 	// DeliveryRecord is the §7.5 record version floor: 3 once the target has
 	// written an artifact from a version 3 delivery record, which every later
-	// write keeps until the operator removes it, and 0 (omitted) before.
+	// write keeps until the operator removes it, and 0 (omitted) before. A
+	// value above version.DeliveryRecordImplemented is a floor a later
+	// release recorded, which every materialization refuses (checkLockFloor).
 	//
 	// Spec: §7.5.3 (Record version floor)
 	DeliveryRecord int            `yaml:"delivery_record,omitempty"`

@@ -585,6 +585,8 @@ Both refusals fail the target before it writes anything, with `materialize.reque
 
 After a deliberate change, such as moving the target to a registry before 0.8.0 or restoring the registry to one, remove the `delivery_record: 3` line from the top level of the target's `.podium/sync.lock`. The artifact entries stay as they are, and the next run accepts version 2 records until it writes an artifact from a version 3 record again. A 0.7.0 `podium sync` that rewrites the lock drops the member. See the [upgrade notes](../deployment/operations/upgrade-notes).
 
+A top-level `delivery_record` that holds an integer above 3 is a floor that a later release of `podium sync` recorded. This release cannot honor it, so a sync of the target from any source, `podium sync override`, a `--watch` cycle, and a marketplace render refuse the target before they send any request, with `materialize.record_version_unsupported`, `served` holding the lock's value, and the upgrade notice. The command exits 1 and leaves the lock and the target as they are. Update `podium` to a release that implements that record version. A value of 0, 2, or a negative integer records no floor, and the next run that writes the lock replaces it.
+
 ##### Layer-qualified includes
 
 An include pattern can end in a layer qualifier, `@layer:<layer-ref>`, such as `finance/ap/pay-invoice@layer:team-finance` or `finance/**@layer:team-finance`. `<layer-ref>` is the layer ID written as it is. The [layer ID rule](../deployment/content/layers#layer-ids) admits only lowercase letters, digits, `-`, `_`, and `.`, so a layer ID needs no encoding, and a qualifier that holds any other character, such as `%`, `~`, or an uppercase letter, is refused. The qualifier is lowercase.
