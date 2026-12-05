@@ -348,10 +348,10 @@ func TestQuickstart_WatchInitialSyncThenSIGINT(t *testing.T) {
 	reg := greetRegistry(t)
 	tgt := t.TempDir()
 	w := startWatch(t, reg, tgt, "none")
-	// Spec: §13.11.4 — a cycle still running when the interrupt arrives can
-	// finish its writes without a report, so the materialized file appears
-	// before the initial cycle's report does. Waiting for the file alone and
-	// then interrupting races the report; wait for the report itself.
+	// Spec: §13.11.4 — the file is written before the cycle reports, and an
+	// interrupted cycle may finish its writes without a report. Interrupting
+	// as soon as the file appears can therefore lose the initial report, so
+	// wait for the report itself.
 	if !pollLog(w, "artifacts:", 5*time.Second) {
 		t.Fatalf("initial sync did not report within 5s\nlog:\n%s", w.log())
 	}
