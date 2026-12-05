@@ -3766,8 +3766,8 @@ misconfigured:
   `oidc-jwt: issuer ... is unreachable at startup` wrapping
   `x509: certificate signed by unknown authority`. A self-signed certificate
   reaches this, so the certificate has to come from a CA in the host trust
-  store. The registry reads no custom CA bundle and has no verification-skip
-  switch.
+  store or from the file `SSL_CERT_FILE` names. The registry has no CA-bundle
+  setting of its own and no verification-skip switch.
 
 1. Install `mkcert` and add its CA to the host trust store. This modifies the
    machine's trust store and prompts for an administrator password.
@@ -3776,10 +3776,28 @@ misconfigured:
    brew install mkcert && mkcert -install
    ```
 
+   To leave the system trust store alone instead, skip `mkcert -install`, give
+   `mkcert` a CA directory of its own, and name that CA in `SSL_CERT_FILE`.
+   `mkcert` creates the CA there when step 2 issues the certificate. The Go
+   runtime of the registry reads `SSL_CERT_FILE` on Linux and on macOS, and
+   `curl` and `python3` read it as well, so every later command runs as
+   written in this shell. The variable replaces the system roots for those
+   processes, so keep it to the shell that runs this stack.
+
+   ```bash
+   brew install mkcert
+   export CAROOT="$(d="${TMPDIR:-/tmp}"; mktemp -d "${d%/}/podium-ca.XXXXXX")"
+   export SSL_CERT_FILE="$CAROOT/rootCA.pem"
+   ```
+
+   Under this alternative a desktop browser does not trust the issuer, so the
+   Keycloak sign-in page of S47 and later shows a certificate warning for
+   `127.0.0.1:8443`, which the run accepts for that origin.
+
 2. Issue a certificate for the loopback names Keycloak will serve.
 
    ```bash
-   export KCERT="$(mktemp -d)"
+   export KCERT="$(d="${TMPDIR:-/tmp}"; mktemp -d "${d%/}/podium-kc.XXXXXX")"
    mkcert -cert-file "$KCERT/cert.pem" -key-file "$KCERT/key.pem" localhost 127.0.0.1
    ```
 
@@ -3806,8 +3824,9 @@ misconfigured:
    ```
 
    **Expect.** `https://127.0.0.1:8443/realms/master`, fetched without `-k`. A
-   `curl` that needs `-k` means the trust store step did not take, and the
-   registry will refuse the issuer for the same reason.
+   `curl` that needs `-k` means the trust store step, or the `SSL_CERT_FILE`
+   export, did not take, and the registry will refuse the issuer for the same
+   reason.
 
 4. Register a confidential client that issues a full access token, completes the
    authorization-code flow against the registry's callback, and grants the scope
@@ -3925,6 +3944,8 @@ misconfigured:
 
 **Teardown for the IdP.** `docker rm -f kc-podium` and `rm -rf "$KCERT"`. The
 `mkcert` CA stays in the trust store until removed with `mkcert -uninstall`.
+Under the `SSL_CERT_FILE` alternative, `rm -rf "$CAROOT"` removes the CA, and
+the trust store was never changed.
 
 **Steps.**
 
@@ -9414,7 +9435,7 @@ silent while the start call runs.
    cat > "$WORK/pair.py" <<'PY'
    import os, sys, threading
    from podium import Client, DeviceCodeError
-   c = Client(registry="http://localhost:1")
+   c = Client(registry="http://localhost:1", verify_signatures="never")
    kw = dict(client_id=os.environ["CLIENT_ID"],
              device_authorization_endpoint=os.environ["DEVICE_URL"],
              token_endpoint=os.environ["TOKEN_URL"])
@@ -9436,6 +9457,13 @@ silent while the start call runs.
        print("REUSE", e.reason)
    PY
    ```
+
+   The client loads no artifact, so it is built with `verify_signatures="never"`.
+   Without it, the non-empty `PODIUM_SIGN_KEY_PATH` that the isolation block
+   exports counts as a configured key, so the default policy resolves to
+   `always`, and the constructor fails closed with
+   `config.signature_provider_unavailable` because no registry in this
+   scenario creates that file.
 
    **Expect.** `which podium` prints `$PODIUM_BIN/podium`, and
    `$WORK/pair.py` exists.
@@ -9460,7 +9488,7 @@ silent while the start call runs.
 3. Run the cancel path and do not visit the URL.
 
    ```bash
-   python3 "$WORK/pair.py" cancel
+   python3 -u "$WORK/pair.py" cancel
    ```
 
    **Expect.** Within about 3 s plus one poll interval the script prints
@@ -9470,7 +9498,7 @@ silent while the start call runs.
 4. Run the approve path again, and deny the request on the verification page.
 
    ```bash
-   python3 "$WORK/pair.py" approve
+   python3 -u "$WORK/pair.py" approve
    ```
 
    **Expect.** `REASON denied`, then `REUSE consumed`. `REASON failed` means
@@ -19548,11 +19576,16 @@ error item of `load_artifacts` and `loadArtifacts`, `AttestationWarning` and the
 installs each SDK from the checkout and reads what the program prints.
 
 **Prerequisites.** `git`, `python3` 3.10 or later, Node 20 or later with `npm`,
-`curl`, and `cosign` (run with 3.0.6) on `PATH`. Step 2 installs the Python SDK
-and its `verify` extra from PyPI into a virtual environment under `$WORK`, and
+`curl`, and `cosign` (run with 3.0.6) on `PATH`. Step 2 copies the checkout's
+`sdks/podium-py` into `$WORK` and installs the copy with its `verify` extra
+into a virtual environment under `$WORK`, so the build writes its `build/`,
+`podium_sdk.egg-info`, and `podium/_version.py` into the copy rather than the
+checkout, and pip takes only the dependencies from PyPI. Step 2 also installs
 the TypeScript SDK's packages from npm into the checkout's
 `sdks/podium-ts/node_modules`, which includes the `@sigstore` packages the
-TypeScript client loads for any policy above `none`.
+TypeScript client loads for any policy above `none`. Those packages declare
+Node `^22.22.2 || ^24.15.0 || >=26.0.0`, and `npm ci` prints `EBADENGINE`
+warnings under an older Node.
 
 **Steps.**
 
@@ -19563,13 +19596,15 @@ TypeScript client loads for any policy above `none`.
 
    ```bash
    python3 -m venv "$WORK/venv"
-   "$WORK/venv/bin/pip" install -q "$PODIUM_REPO/sdks/podium-py[verify]"
+   cp -R "$PODIUM_REPO/sdks/podium-py" "$WORK/podium-py"
+   rm -rf "$WORK/podium-py/build" "$WORK/podium-py"/*.egg-info
+   "$WORK/venv/bin/pip" install -q "$WORK/podium-py[verify]"
    PY="$WORK/venv/bin/python"
    (cd "$PODIUM_REPO/sdks/podium-ts" && npm ci --no-audit --no-fund > /dev/null)
    "$PODIUM_REPO/sdks/podium-ts/node_modules/.bin/tsc" "$PODIUM_REPO/sdks/podium-ts/src/index.ts" --outDir "$WORK/sdk" \
      --module nodenext --moduleResolution nodenext --target es2024 --skipLibCheck > /dev/null; echo "tsc exit=$?"
    ln -s "$PODIUM_REPO/sdks/podium-ts/node_modules" "$WORK/sdk/node_modules"
-   "$PY" -c 'import podium, sys; print("podium-py from", "checkout" if sys.argv[1] in podium.__file__ else podium.__file__)' "$PODIUM_REPO/sdks/podium-py" 2>/dev/null || "$PY" -c 'import podium; print("podium-py installed")'
+   "$PY" -c 'import podium, sys; print("podium-py from", "venv" if podium.__file__.startswith(sys.argv[1]) else podium.__file__)' "$WORK/venv" 2>/dev/null || "$PY" -c 'import podium; print("podium-py installed")'
    ```
 
    **Expect.** `tsc` prints type diagnostics, if any, and writes the JavaScript;
