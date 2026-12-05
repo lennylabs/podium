@@ -101,7 +101,7 @@ current directory, and a walk from the repository reaches the operator's real
 `defaults.registry` would then configure the run. A step that needs the
 repository as its working directory names it: `go -C "$PODIUM_REPO"`
 for `go run`, and a subshell `(cd "$PODIUM_REPO" && ...)` for
-`make` and `docker compose`, so the scenario's shell stays in `$WORK`. A scenario whose subject is an unsigned registry sets
+`make`, so the scenario's shell stays in `$WORK`. A scenario whose subject is an unsigned registry sets
 `PODIUM_SIGN=none` in its own steps, and S19, S64, S66, and S68 are the
 scenarios that do.
 
@@ -795,9 +795,9 @@ the reason.
 **Expected.**
 
 - The server log shows embeddings enabled with the line `hybrid search:
-  vector=sqlite-vec embedder=ollama dim=<n>`. The registry logs no line per
-  embedding call. The Ollama daemon's own request log records a `POST` to its
-  embedding endpoint for each artifact during ingest and one for the query.
+  vector=sqlite-vec embedder=ollama dim=<n>`. The Ollama daemon's own request
+  log records a `POST` to its embedding endpoint for each artifact during
+  ingest and one for the query.
 - The query `close the books for the month` returns the `reconcile` finance
   skill as the top result through vector similarity, even though it shares no
   salient keyword with the description.
@@ -1688,14 +1688,14 @@ SQLite plus filesystem deployment lands in Postgres plus S3 with parity.
 cross-store parity.
 
 **Prerequisites.** Docker with the `pgvector/pgvector:pg16` image and the
-`pgsty/minio` and `pgsty/mc` images that `docker-compose.yml` pins. Skip if
-Docker is absent. The scenario starts its own Postgres container
-`podium-s20-pg-<pid>` on 127.0.0.1:8680 and its own MinIO container
-`podium-s20-minio-<pid>` on 127.0.0.1:8681, where `<pid>` is the scenario
-shell's PID, and removes both at the end. It never runs `docker compose`, so
-the containers and volumes of the `make services-up` stack (the Compose
-project `podium`) stay as they were. The registries bind 127.0.0.1:8129 and
-127.0.0.1:8117.
+`pgsty/minio` and `pgsty/mc` images that `docker-compose.yml` pins by digest,
+which the steps name with the same digests. Skip if Docker is absent. The
+scenario starts its own Postgres container `podium-s20-pg-<pid>` on
+127.0.0.1:8680 and its own MinIO container `podium-s20-minio-<pid>` on
+127.0.0.1:8681, where `<pid>` is the scenario shell's PID, and removes both at
+the end. It never runs `docker compose`, so the containers and volumes of the
+`make services-up` stack (the Compose project `podium`) stay as they were. The
+registries bind 127.0.0.1:8129 and 127.0.0.1:8117.
 
 **Steps.**
 
@@ -1713,10 +1713,10 @@ project `podium`) stay as they were. The registries bind 127.0.0.1:8129 and
    docker run -d --name "$S20PG" -e POSTGRES_USER=podium -e POSTGRES_PASSWORD=podium -e POSTGRES_DB=podium \
      -p 127.0.0.1:8680:5432 pgvector/pgvector:pg16 > /dev/null
    docker run -d --name "$S20S3" -e MINIO_ROOT_USER=minioadmin -e MINIO_ROOT_PASSWORD=minioadmin \
-     -p 127.0.0.1:8681:9000 pgsty/minio:RELEASE.2026-08-04T00-00-00Z server /data > /dev/null
+     -p 127.0.0.1:8681:9000 pgsty/minio:RELEASE.2026-08-04T00-00-00Z@sha256:b6bfe7239bfc83fb90d31612d9704d86039dd714f7904b3f1ad68f211e602372 server /data > /dev/null
    until docker exec "$S20PG" pg_isready -U podium -d podium -q; do sleep 1; done; sleep 2
    until curl -sf -o /dev/null http://127.0.0.1:8681/minio/health/ready; do sleep 1; done
-   docker run --rm --network "container:$S20S3" --entrypoint /bin/sh pgsty/mc:RELEASE.2026-09-16T00-00-00Z \
+   docker run --rm --network "container:$S20S3" --entrypoint /bin/sh pgsty/mc:RELEASE.2026-09-16T00-00-00Z@sha256:cfc83108c3abb371f8fb84d99c1fdc88f8c237e022409b0081fb7c0a3be634dd \
      -c 'mc alias set m http://127.0.0.1:9000 minioadmin minioadmin > /dev/null && mc mb m/podium'
    docker ps -a --filter "name=podium-s20-" --format '{{.Names}} {{.Status}}'
    ```
@@ -1745,7 +1745,7 @@ project `podium`) stay as they were. The registries bind 127.0.0.1:8129 and
    export PODIUM_POSTGRES_DSN="postgres://podium:podium@127.0.0.1:8680/podium?sslmode=disable"
    export PODIUM_S3_ENDPOINT=http://127.0.0.1:8681 PODIUM_S3_BUCKET=podium PODIUM_S3_REGION=us-east-1 \
      PODIUM_S3_ACCESS_KEY_ID=minioadmin PODIUM_S3_SECRET_ACCESS_KEY=minioadmin \
-     PODIUM_S3_USE_SSL=false PODIUM_S3_FORCE_PATH_STYLE=true
+     PODIUM_S3_FORCE_PATH_STYLE=true
    S3URL="s3://${PODIUM_S3_ACCESS_KEY_ID}:${PODIUM_S3_SECRET_ACCESS_KEY}@127.0.0.1:8681/${PODIUM_S3_BUCKET}?region=${PODIUM_S3_REGION}&ssl=false"
    podium admin migrate-to-standard \
      --postgres "$PODIUM_POSTGRES_DSN" \
@@ -1811,7 +1811,7 @@ project `podium`) stay as they were. The registries bind 127.0.0.1:8129 and
 
 ```bash
 kill "$SRV" 2>/dev/null; wait "$SRV" 2>/dev/null
-docker rm -f "$S20PG" "$S20S3" > /dev/null
+docker rm -f -v "$S20PG" "$S20S3" > /dev/null
 rm -rf "$WORK"
 ```
 
@@ -7261,7 +7261,7 @@ one algorithm and read by another, which no in-process test constructs.
    podium admin migrate-to-standard --target-store=sqlite \
      --target-sqlite "$WORK/target.db" --target-objects "$WORK/target-objects" \
      --source-sqlite "$WORK/podium.db" --source-objects "$WORK/objects"
-   sqlite3 "$WORK/target.db" "select count(*) from data_migrations where name='content-hash-framing';"
+   sqlite3 "$WORK/target.db" "select count(*) from data_migrations where name in ('content-hash-framing','package-digest');"
    PODIUM_SQLITE_PATH="$WORK/target.db" PODIUM_FILESYSTEM_ROOT="$WORK/target-objects" \
      podium serve --standalone --no-embeddings --layer-path "$WORK/reg2" \
      --bind 127.0.0.1:8128 > "$WORK/target2.log" 2>&1 &
@@ -7277,14 +7277,14 @@ one algorithm and read by another, which no in-process test constructs.
 
    **Expect.** The command reports `manifests: 1` in its source plan, then
    `metadata migration complete (0 admin grant(s) preserved)` and `object
-   migration complete (4 blob(s))`. The `content-hash-framing` count prints
-   `0`, which is the cleared marker. The target's start then logs
-   `rehash: 1 rewritten, 1 already migrated, 0 signature_unverified, 0
-   unreproducible, 0 body_missing, 0 body_unavailable (0 unread), 0 in
-   conflict, 0 in error, 0 event(s) not appended`: the copied row is the
-   rewritten one and the target's own row is the migrated one. The load prints
-   step 3's served hash. A summary line reporting `0 rewritten` means the
-   command did not clear the marker.
+   migration complete (4 blob(s))`. The count prints `0`: the migration removes
+   the records of the content-hash rewrite and of the package digest fill from
+   the target and no other record. The target's start then logs `rehash: 1
+   rewritten, 1 already migrated, 0 signature_unverified, 0 unreproducible, 0
+   body_missing, 0 body_unavailable (0 unread), 0 in conflict, 0 in error, 0
+   event(s) not appended`: the copied row is the rewritten one and the target's
+   own row is the migrated one. The load prints step 3's served hash. A summary
+   line reporting `0 rewritten` means the command did not clear the marker.
 
 7. Repair the scenario's own store and confirm the rewrite runs once. Deleting
    the marker row returns the store to the state a pre-upgrade store is in.
@@ -10030,16 +10030,17 @@ selection under `trusted-headers`, and the receiver CRUD and delivery path
 through the compiled binary.
 
 **Prerequisites.** Docker with the `pgvector/pgvector:pg16` image and the
-`pgsty/minio` and `pgsty/mc` images that `docker-compose.yml` pins, plus
-`openssl` and `python3`. Skip if any is absent. The scenario starts its own
-Postgres container `podium-s86-pg-<pid>` on 127.0.0.1:8682 and its own MinIO
-container `podium-s86-minio-<pid>` on 127.0.0.1:8683, where `<pid>` is the
-scenario shell's PID, runs `psql` inside the Postgres container, and removes
-both containers at the end, so the `make services-up` stack stays as it was.
-The registry binds 127.0.0.1:8184 and the two listeners bind 127.0.0.1:9541
-and 127.0.0.1:9542. The registry trusts the listeners' self-signed
-certificate through `SSL_CERT_FILE`, which the Go runtime reads on Linux and
-on macOS, so the scenario changes no system trust store.
+`pgsty/minio` and `pgsty/mc` images that `docker-compose.yml` pins by digest,
+which the steps name with the same digests, plus `openssl` and `python3`. Skip
+if any is absent. The scenario starts its own Postgres container
+`podium-s86-pg-<pid>` on 127.0.0.1:8682 and its own MinIO container
+`podium-s86-minio-<pid>` on 127.0.0.1:8683, where `<pid>` is the scenario
+shell's PID, runs `psql` inside the Postgres container, and removes both
+containers at the end, so the `make services-up` stack stays as it was. The
+registry binds 127.0.0.1:8184 and the two listeners bind 127.0.0.1:9541 and
+127.0.0.1:9542. The registry trusts the listeners' self-signed certificate
+through `SSL_CERT_FILE`, which the Go runtime reads on Linux and on macOS, so
+the scenario changes no system trust store.
 
 **Why by hand.** An operator reads the raw POST bodies and `X-Podium-Signature`
 headers at both listeners side by side, together with the two
@@ -10059,16 +10060,16 @@ catches.
    docker run -d --name "$S86PG" -e POSTGRES_USER=podium -e POSTGRES_PASSWORD=podium -e POSTGRES_DB=podium \
      -p 127.0.0.1:8682:5432 pgvector/pgvector:pg16 > /dev/null
    docker run -d --name "$S86S3" -e MINIO_ROOT_USER=minioadmin -e MINIO_ROOT_PASSWORD=minioadmin \
-     -p 127.0.0.1:8683:9000 pgsty/minio:RELEASE.2026-08-04T00-00-00Z server /data > /dev/null
+     -p 127.0.0.1:8683:9000 pgsty/minio:RELEASE.2026-08-04T00-00-00Z@sha256:b6bfe7239bfc83fb90d31612d9704d86039dd714f7904b3f1ad68f211e602372 server /data > /dev/null
    until docker exec "$S86PG" pg_isready -U podium -d podium -q; do sleep 1; done; sleep 2
    until curl -sf -o /dev/null http://127.0.0.1:8683/minio/health/ready; do sleep 1; done
-   docker run --rm --network "container:$S86S3" --entrypoint /bin/sh pgsty/mc:RELEASE.2026-09-16T00-00-00Z \
+   docker run --rm --network "container:$S86S3" --entrypoint /bin/sh pgsty/mc:RELEASE.2026-09-16T00-00-00Z@sha256:cfc83108c3abb371f8fb84d99c1fdc88f8c237e022409b0081fb7c0a3be634dd \
      -c 'mc alias set m http://127.0.0.1:9000 minioadmin minioadmin > /dev/null && mc mb m/podium' > /dev/null
    export PODIUM_REGISTRY_STORE=postgres PODIUM_OBJECT_STORE=s3
    export PODIUM_POSTGRES_DSN="postgres://podium:podium@127.0.0.1:8682/podium?sslmode=disable"
    export PODIUM_S3_ENDPOINT=http://127.0.0.1:8683 PODIUM_S3_BUCKET=podium PODIUM_S3_REGION=us-east-1 \
      PODIUM_S3_ACCESS_KEY_ID=minioadmin PODIUM_S3_SECRET_ACCESS_KEY=minioadmin \
-     PODIUM_S3_USE_SSL=false PODIUM_S3_FORCE_PATH_STYLE=true
+     PODIUM_S3_FORCE_PATH_STYLE=true
    openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=127.0.0.1" \
      -addext "subjectAltName=IP:127.0.0.1" \
      -keyout "$WORK/sink.key" -out "$WORK/sink.pem"
@@ -10205,7 +10206,7 @@ catches.
 
 ```bash
 kill "$SRV" "$SINK_A" "$SINK_B" 2>/dev/null; wait "$SRV" "$SINK_A" "$SINK_B" 2>/dev/null
-docker rm -f "$S86PG" "$S86S3" > /dev/null
+docker rm -f -v "$S86PG" "$S86S3" > /dev/null
 rm -rf "$WORK"
 ```
 
@@ -19631,7 +19632,9 @@ warnings under an older Node.
 
    **Expect.** `tsc` prints type diagnostics, if any, and writes the JavaScript;
    the `tsc exit=` value does not matter as long as `$WORK/sdk/index.js` exists.
-   The last line names `podium-py`.
+   The last line is `podium-py from venv`: the SDK was imported from the copy
+   installed in the virtual environment. A line that names a path under the
+   checkout means the checkout's package was imported instead.
 
 3. Create key pairs `A` and `B`, a repository signed with `A`, a local layer
    `team` with one unsigned skill, and the policy files of S147 step 2, with a
@@ -20572,7 +20575,7 @@ container on 127.0.0.1:8670 so stopping it affects no other run, and binds
 
 ```bash
 kill "$SRV"; wait "$SRV" 2>/dev/null
-docker rm -f "$PG" > /dev/null
+docker rm -f -v "$PG" > /dev/null
 rm -rf "$WORK"
 ```
 
