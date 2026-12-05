@@ -258,7 +258,8 @@ func TestPoll_RetriesUnavailableAndNamesTheLastOutcome(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := (identity.DeviceCodeFlow{TokenURL: "http://127.0.0.1:1"}).Poll(ctx, auth); !errors.Is(err, context.Canceled) {
+	// A context that ends before any poll completes names no last outcome.
+	if _, err := (identity.DeviceCodeFlow{TokenURL: "http://127.0.0.1:1"}).Poll(ctx, auth); !errors.Is(err, context.Canceled) || err.Error() != context.Canceled.Error() {
 		t.Errorf("Poll under a canceled context = %v", err)
 	}
 }
