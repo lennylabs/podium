@@ -1,8 +1,8 @@
 package materialize
 
 import (
-	"bytes"
 	"encoding/json"
+	"reflect"
 	"strings"
 
 	"github.com/BurntSushi/toml"
@@ -104,30 +104,110 @@ func emptyJSON(v any) bool {
 // tomlWithout removes each [top.name] table of lost from a TOML inject
 // block and reports whether the block then defines nothing. The built-in
 // adapters write one named table per block, so the block is usually left
-// out whole; a block that also defines other content is re-encoded without
-// the lost tables.
+// out whole. A block that also defines other content loses the text of each
+// lost table, from its header, or the header of a table below it, through
+// the line before the next table header, apart from the comment lines just
+// above a kept header, so the rest of the block keeps its headers, its
+// comments, and its order. Re-encoding the block instead would
+// write the parent table [top] explicitly, which a file that already
+// declares [top] then declares twice. A cut whose result does not decode to
+// the block without the lost tables, such as one that a table header inside
+// a multi-line string misled, leaves out the whole block.
 func tomlWithout(frag []byte, lost [][]string) ([]byte, bool) {
-	var doc map[string]any
-	if _, err := toml.Decode(string(frag), &doc); err != nil {
+	var want map[string]any
+	if _, err := toml.Decode(string(frag), &want); err != nil {
 		// Unreachable: withoutEntries found a named table, which only a
 		// block that decodes names.
 		return nil, true
 	}
 	for _, name := range lost {
-		if sub, ok := doc[name[0]].(map[string]any); ok {
+		if sub, ok := want[name[0]].(map[string]any); ok {
 			delete(sub, name[1])
 			if len(sub) == 0 {
-				delete(doc, name[0])
+				delete(want, name[0])
 			}
 		}
 	}
-	if len(doc) == 0 {
+	if len(want) == 0 {
 		return nil, true
 	}
-	var buf bytes.Buffer
-	if err := toml.NewEncoder(&buf).Encode(doc); err != nil {
-		// Unreachable: a value decoded from TOML encodes again.
+	var out strings.Builder
+	cutting := false
+	// pending holds the comment and blank lines that end a lost table: they
+	// go with the next table, so a comment above a kept header stays.
+	var pending strings.Builder
+	for _, line := range strings.SplitAfter(string(frag), "\n") {
+		if key, ok := tableHeader(line); ok {
+			cutting = isLostTable(key, lost)
+			if !cutting {
+				out.WriteString(pending.String())
+			}
+			pending.Reset()
+		}
+		switch {
+		case !cutting:
+			out.WriteString(line)
+		case commentOrBlank(line):
+			pending.WriteString(line)
+		default:
+			pending.Reset()
+		}
+	}
+	var got map[string]any
+	if _, err := toml.Decode(out.String(), &got); err != nil || !reflect.DeepEqual(got, want) {
 		return nil, true
 	}
-	return buf.Bytes(), false
+	return []byte(out.String()), false
+}
+
+// tableHeader returns the key of line when line is a table header, [a.b]
+// or [[a.b]], as TOML parses it, comments and quoting included.
+func tableHeader(line string) ([]string, bool) {
+	if !strings.HasPrefix(strings.TrimSpace(line), "[") {
+		return nil, false
+	}
+	md, err := toml.Decode(line, new(map[string]any))
+	if err != nil {
+		return nil, false
+	}
+	var key []string
+	for _, k := range md.Keys() {
+		if len(k) > len(key) {
+			key = k
+		}
+	}
+	return key, len(key) > 0
+}
+
+// commentOrBlank reports whether line holds only a TOML comment or white
+// space.
+func commentOrBlank(line string) bool {
+	t := strings.TrimSpace(line)
+	return t == "" || strings.HasPrefix(t, "#")
+}
+
+// isLostTable reports whether the table key is a lost [top.name] table or
+// a table below one.
+func isLostTable(key []string, lost [][]string) bool {
+	for _, name := range lost {
+		if len(key) >= 2 && key[0] == name[0] && key[1] == name[1] {
+			return true
+		}
+	}
+	return false
+}
+
+// BlockEntries returns the named tables that the Podium block of id defines
+// in the inject file doc at rel, such as [mcp_servers.<name>] in
+// .codex/config.toml, and none when the file holds no block of id.
+//
+// Spec: §6.6.1 (Output units), §13.11.3
+func BlockEntries(doc []byte, rel, id string) []adapter.Entry {
+	s := string(doc)
+	for _, blk := range podiumBlocks(s, commentStyleFor(rel)) {
+		if blk.key == id {
+			return adapter.NamedEntries([]adapter.File{{Path: rel, Op: adapter.OpInject, Content: []byte(s[blk.begin:blk.end])}})
+		}
+	}
+	return nil
 }

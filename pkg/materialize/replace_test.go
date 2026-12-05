@@ -201,3 +201,49 @@ func TestWithoutUnits(t *testing.T) {
 		t.Fatalf("units = %v", got)
 	}
 }
+
+// Spec: §6.6.1 (Contested units), §6.7 (Conformance test suite) — a TOML
+// block that keeps a table beside the lost one loses the text of the lost
+// table and its subtable alone: the kept table keeps its own header and its
+// comment, and no parent [mcp_servers] header is added, so the block injects
+// into a file that already declares [mcp_servers], and two such blocks
+// inject into one file, and the file parses. A cut that a table header
+// inside a multi-line string would mislead leaves out the whole block.
+func TestWithoutUnits_PartialTOMLBlockKeepsItsText(t *testing.T) {
+	lost := map[string]bool{Unit{Kind: UnitEntry, Path: ".codex/config.toml", Entry: "mcp_servers.db"}.key(): true}
+	block := func(key, other string) adapter.File {
+		return adapter.File{Path: ".codex/config.toml", Op: adapter.OpInject, Key: key, Content: []byte(
+			"[mcp_servers.db]\ncommand = \"npx\"\n[mcp_servers.db.env]\nX = \"1\"\n# the " + other + " server\n[mcp_servers." + other + "]\ncommand = \"uvx\"\n")}
+	}
+	a, keepA := withoutEntries(block("dev/a", "alpha"), lost)
+	b, keepB := withoutEntries(block("dev/b", "beta"), lost)
+	if !keepA || !keepB || string(a.Content) != "# the alpha server\n[mcp_servers.alpha]\ncommand = \"uvx\"\n" {
+		t.Fatalf("block = %q (%v, %v)", a.Content, keepA, keepB)
+	}
+	dest := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dest, ".codex"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	base := "model = \"o3\"\n\n[mcp_servers]\n\n[mcp_servers.github]\ncommand = \"gh\"\n"
+	if err := os.WriteFile(filepath.Join(dest, ".codex/config.toml"), []byte(base), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := Write(dest, []adapter.File{a, b}); err != nil {
+		t.Fatal(err)
+	}
+	got := readString(t, filepath.Join(dest, ".codex/config.toml"))
+	var doc struct {
+		MCPServers map[string]any `toml:"mcp_servers"`
+	}
+	if _, err := toml.Decode(got, &doc); err != nil {
+		t.Fatalf("config.toml does not parse: %v\n%s", err, got)
+	}
+	if len(doc.MCPServers) != 3 || doc.MCPServers["db"] != nil || !strings.Contains(got, "# the beta server") {
+		t.Fatalf("config.toml = %s", got)
+	}
+	tricky := adapter.File{Path: ".codex/config.toml", Op: adapter.OpInject, Key: "dev/c", Content: []byte(
+		"[mcp_servers.other]\ncommand = \"\"\"\n[mcp_servers.db]\n\"\"\"\n[mcp_servers.db]\ncommand = \"npx\"\n")}
+	if _, keep := withoutEntries(tricky, lost); keep {
+		t.Fatal("a misled cut was kept")
+	}
+}

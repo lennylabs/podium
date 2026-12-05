@@ -413,3 +413,26 @@ func TestRun_ReplacedIDKeepsItsSignerPin(t *testing.T) {
 		t.Fatalf("finance/a/pay lock entries after the refusal = %+v", got)
 	}
 }
+
+// Spec: §6.6.1 (Contested units), §7.5.3, §13.11.3 — a replaced ID whose
+// manifest later stops parsing, under keep, keeps its lock entry with no
+// materialized_path, and with it its signers, but its drop does not say that
+// previous output was kept, because it has none.
+func TestRun_ReplacedIDDroppedUnderKeepHasNoKeptOutput(t *testing.T) {
+	t.Parallel()
+	registry := sameLeafRegistry(t, "dev", "ops")
+	target := t.TempDir()
+	opts := Options{RegistryPath: registry, Target: target, AdapterID: "claude-code", Scope: ScopeFilter{Types: []string{"agent"}}}
+	mustRun(t, opts)
+	if got := lockEntriesOf(t, target, "dev/plain"); len(got) != 1 || got[0].MaterializedPath != "" {
+		t.Fatalf("dev/plain lock entries = %+v", got)
+	}
+	writeRegFile(t, registry, "dev/plain/ARTIFACT.md", "---\ntype: agent\nname: [unclosed\n---\n\nbody\n")
+	res := mustRun(t, opts)
+	if d := onlyDrop(t, res.Dropped, "dev/plain"); d.PreviousOutputKept {
+		t.Fatalf("drop = %+v says its output was kept", d)
+	}
+	if got := lockEntriesOf(t, target, "dev/plain"); len(got) != 1 || got[0].MaterializedPath != "" {
+		t.Fatalf("dev/plain lock entries after the drop = %+v", got)
+	}
+}
