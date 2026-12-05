@@ -209,10 +209,18 @@ export class Checker {
     if (namesPublicGood && pg?.stale?.()) {
       throw fail(CODE_ATTESTATION_ROOT_STALE, "", "the public-good root is past its maximum age");
     }
+    // Every bundle that met a requirement is recorded, and the package digest
+    // is the first candidate, in candidate order, that a bundle meeting the
+    // first requirement lists, so neither depends on the order of the
+    // references, as in the Go consumer.
+    //
+    // Spec: §4.7.11 (Attestation check, step 10), §7.5.3 (Attestation members)
     for (const req of ruleOf(m).requirements) {
-      const a = await this.meetRequirement(m.file, req, bundles, res.subjectName, res.candidates);
-      if (res.packageDigest === "") res.packageDigest = a.candidate;
-      res.accepted.push(a.bundle);
+      const met = await this.meetRequirement(m.file, req, bundles, res.subjectName, res.candidates);
+      if (res.packageDigest === "") {
+        res.packageDigest = res.candidates.find((c) => met.some((a) => a.candidate === c)) ?? "";
+      }
+      for (const a of met) res.accepted.push(a.bundle);
     }
   }
 
@@ -252,51 +260,88 @@ export class Checker {
     throw fail(CODE_ATTESTATION_MISSING, "", "no referenced bundle can be read");
   }
 
-  // meetRequirement applies step 10 to one requirement: the first pair of a
-  // fetched bundle and a signer that meets it wins, and otherwise
-  // requirementFailure chooses the code.
+  // meetRequirement applies step 10 to one requirement. Each pair of a
+  // fetched bundle and a signer gives an observation. The requirement is met
+  // when an observation meets it, and every bundle that meets it is returned
+  // once, with the candidate it lists and the first signer in policy order
+  // that accepts it, sorted by bundle digest. An error other than a refusal,
+  // such as a library that does not load, fails the requirement only when no
+  // bundle meets it, so the outcome does not depend on the order of the
+  // references. Otherwise requirementFailure chooses the code.
+  //
+  // Spec: §4.7.11 (Attestation check, step 10), §7.5.3 (Attestation members)
   private async meetRequirement(
     file: PolicyFile,
     req: Requirement,
     bundles: Fetched[],
     name: string,
     candidates: string[],
-  ): Promise<{ candidate: string; bundle: AcceptedBundle }> {
+  ): Promise<Array<{ candidate: string; bundle: AcceptedBundle }>> {
     const obs: Observation[] = [];
+    const met: Array<{ candidate: string; bundle: AcceptedBundle }> = [];
+    let hard: unknown;
     for (const b of bundles) {
       for (const s of req.signers) {
-        let v: Verified;
+        let o: { obs: Observation; met?: { candidate: string; bundle: AcceptedBundle } };
         try {
-          v = await this.verifyFor(file, s, b);
+          o = await this.observe(file, req, s, b, name, candidates);
         } catch (err) {
-          if (!(err instanceof AttestationRefusal)) throw err;
-          obs.push({ verified: false, reason: err.reason, accepted: false, predicateType: false, subject: false });
+          hard ??= err;
           continue;
         }
-        let accepted = true;
-        try {
-          acceptsSigner(v, s);
-        } catch {
-          accepted = false;
+        if (o.met) {
+          met.push(o.met);
+          break;
         }
-        const predicateType = accepted && (req.predicateType === "" || v.statement.predicateType === req.predicateType);
-        const candidate = candidates.find((c) => lists(v.statement, name, c.slice("sha256:".length)));
-        if (predicateType && candidate) {
-          return {
-            candidate,
-            bundle: {
-              digest: b.digest,
-              predicateType: v.statement.predicateType,
-              instance: v.instance,
-              issuer: v.key ? "" : (v.fields?.issuer ?? ""),
-              identity: v.key || (v.fields?.identity ?? ""),
-            },
-          };
-        }
-        obs.push({ verified: true, accepted, predicateType, subject: false });
+        obs.push(o.obs);
       }
     }
+    if (met.length > 0) return met.sort((x, y) => (x.bundle.digest < y.bundle.digest ? -1 : x.bundle.digest > y.bundle.digest ? 1 : 0));
+    if (hard !== undefined) throw hard;
     throw requirementFailure(obs);
+  }
+
+  // observe verifies one fetched bundle for one signer of a requirement and
+  // returns the observation, with the candidate and the accepted bundle when
+  // it meets the requirement. An error other than a refusal is thrown.
+  private async observe(
+    file: PolicyFile,
+    req: Requirement,
+    s: Signer,
+    b: Fetched,
+    name: string,
+    candidates: string[],
+  ): Promise<{ obs: Observation; met?: { candidate: string; bundle: AcceptedBundle } }> {
+    let v: Verified;
+    try {
+      v = await this.verifyFor(file, s, b);
+    } catch (err) {
+      if (!(err instanceof AttestationRefusal)) throw err;
+      return { obs: { verified: false, reason: err.reason, accepted: false, predicateType: false, subject: false } };
+    }
+    let accepted = true;
+    try {
+      acceptsSigner(v, s);
+    } catch {
+      accepted = false;
+    }
+    const predicateType = accepted && (req.predicateType === "" || v.statement.predicateType === req.predicateType);
+    const candidate = candidates.find((c) => lists(v.statement, name, c.slice("sha256:".length)));
+    const obs: Observation = { verified: true, accepted, predicateType, subject: Boolean(predicateType && candidate) };
+    if (!predicateType || !candidate) return { obs };
+    return {
+      obs,
+      met: {
+        candidate,
+        bundle: {
+          digest: b.digest,
+          predicateType: v.statement.predicateType,
+          instance: v.instance,
+          issuer: v.key ? "" : (v.fields?.issuer ?? ""),
+          identity: v.key || (v.fields?.identity ?? ""),
+        },
+      },
+    };
   }
 
   // verifyFor verifies a bundle for one signer, under the signer's key or

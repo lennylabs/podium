@@ -287,14 +287,19 @@ func reportAttestationConfigErrorTo(t *testing.T, err error) bool {
 }
 
 // Spec: §4.7.9 — the attestation report of podium verify: a result with its
-// digest and signers, a warning, and an ID under none.
+// digest and signers, one line per accepted bundle numbered by the
+// requirement it met, so two bundles that met one requirement share its
+// number; a warning; and an ID under none.
 func TestVerifyAttestationReports(t *testing.T) {
 	var buf bytes.Buffer
 	reportAttestationResult(&buf, attest.ModeRequire, attest.Result{Checked: true, PackageDigest: "sha256:1",
-		Accepted: []attest.AcceptedBundle{{Digest: "sha256:2", Instance: "github", Issuer: "i", Identity: "x", AttestedTime: time.Unix(0, 0)}, {Digest: "sha256:3"}}})
+		Accepted: []attest.AcceptedBundle{
+			{Requirement: 1, Digest: "sha256:2", Instance: "github", Issuer: "i", Identity: "x", AttestedTime: time.Unix(0, 0)},
+			{Requirement: 1, Digest: "sha256:3"}, {Requirement: 2, Digest: "sha256:4"}}})
 	out := buf.String()
 	if !strings.Contains(out, "attestation: ok") || !strings.Contains(out, "package_digest: sha256:1") ||
-		!strings.Contains(out, `requirement 1: bundle sha256:2 signer instance="github"`) || !strings.Contains(out, "attested_time=none") {
+		!strings.Contains(out, `requirement 1: bundle sha256:2 signer instance="github"`) || !strings.Contains(out, "attested_time=none") ||
+		!strings.Contains(out, "requirement 1: bundle sha256:3 ") || !strings.Contains(out, "requirement 2: bundle sha256:4 ") {
 		t.Fatalf("report = %q", out)
 	}
 	buf.Reset()

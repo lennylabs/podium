@@ -85,9 +85,17 @@ type ruleThinDescription struct {
 
 func (ruleThinDescription) Code() string { return "lint.thin_description" }
 
-func (r ruleThinDescription) Check(_ context.Context, _ *filesystem.Registry, records []filesystem.ArtifactRecord) []Diagnostic {
+func (r ruleThinDescription) Check(ctx context.Context, _ *filesystem.Registry, records []filesystem.ArtifactRecord) []Diagnostic {
+	return r.checkCatalog(ctx, newCatalog(records, nil))
+}
+
+// checkCatalog runs the rule over every record of c, overridden copies
+// included, so each copy with a thin description draws its own warning.
+//
+// Spec: §7.3.1
+func (r ruleThinDescription) checkCatalog(_ context.Context, c catalog) []Diagnostic {
 	var out []Diagnostic
-	for _, rec := range records {
+	for i, rec := range c.records {
 		if rec.Artifact != nil && rec.Artifact.Suppresses(r.Code()) {
 			continue
 		}
@@ -98,7 +106,7 @@ func (r ruleThinDescription) Check(_ context.Context, _ *filesystem.Registry, re
 		chars := utf8.RuneCountInString(desc)
 		words := len(strings.Fields(desc))
 		if chars < r.minChars || words < r.minWords {
-			out = append(out, warn(rec.ID, r.Code(),
+			out = append(out, c.warn(i, r.Code(),
 				fmt.Sprintf("description is thin (%d chars, %d words); answer \"when should I use this?\" in one or two sentences (want at least %d chars and %d words)",
 					chars, words, r.minChars, r.minWords)))
 		}
@@ -122,25 +130,34 @@ type ruleCollidingDescriptions struct {
 func (ruleCollidingDescriptions) Code() string { return "lint.colliding_descriptions" }
 
 func (r ruleCollidingDescriptions) Check(ctx context.Context, _ *filesystem.Registry, records []filesystem.ArtifactRecord) []Diagnostic {
+	return r.checkCatalog(ctx, newCatalog(records, nil))
+}
+
+// checkCatalog runs the rule over every record of c. The copies of one
+// canonical ID share an owner, so no warning names another copy of its own
+// ID; lint.shadowed_artifact reports that pair.
+//
+// Spec: §7.3.1
+func (r ruleCollidingDescriptions) checkCatalog(ctx context.Context, c catalog) []Diagnostic {
 	in := newInterner()
 	var sets []tokenSet
-	for i, rec := range records {
+	for i, rec := range c.records {
 		toks := in.words(wordTokens(effectiveDescription(rec)))
 		if len(toks) == 0 {
 			continue
 		}
-		sets = append(sets, tokenSet{owner: i, tokens: toks})
+		sets = append(sets, tokenSet{owner: c.owner(i), record: i, tokens: toks})
 	}
 	groups := groupIdentical(sets)
 	pairs, err := similarPairs(ctx, groups, r.t)
 	if err != nil {
 		return nil
 	}
-	name := func(s int) string { return records[sets[s].owner].ID }
+	name := func(s int) string { return c.name(sets[s].record) }
 	peers := newPeerIndex(sets, groups, pairs, name)
 	var out []Diagnostic
 	for s, set := range sets {
-		rec := records[set.owner]
+		rec := c.records[set.record]
 		if rec.Artifact.Suppresses(r.Code()) {
 			continue
 		}
@@ -148,7 +165,7 @@ func (r ruleCollidingDescriptions) Check(ctx context.Context, _ *filesystem.Regi
 		if total == 0 {
 			continue
 		}
-		d := warn(rec.ID, r.Code(),
+		d := c.warn(set.record, r.Code(),
 			fmt.Sprintf("description overlaps %s; give each artifact a distinct summary so search and load_domain can tell them apart",
 				formatPeers(first, total, name)))
 		// Spec: §7.3.1 — the structured list carries every peer the

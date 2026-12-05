@@ -81,7 +81,7 @@ An ingest answer therefore reveals nothing about a layer the caller cannot see.
 A local catalog holds admin-defined layers only, and the commands that read it keep the copy that a server started on the same directory serves:
 
 - `podium sync` against a local catalog keeps the copy of the highest-precedence layer that holds the ID, records that layer in the lock file, and names each overridden copy on standard error with a line `overridden: <id> in layer "<overridden layer>"; the copy of layer "<kept layer>" is kept`. An overridden copy does not change the exit status. `podium sync --dry-run`, `podium sync override`, a `--config` target, and a marketplace render report it the same way. A [layer-qualified include](../../reference/cli#layer-qualified-includes) of the overridden layer selects that layer's copy, as it does against a server.
-- `podium lint` reports each overridden copy with the warning `lint.shadowed_artifact`, which names the ID and both layers.
+- `podium lint` reports each overridden copy with the warning `lint.shadowed_artifact`, which names the ID and both layers. It runs the catalog advisories over each overridden copy as well, and it never reports two copies of one ID as overlapping or duplicate artifacts.
 
 The workspace local overlay is the exception. It is merged on the client and replaces a registry-side artifact that carries the same ID, as the next section describes.
 

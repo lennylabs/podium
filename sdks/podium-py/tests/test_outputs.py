@@ -121,6 +121,11 @@ def test_touches_record():
     assert out.touches_record("y", [out.Unit(out.ENTRY, ".mcp.json", "y", "mcpServers.DB")], record).constraint == "entry"
     assert out.touches_record("y", [out.Unit(out.ENTRY, ".mcp.json", "y", "mcpServers.x")], record) is None
     assert out.touches_record("y", [out.Unit(out.FILE, "other", "y")], record) is None
+    # The recorded ID is named once rather than as an ID that contests itself.
+    same = out.touches_record("fin", [out.Unit(out.FILE, "fin/a", "fin")], record).failure()
+    assert "fin and fin" not in str(same) and "fin would write 'fin/a' over output that the output record lists under the same ID" in str(same)
+    other = out.touches_record("y", [out.Unit(out.FILE, "fin/a", "y")], record).failure()
+    assert "y and fin contest 'fin/a'" in str(other)
 
 
 # Spec: §6.6.1 (Reserved paths), §6.6.2 (Valid units)

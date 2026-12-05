@@ -630,7 +630,7 @@ From 0.8.0, an ingest stores an artifact whose ID or version another layer holds
 - `artifact.deprecated` fires when a new version is deprecated and the ingesting layer held an earlier version of the ID that was not deprecated. 0.7.0 decided it against the versions of every layer.
 - A layer whose source holds an artifact that 0.7.0 rejected stores it at its next ingest, which reports it as accepted. Rename or remove the artifact in the source when the layer is not meant to hold a copy.
 - `podium sync` against a local catalog keeps the copy of the highest-precedence layer that holds an ID, records that layer in the lock file, names each overridden copy on standard error with an `overridden:` line, and exits 0 on its account. 0.7.0 dropped the higher-precedence copy with an `ingest.collision` line and exited 1, so a target whose lock records the lower layer's copy receives the higher layer's copy at its next run. The same applies to `podium sync --dry-run`, `podium sync override`, `--config` targets, and marketplace renders.
-- `podium lint` no longer fails on two layers that hold one ID. It reports the warning `lint.shadowed_artifact` for each overridden copy, so a CI check run with `--fail-on warning` fails on it.
+- `podium lint` no longer fails on two layers that hold one ID. It reports the warning `lint.shadowed_artifact` for each overridden copy, so a CI check run with `--fail-on warning` fails on it. It also runs the catalog advisories over each overridden copy, so an overridden copy with a thin description draws its own `lint.thin_description` warning.
 
 ### `DOMAIN.md` files that do not parse
 

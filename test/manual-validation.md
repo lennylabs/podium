@@ -8570,14 +8570,16 @@ two layers carry one artifact ID keeps the copy of the higher-precedence
 layer, names the overridden copy on standard error, materializes the rest,
 and exits 0; that `podium lint` warns about the overridden copy; that a
 standalone server over the same directory serves the same copy; that a copy
-that declares `extends:` is refused and the next copy down is kept; and that
+that declares `extends:` is refused and the next copy down is kept; that
 a workspace overlay artifact replaces the registry-side artifact, is served as
 authored, and is listed and recorded under the layer `overlay` whatever the
 overlay directory is called, with the layer-change line as the only report of
-the replacement.
+the replacement; and that `podium lint` runs the catalog advisories over the
+overridden copy without pairing it with the kept copy.
 
 **Covers.** The §4.6 same-ID copies rule and no-inheritance rule for
-registry-side layers, `lint.shadowed_artifact`, the §13.11.3 report and exit
+registry-side layers, `lint.shadowed_artifact`, the §7.3.1 catalog advisories
+over overridden copies, the §13.11.3 report and exit
 status, the §11 filesystem-to-server equivalence requirement on a directory
 that holds two copies of one ID, the §6.4 overlay exception and overlay
 layer label, and the §7.5 layer-change line for the overlay.
@@ -8588,7 +8590,7 @@ the materialized file a developer opens holds the higher layer's text, that
 the overridden copy is named in words an author can act on, and that `$?` is
 what a CI step gates on.
 
-**Prerequisites.** A built `podium` binary on `PATH`.
+**Prerequisites.** A built `podium` binary on `PATH`, and `jq`.
 
 **Steps.**
 
@@ -8740,6 +8742,45 @@ what a CI step gates on.
    `shared/clash: served from org-defaults (was overlay)`. The materialized
    file holds `from-org`. An empty `$WORK/err8.txt` means the lock recorded
    the registry layer for the overlay's bytes in step 7.
+
+9. Restore a team copy of `shared/clash` without `extends:`, give it the
+   description `from org`, add `shared/peer` to `team-finance` with the same
+   description, and lint the directory in text form and with `--json`.
+
+   ```bash
+   mkdir -p "$WORK/reg/team-finance/shared/clash" "$WORK/reg/team-finance/shared/peer"
+   printf -- '---\ntype: agent\nversion: 1.1.0\ndescription: from org\n---\n\nfrom-team\n' \
+     > "$WORK/reg/team-finance/shared/clash/ARTIFACT.md"
+   printf -- '---\ntype: agent\nversion: 1.0.0\ndescription: from org\n---\n\npeer\n' \
+     > "$WORK/reg/team-finance/shared/peer/ARTIFACT.md"
+   podium lint --registry "$WORK/reg" > "$WORK/lint9.txt"; echo "lint exit=$?"
+   grep -e lint.thin_description -e lint.colliding_descriptions "$WORK/lint9.txt"
+   podium lint --registry "$WORK/reg" --json \
+     | jq -r '.diagnostics[] | select(.artifact_id == "shared/clash" and .code == "lint.thin_description") | .message' \
+     | sed 's/;.*//'
+   ```
+
+   **Expect.** `lint exit=0`, then seven lines, in this order, each prefixed
+   `[warning]` and followed by its code in parentheses:
+   - `shared/clash: description overlaps shared/peer (100%); ...`
+   - `shared/clash: overridden copy in layer "org-defaults": description overlaps shared/peer (100%); ...`
+   - `shared/clash: description is thin (8 chars, 2 words); ...`
+   - `shared/clash: overridden copy in layer "org-defaults": description is thin (8 chars, 1 words); ...`
+   - `shared/other: description is thin (5 chars, 1 words); ...`
+   - `shared/peer: description overlaps shared/clash (100%), shared/clash@layer:org-defaults (100%); ...`
+   - `shared/peer: description is thin (8 chars, 2 words); ...`
+
+   `podium lint` runs the catalog advisories over the
+   overridden `org-defaults` copy as well as the kept copy. The two copies of
+   `shared/clash` count as one artifact, so no overlap line pairs them,
+   although their descriptions normalize to the same words; a peer that is the
+   overridden copy is named `shared/clash@layer:org-defaults`. The `jq`
+   output holds two lines, `description is thin (8 chars, 2 words)` and
+   `overridden copy in layer "org-defaults": description is thin (8 chars, 1 words)`,
+   so the JSON diagnostic of the overridden copy carries `shared/clash` as its
+   `artifact_id`. A missing `org-defaults` thin line means lint advises only
+   the kept copy, and a `shared/clash` line that overlaps `shared/clash` means
+   lint pairs two copies of one ID.
 
 **Cleanup.** `kill "$SRV"` and `rm -rf "$WORK"`.
 
