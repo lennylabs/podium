@@ -4,6 +4,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/lennylabs/podium/internal/testharness"
@@ -57,6 +58,41 @@ func TestLoadArtifact_RepeatedRecordVersionLines(t *testing.T) {
 		}
 		if got != c.want {
 			t.Errorf("lines %q: record version %d, want %d", c.lines, got, c.want)
+		}
+	}
+}
+
+// Spec: §7.6.2 — a batchLoad body is read up to 1 MiB, so a body that
+// continues past the bound is refused with registry.invalid_argument
+// rather than buffered whole, and a body within it loads.
+func TestBatchLoad_BodyBound(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	testharness.WriteTree(t, dir, testharness.WriteTreeOption{
+		Path: "team/x/ARTIFACT.md", Content: "---\ntype: agent\nversion: 1.0.0\ndescription: d\n---\n\nbody\n",
+	})
+	srv, err := server.NewFromFilesystem(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+	for name, c := range map[string]struct {
+		pad    int
+		status int
+	}{"within": {1 << 10, http.StatusOK}, "beyond": {1 << 20, http.StatusBadRequest}} {
+		body := `{"ids":["team/x"]` + strings.Repeat(" ", c.pad) + `}`
+		resp, err := http.Post(ts.URL+"/v1/artifacts:batchLoad", "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != c.status {
+			t.Errorf("%s: status %d (%s), want %d", name, resp.StatusCode, raw, c.status)
+		}
+		if c.status == http.StatusBadRequest && !strings.Contains(string(raw), "registry.invalid_argument") {
+			t.Errorf("%s: body %s, want registry.invalid_argument", name, raw)
 		}
 	}
 }

@@ -45,8 +45,14 @@ type BatchLoadRequest struct {
 	DeliveryRecord json.RawMessage `json:"delivery_record,omitempty"`
 }
 
-// decodeBatchLoadRequest decodes the first JSON value of body as a batch
-// request. encoding/json matches struct members without regard to case, so
+// batchLoadBodyMaxBytes bounds a POST /v1/artifacts:batchLoad body, as
+// usageBodyMaxBytes bounds POST /v1/usage. BatchLoadCap IDs with their version
+// and layer pins fit well within it, and a larger body is refused as a body
+// that does not decode rather than buffered whole.
+const batchLoadBodyMaxBytes = 1 << 20
+
+// decodeBatchLoadRequest decodes the first JSON value of body, read up to
+// batchLoadBodyMaxBytes, as a batch request. encoding/json matches struct members without regard to case, so
 // delivery_record is then read again by its exact name: a member spelled
 // another way, such as DELIVERY_RECORD, names no version, and the request
 // receives version 2.
@@ -54,8 +60,8 @@ type BatchLoadRequest struct {
 // Spec: §7.6.2 (Wire format), §7.2 (Delivery record version)
 func decodeBatchLoadRequest(body io.Reader) (BatchLoadRequest, error) {
 	var raw json.RawMessage
-	if err := json.NewDecoder(body).Decode(&raw); err != nil {
-		return BatchLoadRequest{}, err
+	if err := json.NewDecoder(io.LimitReader(body, batchLoadBodyMaxBytes)).Decode(&raw); err != nil {
+		return BatchLoadRequest{}, fmt.Errorf("batch request body (at most %d bytes): %w", batchLoadBodyMaxBytes, err)
 	}
 	var req BatchLoadRequest
 	if err := json.Unmarshal(raw, &req); err != nil {
