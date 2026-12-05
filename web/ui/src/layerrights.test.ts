@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { LayerOp, LayerTarget } from './surfaces/layerrights';
-import { mayTake, newLayerTarget, updateTarget } from './surfaces/layerrights';
+import { isFileTransportRepo, mayChangeTrust, mayTake, newLayerTarget, updateTarget } from './surfaces/layerrights';
 import { capabilitiesOf } from './session';
 
 // Spec: §13.10 (Layer panel, Trust floor). An update whose patch names no
@@ -16,8 +16,58 @@ describe('updateTarget', () => {
     local_path: '/home/alice/layer',
   };
 
-  it('keeps the class and the owner and drops the source fields', () => {
-    expect(updateTarget(ownLocal)).toEqual({ user_defined: true, owner: 'alice@acme.com' });
+  it('keeps the class and the owner and moves the source to the stored fields', () => {
+    expect(updateTarget(ownLocal)).toEqual({
+      user_defined: true,
+      owner: 'alice@acme.com',
+      stored_source_type: 'local',
+      stored_local_path: '/home/alice/layer',
+      stored_repo: undefined,
+    });
+  });
+
+  // Spec: §7.3.1 (Local-source authorization), §13.10 — a trust policy change
+  // re-reads the stored source, so it is reserved to an admin on a local layer
+  // and on a git layer on the file transport, and open to the owner of a git
+  // layer on a network repository or of a git layer with a stray local_path.
+  it('reserves a trust policy change of a host-path layer to an admin', () => {
+    const closed = { manage_any_layer: false };
+    const admin = { manage_any_layer: true };
+    const own = { user_defined: true, owner: 'alice@acme.com' };
+    const cases: [Record<string, string>, boolean][] = [
+      [{ source_type: 'local', local_path: '/home/alice/layer' }, false],
+      [{ source_type: 'git', repo: 'file:///srv/repos/alice.git' }, false],
+      [{ source_type: 'git', repo: '/srv/repos/alice.git' }, false],
+      [{ source_type: 'git', repo: 'https://github.com/alice/layer.git' }, true],
+      [{ source_type: 'git', repo: 'git@github.com:alice/layer.git' }, true],
+      [{ source_type: 'git', repo: 'https://github.com/alice/layer.git', local_path: '/stray' }, true],
+    ];
+    for (const [source, want] of cases) {
+      const target = updateTarget({ ...own, ...source });
+      expect(mayChangeTrust(target, closed, 'alice@acme.com')).toBe(want);
+      expect(mayChangeTrust(target, admin, 'alice@acme.com')).toBe(true);
+      expect(mayChangeTrust(target, closed, 'bob@acme.com')).toBe(false);
+    }
+  });
+
+  it('classifies a repository string as go-git does', () => {
+    const table: [string, boolean][] = [
+      ['', false],
+      ['[redacted]', false],
+      ['https://github.com/acme/layer.git', false],
+      ['ssh://git@github.com/acme/layer.git', false],
+      ['git@github.com:acme/layer.git', false],
+      ['github.com:acme/layer.git', false],
+      ['file:///srv/repos/layer.git', true],
+      ['FILE:///srv/repos/layer.git', true],
+      ['/srv/repos/layer.git', true],
+      ['./layer', true],
+      ['/srv/repos@h:x', true],
+      ['C:/repos/layer', true],
+    ];
+    for (const [repo, want] of table) {
+      expect([repo, isFileTransportRepo(repo)]).toEqual([repo, want]);
+    }
   });
 
   it('admits the owner of a local layer and no other non-admin caller', () => {

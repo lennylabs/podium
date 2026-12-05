@@ -448,6 +448,25 @@ describe('the Trust section of the layer dialogs', () => {
     renderUpdate(opsLayer({ user_defined: true, owner: 'alice@acme.com', users: ['alice@acme.com'] }), member);
     expect(screen.queryByTestId('trust-section')).not.toBeNull();
     cleanup();
+    // Spec: §7.3.1 (Local-source authorization) — the owner who is no admin
+    // of a layer whose stored source names a host path, a local layer or a
+    // git repository on the file transport, gets no Trust section, because a
+    // policy change requests a cycle that re-reads that source; the owner of
+    // a git layer on a network repository and a tenant admin keep it.
+    const own = { user_defined: true, owner: 'alice@acme.com', users: ['alice@acme.com'] };
+    for (const [source, want] of [
+      [{ source_type: 'local', local_path: '/home/alice/layer', repo: undefined }, false],
+      [{ source_type: 'git', repo: 'file:///srv/repos/alice.git' }, false],
+      [{ source_type: 'git', repo: '/srv/repos/alice.git' }, false],
+      [{ source_type: 'git', repo: 'git@github.com:alice/layer.git' }, true],
+    ] as const) {
+      renderUpdate(opsLayer({ ...own, ...source }), member);
+      expect(screen.queryByTestId('trust-section') !== null).toBe(want);
+      cleanup();
+    }
+    renderUpdate(opsLayer({ ...own, source_type: 'local', local_path: '/home/alice/layer', repo: undefined }), admin);
+    expect(screen.queryByTestId('trust-section')).not.toBeNull();
+    cleanup();
     // A caller who is neither, on an admin-defined layer: the panel draws no
     // Edit there, and the dialog draws no Trust section or trust member.
     renderUpdate(opsLayer(), member);
