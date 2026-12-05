@@ -9574,22 +9574,49 @@ after the withdrawal, is the defect this scenario catches.
 
 **Steps.**
 
-1. Run the isolation block. Set up the S12 registry (layers `public-handbook`
-   with `public: true` and `eng-internal` with `groups: [engineering]`), the
-   runtime key, and the SCIM provisioning exactly as S12 steps 2 and 3 do, with
-   `PODIUM_BOOTSTRAP_ADMINS=carol@acme.com` exported before `podium serve`.
-   Replace every `8108` in those steps with `8139`, so this scenario binds
-   127.0.0.1:8139 rather than S12's port. Mint three tokens.
+1. Run the isolation block. Start an injected-session-token registry on
+   127.0.0.1:8139 with the runtime key and the SCIM provisioning of S12 step
+   3 and `carol@acme.com` as the bootstrap admin, mint three tokens, and
+   register the layers of S12 as carol: `public-handbook` public and
+   `eng-internal` visible to the `engineering` group. The layers are
+   registered through the API rather than declared in `registry.yaml` as S12
+   declares them, because the registry refuses a visibility update and a
+   reorder of a declared layer, and steps 4 to 6 make both.
 
    ```bash
+   mkdir -p "$WORK/pub/handbook" "$WORK/eng/deploy"
+   podium artifact scaffold --type agent --description "Company handbook" --force "$WORK/pub/handbook" > /dev/null
+   podium artifact scaffold --type skill --description "Engineering deploy" --force "$WORK/eng/deploy" > /dev/null
+   go -C "$PODIUM_REPO" run ./tools/minttoken --keys "$WORK/keys" >/dev/null 2>&1   # writes the keypair
+   podium admin runtime register --keys-file "$WORK/keys/runtimes.json" --issuer manual-runtime --algorithm RS256 --public-key-file "$WORK/keys/runtime-pub.pem"
+   export PODIUM_IDENTITY_PROVIDER=injected-session-token PODIUM_RUNTIME_KEYS_PATH="$WORK/keys/runtimes.json"
+   export PODIUM_OAUTH_AUDIENCE=https://podium.manual PODIUM_SCIM_TOKENS=scim-secret PODIUM_SCIM_STORE_PATH="$WORK/scim.json"
+   export PODIUM_BOOTSTRAP_ADMINS=carol@acme.com
+   podium serve --standalone --no-embeddings --bind 127.0.0.1:8139 > "$WORK/srv.log" 2>&1 &
+   SRV=$!
+   curl -s --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:8139/healthz
+   server_alive "$SRV" "$WORK/srv.log"
+   export PODIUM_REGISTRY=http://127.0.0.1:8139
+   ALICE_ID=$(curl -s -X POST -H "Authorization: Bearer scim-secret" -H "Content-Type: application/scim+json" \
+     -d '{"schemas":["urn:ietf:params:scim:schemas:core:2.0:User"],"userName":"alice@acme.com","active":true}' \
+     "$PODIUM_REGISTRY/scim/v2/Users" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
+   curl -s -o /dev/null -w '%{http_code}\n' -X POST -H "Authorization: Bearer scim-secret" -H "Content-Type: application/scim+json" \
+     -d '{"schemas":["urn:ietf:params:scim:schemas:core:2.0:Group"],"displayName":"engineering","members":[{"value":"'"$ALICE_ID"'"}]}' \
+     "$PODIUM_REGISTRY/scim/v2/Groups"
    ALICE=$(go -C "$PODIUM_REPO" run ./tools/minttoken --keys "$WORK/keys" --sub alice@acme.com --email alice@acme.com --groups engineering)
    BOB=$(go -C "$PODIUM_REPO" run ./tools/minttoken --keys "$WORK/keys" --sub bob@acme.com --email bob@acme.com)
    CAROL=$(go -C "$PODIUM_REPO" run ./tools/minttoken --keys "$WORK/keys" --sub carol@acme.com --email carol@acme.com)
    printf '%s' "$BOB" > "$WORK/bob.tok"
+   PODIUM_SESSION_TOKEN="$CAROL" podium layer register --registry "$PODIUM_REGISTRY" --id public-handbook --local "$WORK/pub" --public > /dev/null
+   PODIUM_SESSION_TOKEN="$CAROL" podium layer register --registry "$PODIUM_REGISTRY" --id eng-internal --local "$WORK/eng" --group engineering > /dev/null
+   for l in public-handbook eng-internal; do
+     PODIUM_SESSION_TOKEN="$CAROL" podium layer reingest --registry "$PODIUM_REGISTRY" "$l" > /dev/null; echo "$l reingest exit=$?"
+   done
    ```
 
-   **Expect.** The three tokens are non-empty, and `server_alive` reports the
-   server running.
+   **Expect.** `server_alive` reports the server running, the group request
+   prints `201`, the three tokens are non-empty, and both reingests print
+   `exit=0`.
 
 2. Open a stream as alice and as bob, each logging to a file.
 
@@ -11079,11 +11106,19 @@ deactivated tenant and a tenant that holds a layer row without artifacts.
 
    ```bash
    migrate > "$WORK/migrate2.out"
-   diff "$WORK/migrate1.out" "$WORK/migrate2.out" && echo "same rows"
+   diff <(grep -v ': attestation record ' "$WORK/migrate1.out") \
+        <(grep -v ': attestation record ' "$WORK/migrate2.out") && echo "same rows"
+   echo "first run written: $(grep -c ': attestation record written$' "$WORK/migrate1.out")"
+   echo "re-run left: $(grep -c ': attestation record left$' "$WORK/migrate2.out")"
    ```
 
-   **Expect.** `same rows`. Any `diff` output means the re-run is not
-   idempotent (§13.4).
+   **Expect.** `same rows`, `first run written: 3`, and `re-run left: 3`. The
+   command prints, for each layer, whether it wrote, replaced, or left the
+   target's attestation record, so those lines differ between the runs by
+   design and the `diff` leaves them out: the first run writes each record
+   into a target that held no row for the layer, and the re-run leaves the
+   record the first run copied. Any other `diff` output means the re-run is
+   not idempotent (§13.4).
 
 7. Serve the target in multi-tenant mode. As a caller in each tenant, search
    for `service`, which matches every skill's description. As dave, load
@@ -11288,11 +11323,15 @@ service is required.
    command or the store.
 
 7. **Positive control: a single-tenant public-mode registry starts.** Drop the
-   multi-tenant and identity settings and serve in public mode.
+   multi-tenant and identity settings and serve in public mode on a store of
+   its own. Step 5's store recorded a start with a request-time identity
+   verifier, and a later start that installs none, as public mode does, is
+   refused with `config.identity_provider_removed` on that store, so this
+   control starts on a new one.
 
    ```bash
    unset PODIUM_MULTI_TENANT PODIUM_IDENTITY_PROVIDER PODIUM_RUNTIME_KEYS_PATH PODIUM_OAUTH_AUDIENCE
-   PODIUM_PUBLIC_MODE=true podium serve --standalone --no-embeddings --bind 127.0.0.1:8202 > "$WORK/pub.log" 2>&1 &
+   PODIUM_SQLITE_PATH="$WORK/pub.db" PODIUM_PUBLIC_MODE=true podium serve --standalone --no-embeddings --bind 127.0.0.1:8202 > "$WORK/pub.log" 2>&1 &
    SRV=$!
    curl -s --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:8202/healthz
    server_alive "$SRV" "$WORK/pub.log"
