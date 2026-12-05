@@ -71,7 +71,7 @@ func (s *mcpServer) handleResourcesList() any {
 // handleResourcesRead answers MCP `resources/read`. It resolves the
 // requested URI back to an artifact ID, loads the artifact body from the
 // same /v1/load_artifact path the canonical `load_artifact` tool uses,
-// and returns the manifest (frontmatter + body) as the resource content.
+// and returns the artifact's file as the resource content.
 // This is the read-only half of the §5.0 mirror. It decodes the body by the
 // same §4.7.10 steps load_artifact applies, through parseLoadArtifact, and
 // runs the same §6.6 reconstitution and verification, through
@@ -169,7 +169,9 @@ func (s *mcpServer) resourcesRead(raw json.RawMessage) any {
 		return env
 	}
 	s.resolutions.NoteSession(s.markKey(scope.mark, copyRefOf(resp), resp.ID), session, rev)
-	result := resourceContents(args.URI, resp.Frontmatter+resp.ManifestBody)
+	// §5.0: the frontmatter member is the whole ARTIFACT.md, body included,
+	// so the text is that document, or the SKILL.md of a skill, once.
+	result := resourceContents(args.URI, resourceDocument(resp.Type, resp.Frontmatter, resp.SkillRaw))
 	// §4.7.11: a read delivered under warn carries its warnings, and every
 	// read carries the notices of the process.
 	if len(resp.attestationWarnings) > 0 {

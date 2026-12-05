@@ -533,7 +533,9 @@ func TestResourcesRead_LayerQualifiedURI(t *testing.T) {
 	s := newCopyBridge(t, stub, "")
 	out := envelope(t, s.resourcesRead([]byte(`{"uri":"podium://artifact/team/x@layer:team-finance"}`)))
 	contents, _ := out["contents"].([]map[string]any)
-	if len(contents) != 1 || !strings.Contains(contents[0]["text"].(string), "body of team-finance") {
+	// The stub's ARTIFACT.md names the version of each copy, and the text is
+	// that document (§5.0).
+	if len(contents) != 1 || !strings.Contains(contents[0]["text"].(string), "version: 1.2.0") {
 		t.Fatalf("read = %v, want the team-finance copy", out)
 	}
 	reqs := stub.seen()
