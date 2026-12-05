@@ -295,7 +295,7 @@ func (f serverFetcher) fetchServerRecord(ctx context.Context, id, layerID string
 	}
 	served, err := version.ParseLoadResponse(body)
 	if err != nil {
-		return materialRecord{}, fmt.Errorf("materialize.content_hash_mismatch: %w", err)
+		return materialRecord{}, servedRecordError(err)
 	}
 	request := attest.Request{ID: id, Layer: layerID, RequireLayerVerification: f.requireV3, ImplicitLayer: implicit}
 	requested := layerID
@@ -623,6 +623,21 @@ func fetchBytes(ctx context.Context, client *http.Client, rawURL, token string) 
 	return io.ReadAll(io.LimitReader(resp.Body, 256<<20))
 }
 
+// servedRecordError reports a load_artifact body that fails the §4.7.10
+// decoding. A record of a version this build does not implement keeps its
+// *version.RecordVersionUnsupportedError, whose text leads with
+// materialize.record_version_unsupported and carries the upgrade notice; every
+// other refusal reports materialize.content_hash_mismatch.
+//
+// Spec: §4.7.10 (Verification procedure step 2), §6.10
+func servedRecordError(err error) error {
+	var unsupported *version.RecordVersionUnsupportedError
+	if errors.As(err, &unsupported) {
+		return err
+	}
+	return fmt.Errorf("materialize.content_hash_mismatch: %w", err)
+}
+
 // DecodeServed applies the §4.7.10 decoding to a load_artifact response body
 // and completes the record with a document that manifest_body_url links,
 // fetched with client and token and checked against the link's content
@@ -634,7 +649,7 @@ func fetchBytes(ctx context.Context, client *http.Client, rawURL, token string) 
 func DecodeServed(ctx context.Context, client *http.Client, token string, body []byte) (version.Served, error) {
 	served, err := version.ParseLoadResponse(body)
 	if err != nil {
-		return version.Served{}, fmt.Errorf("materialize.content_hash_mismatch: %w", err)
+		return version.Served{}, servedRecordError(err)
 	}
 	if client == nil {
 		client = defaultClient(defaultServerTimeout)

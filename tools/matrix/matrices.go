@@ -131,6 +131,7 @@ func KnownMatrices() []Matrix {
 					"materialize.content_hash_mismatch",
 					"materialize.stale_resolution",
 					"materialize.request_mismatch",
+					"materialize.record_version_unsupported",
 					"materialize.attestation_missing",
 					"materialize.attestation_invalid",
 					"materialize.attestation_untrusted",

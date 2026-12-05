@@ -23,12 +23,15 @@ import (
 
 // Outcome values. A case either succeeds or carries the §6.10 code its
 // consumer refuses it with. No outcome names a §4.7.10 step: every refusal in
-// steps 1 to 7 carries codeMismatch, and no runner can report a step.
+// steps 1 to 7 carries codeMismatch, apart from the step 2 refusal of a record
+// version the consumer does not implement, which carries codeRecordVersion
+// and the served version, and no runner can report a step.
 const (
-	outcomeOK       = "ok"
-	codeMismatch    = "materialize.content_hash_mismatch"
-	codeSigInvalid  = "materialize.signature_invalid"
-	codeUnavailable = "config.signature_provider_unavailable"
+	outcomeOK         = "ok"
+	codeMismatch      = "materialize.content_hash_mismatch"
+	codeRecordVersion = version.CodeRecordVersionUnsupported
+	codeSigInvalid    = "materialize.signature_invalid"
+	codeUnavailable   = "config.signature_provider_unavailable"
 )
 
 // vectorFileName is the generated file, beside this package's source.

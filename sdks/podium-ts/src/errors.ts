@@ -75,6 +75,40 @@ export class ClientVersionUnsupported extends RegistryError {
   }
 }
 
+// The §6.10 code of a served record whose version is above the highest
+// version this release implements (§4.7.10), that version, and the highest
+// version a consumer reports as one it does not implement.
+export const CODE_RECORD_VERSION_UNSUPPORTED = "materialize.record_version_unsupported";
+export const RECORD_VERSION_IMPLEMENTED = 3;
+export const RECORD_VERSION_MAX = 2147483647;
+
+// RecordVersionUnsupported is thrown when the registry serves a delivery
+// record of a version this SDK release does not implement (§4.7.10 step 2).
+// It extends RegistryError, so callers that catch the base error keep
+// working. Its message is the upgrade notice alone, details carries served
+// and implemented, and it is not retryable.
+//
+// Spec: §4.7.10 (Verification procedure step 2), §6.10, §7.6
+export class RecordVersionUnsupported extends RegistryError {
+  readonly served: number;
+
+  constructor(served: number) {
+    const message =
+      `The registry served delivery record version ${served}, which this release of the ` +
+      "Podium client does not implement; update the client.";
+    super(
+      CODE_RECORD_VERSION_UNSUPPORTED,
+      message,
+      false,
+      { served, implemented: RECORD_VERSION_IMPLEMENTED },
+      `Update the client to a release that implements delivery record version ${served}.`,
+    );
+    this.name = "RecordVersionUnsupported";
+    this.message = message;
+    this.served = served;
+  }
+}
+
 // registryErrorFromEnvelope builds the §6.10 error for a structured
 // envelope, choosing the most specific subclass for the code.
 // registry.read_only (§13.2.1) maps to RegistryReadOnly,

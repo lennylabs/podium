@@ -1720,7 +1720,7 @@ func (s *mcpServer) loadRequested(args map[string]any) any {
 func (s *mcpServer) deliverFreshLoad(body []byte, etag string, scope callScope, args map[string]any, now time.Time) any {
 	resp, err := parseLoadArtifact(body)
 	if err != nil {
-		return errorResult(err.Error())
+		return servedRecordFailure(err)
 	}
 	resp.ETag = etag
 	id, version := argsIDAndVersion(args)
@@ -1814,13 +1814,19 @@ func copyRefOf(resp loadArtifactResponse) string {
 
 // parseLoadArtifact decodes a 2xx /v1/load_artifact body by the §4.7.10
 // decoding steps through version.ParseLoadResponse and builds the
-// loadArtifactResponse from the decoded members. Every refusal reports
-// materialize.content_hash_mismatch, the code sync and the SDKs return for
-// the same body.
+// loadArtifactResponse from the decoded members. A record of a version this
+// build does not implement returns the *version.RecordVersionUnsupportedError
+// unwrapped, which servedRecordFailure reports with its details; every other
+// refusal reports materialize.content_hash_mismatch, the code sync and the
+// SDKs return for the same body.
 //
-// Spec: §4.7.10
+// Spec: §4.7.10 (Verification procedure step 2)
 func parseLoadArtifact(body []byte) (loadArtifactResponse, error) {
 	served, err := version.ParseLoadResponse(body)
+	var unsupported *version.RecordVersionUnsupportedError
+	if errors.As(err, &unsupported) {
+		return loadArtifactResponse{}, err
+	}
 	if err != nil {
 		return loadArtifactResponse{}, fmt.Errorf("materialize.content_hash_mismatch: %v", err)
 	}

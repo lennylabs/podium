@@ -131,13 +131,14 @@ func manifestSpec(typ, name, doc, body string, withHash bool) loadSpec {
 	return loadSpec{rec: rec, manifest: &l}
 }
 
-// refusedResponseCases are the responses cases every consumer refuses with
-// materialize.content_hash_mismatch, grouped by the §4.7.10 step each
+// refusedResponseCases are the responses cases every consumer refuses, with
+// materialize.content_hash_mismatch or, for a record version above 3, with
+// materialize.record_version_unsupported, grouped by the §4.7.10 step each
 // exercises. The grouping documents intent; no runner reports a step.
 func refusedResponseCases() []responseCase {
 	var cases []responseCase
 	for _, group := range [][]responseCase{
-		jsonRuleCases(), memberCases(), base64ResourceCases(), bodyCases(), compareCases(), refusedRecordVersionCases(),
+		jsonRuleCases(), memberCases(), base64ResourceCases(), bodyCases(), compareCases(), refusedRecordVersionCases(), unsupportedRecordVersionCases(),
 	} {
 		for _, c := range group {
 			c.refuse = true
