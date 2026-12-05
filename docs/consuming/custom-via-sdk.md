@@ -35,6 +35,8 @@ The SDKs differ from the MCP server in these ways:
 
 The `verify` extra of the Python package installs the library that checks signatures, and the `attest` extra installs the Sigstore library that checks author attestations. [Verification dependencies](../signing-and-attestation/consumers/sdks#verification-dependencies) and [The Python SDK](../signing-and-attestation/consumers/sdks#the-python-sdk) explain when a client needs each.
 
+The TypeScript package runs on Node.js 22.22.2 or later in the 22 line, 24.15.0 or later in the 24 line, or 26 or later, the releases that its optional `@sigstore` peer dependencies support. [The TypeScript SDK](../signing-and-attestation/consumers/sdks#the-typescript-sdk) lists those packages and their releases.
+
 ---
 
 ## TypeScript differences
