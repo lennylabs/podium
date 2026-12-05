@@ -61,10 +61,10 @@ func decodeBatchLoadRequest(body io.Reader) (BatchLoadRequest, error) {
 	if err := json.Unmarshal(raw, &req); err != nil {
 		return BatchLoadRequest{}, err
 	}
+	// A value that decoded into the struct is an object or null, both of
+	// which decode into the map, so the error is discarded.
 	var members map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &members); err != nil {
-		return BatchLoadRequest{}, err
-	}
+	_ = json.Unmarshal(raw, &members)
 	req.DeliveryRecord = members["delivery_record"]
 	return req, nil
 }

@@ -3,6 +3,7 @@ package server
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"strings"
 	"testing"
 
 	"github.com/lennylabs/podium/pkg/registry/core"
@@ -128,6 +129,33 @@ func TestRecordVersionSelection(t *testing.T) {
 	} {
 		if got := bodyRecordVersion([]byte(raw)); got != want {
 			t.Errorf("bodyRecordVersion(%s) = %d, want %d", raw, got, want)
+		}
+	}
+}
+
+// Spec: §7.6.2 (Wire format), §7.2 (Delivery record version) — the batch
+// request reads delivery_record by its exact name, and a body that is not
+// JSON or whose members have the wrong type is refused.
+func TestDecodeBatchLoadRequest(t *testing.T) {
+	t.Parallel()
+	for body, want := range map[string]int{
+		`{"ids":["a"],"delivery_record":3}`:                     3,
+		`{"ids":["a"],"DELIVERY_RECORD":3}`:                     2,
+		`{"ids":["a"],"delivery_record":2,"Delivery_Record":3}`: 2,
+		`{"ids":["a"]} trailing`:                                2,
+	} {
+		req, err := decodeBatchLoadRequest(strings.NewReader(body))
+		if err != nil {
+			t.Errorf("%s: %v", body, err)
+			continue
+		}
+		if got := bodyRecordVersion(req.DeliveryRecord); got != want {
+			t.Errorf("%s: record version %d, want %d", body, got, want)
+		}
+	}
+	for _, body := range []string{`{"ids":`, `{"ids":"a"}`} {
+		if _, err := decodeBatchLoadRequest(strings.NewReader(body)); err == nil {
+			t.Errorf("%s: decoded, want a refusal", body)
 		}
 	}
 }

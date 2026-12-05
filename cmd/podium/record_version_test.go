@@ -124,3 +124,31 @@ func TestVerifyCmd_NumericContentHash(t *testing.T) {
 		})
 	}
 }
+
+// Spec: §4.7.9 — podium sign <artifact> signs the content_hash the load
+// serves, and exits 1 when the body does not decode or carries no
+// content_hash, without signing.
+func TestSignCmd_ArtifactContentHash(t *testing.T) {
+	writeRegistryKeyFile(t)
+	hash := "sha256:" + strings.Repeat("a", 64)
+	for name, c := range map[string]struct {
+		body, stderr string
+		code         int
+	}{
+		"signs":           {`{"content_hash":"` + hash + `"}`, "", 0},
+		"numeric":         {`{"content_hash":5}`, "decode response", 1},
+		"no content hash": {`{"id":"finance/pay"}`, "registry returned no content hash", 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := verifyStub(t, c.body)
+			var code int
+			var stdout string
+			stderr := captureStderr(t, func() {
+				stdout = captureStdout(t, func() { code = signCmd([]string{"--registry", srv.URL, "finance/pay"}) })
+			})
+			if code != c.code || !strings.Contains(stderr, c.stderr) || (c.code == 0) != (strings.TrimSpace(stdout) != "") {
+				t.Errorf("exit %d stdout %q stderr %q, want exit %d and %q", code, stdout, stderr, c.code, c.stderr)
+			}
+		})
+	}
+}
