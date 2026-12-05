@@ -54,6 +54,7 @@ import {
   type DeviceCodeErrorReason,
   type Tokens,
 } from "./oauth.js";
+import { RESERVED_LAYER_ID } from "./layerid.js";
 import { namesDotGit } from "./reserved_names.js";
 import { isSynthesizedSkillDocument } from "./skill_document.js";
 import { BundleNotFound, BundleUnavailable, Checker, type BundleSource } from "./attest/check.js";
@@ -865,7 +866,9 @@ export class LoadedArtifact {
   // unattested layer member, absent when the response omits it. overrides
   // lists the visible layers below the serving layer that hold the ID,
   // highest first, outside the record and absent when the response omits
-  // the member. A §6.4 workspace-overlay load carries none of the three.
+  // the member. A §6.4 workspace-overlay load carries the layer `overlay`
+  // (§6.4 Overlay layer label), whatever the overlay directory is called,
+  // and neither deliveryRecord nor overrides.
   layer?: string;
   deliveryRecord?: number;
   overrides?: string[];
@@ -959,7 +962,8 @@ export class BatchResult {
   // unattested layer member, absent when the response omits it. overrides
   // lists the visible layers below the serving layer that hold the ID,
   // highest first, outside the record and absent when the response omits
-  // the member. A §6.4 workspace-overlay load carries none of the three.
+  // the member. A batch entry is always registry-served; the workspace
+  // overlay answers no batch load.
   layer?: string;
   deliveryRecord?: number;
   overrides?: string[];
@@ -2204,6 +2208,9 @@ export class Client {
           skill_raw: art.skillRaw,
           resources: art.resources,
           large_resources: {},
+          // spec §6.4 (Overlay layer label) — every consumer names the
+          // overlay `overlay`, whatever the overlay directory is called.
+          layer: RESERVED_LAYER_ID,
         }));
       }
     }
