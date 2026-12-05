@@ -1632,6 +1632,14 @@ type LoadArtifactResult struct {
 	// Spec: §4.7.10, §13.4.
 	ContentDigest   string
 	ResourceDigests map[string]string
+	// AdmittedInline holds, keyed by path, the bodies §13.4 admission read
+	// and bound for the object-held resources at or below
+	// objectstore.InlineCutoff, which the HTTP layer delivers inline from
+	// these bytes rather than from a second object read. A revalidation
+	// result serves no body and carries none.
+	//
+	// Spec: §7.2 (data plane), §13.4.
+	AdmittedInline map[string][]byte
 	// Attestations and AttestationOutcome are the §7.2 attestation members:
 	// the links of the served version and the outcome the registry serves
 	// for it, nil for not_evaluated. The registry asserts both, and neither is
@@ -2051,6 +2059,7 @@ func (r *Registry) assembleResult(ctx context.Context, rec store.ManifestRecord)
 	// Spec: §4.7.10 — the SHA-384 values of the admitted bytes, which a
 	// version 3 record frames.
 	res.ContentDigest, res.ResourceDigests = digests.content, digests.resources
+	res.AdmittedInline = digests.inline
 	// Spec: §4.7.10 — the revision is the resolved row's ingest time.
 	res.ArtifactRevision = version.FormatArtifactRevision(rec.IngestedAt)
 	// Spec: §7.2 (Attestation members) — the provenance of the served

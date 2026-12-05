@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/lennylabs/podium/pkg/layer"
@@ -19,6 +20,7 @@ import (
 	"github.com/lennylabs/podium/pkg/registry/server"
 	"github.com/lennylabs/podium/pkg/store"
 	"github.com/lennylabs/podium/pkg/store/storetest"
+	"github.com/lennylabs/podium/pkg/version"
 )
 
 // noStoreFixture boots a server.New() registry with NO object store
@@ -370,4 +372,80 @@ func objectHeldFixture(t *testing.T, path string, body []byte) *httptest.Server 
 	ts := httptest.NewServer(server.New(reg, server.WithObjectStore(objects, "placeholder", 0)).Handler())
 	t.Cleanup(ts.Close)
 	return ts
+}
+
+// changingStore returns other bytes from every Get of a key after the first,
+// as an object that changes in object storage after admission read it.
+type changingStore struct {
+	objectstore.Provider
+	mu   sync.Mutex
+	gets int
+}
+
+func (c *changingStore) Get(ctx context.Context, key string) ([]byte, error) {
+	c.mu.Lock()
+	c.gets++
+	n := c.gets
+	c.mu.Unlock()
+	if n > 1 {
+		return []byte("swapped"), nil
+	}
+	return c.Provider.Get(ctx, key)
+}
+
+// Spec: §13.4, §7.2 (data plane), §4.7.10 — an object-held resource at or
+// below the inline cutoff is served inline from the bytes admission read and
+// bound, so an object that changes after the check is never served beside a
+// version 3 record that frames the admitted digest, and the load reads the
+// object once.
+func TestResourceDelivery_SmallObjectHeldServedFromAdmittedBytes(t *testing.T) {
+	t.Parallel()
+	body := []byte("small resource\n")
+	sum := sha256.Sum256(body)
+	key := hex.EncodeToString(sum[:])
+	plain := objectstore.NewMemory()
+	if err := plain.Put(context.Background(), key, body, "text/plain"); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	st := store.NewMemory()
+	if err := st.CreateTenant(context.Background(), store.Tenant{ID: "default"}); err != nil {
+		t.Fatalf("CreateTenant: %v", err)
+	}
+	if err := st.PutManifest(context.Background(), storetest.Seal(t, store.ManifestRecord{
+		TenantID: "default", ArtifactID: "finance/run", Version: "1.0.0", Type: "agent", Layer: "l",
+		Resources: []store.ResourceRef{{Path: "data/small.txt", ContentHash: "sha256:" + key, Size: int64(len(body))}},
+	}, plain, nil)); err != nil {
+		t.Fatalf("PutManifest: %v", err)
+	}
+	objects := &changingStore{Provider: plain}
+	reg := core.New(st, "default", []layer.Layer{
+		{ID: "l", Precedence: 1, Visibility: layer.Visibility{Public: true}},
+	}).WithAdmission(nil, objects, objectstore.DefaultReadTimeout)
+	ts := httptest.NewServer(server.New(reg, server.WithObjectStore(objects, "placeholder", 0)).Handler())
+	t.Cleanup(ts.Close)
+
+	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/v1/load_artifact?id=finance/run", nil)
+	req.Header.Set(server.DeliveryRecordHeader, "3")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("GET: %v", err)
+	}
+	raw, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d: %s", resp.StatusCode, raw)
+	}
+	served, err := version.ParseLoadResponse(raw)
+	if err != nil {
+		t.Fatalf("ParseLoadResponse: %v", err)
+	}
+	if got := served.Inline["data/small.txt"]; string(got) != string(body) {
+		t.Errorf("served %q, want the admitted bytes %q", got, body)
+	}
+	if got := version.DeliveryHash(served.Record); got != served.Hash {
+		t.Errorf("recomputed delivery hash %s, served %s", got, served.Hash)
+	}
+	if objects.gets != 1 {
+		t.Errorf("the load read the object %d times, want once (admission)", objects.gets)
+	}
 }

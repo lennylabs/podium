@@ -31,6 +31,7 @@ from . import (
 from ._attest_failure import C_OVERLAY, CODE_ATTESTATION_UNTRUSTED, AttestationFailure, AttestationWarning
 from ._errors import (
     CODE_CLIENT_VERSION_UNSUPPORTED,
+    RECORD_VERSION_IMPLEMENTED,
     ClientVersionUnsupported,
     RegistryError,
     _render_floor_message,
@@ -1813,10 +1814,11 @@ class Client:
         # checked, and the record is verified before anything is returned. The
         # default follower sends the client's token to a URL that is not SigV4
         # presigned (§13.12); a caller-supplied fetch owns its transport.
-        # spec: §4.7.10 (Record version negotiation), §7.2 — every load asks
-        # for version 3; a registry before 0.8.0 ignores the header.
+        # spec: §4.7.10 (Record version negotiation), §7.2 — every load names
+        # the highest record version this release implements; a registry
+        # before 0.8.0 ignores the header.
         served = _delivery.parse_load_response(
-            self._get_raw("/v1/load_artifact", params, {_RECORD_HEADER: str(_delivery.RECORD_V3)})
+            self._get_raw("/v1/load_artifact", params, {_RECORD_HEADER: str(RECORD_VERSION_IMPLEMENTED)})
         )
         if served.manifest_link is not None:
             _apply_manifest_body_url(
@@ -1912,7 +1914,7 @@ class Client:
             named = {k: v for k, v in (layer_pins or {}).items() if k in chunk and v}
             if named:
                 body["layer_pins"] = named
-            body["delivery_record"] = _delivery.RECORD_V3
+            body["delivery_record"] = RECORD_VERSION_IMPLEMENTED
             raw = self._post_raw("/v1/artifacts:batchLoad", body)
             chunks.append((chunk, _delivery.parse_batch_response(raw)))
         results: list[BatchResult] = []

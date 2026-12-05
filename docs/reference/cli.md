@@ -585,6 +585,8 @@ Both refusals fail the target before it writes anything, with `materialize.reque
 
 After a deliberate change, such as moving the target to a registry before 0.8.0 or restoring the registry to one, remove the `delivery_record: 3` line from the top level of the target's `.podium/sync.lock`. The artifact entries stay as they are, and the next run accepts version 2 records until it writes an artifact from a version 3 record again. A 0.7.0 `podium sync` that rewrites the lock drops the member. See the [upgrade notes](../deployment/operations/upgrade-notes).
 
+A top-level `delivery_record` that holds an integer above 3 is a floor that a later release of `podium sync` recorded. This release cannot honor it, so a sync of the target from any source, `podium sync override`, a `--watch` cycle, and a marketplace render refuse the target before they send any request, with `materialize.record_version_unsupported`, `served` holding the lock's value, and the upgrade notice. The command exits 1 and leaves the lock and the target as they are. Update `podium` to a release that implements that record version. A later release writes such a floor as a YAML integer in a lock of version 2, which this release reads. A value of 0, 2, or a negative integer records no floor, and the next write of the lock replaces it.
+
 ##### Layer-qualified includes
 
 An include pattern can end in a layer qualifier, `@layer:<layer-ref>`, such as `finance/ap/pay-invoice@layer:team-finance` or `finance/**@layer:team-finance`. `<layer-ref>` is the layer ID written as it is. The [layer ID rule](../deployment/content/layers#layer-ids) admits only lowercase letters, digits, `-`, `_`, and `.`, so a layer ID needs no encoding, and a qualifier that holds any other character, such as `%`, `~`, or an uppercase letter, is refused. The qualifier is lowercase.
@@ -1959,7 +1961,7 @@ Signs an artifact's content hash, or a raw content hash, outside the ingest flow
 
 ```
 podium sign <artifact> [--registry <url>] [--provider <name>]
-podium sign --content-hash sha256:<hex> [--provider <name>]
+podium sign --content-hash <sha256:hex or sha384:hex> [--provider <name>]
 ```
 
 The `<artifact>` form resolves the artifact's canonical content hash through the registry and then signs it. The `--content-hash` form signs a raw hash without resolving an artifact. Pass exactly one of the two.
@@ -1967,7 +1969,7 @@ The `<artifact>` form resolves the artifact's canonical content hash through the
 | Flag | Effect |
 |:--|:--|
 | `--registry <url>` | Registry URL used to resolve the `<artifact>` form. Defaults to `PODIUM_REGISTRY`. |
-| `--content-hash sha256:<hex>` | Sign this content hash directly, instead of resolving an artifact. The default `registry-managed` provider accepts `sha256:` followed by 64 lowercase hexadecimal digits or `sha384:` followed by 96, and refuses any other value, such as one with an uppercase digit or another tag, with `sign failed:` and exit status 1, without signing. `--provider noop` signs any value, and `--provider sigstore-keyless` refuses every tag other than `sha256:`, as before. |
+| `--content-hash <hash>` | Sign this content hash directly, instead of resolving an artifact. The default `registry-managed` provider accepts `sha256:` followed by 64 lowercase hexadecimal digits or `sha384:` followed by 96, and refuses any other value, such as one with an uppercase digit or another tag, with `sign failed:` and exit status 1, without signing. `--provider noop` signs any value, and `--provider sigstore-keyless` refuses every tag other than `sha256:`, as before. |
 | `--provider <name>` | Signature provider: `registry-managed`, `sigstore-keyless`, or `noop`. Defaults to `PODIUM_SIGNATURE_PROVIDER`, then `registry-managed`. |
 
 | Provider | Behavior |
@@ -2003,7 +2005,7 @@ Verifies a signature ad hoc.
 
 ```
 podium verify <artifact>[@layer:<layer-ref>] [--registry <url>] [--provider <name>] [--signature <envelope>]
-podium verify --content-hash sha256:<hex> --signature <envelope> [--provider <name>]
+podium verify --content-hash <sha256:hex or sha384:hex> --signature <envelope> [--provider <name>]
 ```
 
 | Form | What it verifies |
@@ -2015,7 +2017,7 @@ podium verify --content-hash sha256:<hex> --signature <envelope> [--provider <na
 | Flag | Effect |
 |:--|:--|
 | `--registry <url>` | Registry URL used to resolve the `<artifact>` form. Defaults to `PODIUM_REGISTRY`. |
-| `--content-hash sha256:<hex>` | Verify against this content hash directly, instead of resolving an artifact. The default `registry-managed` provider accepts `sha256:` followed by 64 lowercase hexadecimal digits or `sha384:` followed by 96, and refuses any other value before it checks the signature, printing `verify failed: signature_invalid:` followed by the reason, with exit status 1. `--provider noop` refuses every envelope, and `--provider sigstore-keyless` refuses every tag other than `sha256:`, as before. |
+| `--content-hash <hash>` | Verify against this content hash directly, instead of resolving an artifact. The default `registry-managed` provider accepts `sha256:` followed by 64 lowercase hexadecimal digits or `sha384:` followed by 96, and refuses any other value before it checks the signature, printing `verify failed: signature_invalid:` followed by the reason, with exit status 1. `--provider noop` refuses every envelope, and `--provider sigstore-keyless` refuses every tag other than `sha256:`, as before. |
 | `--signature <envelope>` | Signature envelope to verify. Pairs with `--content-hash`. In the `<artifact>` form, it is verified against the resolved content hash in addition to the served delivery signature. |
 | `--provider <name>` | Signature provider: `registry-managed`, `sigstore-keyless`, or `noop`. Defaults to `PODIUM_SIGNATURE_PROVIDER`, then `registry-managed`. |
 

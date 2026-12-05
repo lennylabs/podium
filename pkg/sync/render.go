@@ -135,6 +135,9 @@ func Render(ctx context.Context, opts RenderOptions) (*RenderResult, error) {
 	// Spec: §7.8, §7.5 (Record version floor) — the render's previous lock
 	// decides the version 2 records of the render as a target's lock does.
 	prior, _ := ReadLock(opts.Workdir)
+	if err := checkLockFloor(prior); err != nil {
+		return nil, fmt.Errorf("publish %q: %w", opts.OutputID, err)
+	}
 	floor := prior != nil && prior.DeliveryRecord == version.DeliveryRecordV3
 	view, views, err := fetchPluginViews(opts, floor)
 	if err != nil {

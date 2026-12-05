@@ -133,6 +133,11 @@ func Override(opts OverrideOptions) (*OverrideResult, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Spec: §7.5.3 (Record version floor) — a floor above the implemented
+	// version is refused before a toggle is recorded.
+	if err := checkLockFloor(lock); err != nil {
+		return nil, err
+	}
 	if lock == nil {
 		lock = &LockFile{Version: 1, Target: opts.Target}
 	}

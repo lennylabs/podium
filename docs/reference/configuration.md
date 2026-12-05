@@ -346,7 +346,7 @@ These settings are environment variables only. [Delivery signing keys](../signin
 
 ## Layer verification setting
 
-The layer verification setting is configuration of a consumer: the MCP server, server-source `podium sync`, `podium verify <artifact>`, a marketplace render, and the language SDKs. The registry does not read it. An artifact ID can exist in several layers, and a version 3 delivery record frames the layer whose copy the registry served. Every consumer asks for version 3. A registry before 0.8.0 ignores the request and serves version 2, which frames no layer, and a party on the network path that removes the request header has the same effect.
+The layer verification setting is configuration of a consumer: the MCP server, server-source `podium sync`, `podium verify <artifact>`, a marketplace render, and the language SDKs. The registry does not read it. An artifact ID can exist in several layers, and a version 3 delivery record frames the layer whose copy the registry served. Every consumer asks for version 3. A registry before 0.8.0 ignores the request and serves version 2, which frames no layer, and a party on the network path that removes the request header has the same effect. A version 2 record carries the SHA-256 delivery hash alone and no SHA-384 digest, and under `false` the MCP server, `podium verify`, and the SDKs accept it on a load that names no layer.
 
 | Value | Effect |
 |:--|:--|

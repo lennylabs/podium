@@ -3,7 +3,6 @@ package core
 import (
 	"context"
 	"crypto/sha256"
-	"crypto/sha512"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -68,10 +67,17 @@ func (r *Registry) admit(ctx context.Context, rec store.ManifestRecord) (store.M
 // record reads nothing from object storage beyond the admission check, and the
 // registry stores neither value.
 //
+// It also carries the bodies of the object-held resources at or below
+// objectstore.InlineCutoff, which the server delivers inline: serving the
+// bytes admission bound, rather than reading the object again, keeps a body
+// that changed in object storage after the check out of a response whose
+// record frames the admitted digests.
+//
 // Spec: §4.7.10, §13.4
 type admittedDigests struct {
 	content   string
 	resources map[string]string
+	inline    map[string][]byte
 }
 
 // admitBytes runs the content check, (1), and returns the parsed manifest the
@@ -101,7 +107,26 @@ func (r *Registry) admitBytes(ctx context.Context, rec store.ManifestRecord) (*m
 	if err != nil {
 		return nil, admittedDigests{}, err
 	}
-	return admittedArtifact(rec), admittedDigests{content: contentDigest, resources: resourceDigests}, nil
+	return admittedArtifact(rec), admittedDigests{content: contentDigest, resources: resourceDigests, inline: inlineObjectBodies(rec.Resources, bodies)}, nil
+}
+
+// inlineObjectBodies returns the admitted bodies of the object-held refs the
+// server delivers inline, those at or below objectstore.InlineCutoff, keyed
+// by path, and nil when the row has none.
+//
+// Spec: §7.2 (data plane), §13.4
+func inlineObjectBodies(refs []store.ResourceRef, bodies map[string][]byte) map[string][]byte {
+	var out map[string][]byte
+	for _, ref := range refs {
+		if ref.Inline != nil || ref.Size > objectstore.InlineCutoff {
+			continue
+		}
+		if out == nil {
+			out = map[string][]byte{}
+		}
+		out[ref.Path] = bodies[ref.Path]
+	}
+	return out
 }
 
 // admittedArtifact resolves the row's admitted manifest and SKILL.md with the
@@ -183,8 +208,7 @@ func bindResourceRefs(refs []store.ResourceRef, bodies map[string][]byte) (map[s
 		if "sha256:"+hex.EncodeToString(sum[:]) != ref.ContentHash || int64(len(body)) != ref.Size {
 			return nil, fmt.Errorf("%w: resource %s does not match its stored content hash or size", ErrContentHashMismatch, ref.Path)
 		}
-		sum384 := sha512.Sum384(body)
-		digests[ref.Path] = "sha384:" + hex.EncodeToString(sum384[:])
+		digests[ref.Path] = version.ResourceContentDigest(body)
 	}
 	return digests, nil
 }

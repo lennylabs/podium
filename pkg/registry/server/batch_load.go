@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"sort"
 	"unicode/utf8"
@@ -42,6 +43,30 @@ type BatchLoadRequest struct {
 	// raw so that a value of another JSON type selects version 2 rather than
 	// failing the decode.
 	DeliveryRecord json.RawMessage `json:"delivery_record,omitempty"`
+}
+
+// decodeBatchLoadRequest decodes the first JSON value of body as a batch
+// request. encoding/json matches struct members without regard to case, so
+// delivery_record is then read again by its exact name: a member spelled
+// another way, such as DELIVERY_RECORD, names no version, and the request
+// receives version 2.
+//
+// Spec: §7.6.2 (Wire format), §7.2 (Delivery record version)
+func decodeBatchLoadRequest(body io.Reader) (BatchLoadRequest, error) {
+	var raw json.RawMessage
+	if err := json.NewDecoder(body).Decode(&raw); err != nil {
+		return BatchLoadRequest{}, err
+	}
+	var req BatchLoadRequest
+	if err := json.Unmarshal(raw, &req); err != nil {
+		return BatchLoadRequest{}, err
+	}
+	// A value that decoded into the struct is an object or null, both of
+	// which decode into the map, so the error is discarded.
+	var members map[string]json.RawMessage
+	_ = json.Unmarshal(raw, &members)
+	req.DeliveryRecord = members["delivery_record"]
+	return req, nil
 }
 
 // bodyRecordVersion returns the delivery record version a batch request
@@ -166,8 +191,8 @@ func (s *Server) handleBatchLoad(w http.ResponseWriter, r *http.Request) {
 			"method not allowed: "+r.Method)
 		return
 	}
-	var req BatchLoadRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	req, err := decodeBatchLoadRequest(r.Body)
+	if err != nil {
 		writeError(w, http.StatusBadRequest, "registry.invalid_argument", err.Error())
 		return
 	}

@@ -26,6 +26,7 @@ import {
 import {
   ClientVersionUnsupported,
   errorFromResponse,
+  RECORD_VERSION_IMPLEMENTED,
   RecordVersionUnsupported,
   RegistryError,
   RegistryReadOnly,
@@ -2214,10 +2215,10 @@ export class Client {
     // spec: §4.7.10 / §7.6.3 — the body is decoded by the verification
     // procedure from its raw bytes, the manifest document is fetched and
     // checked, and the record is verified before anything is returned. Every
-    // load asks for a version 3 delivery record, which a release before 0.8.0
-    // ignores.
+    // load names the highest delivery record version this release
+    // implements, which a release before 0.8.0 ignores.
     const parsed = await parseLoadResponse(
-      await this.getRaw("/v1/load_artifact", params, { [DELIVERY_RECORD_HEADER]: String(RECORD_V3) }),
+      await this.getRaw("/v1/load_artifact", params, { [DELIVERY_RECORD_HEADER]: String(RECORD_VERSION_IMPLEMENTED) }),
     );
     if (parsed.manifestLink) {
       await this.placeManifestBody(parsed, opts.fetcher ?? fetch);
@@ -2301,8 +2302,9 @@ export class Client {
     const cap = 50;
     for (let i = 0; i < ids.length; i += cap) {
       const chunk = ids.slice(i, i + cap);
-      // spec: §7.2, §7.6.2 — every batch asks for version 3 records.
-      const body: Record<string, unknown> = { ids: chunk, delivery_record: RECORD_V3 };
+      // spec: §7.2, §7.6.2 — every batch names the highest record version
+      // this release implements.
+      const body: Record<string, unknown> = { ids: chunk, delivery_record: RECORD_VERSION_IMPLEMENTED };
       if (opts.sessionID) body.session_id = opts.sessionID;
       const versionPins = pinSubset(opts.versionPins, chunk);
       if (versionPins) body.version_pins = versionPins;

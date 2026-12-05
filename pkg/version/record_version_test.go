@@ -63,9 +63,18 @@ func TestParseBatchResponse_RecordVersionUnsupported(t *testing.T) {
 // name the highest version the client implements.
 func TestRequestedRecordVersion(t *testing.T) {
 	t.Parallel()
-	for v, want := range map[string]int{"3": 3, "4": 3, "2147483647": 3, "": 2, "2": 2, "0": 2, "03": 2, "+4": 2, "4.0": 2, "2147483648": 2, "x": 2} {
+	for v, want := range map[string]int{"3": 3, "4": 3, "2147483647": 3, "": 2, "2": 2, "0": 2, "03": 2, "+4": 2, "4.0": 2, "2147483648": 2, "x": 2,
+		" 3 ": 3, "\t4": 3, "3\u00a0": 2, "\u00853": 2, "3\u3000": 2, "4, 3": 2, "4;alg=x": 2} {
 		if got := RequestedRecordVersion(v); got != want {
 			t.Errorf("RequestedRecordVersion(%q) = %d, want %d", v, got, want)
+		}
+	}
+	for _, c := range []struct {
+		lines []string
+		want  int
+	}{{nil, 2}, {[]string{"3"}, 3}, {[]string{" 4 "}, 3}, {[]string{"3", "4"}, 2}, {[]string{"2", "3"}, 2}, {[]string{"3", "3"}, 2}} {
+		if got := RequestedRecordVersionLines(c.lines); got != c.want {
+			t.Errorf("RequestedRecordVersionLines(%q) = %d, want %d", c.lines, got, c.want)
 		}
 	}
 	for n, want := range map[float64]int{3: 3, 4: 3, 2147483647: 3, 2: 2, 3.5: 2, -4: 2, 2147483648: 2, 1e300: 2} {

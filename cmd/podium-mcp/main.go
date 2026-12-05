@@ -3262,12 +3262,13 @@ func (s *mcpServer) newRegistryRequest(method, path string, args map[string]any)
 	}
 	// §7.2.2: name the client software on every control-plane request.
 	req.Header.Set(audit.ClientHeader, s.client(s.callHarness(path, args)).Header())
-	// Spec: §4.7.10 (Record version negotiation) — every load asks for a
-	// version 3 delivery record, on GET and HEAD alike, so a HEAD computes
-	// the entity tag of the record version a GET would serve. A registry
-	// before 0.8.0 ignores the header and serves version 2.
+	// Spec: §4.7.10 (Record version negotiation) — every load names the
+	// highest delivery record version this build implements, on GET and HEAD
+	// alike, so a HEAD computes the entity tag of the record version a GET
+	// would serve. A registry before 0.8.0 ignores the header and serves
+	// version 2.
 	if path == "/v1/load_artifact" {
-		req.Header.Set(deliveryRecordHeader, "3")
+		req.Header.Set(deliveryRecordHeader, version.DeliveryRecordHeaderValue())
 	}
 	// Spec: §8.1 — a call with no span context sends its generated trace ID
 	// here, so the registry's audit record shares it; a call with one sends

@@ -372,6 +372,9 @@ func Run(opts Options) (*Result, error) {
 	// Spec: §7.5 (Record version floor) — the floor the previous lock
 	// records decides the version 2 records of this materialization.
 	prior, _ := ReadLock(opts.Target)
+	if err := checkLockFloor(prior); err != nil {
+		return nil, err
+	}
 	opts.recordFloor = prior != nil && prior.DeliveryRecord == version.DeliveryRecordV3
 	if opts.PreserveToggles && prior != nil {
 		opts.toggleLayers = toggleLayersOf(prior.Toggles.Add)
@@ -1356,6 +1359,22 @@ func reconcileOrphanConfig(target, rel, merge string, keep func(id string) bool)
 	if err := materialize.RewriteStale(target, rel, strip); err != nil {
 		fmt.Fprintf(os.Stderr, "sync: config reconcile: skipping %q: %v\n", rel, err)
 	}
+}
+
+// checkLockFloor refuses a lock whose top-level delivery_record names a
+// record version above the highest one this build implements. A later
+// release recorded that floor, and this build cannot tell which records it
+// admits, so accepting version 3 records under it, or rewriting it as 3 or
+// dropping it, would weaken a floor the target holds. The refusal runs before
+// any request and any write, so the lock stays as it is. Any other value
+// records no floor (recordFloor).
+//
+// Spec: §7.5.3 (Record version floor), §6.10
+func checkLockFloor(prior *LockFile) error {
+	if prior != nil && prior.DeliveryRecord > version.DeliveryRecordImplemented {
+		return &version.RecordVersionUnsupportedError{Served: prior.DeliveryRecord}
+	}
+	return nil
 }
 
 // recordFloor returns the top-level delivery_record value of the lock a run

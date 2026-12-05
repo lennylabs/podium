@@ -3,6 +3,7 @@ package server
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"strings"
 	"testing"
 
 	"github.com/lennylabs/podium/pkg/registry/core"
@@ -114,10 +115,11 @@ func TestRecordVersionSelection(t *testing.T) {
 	for v, want := range map[string]int{
 		"3": 3, " 3 ": 3, "4": 3, "2147483647": 3,
 		"": 2, "2": 2, "03": 2, "+4": 2, "-4": 2, "4.0": 2, "3.0": 2, "2147483648": 2,
-		"99999999999999999999": 2, "three": 2, "3, 4": 2,
+		"99999999999999999999": 2, "three": 2, "3, 4": 2, "4;alg=x": 2,
+		"\t3\t": 3, "3\u00a0": 2, "\u00853": 2, "3\u3000": 2, "\u20283": 2,
 	} {
-		if got := headerRecordVersion(v); got != want {
-			t.Errorf("headerRecordVersion(%q) = %d, want %d", v, got, want)
+		if got := version.RequestedRecordVersion(v); got != want {
+			t.Errorf("RequestedRecordVersion(%q) = %d, want %d", v, got, want)
 		}
 	}
 	for raw, want := range map[string]int{
@@ -127,6 +129,33 @@ func TestRecordVersionSelection(t *testing.T) {
 	} {
 		if got := bodyRecordVersion([]byte(raw)); got != want {
 			t.Errorf("bodyRecordVersion(%s) = %d, want %d", raw, got, want)
+		}
+	}
+}
+
+// Spec: §7.6.2 (Wire format), §7.2 (Delivery record version) — the batch
+// request reads delivery_record by its exact name, and a body that is not
+// JSON or whose members have the wrong type is refused.
+func TestDecodeBatchLoadRequest(t *testing.T) {
+	t.Parallel()
+	for body, want := range map[string]int{
+		`{"ids":["a"],"delivery_record":3}`:                     3,
+		`{"ids":["a"],"DELIVERY_RECORD":3}`:                     2,
+		`{"ids":["a"],"delivery_record":2,"Delivery_Record":3}`: 2,
+		`{"ids":["a"]} trailing`:                                2,
+	} {
+		req, err := decodeBatchLoadRequest(strings.NewReader(body))
+		if err != nil {
+			t.Errorf("%s: %v", body, err)
+			continue
+		}
+		if got := bodyRecordVersion(req.DeliveryRecord); got != want {
+			t.Errorf("%s: record version %d, want %d", body, got, want)
+		}
+	}
+	for _, body := range []string{`{"ids":`, `{"ids":"a"}`} {
+		if _, err := decodeBatchLoadRequest(strings.NewReader(body)); err == nil {
+			t.Errorf("%s: decoded, want a refusal", body)
 		}
 	}
 }

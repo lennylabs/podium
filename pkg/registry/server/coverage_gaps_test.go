@@ -80,65 +80,27 @@ func TestWriteObjectStoreError_NotFoundVsUnavailable(t *testing.T) {
 	})
 }
 
-// inlineBytes returns a small resource's bytes for inline delivery: the inline
-// copy on the record when present, otherwise an object-store read by content
-// hash. With no object store and no inline copy it returns an error naming the
-// resource path.
-//
-// Spec: §7.2
-func TestInlineBytes_InlineThenObjectStoreThenError(t *testing.T) {
+// Spec: §7.2 (data plane), §13.4 — inlineBytes serves the inline copy on the
+// record when present, otherwise the body admission read for the ref, and
+// refuses a small object-held ref that admission did not read rather than
+// reading it again unchecked.
+func TestInlineBytes_InlineThenAdmittedThenError(t *testing.T) {
 	t.Parallel()
-
-	t.Run("inline_copy_wins", func(t *testing.T) {
-		// An inline copy is returned without consulting the object store, so a
-		// nil store is irrelevant on this branch.
-		s := &Server{}
-		ref := store.ResourceRef{Path: "a.txt", Inline: []byte("hello")}
-		got, err := s.inlineBytes(context.Background(), ref)
-		if err != nil {
-			t.Fatalf("inlineBytes: %v", err)
-		}
-		if string(got) != "hello" {
-			t.Errorf("got %q, want %q", got, "hello")
-		}
-	})
-
-	t.Run("object_store_read", func(t *testing.T) {
-		mem := objectstore.NewMemory()
-		const hex = "abc123"
-		if err := mem.Put(context.Background(), hex, []byte("from-store"), "text/plain"); err != nil {
-			t.Fatalf("Put: %v", err)
-		}
-		s := &Server{objectStore: mem}
-		ref := store.ResourceRef{Path: "b.txt", ContentHash: "sha256:" + hex}
-		got, err := s.inlineBytes(context.Background(), ref)
-		if err != nil {
-			t.Fatalf("inlineBytes: %v", err)
-		}
-		if string(got) != "from-store" {
-			t.Errorf("got %q, want %q", got, "from-store")
-		}
-	})
-
-	t.Run("missing_object_returns_error", func(t *testing.T) {
-		s := &Server{objectStore: objectstore.NewMemory()}
-		ref := store.ResourceRef{Path: "gone.txt", ContentHash: "sha256:deadbeef"}
-		if _, err := s.inlineBytes(context.Background(), ref); err == nil {
-			t.Fatalf("expected error reading a missing object")
-		} else if !strings.Contains(err.Error(), "gone.txt") {
-			t.Errorf("error %q should name the resource path", err)
-		}
-	})
-
-	t.Run("no_object_store_no_inline", func(t *testing.T) {
-		s := &Server{}
-		ref := store.ResourceRef{Path: "c.txt", ContentHash: "sha256:x"}
-		if _, err := s.inlineBytes(context.Background(), ref); err == nil {
-			t.Fatalf("expected error when no object store is configured")
-		} else if !strings.Contains(err.Error(), "no object store configured") {
-			t.Errorf("error %q should report the missing store", err)
-		}
-	})
+	ref := store.ResourceRef{Path: "a.txt", Inline: []byte("hello")}
+	if got, err := inlineBytes(ref, map[string][]byte{"a.txt": []byte("other")}); err != nil || string(got) != "hello" {
+		t.Errorf("inline copy: %q, %v; want hello", got, err)
+	}
+	objectHeld := store.ResourceRef{Path: "b.txt", ContentHash: "sha256:abc"}
+	if got, err := inlineBytes(objectHeld, map[string][]byte{"b.txt": []byte("admitted")}); err != nil || string(got) != "admitted" {
+		t.Errorf("admitted body: %q, %v; want admitted", got, err)
+	}
+	empty := store.ResourceRef{Path: "empty.txt", ContentHash: "sha256:e3b0"}
+	if got, err := inlineBytes(empty, map[string][]byte{"empty.txt": nil}); err != nil || len(got) != 0 {
+		t.Errorf("zero-length admitted body: %q, %v; want empty", got, err)
+	}
+	if _, err := inlineBytes(objectHeld, nil); err == nil || !strings.Contains(err.Error(), "b.txt") {
+		t.Errorf("unread object-held ref: err = %v, want a refusal naming b.txt", err)
+	}
 }
 
 // presignResource builds a §7.2 large-resource link. With no object store it

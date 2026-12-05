@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"net/http"
 	"testing"
 
 	"github.com/lennylabs/podium/pkg/version"
@@ -56,5 +57,35 @@ func TestSealDelivery_FramesAnExplicitRevision(t *testing.T) {
 	})
 	if got["delivery_hash"] != want {
 		t.Errorf("delivery_hash = %v, want %s", got["delivery_hash"], want)
+	}
+}
+
+// Spec: §7.2 (Delivery record version) — the stub negotiates as a 0.8.0
+// registry does: a header from 3 to 2147483647, spaces and tabs around it
+// allowed, selects version 3 and its layer member, and every other value,
+// an absent header included, leaves a version 2 record.
+func TestNegotiateDelivery_FollowsTheRegistryRule(t *testing.T) {
+	t.Parallel()
+	for value, v3 := range map[string]bool{
+		"3": true, "4": true, "2147483647": true, " 3\t": true,
+		"": false, "2": false, "03": false, "2147483648": false, "4, 3": false,
+	} {
+		header := http.Header{}
+		if value != "" {
+			header.Set("X-Podium-Delivery-Record", value)
+		}
+		got := NegotiateDelivery(header, map[string]any{"id": "team/x"}, "team")
+		if _, ok := got["delivery_record"]; ok != v3 {
+			t.Errorf("header %q: delivery_record present = %v, want %v", value, ok, v3)
+		}
+		if _, ok := got["layer"]; ok != v3 {
+			t.Errorf("header %q: layer present = %v, want %v", value, ok, v3)
+		}
+	}
+	repeated := http.Header{}
+	repeated.Add("X-Podium-Delivery-Record", "3")
+	repeated.Add("X-Podium-Delivery-Record", "4")
+	if got := NegotiateDelivery(repeated, map[string]any{"id": "team/x"}, "team"); got["delivery_record"] != nil {
+		t.Errorf("repeated lines: delivery_record %v, want a version 2 record", got["delivery_record"])
 	}
 }
