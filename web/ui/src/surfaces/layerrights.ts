@@ -2,7 +2,11 @@
 // composes one: authorizeLayerWrite's two arms
 // (pkg/registry/server/layers.go) and authorizeLocalSource's admin arm, which
 // applies to register, update, restore, and reingest and to neither
-// unregister nor reorder. Its Go mirror is
+// unregister nor reorder. The admin arm reads the target's source type, its
+// filesystem path, and its repository, whose string isFileTransportRepo
+// classifies as the registry's go-git endpoint parser does; the fixture
+// web/ui/src/testdata/repo-transport.json, which a Go test writes from the
+// registry's classifier, keeps the two from drifting. Its Go mirror is
 // TestLayerWriteAuth_UserDefinedOwnerOrAdmin
 // (pkg/registry/server/layer_write_auth_test.go), and the two tables are
 // meant to be diffable by eye.
@@ -23,14 +27,27 @@ export type LayerOp =
 /** LayerTarget is the layer as the operation would name it: the stored record
  * for unregister, restore, reingest, and reorder; for update the stored
  * record's user_defined and owner with source_type omitted and local_path
- * taken from the patch; and for register the registration the dialog would
- * build, carrying the class it asks for and the registrant as owner.
- * LayerRecord satisfies it structurally, so a caller passes a row directly. */
+ * taken from the patch, and the stored source in the stored_ fields; and for
+ * register the registration the dialog would build, carrying the class it
+ * asks for and the registrant as owner. LayerRecord satisfies it
+ * structurally, so a caller passes a row directly. */
 export interface LayerTarget {
   user_defined?: boolean;
   owner?: string;
   source_type?: string;
   local_path?: string;
+  /** repo is the target's repository in the form the layer object reports
+   * it; a stored row carries it, and a register or update target carries
+   * none. */
+  repo?: string;
+  /** stored_source_type, stored_local_path, and stored_repo are the source
+   * of the stored layer an update names. The patch fields above decide the
+   * update; these decide a trust policy change, which re-reads the stored
+   * source through the ingest cycle it requests (§7.3.1 Local-source
+   * authorization). */
+  stored_source_type?: string;
+  stored_local_path?: string;
+  stored_repo?: string;
 }
 
 /** ownedByCaller is the panel's ownership marker. It is a property of a
@@ -47,18 +64,18 @@ export function ownedByCaller(target: LayerTarget, subject: string): boolean {
 }
 
 /** namesHostPath reports whether the operation's target names a filesystem
- * path on the registry host. It is the server predicate with its repo
- * disjunct dropped and its git carve-out kept: a stored git layer carrying a
- * local_path is admitted by the server, because the Git transport never reads
- * that path, and a client predicate without the term would hide Reingest and
- * Restore from the non-admin owner who holds them. A repository string that
- * resolves to go-git's file transport does name such a path, and the client
- * deliberately does not mirror that classifier, so a target carrying one is
- * offered the operation and answered by the registry. */
+ * path on the registry host. It is the server predicate, with its git
+ * carve-out: a stored git layer carrying a local_path is admitted by the
+ * server, because the Git transport never reads that path, and a client
+ * predicate without the term would hide Reingest and Restore from the
+ * non-admin owner who holds them. A repository string that resolves to the
+ * Git file transport names such a path, so a stored git layer on one is on
+ * the admin arm (§13.10 Layer panel). */
 export function namesHostPath(target: LayerTarget): boolean {
   return (
     target.source_type === "local" ||
-    (target.source_type !== "git" && (target.local_path ?? "") !== "")
+    (target.source_type !== "git" && (target.local_path ?? "") !== "") ||
+    isFileTransportRepo(target.repo ?? "")
   );
 }
 
@@ -77,12 +94,95 @@ export function newLayerTarget(subject: string): LayerTarget {
 }
 
 /** updateTarget is the target of an update whose patch names no filesystem
- * path: the stored layer's class and owner, with the source type omitted. The
- * layer panel's Edit control and the trust floor page's Update policy control
- * open the same dialog on the same target, so both read it from here. The
- * dialog's Local path field patches a path and builds its own target. */
-export function updateTarget(layer: LayerTarget): LayerTarget {
-  return { user_defined: layer.user_defined, owner: layer.owner };
+ * path: the stored layer's class and owner, with the patch's source type
+ * omitted, and the stored source type, path, and repository, which settle a
+ * trust policy change (mayChangeTrust). The layer panel's Edit control and the
+ * trust floor page's Update policy control open the same dialog on the same
+ * target, so both read it from here. The dialog's Local path field patches a
+ * path and builds its own target. */
+export function updateTarget(layer: LayerTarget & { repo?: string }): LayerTarget {
+  return {
+    user_defined: layer.user_defined,
+    owner: layer.owner,
+    stored_source_type: layer.source_type,
+    stored_local_path: layer.local_path,
+    stored_repo: layer.repo,
+  };
+}
+
+/** mayChangeTrust reports whether the registry would admit this caller on an
+ * update that changes the trust policy of the layer target names, a target
+ * updateTarget built. Such an update requests an ingest cycle that re-reads
+ * the stored source, so a stored source that names a filesystem path on the
+ * registry host, a local layer or a git repository on the file transport,
+ * puts it on the local-source rule's admin arm, as a reingest of that layer
+ * is. The dialog's Trust section and the trust floor page's Update policy
+ * control read it.
+ *
+ * Spec: §7.3.1 (Local-source authorization), §13.10 (Layer panel) */
+export function mayChangeTrust(
+  target: LayerTarget,
+  caps: LayerCapabilities,
+  subject: string,
+): boolean {
+  const storedHostPath = namesHostPath({
+    source_type: target.stored_source_type,
+    local_path: target.stored_local_path,
+    repo: target.stored_repo,
+  });
+  return mayTake("update", target, caps, subject) && (caps.manage_any_layer || !storedHostPath);
+}
+
+/** isFileTransportRepo reports whether a repository string, in the form the
+ * layer object reports it, names a filesystem path on the registry host, as
+ * the registry classifies the stored string through go-git's endpoint parser
+ * (isFileTransportRepo in pkg/registry/server/layer_capabilities.go):
+ *
+ * - An empty string names nothing.
+ * - [redacted], the reported form of a string whose URL does not parse,
+ *   settles nothing; the registry treats a string it cannot parse as a host
+ *   path, so the client does too.
+ * - A string with a scheme, any text without a ":" followed by "://", names
+ *   the file transport when the scheme is file in either case, and names a
+ *   host path as well when the text is no valid URL scheme, which go-git
+ *   cannot parse.
+ * - Otherwise an scp-like string, go-git's pattern below with no "/" before
+ *   the first ":", names a network endpoint, and any other string is a local
+ *   path. A one-letter host, which go-git reads as a Windows drive on a
+ *   Windows registry, is read as a local path, which withholds the control.
+ *
+ * Spec: §7.3.1 (Local-source authorization), §13.10 (Layer panel) */
+export function isFileTransportRepo(repo: string): boolean {
+  if (repo === "") {
+    return false;
+  }
+  if (repo === "[redacted]") {
+    return true;
+  }
+  if (/^[^:]+:\/\//.test(repo)) {
+    const scheme = /^([A-Za-z][A-Za-z0-9+.-]*):\/\//.exec(repo);
+    return scheme === null || scheme[1].toLowerCase() === "file";
+  }
+  return !scpLike(repo);
+}
+
+/** scpLikePattern is go-git's scp-like pattern,
+ * ^(?:([^@]+)@)?([^:\s]+):(?:([0-9]{1,5}):)?([^\\].*)$, with RE2's \s spelled
+ * as its ASCII set and RE2's . spelled as every character but a line feed. */
+const scpLikePattern = /^(?:([^@]+)@)?([^:\t\n\f\r ]+):(?:([0-9]{1,5}):)?([^\\][^\n]*)$/;
+
+/** scpLike reports whether go-git reads repo as an scp-like ssh endpoint: it
+ * matches the pattern, no "/" precedes its first ":", and it is not a
+ * one-letter drive prefix. */
+function scpLike(repo: string): boolean {
+  if (!scpLikePattern.test(repo)) {
+    return false;
+  }
+  const beforeColon = repo.slice(0, repo.indexOf(":"));
+  if (beforeColon.includes("/")) {
+    return false;
+  }
+  return !/^[A-Za-z]:/.test(repo);
 }
 
 /** mayTake reports whether the registry would admit this caller on this

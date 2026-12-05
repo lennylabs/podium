@@ -293,7 +293,10 @@ func (s *mcpServer) fetchCatalogForIncludes(include []string) map[string]ldArtif
 			return
 		}
 		for _, e := range entries {
-			out[e.ID] = ldArtifact{ID: e.ID, Type: e.Type, Summary: e.Summary}
+			// Spec: §5, §7.3.6 (Catalog read) — a registry artifact that only an
+			// overlay include: brings in carries its serving layer, as every
+			// notable entry of load_domain does.
+			out[e.ID] = ldArtifact{ID: e.ID, Type: e.Type, Summary: e.Summary, Layer: e.Layer}
 		}
 	}
 	if full {
@@ -311,6 +314,7 @@ type catalogEntry struct {
 	ID      string `json:"id"`
 	Type    string `json:"type"`
 	Summary string `json:"summary"`
+	Layer   string `json:"layer"`
 }
 
 // fetchCatalog issues GET /v1/catalog?scope=<scope> and returns the visible

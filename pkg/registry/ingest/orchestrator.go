@@ -101,6 +101,57 @@ type SourceIngestOptions struct {
 	// start changed its source type reads the new source (§7.3.1 Removed
 	// artifacts).
 	ProviderFor func(sourceType string) (source.Provider, error)
+
+	// freezeAt is the instant of the freeze check before the claim, which
+	// the cycle's ingest reuses.
+	freezeAt time.Time
+}
+
+// configChecker is a source provider that refuses a layer configuration
+// without taking a snapshot.
+type configChecker interface {
+	CheckConfig(cfg source.LayerConfig) error
+}
+
+// checkStoredSourceConfig refuses the source configuration of the layer as
+// the store holds it now, which is what the claim will find, when its
+// provider refuses it without a snapshot: the provider opts.ProviderFor
+// resolves for the stored source type, which refuses an unknown type, or
+// provider. The layer is read afresh because a start can change its source
+// after the caller read cfg (§7.3.1 Removed artifacts). A layer the read does
+// not find is left to the claim, which reports it.
+//
+// Spec: §4.7.11 (Mark reset), §7.3.1 (Removed artifacts)
+func checkStoredSourceConfig(ctx context.Context, st store.Store, provider source.Provider, cfg store.LayerConfig, opts SourceIngestOptions) error {
+	stored, err := st.GetLayerConfig(ctx, cfg.TenantID, cfg.ID)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("ingest: read layer %s: %w", cfg.ID, err)
+	}
+	p, err := claimedProvider(provider, stored, opts)
+	if err != nil {
+		return err
+	}
+	if c, ok := p.(configChecker); ok {
+		return c.CheckConfig(sourceConfig(stored))
+	}
+	return nil
+}
+
+// sourceConfig is the source provider's view of the stored layer cfg.
+func sourceConfig(cfg store.LayerConfig) source.LayerConfig {
+	return source.LayerConfig{
+		ID: cfg.ID,
+		// Spec: §7.3.1 (Repository credentials). The ingest clones with the stored
+		// value; cfg.Repo is the reportable form.
+		Repo:     cfg.CloneRepo(),
+		Ref:      cfg.Ref,
+		Root:     cfg.Root,
+		PriorRef: cfg.LastIngestedRef,
+		Path:     cfg.LocalPath,
+	}
 }
 
 // MarkReset is the §4.7.11 mark reset of a manual reingest: it clears the
@@ -158,8 +209,24 @@ func SourceIngestWithOptions(
 	if opts.Clock == nil {
 		opts.Clock = clock.Real{}
 	}
-	if err := freezeRefusal(opts.FreezeWindows, opts.Clock.Now()); err != nil {
+	// Spec: §4.7.11 (Mark reset) — the freeze decision is made once, at this
+	// instant, and the cycle's own check reuses it, so a reingest that ends
+	// in ingest.frozen is refused here, before the claim that applies a
+	// reset.
+	opts.freezeAt = opts.Clock.Now()
+	if err := freezeRefusal(opts.FreezeWindows, opts.freezeAt); err != nil {
 		return nil, err
+	}
+	// Spec: §4.7.11 (Mark reset) — a reset reingest of a layer whose source
+	// configuration the provider refuses without a snapshot, such as a git
+	// layer with no ref, is refused before the claim that would apply the
+	// reset, so the request that answers registry.invalid_argument has
+	// applied none. A cycle with no reset hands its claim back on that
+	// failure, so it needs no check here.
+	if opts.MarkReset != nil {
+		if err := checkStoredSourceConfig(ctx, st, provider, cfg, opts); err != nil {
+			return nil, err
+		}
 	}
 	claim, previous, stored, err := claimForCycle(ctx, st, cfg, opts)
 	if err != nil {
@@ -242,16 +309,7 @@ func runClaimedCycle(ctx context.Context, st store.Store, provider source.Provid
 			return supersededResult(superseded, err)
 		}
 	}
-	srcCfg := source.LayerConfig{
-		ID: cfg.ID,
-		// Spec: §7.3.1 (Repository credentials). The ingest clones with the stored
-		// value; cfg.Repo is the reportable form.
-		Repo:     cfg.CloneRepo(),
-		Ref:      cfg.Ref,
-		Root:     cfg.Root,
-		PriorRef: cfg.LastIngestedRef,
-		Path:     cfg.LocalPath,
-	}
+	srcCfg := sourceConfig(cfg)
 	snap, err := provider.Snapshot(ctx, srcCfg)
 	if err != nil {
 		// Spec: §4.7.11 (Attestation record) — a Git snapshot that reached its
@@ -307,6 +365,7 @@ func runClaimedCycle(ctx context.Context, st store.Store, provider source.Provid
 		CallerID:                   opts.CallerID,
 		ResourcePut:                opts.ResourcePut,
 		FreezeWindows:              opts.FreezeWindows,
+		FreezeAt:                   opts.freezeAt,
 		RejectAtOrAbove:            opts.RejectAtOrAbove,
 		EnforceSandboxProfile:      opts.EnforceSandboxProfile,
 		EnforceableSandboxProfiles: opts.EnforceableSandboxProfiles,

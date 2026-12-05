@@ -46,3 +46,30 @@ func TestParsePin_StillAcceptsUppercaseHexHash(t *testing.T) {
 		t.Errorf("pin = %+v, want PinContentHash with the digits as written", pin)
 	}
 }
+
+// Spec: §4.7.6 — a content pin selects the stored hash "sha256:" followed by
+// its digits in lowercase, and CanonicalPin spells both cases of one content
+// pin alike while it leaves every other pin, and a string that is no pin,
+// unchanged.
+func TestPin_ContentHashLowercasesTheDigits(t *testing.T) {
+	t.Parallel()
+	pin, err := ParsePin("sha256:" + strings.Repeat("AB", 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "sha256:" + strings.Repeat("ab", 32)
+	if got := pin.ContentHash(); got != want {
+		t.Errorf("ContentHash = %q, want %q", got, want)
+	}
+	for in, out := range map[string]string{
+		"sha256:" + strings.Repeat("AB", 32): want,
+		want:                                 want,
+		"1.2.3":                              "1.2.3",
+		"":                                   "",
+		"sha256:XYZ":                         "sha256:XYZ",
+	} {
+		if got := CanonicalPin(in); got != out {
+			t.Errorf("CanonicalPin(%q) = %q, want %q", in, got, out)
+		}
+	}
+}

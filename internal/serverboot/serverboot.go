@@ -2880,7 +2880,7 @@ func (c *Config) Settings() []Setting {
 		{"cohere_api_key", redact(c.cohereAPIKey), source("cohere_api_key", "COHERE_API_KEY")},
 		{"ollama_url", c.ollamaURL, source("ollama_url", "PODIUM_OLLAMA_URL")},
 		{"pii_redaction.enabled", boolStr(c.piiRedaction.Active()), source("pii_redaction.enabled", "PODIUM_PII_REDACTION")},
-	}, c.attestationSettings(source)...)
+	}, append(c.usage.settings(), c.attestationSettings(source)...)...)
 }
 
 // settingSource is the source `podium config show --server` prints for the
@@ -3401,6 +3401,7 @@ func (c *Config) SettingErrors() []error {
 		errs = append(errs, err)
 	}
 	errs = append(errs, c.clientFloor.errs()...)
+	errs = append(errs, c.usage.errs()...)
 	return append(errs, c.attestation.errs...)
 }
 

@@ -176,6 +176,7 @@ A second rule covers layers whose source is a filesystem path on the registry ho
 - Patch that path.
 - Restore such a layer.
 - Reingest such a layer.
+- Change the trust policy of such a layer, because the change requests a reingest. An update that restates the stored policy is not refused for it.
 
 Any other caller is refused with `auth.forbidden` carrying `details.constraint: "local_source"`, and the refusal names no path. A `git` source whose repository string resolves to the Git file transport names a host path and falls under the same rule. A `git` source that names a network endpoint does not. The rule exists because the registry process reads the path with its own rights rather than with the registrant's, so the path is an admin decision even when the layer belongs to the registrant.
 
@@ -188,7 +189,7 @@ Any other caller is refused with `auth.forbidden` carrying `details.constraint: 
 | Register a layer naming a host path, by `--local` or by a repository string on the Git file transport | Refused with `auth.forbidden`, `details.constraint: "local_source"`. |
 | List layers | Permitted, narrowed to the layers that caller's identity admits. |
 | Update, unregister, restore, reorder, or reingest a layer the caller owns | Permitted, except as the next row states. |
-| Patch a layer's filesystem path, or restore or reingest a layer that names one | Refused with `auth.forbidden`, `details.constraint: "local_source"`, including on the caller's own layer. |
+| Patch a layer's filesystem path, restore or reingest a layer that names one, or change the trust policy of such a layer | Refused with `auth.forbidden`, `details.constraint: "local_source"`, including on the caller's own layer. |
 | Any write on an admin-defined layer, or on another caller's user-defined layer | Refused with `auth.forbidden`. |
 
 [Edge cases](#edge-cases) describes which refusal a registration receives when it breaks more than one rule.

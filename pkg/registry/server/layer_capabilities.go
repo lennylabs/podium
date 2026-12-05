@@ -117,7 +117,7 @@ func (e *LayerEndpoint) authorizeLocalSource(w http.ResponseWriter, r *http.Requ
 		return true
 	}
 	writeErrorDetails(w, http.StatusForbidden, "auth.forbidden",
-		"a layer whose source is a filesystem path on the registry host may be registered, patched, restored, and reingested by a tenant admin alone; ask an administrator to run this operation, or use a git source that names a network repository",
+		"a layer whose source is a filesystem path on the registry host may be registered, patched, restored, reingested, and have its trust policy changed by a tenant admin alone; ask an administrator to run this operation, or use a git source that names a network repository",
 		map[string]any{"constraint": "local_source"})
 	return false
 }

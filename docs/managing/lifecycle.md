@@ -34,7 +34,7 @@ A reference in `delegates_to:` or `mcpServers:` names its target in one of these
 | `<id>` | `latest`. |
 | `<id>@1.2.3` | That exact version. |
 | `<id>@1.2.x` or `<id>@1.x` | The highest version in the range. A range never selects a registry-assigned version. |
-| `<id>@sha256:<hash>` | The version with that content hash. |
+| `<id>@sha256:<hash>` | The version with that content hash. The hexadecimal digits match in either case. |
 | `<id>@0.0.0-auto.<N>` | That registry-assigned version. |
 
 The `version` argument of `load_artifact` and `podium artifact show --version` take the same forms after the `@`, and `latest` applies when the argument is absent.
@@ -107,7 +107,7 @@ A `DOMAIN.md` follows the same rules. Deleting it from the source and reingestin
 
 A freeze window blocks ingest during a period such as a release cut or a year-end close. The operator declares each window under `registry.freeze_windows` in `registry.yaml`, with a `name`, a `start`, and an `end` as RFC 3339 timestamps. The registry reads the list at startup, so a new window takes effect after a restart, and every window applies to every layer of every tenant.
 
-While a window is active, the registry refuses a manual `podium layer reingest`, each tick of `podium layer watch`, and each Git webhook delivery with `ingest.frozen`. A webhook delivery cannot carry an override, so a webhook-driven layer catches up with a manual reingest after the window ends or with a break-glass reingest during it.
+While a window is active, the registry refuses a manual `podium layer reingest`, each tick of `podium layer watch`, and each Git webhook delivery with `ingest.frozen`. The registry checks the windows when the ingest starts, so a window that opens while an ingest fetches its source does not stop that ingest. A webhook delivery cannot carry an override, so a webhook-driven layer catches up with a manual reingest after the window ends or with a break-glass reingest during it.
 
 A break-glass override runs one manual reingest during an active window. Run `podium layer reingest <layer-id> --break-glass --justification <text> --approver <id> --approver <id>` with a non-empty justification and two distinct approver identities. The caller who runs the command does not count as an approver. The registry records a `freeze.break_glass` audit event that names the window, the caller, the approvers, and the justification. Review those events after each window.
 

@@ -238,8 +238,10 @@ func TestLayerWriteAuth_UpdateMarkReset(t *testing.T) {
 // auth.forbidden and the constraint local_source, and nothing is stored,
 // also when the body carries a member that a later rule of the evaluation
 // order refuses, such as an owner patch or an invalid trust mode. A tenant
-// admin is admitted, and so is the owner's update of the same layer that
-// carries no reset.
+// admin is admitted. The same refusal answers the owner's update that changes
+// the trust policy without a reset, while an update that restates the stored
+// policy, and a policy change of a layer of a network repository, are
+// admitted.
 func TestLayerUpdate_MarkResetLocalSource(t *testing.T) {
 	t.Parallel()
 	keep := func(*store.LayerConfig) {}
@@ -254,7 +256,14 @@ func TestLayerUpdate_MarkResetLocalSource(t *testing.T) {
 		{"file-repo owner reset", fileRepo, map[string]any{"reset_attestation_mark": true, "to_commit": strings.Repeat("b", 40)}, false, http.StatusForbidden},
 		{"local admin reset", keep, map[string]any{"reset_attestation_mark": true}, true, http.StatusOK},
 		{"file-repo admin reset", fileRepo, map[string]any{"reset_attestation_mark": true, "to_commit": strings.Repeat("b", 40)}, true, http.StatusOK},
-		{"local owner policy without a reset", keep, map[string]any{"trust_mode": "none"}, false, http.StatusOK},
+		// Spec: §7.3.1 (Local-source authorization) — a policy change
+		// requests a cycle that re-reads the host path, so it is on the arm;
+		// a restatement of the stored policy requests none.
+		{"local owner policy change", keep, map[string]any{"trust_mode": "none"}, false, http.StatusForbidden},
+		{"file-repo owner policy change", fileRepo, map[string]any{"trust_mode": "warn"}, false, http.StatusForbidden},
+		{"local owner restates the policy", keep, map[string]any{"trust_mode": ""}, false, http.StatusOK},
+		{"local admin policy change", keep, map[string]any{"trust_mode": "none"}, true, http.StatusOK},
+		{"network git owner policy change", networkRepo, map[string]any{"trust_mode": "none"}, false, http.StatusOK},
 		// The rule runs at the place of local-source authorization in the
 		// evaluation order, before the immutable visibility rule and the
 		// trust policy check.
@@ -274,7 +283,7 @@ func TestLayerUpdate_MarkResetLocalSource(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if resp.StatusCode != c.want || (c.want == http.StatusForbidden && (!strings.Contains(string(body), "local_source") || stored.Mark == nil)) {
+			if resp.StatusCode != c.want || (c.want == http.StatusForbidden && (!strings.Contains(string(body), "local_source") || !strings.Contains(string(body), "trust policy") || stored.Mark == nil || stored.TrustMode != "")) {
 				t.Fatalf("status %d, want %d: %s; stored record %+v", resp.StatusCode, c.want, body, stored.AttestationRecord)
 			}
 		})
@@ -330,6 +339,14 @@ func TestLayerUpdate_LocalResetWithACommitRefusedAsOnAReingest(t *testing.T) {
 			}
 		})
 	}
+}
+
+// networkRepo makes cfg a git layer of a network repository, which the
+// local-source rule does not reach.
+func networkRepo(cfg *store.LayerConfig) {
+	cfg.SourceType = "git"
+	cfg.Repo = "https://github.com/acme/own.git"
+	cfg.Ref = "main"
 }
 
 // fileRepo seeds a git layer whose repository is a file:// path on the

@@ -284,14 +284,15 @@ func (r *Registry) LoadAttestation(ctx context.Context, id layer.Identity, diges
 // package digest. A subject that a visible row matches withholds nothing,
 // because the caller already holds that name and digest, so the answer does
 // not depend on whether a hidden layer holds the same package. A subject whose
-// sha256 member is not a well-formed digest names no version. A subject that
+// sha256 member is not a well-formed digest names no version, and neither
+// does one whose name breaks the subject name character rule. A subject that
 // names no served version, such as an artifact removed after signing, names
 // nothing hidden, so a stale link keeps serving, and a row that stores no
 // package digest matches no subject. A bundle that does not parse is treated
 // as naming a hidden version, which fails closed; the registry stored only
 // bundles it verified.
 //
-// Spec: §7.3.5 (Serving bundles)
+// Spec: §7.3.5 (Serving bundles), §4.7.11 (subject rules)
 func namesHiddenVersion(raw []byte, view callerView) bool {
 	sum, err := sign.InspectAttestationBundle(raw)
 	if err != nil {
@@ -310,6 +311,15 @@ func namesHiddenVersion(raw []byte, view callerView) bool {
 		// holding its content.
 		d := s.Digest["sha256"]
 		if !isLowerHex64(d) {
+			continue
+		}
+		// A name that breaks the §4.7.11 subject name character rule names
+		// nothing, as sign.AttestationStatement.Lists matches no such name.
+		// Matching its ID part would withhold the bundle exactly when a hidden
+		// layer holds that ID and digest, so a bundle with a name such as
+		// "z@1.0.0" followed by a no-break space would tell a caller whether
+		// the hidden version exists.
+		if s.Name == "" || attest.CheckSubjectNameCharacters(s.Name) != nil {
 			continue
 		}
 		id, _ := attest.ParseSubjectName(s.Name)

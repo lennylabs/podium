@@ -247,11 +247,13 @@ func (r *resolutionCache) Close() error {
 // it and two scopes never share a key.
 //
 // Spec: §6.5 (Resolution cache)
-func resolutionKey(scope, id, version string) string {
-	if version == "" {
-		version = "latest"
+func resolutionKey(scope, id, pin string) string {
+	if pin == "" {
+		pin = "latest"
 	}
-	k := id + "@" + version
+	// Spec: §4.7.6 — the registry resolves a content pin whatever the case of
+	// its digits, so both spellings key one cached resolution.
+	k := id + "@" + version.CanonicalPin(pin)
 	if scope != "" {
 		k = scope + "|" + k
 	}

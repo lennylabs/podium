@@ -115,11 +115,16 @@ func (e *LayerEndpoint) writeUpdatedLayer(ctx context.Context, before, cfg store
 		if err := putIf(ctx, cfg, before.VisibilityState()); err != nil {
 			return cfg, before, err
 		}
-		// Spec: §7.3.1 (Patch semantics on the update body) — a write that
-		// changed the ref of a git layer emptied the last ingested
-		// reference. The write applied to the revision before carries, so
-		// the response derives the effect from before with no read back,
-		// which could fail after the write committed.
+		// Spec: §7.3.1 (Patch semantics on the update body, Removed
+		// artifacts) — the write keeps the ingest record as stored, which a
+		// cycle that ended after the read above has advanced, so the
+		// response reads the layer back as the keeping write does. A read
+		// back that fails after the write committed answers the layer
+		// derived from before: a write that changed the ref of a git layer
+		// emptied the last ingested reference.
+		if stored, err := e.store.GetLayerConfig(ctx, cfg.TenantID, cfg.ID); err == nil {
+			return stored, before, nil
+		}
 		if store.UpdateEmptiesIngestedRef(before, cfg) {
 			cfg.LastIngestedRef = ""
 		}

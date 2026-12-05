@@ -343,6 +343,23 @@ func TestResolution_ContentPinWithinTheServingLayer(t *testing.T) {
 	}
 }
 
+// Spec: §4.7.6 — resolution compares a content pin's digits in lowercase, so
+// a pin written in uppercase selects the version the lowercase pin selects,
+// on a load that names no layer and on one that names the layer.
+func TestResolution_UppercaseContentPin(t *testing.T) {
+	t.Parallel()
+	reg, st := newResRegistry(t, resWorld{})
+	team, _ := st.GetManifest(context.Background(), resTenant, "team-finance", resID, "1.2.0")
+	org, _ := st.GetManifest(context.Background(), resTenant, "org-defaults", resID, "1.0.0")
+	upper := func(h string) string { return "sha256:" + strings.ToUpper(strings.TrimPrefix(h, "sha256:")) }
+	if got := resServed(t, reg, "bob", core.LoadArtifactOptions{Version: upper(team.ContentHash)}); got != "team-finance 1.2.0 [org-defaults]" {
+		t.Errorf("bob pinned to the serving copy's hash in uppercase: %q", got)
+	}
+	if got := resServed(t, reg, "bob", core.LoadArtifactOptions{Layer: "org-defaults", Version: upper(org.ContentHash)}); got != "org-defaults 1.0.0 []" {
+		t.Errorf("bob pinned to org-defaults' hash in uppercase in its layer: %q", got)
+	}
+}
+
 // Spec: §4.7.4, §4.7.6 — the warning on a `latest` load names the newest
 // version of the layer that serves the load: a deprecated newest version of
 // an overridden copy warns no one, and the serving layer's own deprecated

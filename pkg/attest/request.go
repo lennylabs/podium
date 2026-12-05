@@ -202,7 +202,7 @@ func bindPin(pin string, rec version.DeliveryRecord) error {
 	case version.PinLatest:
 		return nil
 	case version.PinContentHash:
-		if rec.ContentHash != "sha256:"+strings.ToLower(p.Hash) {
+		if rec.ContentHash != p.ContentHash() {
 			return fail(CodeRequestMismatch, ConstraintContentHash, "the served content hash differs from the content pin", nil)
 		}
 		return nil

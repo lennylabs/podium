@@ -1846,6 +1846,15 @@ func (e *LayerEndpoint) updateAttempt(w http.ResponseWriter, r *http.Request, te
 		!e.authorizeLocalSource(w, r, cfg.SourceType, cfg.LocalPath, cfg.CloneRepo()) {
 		return false
 	}
+	// Spec: §7.3.1 (Local-source authorization), §4.7.11 (Re-evaluation) — an
+	// update that changes the trust policy requests an ingest cycle, which
+	// re-reads a layer's host path as a reingest does, so it needs the
+	// authorization of a reingest. A restatement of the stored policy requests
+	// no cycle and is not on the arm.
+	if trustP.carried() && !layer.TrustPolicyEqual(trustP.applyTo(cfg), cfg) &&
+		!e.authorizeLocalSource(w, r, cfg.SourceType, cfg.LocalPath, cfg.CloneRepo()) {
+		return false
+	}
 	// spec: §7.3.1 — the immutable visibility rule. A user-defined layer's
 	// owner and its implicit users:[owner] visibility are fixed at
 	// registration, so an assertion is refused rather than discarded and

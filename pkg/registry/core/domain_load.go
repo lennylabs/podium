@@ -233,25 +233,17 @@ func childDescription(path string, merged map[string]*manifest.Domain) string {
 // requested domain's level (where the folded artifacts have a notable
 // list to surface in); deeper levels carry descriptions only per
 // §4.5.5.
-func (r *Registry) renderSubtree(under []store.ManifestRecord, merged map[string]*manifest.Domain, path string, depth int, foldPassthrough bool, curated map[string]bool) []DomainDescriptor {
+func (r *Registry) renderSubtree(tree *domainTree, under []store.ManifestRecord, path string, depth int, foldPassthrough bool, curated map[string]bool) []DomainDescriptor {
 	if depth <= 0 {
 		return nil
 	}
-	groups := groupByImmediateChild(under, path)
-	names := make([]string, 0, len(groups))
-	for name := range groups {
-		names = append(names, name)
-	}
-	sort.Strings(names)
+	merged := tree.merged
 	var out []DomainDescriptor
-	for _, name := range names {
+	for _, name := range tree.childNames(path) {
 		childPath := joinPath(path, name)
-		if unlistedAt(childPath, merged) {
-			continue
-		}
 		renderedPath := childPath
 		if foldPassthrough {
-			renderedPath = collapsePassthroughChain(under, childPath, curated)
+			renderedPath = collapsePassthroughChain(tree, under, childPath, curated)
 		}
 		if unlistedAt(renderedPath, merged) {
 			continue
@@ -260,7 +252,7 @@ func (r *Registry) renderSubtree(under []store.ManifestRecord, merged map[string
 			Path:        renderedPath,
 			Name:        lastSegment(renderedPath),
 			Description: childDescription(renderedPath, merged),
-			Subdomains:  r.renderSubtree(under, merged, renderedPath, depth-1, foldPassthrough, curated),
+			Subdomains:  r.renderSubtree(tree, under, renderedPath, depth-1, foldPassthrough, curated),
 		})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
@@ -276,6 +268,9 @@ type CatalogEntry struct {
 	ID      string
 	Type    string
 	Summary string
+	// Layer is the caller's serving layer of the artifact, empty for a row an
+	// earlier release stored with no layer.
+	Layer string
 }
 
 // Catalog returns the visible artifacts whose canonical ID falls under scope
@@ -295,7 +290,9 @@ func (r *Registry) Catalog(ctx context.Context, id layer.Identity, scope string)
 	under := dedupeLatest(manifestsUnder(visible, scope))
 	out := make([]CatalogEntry, 0, len(under))
 	for _, m := range under {
-		out = append(out, CatalogEntry{ID: m.ArtifactID, Type: m.Type, Summary: m.Description})
+		// Spec: §7.3.6 (Catalog read), §4.6 (Same-ID copies) — each entry
+		// names the serving layer of the copy it lists.
+		out = append(out, CatalogEntry{ID: m.ArtifactID, Type: m.Type, Summary: m.Description, Layer: m.Layer})
 	}
 	return out, nil
 }

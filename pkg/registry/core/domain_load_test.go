@@ -265,3 +265,135 @@ func findSub(subs []core.DomainDescriptor, path string) *core.DomainDescriptor {
 	}
 	return nil
 }
+
+// subPaths renders the subdomain tree of subs as paths, children in
+// parentheses.
+func subPaths(subs []core.DomainDescriptor) string {
+	parts := make([]string, 0, len(subs))
+	for _, s := range subs {
+		p := s.Path
+		if len(s.Subdomains) > 0 {
+			p += "(" + subPaths(s.Subdomains) + ")"
+		}
+		parts = append(parts, p)
+	}
+	return strings.Join(parts, " ")
+}
+
+// Spec: §4.5.5 (Root domain, Unknown paths), §4.5.3, §7.3.6 (Domain listing)
+// — the subdomains load_domain renders are the child domains that exist for
+// the caller: a domain whose artifacts all arrive through include: is
+// rendered as a subdomain at the root, below a domain, and inside a nested
+// subtree, and it stops a pass-through chain; a folder whose artifacts lie
+// only under an unlisted folder, which answers domain.not_found, is not
+// rendered.
+func TestLoadDomain_SubdomainsAreTheDomainsThatExist(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	reg := dlRegistry(t, []string{"ops/run/a", "finance/ap/pay", "finance/hidden/secret/x", "team/only/deep/y"}, map[string]string{
+		"L1\x00picks":                 "---\ninclude: [\"ops/run/*\"]\n---\n",
+		"L1\x00finance/featured":      "---\ninclude: [\"ops/run/*\"]\n---\n",
+		"L1\x00finance/hidden/secret": "---\nunlisted: true\n---\n",
+		"L1\x00team/only/also":        "---\ninclude: [\"ops/run/*\"]\n---\n",
+	})
+	root, err := reg.LoadDomain(ctx, publicID, "", core.LoadDomainOptions{Depth: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := subPaths(root.Subdomains), "finance(finance/ap finance/featured) ops/run picks team/only(team/only/also team/only/deep)"; got != want {
+		t.Errorf("root subdomains = %s, want %s", got, want)
+	}
+	fin, err := reg.LoadDomain(ctx, publicID, "finance", core.LoadDomainOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := subPaths(fin.Subdomains), "finance/ap finance/featured"; got != want {
+		t.Errorf("finance subdomains = %s, want %s", got, want)
+	}
+	if _, err := reg.LoadDomain(ctx, publicID, "finance/hidden", core.LoadDomainOptions{}); err == nil {
+		t.Error("finance/hidden, which holds only an unlisted folder, resolves")
+	}
+	if _, err := reg.LoadDomain(ctx, publicID, "finance/featured", core.LoadDomainOptions{}); err != nil {
+		t.Errorf("the import-only finance/featured: %v", err)
+	}
+}
+
+// Spec: §4.5.5 (Visibility-aware counts, Folding mechanics) — the count a
+// subdomain's fold compares is the number of artifacts folding surfaces in
+// the parent's leaf set, and a subdomain whose subtree set holds an artifact
+// folding would not surface does not fold. Under fold_below_artifacts 2:
+// sparse, with one artifact of its own and two more under an unlisted folder
+// that no listed domain imports, folds and surfaces its one artifact; picks,
+// whose artifacts all arrive through include:, and mixed, with one artifact of
+// its own and one import from outside, stay subdomains; pruned, whose own
+// exclude: drops one of its two artifacts, folds and surfaces the other.
+func TestLoadDomain_FoldCountsWhatFoldingSurfaces(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	reg := dlRegistry(t, []string{
+		"ops/run/a", "ops/run/b",
+		"finance/sparse/x", "finance/sparse/hid/y", "finance/sparse/hid/z",
+		"finance/mixed/m",
+		"finance/pruned/keep", "finance/pruned/drop",
+	}, map[string]string{
+		"L1\x00finance":            "---\ndiscovery:\n  fold_below_artifacts: 2\n---\n",
+		"L1\x00finance/sparse/hid": "---\nunlisted: true\n---\n",
+		"L1\x00finance/picks":      "---\ninclude: [\"ops/run/a\"]\n---\n",
+		"L1\x00finance/mixed":      "---\ninclude: [\"ops/run/b\"]\n---\n",
+		"L1\x00finance/pruned":     "---\nexclude: [\"finance/pruned/drop\"]\n---\n",
+	})
+	res, err := reg.LoadDomain(ctx, publicID, "finance", core.LoadDomainOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := subPaths(res.Subdomains), "finance/mixed finance/picks"; got != want {
+		t.Errorf("subdomains = %s, want %s", got, want)
+	}
+	var folded []string
+	for _, n := range res.Notable {
+		folded = append(folded, n.ID+"<"+n.FoldedFrom+">")
+	}
+	if got, want := strings.Join(folded, " "), "finance/pruned/keep<pruned> finance/sparse/x<sparse>"; got != want {
+		t.Errorf("notable = %s, want %s", got, want)
+	}
+	listing, err := reg.DomainListing(ctx, publicID, core.DomainListingQuery{Path: "finance"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var listed []string
+	for _, a := range listing.Artifacts {
+		listed = append(listed, a.ID)
+	}
+	if got, want := strings.Join(listed, " "), "finance/pruned/keep finance/sparse/x"; got != want {
+		t.Errorf("direct set = %s, want %s", got, want)
+	}
+}
+
+// Spec: §4.5.5 (Visibility-aware counts) — an artifact the parent's exclude:
+// matches neither counts toward a subdomain's fold nor keeps it from folding.
+// Under fold_below_artifacts 2 with the parent excluding finance/sub/drop and
+// ops/run/b: sub, whose second artifact the parent excludes, folds and
+// surfaces one artifact, and mixed, whose import from outside the parent
+// excludes, folds as well.
+func TestLoadDomain_FoldLeavesOutWhatTheParentExcludes(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	reg := dlRegistry(t, []string{"ops/run/b", "finance/sub/keep", "finance/sub/drop", "finance/mixed/m", "finance/big/x", "finance/big/y"}, map[string]string{
+		"L1\x00finance":       "---\nexclude: [\"finance/sub/drop\", \"ops/run/b\"]\ndiscovery:\n  fold_below_artifacts: 2\n---\n",
+		"L1\x00finance/mixed": "---\ninclude: [\"ops/run/b\"]\n---\n",
+	})
+	res, err := reg.LoadDomain(ctx, publicID, "finance", core.LoadDomainOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := subPaths(res.Subdomains), "finance/big"; got != want {
+		t.Errorf("subdomains = %s, want %s", got, want)
+	}
+	var folded []string
+	for _, n := range res.Notable {
+		folded = append(folded, n.ID+"<"+n.FoldedFrom+">")
+	}
+	if got, want := strings.Join(folded, " "), "finance/mixed/m<mixed> finance/sub/keep<sub>"; got != want {
+		t.Errorf("notable = %s, want %s", got, want)
+	}
+}

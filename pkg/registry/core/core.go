@@ -812,21 +812,13 @@ func (r *Registry) LoadDomain(ctx context.Context, id layer.Identity, path strin
 	// foldedSubdomains counts how many sparse subdomains fold_below_artifacts
 	// collapses here, for the §4.5.5 / §8 domain.loaded fold summary.
 	foldedSubdomains := 0
-	groups := groupByImmediateChild(under, path)
-	childNames := make([]string, 0, len(groups))
-	for name := range groups {
-		childNames = append(childNames, name)
-	}
-	sort.Strings(childNames)
 	// §4.5.5 visibility-aware count: a listed child whose canonical
 	// descendants plus the members a DOMAIN.md in its subtree pulls in via
 	// include: number fewer than fold_below_artifacts folds.
-	folded := tree.foldedSubdomains(path, knobs.foldBelow)
-	for _, name := range childNames {
+	folded := tree.foldedSubdomains(path, knobs.foldBelow, knobs.exclude)
+	// §4.5.3: the tree's child domains leave out every unlisted subtree.
+	for _, name := range tree.childNames(path) {
 		childPath := joinPath(path, name)
-		if unlistedAt(childPath, merged) {
-			continue // §4.5.3 unlisted subtree removed from enumeration
-		}
 		if folded[childPath] {
 			// §4.5.5 folding mechanics: the folded subdomain contributes
 			// the artifacts of its subtree set whose home lies under it,
@@ -841,7 +833,7 @@ func (r *Registry) LoadDomain(ctx context.Context, id layer.Identity, path strin
 		}
 		renderedPath := childPath
 		if knobs.foldPassthrough {
-			renderedPath = collapsePassthroughChain(under, childPath, curated)
+			renderedPath = collapsePassthroughChain(tree, under, childPath, curated)
 		}
 		if unlistedAt(renderedPath, merged) {
 			continue // collapsed through an unlisted intermediate
@@ -850,7 +842,7 @@ func (r *Registry) LoadDomain(ctx context.Context, id layer.Identity, path strin
 			Path:        renderedPath,
 			Name:        lastSegment(renderedPath),
 			Description: childDescription(renderedPath, merged),
-			Subdomains:  r.renderSubtree(under, merged, renderedPath, renderDepth-1, knobs.foldPassthrough, curated),
+			Subdomains:  r.renderSubtree(tree, under, renderedPath, renderDepth-1, knobs.foldPassthrough, curated),
 		})
 	}
 	sort.Slice(res.Subdomains, func(i, j int) bool {
@@ -1025,9 +1017,9 @@ func directArtifactsOf(under []store.ManifestRecord, prefix string) []store.Mani
 // direct artifacts and no curated DOMAIN.md at the current level,
 // returning the deepest non-passthrough path. A level stops the collapse
 // when it has direct artifacts, is curated (a DOMAIN.md description,
-// body, keywords, or resolved include: members), or has more
-// than one immediate child. Used by §4.5.5 fold_passthrough_chains.
-func collapsePassthroughChain(under []store.ManifestRecord, path string, curated map[string]bool) string {
+// body, keywords, or resolved include: members), or has other than one
+// immediate child domain in tree. Used by §4.5.5 fold_passthrough_chains.
+func collapsePassthroughChain(tree *domainTree, under []store.ManifestRecord, path string, curated map[string]bool) string {
 	for {
 		if len(directArtifactsOf(under, path)) > 0 {
 			return path
@@ -1035,15 +1027,11 @@ func collapsePassthroughChain(under []store.ManifestRecord, path string, curated
 		if curated[path] {
 			return path
 		}
-		groups := groupByImmediateChild(under, path)
-		if len(groups) != 1 {
+		children := tree.childNames(path)
+		if len(children) != 1 {
 			return path
 		}
-		var only string
-		for k := range groups {
-			only = k
-		}
-		path = joinPath(path, only)
+		path = joinPath(path, children[0])
 	}
 }
 
@@ -1072,28 +1060,6 @@ func curatedDomainPaths(merged map[string]*manifest.Domain, resolveImports func(
 		}
 	}
 	return out
-}
-
-// subtreeMemberCount is the §4.5.5 visibility-aware count for the subtree
-// rooted at subtreePath: the distinct canonical artifacts in records,
-// unioned with every artifact pulled in by a DOMAIN.md include: (after
-// exclude:) anywhere in the subtree. Imported members count toward the
-// fold_below_artifacts decision so a domain whose members arrive only
-// through include: is not treated as sparse.
-func subtreeMemberCount(records []store.ManifestRecord, subtreePath string, merged map[string]*manifest.Domain, resolveImports func(include, exclude []string) []string) int {
-	seen := map[string]bool{}
-	for _, m := range records {
-		seen[m.ArtifactID] = true
-	}
-	for p, dom := range merged {
-		if dom == nil || !inPrefix(p, subtreePath) {
-			continue
-		}
-		for _, id := range resolveImports(dom.Include, dom.Exclude) {
-			seen[id] = true
-		}
-	}
-	return len(seen)
 }
 
 // resolveImports expands the §4.5.2 include/exclude globs against the
@@ -1768,6 +1734,14 @@ func (r *Registry) LoadArtifact(ctx context.Context, id layer.Identity, artifact
 	if err := CheckSessionID(opts.SessionID); err != nil {
 		return nil, err
 	}
+	// Spec: §4.6 (What a caller learns about other layers), §4.7.6 — a pin
+	// that is none of the pin forms is refused before anything is resolved,
+	// so the refusal is the same whether the ID exists, is hidden, or is held
+	// by the layer a qualified load names.
+	pin, err := version.ParsePin(opts.Version)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalidArgument, err)
+	}
 	copies, err := r.loadCopies(ctx, id, artifactID, opts)
 	if err != nil {
 		return nil, err
@@ -1855,10 +1829,6 @@ func (r *Registry) LoadArtifact(ctx context.Context, id layer.Identity, artifact
 		}
 		return res, err
 	}
-	pin, err := version.ParsePin(opts.Version)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrInvalidArgument, err)
-	}
 	// resolveIn prepares a load that layerID serves from rows, the layer's
 	// copy of the ID: the overrides member and, for a `latest` lookup, the
 	// deprecation of the layer's newest version.
@@ -1901,13 +1871,15 @@ func (r *Registry) LoadArtifact(ctx context.Context, id layer.Identity, artifact
 	serving := copies.copies[artifactID][0]
 	resolveIn(serving.layer, serving.rows)
 	if pin.Kind == version.PinContentHash {
-		if c, ok := contentPinMatch(serving.rows, "sha256:"+pin.Hash); ok {
+		// Spec: §4.7.6 — the pin's digits compare in lowercase, as every
+		// stored content_hash is written.
+		if c, ok := contentPinMatch(serving.rows, pin.ContentHash()); ok {
 			return assemble(c)
 		}
 		if opts.Layer != "" {
 			return nil, missingArtifact(artifactID)
 		}
-		return nil, fmt.Errorf("%w: no version with content hash sha256:%s", ErrNotFound, pin.Hash)
+		return nil, fmt.Errorf("%w: no version with content hash %s", ErrNotFound, pin.ContentHash())
 	}
 	versions := make([]string, 0, len(serving.rows))
 	for _, c := range serving.rows {

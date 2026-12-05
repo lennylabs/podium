@@ -445,7 +445,7 @@ GET /v1/load_artifact?id={id}&layer={layer}&version={v}&session_id={uuid}&as_adm
 |:--|:--|:--|
 | `id` | Yes | The artifact ID, as a bare canonical ID. An `id` that holds `@` is refused with `400 registry.invalid_argument`, so a layer-qualified reference such as `finance/ap/pay-invoice@layer:team-finance@1.2.0` is sent as its parts: `id`, `layer`, and `version`. |
 | `layer` | No | The ID of the layer whose copy to load, such as `team-finance`. A [layer ID](../deployment/content/layers#layer-ids) holds only characters that query encoding writes as themselves, and a value that breaks the layer ID rule is answered as a layer that does not exist. The version resolves over that layer's versions alone. An empty value is treated as absent, and an absent `layer` loads the copy of the caller's serving layer. [Layer-qualified loads](#layer-qualified-loads) describes the answer. |
-| `version` | No | The version to load. Defaults to `latest`. The version resolves within one layer's copy: the named `layer`, or the caller's serving layer. [Copies in several layers](#copies-in-several-layers) describes the serving layer. |
+| `version` | No | The version to load. Defaults to `latest`. The version resolves within one layer's copy: the named `layer`, or the caller's serving layer. [Copies in several layers](#copies-in-several-layers) describes the serving layer. A value that is no version form is refused with `400 registry.invalid_argument` before the registry reads any layer, so the answer is the same whether the ID exists, is hidden, or is held by the named layer. |
 | `session_id` | No | The session identifier, at most 256 bytes; a longer one is refused with `400 registry.invalid_argument`. The first `latest` lookup within a session records the serving layer and the version, and subsequent same-id lookups in the session reuse that copy, so the host sees a consistent snapshot. A load that names a `layer` neither reuses nor records the session's lookup. The registry records the lookup under the caller's tenant, the caller's subject (or one anonymous caller for every unauthenticated request), and the `session_id`, so another caller that sends the same `session_id` does not reuse it. A recorded copy is served only while its layer is visible to the caller and its version is still served, including after another layer of the caller's view gains the ID. The registry keeps a bounded number of these records per tenant and drops one no load has used for a while, as `PODIUM_SESSION_PIN_LIMIT` and `PODIUM_SESSION_PIN_IDLE_TIMEOUT` set; a session whose record was dropped resolves `latest` again on its next load. |
 | `as_admin` | No | `1` or `true` requests the admin diagnostic visibility override. |
 
@@ -788,7 +788,7 @@ GET /v1/attestations/{digest}
 
 `{digest}` is the attestation digest that the `attestations` member of a `load_artifact` response names, in the form `sha256:` followed by 64 lowercase hexadecimal digits.
 
-**Authorization.** A caller who can see a version that links the bundle: a served version of the caller's tenant whose layer is visible to the caller under the caller's read scope. A link names the layer, the ID, and the version of the stored version it references, and the registry matches it to the caller's visible versions by all three, so a visible version with the same ID and version in another layer does not admit the link of a hidden layer's version. The visible versions include those of a copy that another layer overrides in a load without a `layer` parameter, because the caller can load that copy by naming its layer. A bundle's statement can list every artifact of a layer, so a caller whose token carries a narrowed read scope is served the bundle only when that scope admits the ID of every artifact subject the statement lists. The registry also withholds a bundle whose statement lists an artifact subject that matches, by ID and package digest, a served version in a layer the caller cannot see, unless a version the caller sees carries the same ID and package digest. A subject that matches no served version, such as an artifact removed after the bundle was signed, withholds nothing. A subject whose `sha256` digest is empty, absent, or not 64 lowercase hexadecimal digits matches no version, including a version stored without a package digest. A withheld bundle is answered as a digest the registry does not store.
+**Authorization.** A caller who can see a version that links the bundle: a served version of the caller's tenant whose layer is visible to the caller under the caller's read scope. A link names the layer, the ID, and the version of the stored version it references, and the registry matches it to the caller's visible versions by all three, so a visible version with the same ID and version in another layer does not admit the link of a hidden layer's version. The visible versions include those of a copy that another layer overrides in a load without a `layer` parameter, because the caller can load that copy by naming its layer. A bundle's statement can list every artifact of a layer, so a caller whose token carries a narrowed read scope is served the bundle only when that scope admits the ID of every artifact subject the statement lists. The registry also withholds a bundle whose statement lists an artifact subject that matches, by ID and package digest, a served version in a layer the caller cannot see, unless a version the caller sees carries the same ID and package digest. A subject that matches no served version, such as an artifact removed after the bundle was signed, withholds nothing. A subject whose `sha256` digest is empty, absent, or not 64 lowercase hexadecimal digits matches no version, including a version stored without a package digest. A subject whose name holds a control character, a white space character, or a backslash, or is not valid UTF-8, matches no version either, as no attestation check accepts such a name. A withheld bundle is answered as a digest the registry does not store.
 
 **Response.** `200` with the bundle bytes in canonical base64 (standard alphabet with padding):
 
@@ -885,22 +885,25 @@ GET /v1/catalog?scope={path}
 
 | Parameter | Description |
 |:--|:--|
-| `scope` | The domain path prefix. |
+| `scope` | The domain path prefix. An artifact is listed when its ID is `scope` or begins with `scope` followed by `/`, so a `scope` that names one artifact lists that artifact, and a consumer resolves an include of one exact ID through it. An empty or absent `scope` lists the whole view. |
 
-**Response.** Each descriptor carries `id`, `type`, and a short `summary`. No manifest body is included.
+**Response.** `ids` holds the ID of each listed artifact in ascending byte order, and `artifacts` holds one descriptor for each, in the same order. Each descriptor carries `id`, `type`, a short `summary`, and `layer`, the caller's serving layer of the artifact. `layer` is absent for an artifact an earlier release stored with no layer. Each ID is listed once, as the copy the caller is served at its latest version, so a copy in an overridden layer is not listed. No manifest body is included.
 
 ```json
 {
   "ids": ["finance/ap/pay-invoice", "..."],
   "artifacts": [
-    { "id": "finance/ap/pay-invoice", "type": "skill", "summary": "..." }
+    { "id": "finance/ap/pay-invoice", "type": "skill", "summary": "...", "layer": "team-finance" }
   ]
 }
 ```
 
+**Errors.** A method other than `GET` returns `405 registry.invalid_argument`.
+
 **Notes.**
 
-- The client-side `load_domain` merge resolves a workspace-local `DOMAIN.md`'s globs over this set.
+- The client-side `load_domain` merge resolves a workspace-local `DOMAIN.md`'s globs over this set. A registry artifact that the merge brings into the notable list carries the `layer` of its descriptor.
+- The read loads no artifact. It changes no usage count, records no audit event, and is charged to no quota.
 
 ### Domain listing
 
@@ -1406,6 +1409,7 @@ The operations below are authorized to a caller holding the per-tenant `admin` r
 - Patching a stored layer's filesystem path.
 - Restoring a stored layer that names a filesystem path.
 - Reingesting a stored layer that names a filesystem path.
+- Changing the trust policy of a stored layer that names a filesystem path, because the update requests an ingest cycle that re-reads the path. An update whose trust policy members restate the stored policy requests no cycle and is not refused for them.
 
 Any other caller is refused with `403 auth.forbidden` carrying `details.constraint: "local_source"`, and the refusal names no filesystem path. A registry started with no identity provider configured authenticates no caller. No caller can hold the admin role there, so these operations are admitted, on the same reading the [layer write authorization](#layer-write-authorization) rule states for its own arms. On a registry started in public mode, the [operator token](#operator-token-in-public-mode) rule decides the admin arm.
 
