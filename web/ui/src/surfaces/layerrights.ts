@@ -2,7 +2,11 @@
 // composes one: authorizeLayerWrite's two arms
 // (pkg/registry/server/layers.go) and authorizeLocalSource's admin arm, which
 // applies to register, update, restore, and reingest and to neither
-// unregister nor reorder. Its Go mirror is
+// unregister nor reorder. The admin arm reads the target's source type, its
+// filesystem path, and its repository, whose string isFileTransportRepo
+// classifies as the registry's go-git endpoint parser does; the fixture
+// web/ui/src/testdata/repo-transport.json, which a Go test writes from the
+// registry's classifier, keeps the two from drifting. Its Go mirror is
 // TestLayerWriteAuth_UserDefinedOwnerOrAdmin
 // (pkg/registry/server/layer_write_auth_test.go), and the two tables are
 // meant to be diffable by eye.
@@ -32,6 +36,10 @@ export interface LayerTarget {
   owner?: string;
   source_type?: string;
   local_path?: string;
+  /** repo is the target's repository in the form the layer object reports
+   * it; a stored row carries it, and a register or update target carries
+   * none. */
+  repo?: string;
   /** stored_source_type, stored_local_path, and stored_repo are the source
    * of the stored layer an update names. The patch fields above decide the
    * update; these decide a trust policy change, which re-reads the stored
@@ -56,18 +64,18 @@ export function ownedByCaller(target: LayerTarget, subject: string): boolean {
 }
 
 /** namesHostPath reports whether the operation's target names a filesystem
- * path on the registry host. It is the server predicate with its repo
- * disjunct dropped and its git carve-out kept: a stored git layer carrying a
- * local_path is admitted by the server, because the Git transport never reads
- * that path, and a client predicate without the term would hide Reingest and
- * Restore from the non-admin owner who holds them. A repository string that
- * resolves to go-git's file transport does name such a path, and the client
- * deliberately does not mirror that classifier, so a target carrying one is
- * offered the operation and answered by the registry. */
+ * path on the registry host. It is the server predicate, with its git
+ * carve-out: a stored git layer carrying a local_path is admitted by the
+ * server, because the Git transport never reads that path, and a client
+ * predicate without the term would hide Reingest and Restore from the
+ * non-admin owner who holds them. A repository string that resolves to the
+ * Git file transport names such a path, so a stored git layer on one is on
+ * the admin arm (§13.10 Layer panel). */
 export function namesHostPath(target: LayerTarget): boolean {
   return (
     target.source_type === "local" ||
-    (target.source_type !== "git" && (target.local_path ?? "") !== "")
+    (target.source_type !== "git" && (target.local_path ?? "") !== "") ||
+    isFileTransportRepo(target.repo ?? "")
   );
 }
 
@@ -117,36 +125,64 @@ export function mayChangeTrust(
   caps: LayerCapabilities,
   subject: string,
 ): boolean {
-  const storedHostPath =
-    namesHostPath({ source_type: target.stored_source_type, local_path: target.stored_local_path }) ||
-    (target.stored_source_type === "git" && isFileTransportRepo(target.stored_repo ?? ""));
+  const storedHostPath = namesHostPath({
+    source_type: target.stored_source_type,
+    local_path: target.stored_local_path,
+    repo: target.stored_repo,
+  });
   return mayTake("update", target, caps, subject) && (caps.manage_any_layer || !storedHostPath);
 }
 
-/** isFileTransportRepo reports whether a git repository string resolves to
- * the Git file transport, as the registry's classifier of go-git endpoints
- * does: a file: URL, or a string that is neither a URL with a scheme nor an
- * scp-like user@host:path, such as /srv/repos/team.git. An empty string names
- * nothing. A URL of any other scheme, an scp-like string, and the [redacted]
- * placeholder of a stored credential's remote name a network endpoint or no
- * path the client can read, so they are left to the registry.
+/** isFileTransportRepo reports whether a repository string, in the form the
+ * layer object reports it, names a filesystem path on the registry host, as
+ * the registry classifies the stored string through go-git's endpoint parser
+ * (isFileTransportRepo in pkg/registry/server/layer_capabilities.go):
+ *
+ * - An empty string names nothing.
+ * - [redacted], the reported form of a string whose URL does not parse,
+ *   settles nothing; the registry treats a string it cannot parse as a host
+ *   path, so the client does too.
+ * - A string with a scheme, any text without a ":" followed by "://", names
+ *   the file transport when the scheme is file in either case, and names a
+ *   host path as well when the text is no valid URL scheme, which go-git
+ *   cannot parse.
+ * - Otherwise an scp-like string, go-git's pattern below with no "/" before
+ *   the first ":", names a network endpoint, and any other string is a local
+ *   path. A one-letter host, which go-git reads as a Windows drive on a
+ *   Windows registry, is read as a local path, which withholds the control.
  *
  * Spec: §7.3.1 (Local-source authorization), §13.10 (Layer panel) */
 export function isFileTransportRepo(repo: string): boolean {
-  if (repo === "" || repo === "[redacted]") {
+  if (repo === "") {
     return false;
   }
-  const scheme = /^([A-Za-z][A-Za-z0-9+.-]*):\/\//.exec(repo);
-  if (scheme !== null) {
-    return scheme[1].toLowerCase() === "file";
+  if (repo === "[redacted]") {
+    return true;
   }
-  // go-git reads user@host:path and host:path as ssh when the text before the
-  // first ":" holds no "/", and a one-letter host as a Windows drive.
-  const colon = repo.indexOf(":");
-  if (colon > 1 && !repo.slice(0, colon).includes("/")) {
+  if (/^[^:]+:\/\//.test(repo)) {
+    const scheme = /^([A-Za-z][A-Za-z0-9+.-]*):\/\//.exec(repo);
+    return scheme === null || scheme[1].toLowerCase() === "file";
+  }
+  return !scpLike(repo);
+}
+
+/** scpLikePattern is go-git's scp-like pattern,
+ * ^(?:([^@]+)@)?([^:\s]+):(?:([0-9]{1,5}):)?([^\\].*)$, with RE2's \s spelled
+ * as its ASCII set and RE2's . spelled as every character but a line feed. */
+const scpLikePattern = /^(?:([^@]+)@)?([^:\t\n\f\r ]+):(?:([0-9]{1,5}):)?([^\\][^\n]*)$/;
+
+/** scpLike reports whether go-git reads repo as an scp-like ssh endpoint: it
+ * matches the pattern, no "/" precedes its first ":", and it is not a
+ * one-letter drive prefix. */
+function scpLike(repo: string): boolean {
+  if (!scpLikePattern.test(repo)) {
     return false;
   }
-  return true;
+  const beforeColon = repo.slice(0, repo.indexOf(":"));
+  if (beforeColon.includes("/")) {
+    return false;
+  }
+  return !/^[A-Za-z]:/.test(repo);
 }
 
 /** mayTake reports whether the registry would admit this caller on this

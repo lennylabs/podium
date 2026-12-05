@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { LayerOp, LayerTarget } from './surfaces/layerrights';
 import { isFileTransportRepo, mayChangeTrust, mayTake, newLayerTarget, updateTarget } from './surfaces/layerrights';
 import { capabilitiesOf } from './session';
+import repoTransport from './testdata/repo-transport.json';
 
 // Spec: §13.10 (Layer panel, Trust floor). An update whose patch names no
 // path targets the stored class and owner alone, so the local-source rule
@@ -50,20 +51,40 @@ describe('updateTarget', () => {
     }
   });
 
-  it('classifies a repository string as go-git does', () => {
+  // Spec: §7.3.1 (Local-source authorization), §13.10 — the client reads the
+  // reported repository as the registry reads the stored one. The fixture is
+  // written from the registry's classifier by TestRepoTransportFixture, so a
+  // string the registry places on the admin arm is withheld here too. The
+  // client also withholds where the registry admits, which settles nothing on
+  // its own: a reported [redacted], and a one-letter host that a Windows
+  // registry reads as a drive.
+  it('classifies each repository string as the registry does', () => {
+    expect(repoTransport.length).toBeGreaterThan(40);
+    for (const row of repoTransport) {
+      const got = isFileTransportRepo(row.reported);
+      if (row.host_path) {
+        expect([row.input, got]).toEqual([row.input, true]);
+      } else if (row.reported !== '[redacted]' && !/^[A-Za-z]:/.test(row.reported)) {
+        expect([row.input, got]).toEqual([row.input, false]);
+      }
+    }
+  });
+
+  it('withholds where the reported repository settles nothing', () => {
     const table: [string, boolean][] = [
       ['', false],
-      ['[redacted]', false],
-      ['https://github.com/acme/layer.git', false],
-      ['ssh://git@github.com/acme/layer.git', false],
-      ['git@github.com:acme/layer.git', false],
-      ['github.com:acme/layer.git', false],
-      ['file:///srv/repos/layer.git', true],
-      ['FILE:///srv/repos/layer.git', true],
-      ['/srv/repos/layer.git', true],
-      ['./layer', true],
-      ['/srv/repos@h:x', true],
+      ['[redacted]', true],
       ['C:/repos/layer', true],
+      ['host:', true],
+      ['github.com:', true],
+      ['host:\\path', true],
+      ['git@host:\\x', true],
+      ['my host:path', true],
+      ['host\t:path', true],
+      ['user@my host:a/b', true],
+      ['git@github.com:a/b.git\n', true],
+      ['host:22:path', false],
+      ['git@github.com:acme/layer.git', false],
     ];
     for (const [repo, want] of table) {
       expect([repo, isFileTransportRepo(repo)]).toEqual([repo, want]);
@@ -107,7 +128,7 @@ describe('mayTake', () => {
   };
   /** fileTransportRow is a stored record whose repository string resolves to
    * go-git's file transport. LayerRecord satisfies LayerTarget structurally
-   * and carries Repo, which the client deliberately does not classify. */
+   * and carries the reported repo, which the client classifies. */
   const fileTransportRow = {
     user_defined: true,
     owner: 'alice@acme.com',
@@ -178,16 +199,40 @@ describe('mayTake', () => {
         subject: 'alice@acme.com',
         want: ['unregister', 'reorder'],
       },
-      // A git layer is classified on its repository string alone, which the
-      // client does not classify, so a repository that resolves to the file
-      // transport is offered the operation and answered by the registry.
+      // Spec: §13.10 (Layer panel) — a git layer is classified on its
+      // repository string, so a repository that resolves to the file
+      // transport, or that the layer object reports as [redacted], is on the
+      // admin arm for every operation that reads the source, Reingest and
+      // Restore included, and a network repository is not.
       {
         name: 'owner of a git layer whose repository is a host path',
         target: fileTransportRow,
         caps: closed,
         subject: 'alice@acme.com',
+        want: ['unregister', 'reorder'],
+      },
+      {
+        name: 'owner of a git layer whose repository is a file URL',
+        target: { ...fileTransportRow, repo: 'file:///srv/repos/alice.git' },
+        caps: closed,
+        subject: 'alice@acme.com',
+        want: ['unregister', 'reorder'],
+      },
+      {
+        name: 'owner of a git layer whose repository is reported redacted',
+        target: { ...fileTransportRow, repo: '[redacted]' },
+        caps: closed,
+        subject: 'alice@acme.com',
+        want: ['unregister', 'reorder'],
+      },
+      {
+        name: 'owner of a git layer on a network repository',
+        target: { ...fileTransportRow, repo: 'git@github.com:alice/layer.git' },
+        caps: closed,
+        subject: 'alice@acme.com',
         want: ops,
       },
+      { name: 'admin on a git layer whose repository is a host path', target: fileTransportRow, caps: admin, subject: 'bob@acme.com', want: ops },
       // A git layer carrying a stored path is admitted: the Git transport
       // never reads that path, and the server admits the same layer.
       {

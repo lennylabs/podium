@@ -255,6 +255,23 @@ describe('posture gating', () => {
     );
   });
 
+  // Spec: §13.10 (Layer panel), §7.3.1 (Local-source authorization) — the
+  // panel reads a git layer's repository, so the owner of a git layer whose
+  // repository resolves to the file transport holds neither Reingest nor the
+  // reset, while the owner of one on a network repository holds both.
+  it("withholds Reingest and the reset on the owner's git layer on the file transport", async () => {
+    stubRegistry([
+      [
+        staleLayer('alice-net', { user_defined: true, owner: 'alice@acme.com', repo: 'https://github.com/alice/layer.git' }),
+        staleLayer('alice-file', { user_defined: true, owner: 'alice@acme.com', repo: 'file:///srv/repos/alice.git' }),
+      ],
+    ]);
+    renderPanel(member);
+    expect(within(await row('alice-net')).queryByRole('button', { name: 'Reingest alice-net' })).not.toBeNull();
+    expect(within(await row('alice-file')).queryByRole('button', { name: 'Reingest alice-file' })).toBeNull();
+    expect((await menuEntries('alice-file')).map((entry) => entry.textContent)).not.toContain('Reset attestation mark');
+  });
+
   it('offers no reset on a layer that carries no attestation record', async () => {
     stubRegistry([[uncheckedLayer('org-defaults')]]);
     renderPanel(admin);
