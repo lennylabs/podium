@@ -31,7 +31,13 @@ func dropUnsafeLockPaths(lock *LockFile) *LockFile {
 			if err := materialize.CheckRecordedPath(a.MaterializedPath); err != nil {
 				// §4.2: the path and the ID are written as themselves
 				// unless they need quoting.
-				fmt.Fprintf(os.Stderr, "sync: stale-file cleanup: skipping lock entry %s (id %s): %v\n", manifest.QuoteForLine(a.MaterializedPath), manifest.QuoteForLine(a.ID), err)
+				// An entry that records no ID, such as one of a
+				// marketplace manifest, names no ID.
+				id := ""
+				if a.ID != "" {
+					id = " (id " + manifest.QuoteForLine(a.ID) + ")"
+				}
+				fmt.Fprintf(os.Stderr, "sync: stale-file cleanup: skipping lock entry %s%s: %v\n", manifest.QuoteForLine(a.MaterializedPath), id, err)
 				continue
 			}
 		}

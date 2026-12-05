@@ -41,11 +41,13 @@ func TestLockLines_QuoteIDsAndPaths(t *testing.T) {
 	lock := &LockFile{Artifacts: []LockArtifact{
 		{ID: zwSyncID, MaterializedPath: "../x"},
 		{ID: "ops/lf", MaterializedPath: "../a\nb"},
+		{MaterializedPath: "../noid"},
 	}}
 	stderr := captureStderr(t, func() { dropUnsafeLockPaths(lock) })
 	for _, want := range []string{
 		"skipping lock entry ../x (id " + zwSyncQuoted + "):",
 		`skipping lock entry "../a\nb" (id ops/lf):`,
+		"skipping lock entry ../noid: ",
 	} {
 		if !strings.Contains(stderr, want) {
 			t.Errorf("stderr = %q, want %q", stderr, want)
