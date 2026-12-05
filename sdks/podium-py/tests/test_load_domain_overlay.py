@@ -175,6 +175,8 @@ def test_load_domain_overlay_direct_child_notable(domain_server, tmp_path):
     d = got.get("finance/draft-helper")
     assert d is not None, result["notable"]
     assert d["overlay"] is True
+    # spec: §5, §6.4 (Overlay layer label) — the entry names its serving layer.
+    assert d["layer"] == "overlay"
     assert d["summary"] == "in-progress finance helper"
     assert d["source"] == "signal"
     assert "finance/x" in got  # registry notable retained

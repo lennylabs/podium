@@ -140,6 +140,10 @@ export interface ArtifactDescriptor {
   // registry serves for the version the result names, absent for
   // not_evaluated and on a workspace-overlay hit.
   attestation_outcome?: AttestationOutcome;
+  // spec: §5, §4.6 (Same-ID copies) — the serving layer of the result for the
+  // caller, as the registry names it; `overlay` for a hit that the workspace
+  // overlay serves (§6.4 Overlay layer label).
+  layer?: string;
 }
 
 // AttestationOutcome is the §7.2 attestation_outcome member the registry
@@ -203,6 +207,9 @@ export interface LoadDomainNotable {
   source?: string;
   folded_from?: string;
   overlay?: boolean;
+  // spec: §5 — the serving layer of the entry; `overlay` for an entry the
+  // workspace overlay serves (§6.4 Overlay layer label).
+  layer?: string;
   // spec: §7.2 (Attestation outcome of a listed artifact) — absent for
   // not_evaluated and on an overlay entry.
   attestation_outcome?: AttestationOutcome;
@@ -272,11 +279,14 @@ function overlayHasDomainContent(
 }
 
 // overlayArtifactDescriptor maps an overlay artifact to a load_domain notable
-// descriptor, tagged as overlay-sourced (§4.5.5).
+// descriptor, tagged as overlay-sourced (§4.5.5). Its layer is the overlay
+// label, the serving layer §5 requires on every notable entry (§6.4 Overlay
+// layer label).
 function overlayArtifactDescriptor(rec: OverlayArtifact): LoadDomainNotable {
   return {
     id: rec.id,
     type: rec.type,
+    layer: RESERVED_LAYER_ID,
     version: rec.version,
     summary: rec.description,
     overlay: true,
@@ -2162,6 +2172,8 @@ export class Client {
         description: h.description,
         tags: [...h.tags],
         score: fused.get(h.id) ?? 0,
+        // spec: §5, §6.4 (Overlay layer label) — the overlay serves the hit.
+        layer: RESERVED_LAYER_ID,
       });
     }
     for (const r of registryResults) {

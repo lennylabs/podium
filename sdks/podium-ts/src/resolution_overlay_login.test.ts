@@ -117,6 +117,31 @@ describe("overlay merge", () => {
     expect(res.total_matched).toBe(2);
   });
 
+  // Spec: §5, §6.4 (Overlay layer label) — every result the overlay serves
+  // carries the layer `overlay`, an overlay-only hit and a hit whose ID the
+  // registry also returns, whatever the overlay directory is called; a
+  // registry-only hit keeps the layer the registry names.
+  it("labels the hits the overlay serves overlay", async () => {
+    const overlay = join(dir, "team");
+    await overlayArtifact(overlay, "drafts/routing-helper", { desc: "validate routing numbers" });
+    await overlayArtifact(overlay, "shared/router", { desc: "local routing draft" });
+    const fetcher: typeof fetch = async () =>
+      new Response(
+        JSON.stringify({
+          total_matched: 2,
+          results: [
+            { id: "shared/router", type: "prompt", description: "routing", layer: "team" },
+            { id: "shared/legacy-router", type: "prompt", description: "old routing", layer: "team" },
+          ],
+        }),
+        { status: 200 },
+      );
+    const c = new Client({ registry: "http://reg", overlayPath: overlay, fetcher });
+    const res = await c.searchArtifacts("routing");
+    const layers = Object.fromEntries((res.results ?? []).map((r) => [r.id, r.layer]));
+    expect(layers).toEqual({ "drafts/routing-helper": "overlay", "shared/router": "overlay", "shared/legacy-router": "team" });
+  });
+
   // Spec: §7.2 (Attestation outcome of a listed artifact), §6.4 — fusing the
   // overlay keeps the outcome the registry serves on a registry hit, and an
   // overlay hit, which the registry never evaluated, carries none.

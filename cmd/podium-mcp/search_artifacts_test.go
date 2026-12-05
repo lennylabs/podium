@@ -159,6 +159,45 @@ func TestSearchArtifacts_OverlapTotalNotDoubleCounted(t *testing.T) {
 	}
 }
 
+// Spec: §5, §6.4 (Overlay layer label) — every search result the workspace
+// overlay serves carries the layer `overlay`: an overlay-only hit, and a hit
+// that shares its ID with a registry result, which the overlay replaces. A
+// registry-only hit keeps the layer the registry names.
+func TestSearchArtifacts_OverlayHitsCarryTheOverlayLayer(t *testing.T) {
+	t.Parallel()
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"query":         "variance",
+			"total_matched": 2,
+			"results": []map[string]any{
+				{"id": "shared/variance", "type": "skill", "version": "1.0.0", "description": "variance helper", "layer": "team"},
+				{"id": "registry/b", "type": "skill", "version": "1.0.0", "description": "b variance", "layer": "team"},
+			},
+		})
+	}))
+	t.Cleanup(ts.Close)
+	overlayRecord := func(id string) filesystem.ArtifactRecord {
+		return filesystem.ArtifactRecord{ID: id, Artifact: &manifest.Artifact{
+			Type: manifest.TypeSkill, Description: "local variance helper for the workspace", Version: "0.1.0"}}
+	}
+	srv := &mcpServer{
+		cfg:     &config{registry: ts.URL},
+		http:    &http.Client{},
+		overlay: []filesystem.ArtifactRecord{overlayRecord("shared/variance"), overlayRecord("overlay/variance-draft")},
+	}
+	body := srv.searchArtifacts(map[string]any{"query": "variance", "top_k": float64(10)}).(map[string]any)
+	layers := map[string]any{}
+	for _, r := range body["results"].([]map[string]any) {
+		layers[r["id"].(string)] = r["layer"]
+	}
+	want := map[string]any{"shared/variance": "overlay", "overlay/variance-draft": "overlay", "registry/b": "team"}
+	for id, layer := range want {
+		if layers[id] != layer {
+			t.Errorf("%s: layer = %v, want %v (all: %v)", id, layers[id], layer, layers)
+		}
+	}
+}
+
 // Spec: §6.4.1 — an overlay-only draft (absent from the registry's
 // returned results) adds exactly one to the registry's pre-truncation total.
 func TestSearchArtifacts_OverlayOnlyAddsOne(t *testing.T) {

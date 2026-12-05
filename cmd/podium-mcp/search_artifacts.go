@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"sort"
+
+	"github.com/lennylabs/podium/pkg/layer/layerid"
 )
 
 // searchArtifacts fans the §5 search_artifacts call out to the
@@ -281,8 +283,11 @@ func rrfFuse(registry []map[string]any, topK int, locals ...[]localSearchResult)
 		} else if fromLocal && e.descriptor["overlay"] != true {
 			// Annotate the merged descriptor when the local stream
 			// supplies it so the host knows the hit also lives on
-			// the workspace overlay.
+			// the workspace overlay. The overlay replaces the registry's
+			// copy of the ID (§6.4), so the overlay serves the hit and
+			// its §5 layer is the overlay label.
 			e.descriptor["overlay"] = true
+			e.descriptor["layer"] = layerid.Reserved
 		}
 		e.score += 1.0 / (k + float64(rank+1))
 	}
@@ -301,6 +306,7 @@ func rrfFuse(registry []map[string]any, topK int, locals ...[]localSearchResult)
 				"version":     r.Version,
 				"description": r.Description,
 				"score":       r.Score,
+				"layer":       layerid.Reserved,
 				"overlay":     true,
 			}
 			if len(r.Tags) > 0 {

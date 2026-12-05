@@ -148,6 +148,28 @@ def test_search_artifacts_fuses_overlay(artifacts_server, tmp_path):
     assert res.total_matched == 2  # overlay-only id enlarges the count
 
 
+# Spec: §5, §6.4 (Overlay layer label) — every result the overlay serves
+# carries the layer `overlay`, both an overlay-only hit and a hit whose ID the
+# registry also returns, whatever the overlay directory is called, and a
+# registry-only hit keeps the layer the registry names.
+def test_search_artifacts_labels_overlay_hits(artifacts_server, tmp_path):
+    overlay = tmp_path / "team"
+    _overlay_artifact(str(overlay), "drafts/routing-helper", desc="validate routing numbers")
+    _overlay_artifact(str(overlay), "shared/router", desc="local routing draft")
+    artifacts_server.next_response = {
+        "query": "routing",
+        "total_matched": 2,
+        "results": [
+            {"id": "shared/router", "type": "prompt", "description": "routing", "layer": "team"},
+            {"id": "shared/legacy-router", "type": "prompt", "description": "old routing", "layer": "team"},
+        ],
+    }
+    base = f"http://127.0.0.1:{artifacts_server.server_address[1]}"
+    res = Client(registry=base, overlay_path=str(overlay)).search_artifacts("routing")
+    layers = {r.id: r.layer for r in res.results}
+    assert layers == {"drafts/routing-helper": "overlay", "shared/router": "overlay", "shared/legacy-router": "team"}
+
+
 # Spec: §7.2 (Attestation outcome of a listed artifact), §6.4 — fusing the
 # overlay keeps the outcome the registry serves on a registry hit, and an
 # overlay hit carries none.

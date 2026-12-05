@@ -142,6 +142,11 @@ class ArtifactDescriptor:
     # workspace-overlay hit. The registry asserts it; the SDK checks
     # attestations at load under its own consumer trust policy.
     attestation_outcome: dict[str, Any] | None = None
+    # spec: §5, §4.6 (Same-ID copies) — the serving layer of the result for
+    # the caller, as the registry names it; ``overlay`` for a hit that the
+    # workspace overlay serves (§6.4 Overlay layer label). Empty when the
+    # registry names none.
+    layer: str = ""
 
 
 @dataclass
@@ -767,10 +772,15 @@ def _unique_append(dst: list[str], src: list[str]) -> list[str]:
 
 
 def _overlay_artifact_descriptor(art: "_overlay.OverlayArtifact") -> dict[str, Any]:
-    """Map an overlay artifact to a notable descriptor, tagged overlay-sourced."""
+    """Map an overlay artifact to a notable descriptor, tagged overlay-sourced.
+
+    spec: §5, §6.4 (Overlay layer label) — every notable entry carries its
+    serving layer, and an entry the overlay serves carries ``overlay``.
+    """
     return {
         "id": art.id,
         "type": art.type,
+        "layer": RESERVED_LAYER_ID,
         "version": art.version,
         "summary": art.description,
         "overlay": True,
@@ -1686,6 +1696,8 @@ class Client:
                 frontmatter=r.get("frontmatter", ""),
                 # spec: §7.2 — the served attestation outcome of the result.
                 attestation_outcome=r.get("attestation_outcome"),
+                # spec: §5 — the serving layer of the result.
+                layer=r.get("layer") if isinstance(r.get("layer"), str) else "",
             )
             for r in body.get("results", []) or []
         ]
@@ -1740,6 +1752,8 @@ class Client:
         by_id: dict[str, ArtifactDescriptor] = {r.id: r for r in registry_results}
         for art in overlay_hits:
             # Overlay precedence: overwrite any same-id registry descriptor.
+            # spec: §5, §6.4 (Overlay layer label) — the overlay serves the
+            # hit, so its layer is the overlay label.
             by_id[art.id] = ArtifactDescriptor(
                 id=art.id,
                 type=art.type,
@@ -1747,6 +1761,7 @@ class Client:
                 description=art.description,
                 tags=list(art.tags),
                 score=fused.get(art.id, 0.0),
+                layer=RESERVED_LAYER_ID,
             )
         for desc in registry_results:
             if desc.id in by_id and desc.id not in overlay_ids:
