@@ -957,6 +957,9 @@ type CatalogEntry struct {
 	ID      string `json:"id"`
 	Type    string `json:"type,omitempty"`
 	Summary string `json:"summary,omitempty"`
+	// Layer is the caller's serving layer of the artifact, absent for a row
+	// an earlier release stored with no layer (§7.3.6 Catalog read).
+	Layer string `json:"layer,omitempty"`
 }
 
 // handleCatalog serves §4.5.2 GET /v1/catalog?scope=<path>, returning the
@@ -980,7 +983,7 @@ func (s *Server) handleCatalog(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, e := range entries {
 		resp.Ids = append(resp.Ids, e.ID)
-		resp.Artifacts = append(resp.Artifacts, CatalogEntry{ID: e.ID, Type: e.Type, Summary: e.Summary})
+		resp.Artifacts = append(resp.Artifacts, CatalogEntry{ID: e.ID, Type: e.Type, Summary: e.Summary, Layer: e.Layer})
 	}
 	writeJSON(w, http.StatusOK, resp)
 }

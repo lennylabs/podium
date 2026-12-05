@@ -36,8 +36,9 @@ func catalogFixture(t *testing.T) *httptest.Server {
 	return ts
 }
 
-// spec: §4.5.2 — GET /v1/catalog?scope= returns the visible
-// catalog under the scope prefix: a flat id list plus lean descriptors.
+// spec: §4.5.2, §7.3.6 (Catalog read) — GET /v1/catalog?scope= returns the
+// visible catalog under the scope prefix: a flat id list plus lean
+// descriptors, each naming its serving layer.
 func TestHandleCatalog_ScopeFilter(t *testing.T) {
 	t.Parallel()
 	ts := catalogFixture(t)
@@ -63,8 +64,8 @@ func TestHandleCatalog_ScopeFilter(t *testing.T) {
 	for _, a := range out.Artifacts {
 		if a.ID == "finance/ap/pay" {
 			found = true
-			if a.Type != "skill" || a.Summary != "pay vendors" {
-				t.Errorf("descriptor = %+v, want type/summary", a)
+			if a.Type != "skill" || a.Summary != "pay vendors" || a.Layer != "L" {
+				t.Errorf("descriptor = %+v, want type, summary, and the serving layer L", a)
 			}
 		}
 		if a.ID == "other/thing" {

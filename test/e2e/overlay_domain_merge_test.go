@@ -116,3 +116,53 @@ func TestOverlayDomainMerge_NewSubdomainAndUnlisted(t *testing.T) {
 		t.Errorf("registry subdomain finance/ap dropped: %v", result["subdomains"])
 	}
 }
+
+// Spec: §7.3.6 (Catalog read), §5, §6.4 — GET /v1/catalog names the serving
+// layer of each artifact it lists, and a registry artifact that only a
+// workspace-overlay DOMAIN.md include: brings into a domain's notable list
+// carries that serving layer in podium-mcp's load_domain, as the artifacts
+// the registry renders do.
+func TestOverlayDomainMerge_ImportedRegistryArtifactNamesItsLayer(t *testing.T) {
+	t.Parallel()
+	srv := startServer(t, writeRegistry(t, map[string]string{
+		"finance/ap/pay/ARTIFACT.md":  agentArtifact("pay"),
+		"ops/run/restart/ARTIFACT.md": agentArtifact("restart"),
+	}))
+	var load struct {
+		Layer string `json:"layer"`
+	}
+	getJSON(t, srv.BaseURL+"/v1/load_artifact?id=ops/run/restart", &load)
+	if load.Layer == "" {
+		t.Fatal("the load names no serving layer")
+	}
+	var catalog struct {
+		Artifacts []struct {
+			ID    string `json:"id"`
+			Layer string `json:"layer"`
+		} `json:"artifacts"`
+	}
+	getJSON(t, srv.BaseURL+"/v1/catalog?scope=ops", &catalog)
+	if len(catalog.Artifacts) != 1 || catalog.Artifacts[0].ID != "ops/run/restart" || catalog.Artifacts[0].Layer != load.Layer {
+		t.Errorf("catalog = %+v, want ops/run/restart in layer %s", catalog.Artifacts, load.Layer)
+	}
+
+	overlay := t.TempDir()
+	writeOverlayFile(t, overlay, "finance/DOMAIN.md", "---\ninclude: [\"ops/run/*\"]\n---\n")
+	res := mcpExec(t, append(mcpServerEnv(t, srv.BaseURL), "PODIUM_HARNESS=none", "PODIUM_OVERLAY_PATH="+overlay),
+		toolCall(1, "load_domain", map[string]any{"path": "finance"}))
+	result := rpcResult(t, res.Stdout, 1)
+	notable, _ := result["notable"].([]any)
+	found := false
+	for _, n := range notable {
+		m, _ := n.(map[string]any)
+		if m["id"] == "ops/run/restart" {
+			found = true
+			if m["layer"] != load.Layer {
+				t.Errorf("imported notable entry = %v, want layer %s", m, load.Layer)
+			}
+		}
+	}
+	if !found {
+		t.Errorf("ops/run/restart missing from the notable list: %v", notable)
+	}
+}

@@ -268,6 +268,9 @@ type CatalogEntry struct {
 	ID      string
 	Type    string
 	Summary string
+	// Layer is the caller's serving layer of the artifact, empty for a row an
+	// earlier release stored with no layer.
+	Layer string
 }
 
 // Catalog returns the visible artifacts whose canonical ID falls under scope
@@ -287,7 +290,9 @@ func (r *Registry) Catalog(ctx context.Context, id layer.Identity, scope string)
 	under := dedupeLatest(manifestsUnder(visible, scope))
 	out := make([]CatalogEntry, 0, len(under))
 	for _, m := range under {
-		out = append(out, CatalogEntry{ID: m.ArtifactID, Type: m.Type, Summary: m.Description})
+		// Spec: §7.3.6 (Catalog read), §4.6 (Same-ID copies) — each entry
+		// names the serving layer of the copy it lists.
+		out = append(out, CatalogEntry{ID: m.ArtifactID, Type: m.Type, Summary: m.Description, Layer: m.Layer})
 	}
 	return out, nil
 }
