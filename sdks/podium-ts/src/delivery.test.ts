@@ -28,7 +28,7 @@ import {
   type Served,
   type Verification,
 } from "./delivery.js";
-import { BatchResult, Client, LoadedArtifact, RegistryError } from "./index.js";
+import { BatchResult, Client, LoadedArtifact, RecordVersionUnsupported, RegistryError } from "./index.js";
 import {
   b64,
   isolateVerification,
@@ -86,6 +86,22 @@ async function expectCode(p: Promise<unknown> | (() => unknown), code: string): 
   return err as RegistryError;
 }
 
+// checkRefusal asserts that err carries the case's code and, for a record
+// version refusal, the served and implemented versions (§4.7.10 step 2,
+// §6.10).
+function checkRefusal(c: Case, err: RegistryError | undefined): void {
+  expect(err?.code).toBe(c.outcome);
+  const served = c.served as number | undefined;
+  expect(err instanceof RecordVersionUnsupported).toBe(served !== undefined);
+  if (served !== undefined) {
+    expect(err?.details).toEqual({ served, implemented: 3 });
+    expect(err?.retryable).toBe(false);
+    expect(err?.message).toBe(
+      `The registry served delivery record version ${served}, which this release of the Podium client does not implement; update the client.`,
+    );
+  }
+}
+
 // verifyResponse runs steps 1 to 7 on a load_artifact body and returns the
 // served record, fetching linked bodies from fetched.
 async function verifyResponse(body: Uint8Array, fetched: Record<string, Uint8Array>): Promise<Served> {
@@ -114,7 +130,7 @@ describe("delivery vectors", () => {
       it("reaches the declared outcome", async () => {
         const body = unb64(c.body_base64 as string);
         if (c.outcome !== OK) {
-          await expectCode(verifyResponse(body, fetchedOf(c)), c.outcome);
+          checkRefusal(c, await expectCode(verifyResponse(body, fetchedOf(c)), c.outcome));
           return;
         }
         const s = await verifyResponse(body, fetchedOf(c));
@@ -144,8 +160,8 @@ describe("delivery vectors", () => {
         expect(entries).toHaveLength(want.length);
         for (const [i, entry] of entries.entries()) {
           if (want[i].outcome !== OK) {
-            if (entry.error) expect(entry.error.code).toBe(want[i].outcome);
-            else await expectCode(checkDelivery(entry.served as Served, NEVER), want[i].outcome);
+            if (entry.error) checkRefusal(want[i], entry.error as RegistryError);
+            else checkRefusal(want[i], await expectCode(checkDelivery(entry.served as Served, NEVER), want[i].outcome));
             continue;
           }
           expect(entry.error).toBeUndefined();

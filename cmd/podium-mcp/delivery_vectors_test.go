@@ -29,6 +29,9 @@ type responseVector struct {
 	BodyBase64 string            `json:"body_base64"`
 	Fetched    map[string]string `json:"fetched"`
 	Outcome    string            `json:"outcome"`
+	// Served is the record version a materialize.record_version_unsupported
+	// case reports in details.served.
+	Served int `json:"served"`
 }
 
 // vectorObjects is an http.RoundTripper that answers each request whose URL
@@ -104,6 +107,15 @@ func TestDeliveryVectors_MCP(t *testing.T) {
 			}
 			if !strings.HasPrefix(got, tc.Outcome) {
 				t.Errorf("error = %q, want a leading %s", got, tc.Outcome)
+			}
+			// Spec: §4.7.10 step 2, §6.10 — a record version refusal carries
+			// the served and implemented versions in details.
+			if tc.Served != 0 {
+				m, _ := out.(map[string]any)
+				details, _ := m["details"].(map[string]any)
+				if details["served"] != tc.Served || details["implemented"] != version.DeliveryRecordImplemented || m["retryable"] != false {
+					t.Errorf("record version refusal = %v, want served %d and implemented 3, not retryable", out, tc.Served)
+				}
 			}
 			if entries, _ := os.ReadDir(dest); len(entries) != 0 {
 				t.Errorf("a refused case wrote to the destination: %v", entries)

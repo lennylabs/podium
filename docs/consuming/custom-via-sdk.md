@@ -146,6 +146,10 @@ except ClientVersionUnsupported as err:
 
 In TypeScript, the rejection is a `ClientVersionUnsupported` whose `message` is the notice alone. The registry applies the minimum to the client name `sdk` only, so a program that sets `client_name` (`clientName`) to its own name is not refused. A Python pre-release or development build reports a PEP 440 version such as `0.8.0rc1`, which the registry does not compare and so admits. A TypeScript SDK used from a source checkout or through `npm link` reports `0.0.0-dev`, which is lower than every minimum, so the registry refuses it whenever `sdk` has a minimum.
 
+### Unsupported record version
+
+A registry of a later release can serve a delivery record version that this SDK release does not implement. The load then raises `RecordVersionUnsupported`, a subclass of `RegistryError` with the code `materialize.record_version_unsupported`, before the SDK reads any other member of the record. Its message and its string form in Python, and its `message` in TypeScript, are the upgrade notice alone. Its `details` carry `served`, the served version, and `implemented`, the highest version the SDK implements, and it is not retryable. A bulk-load item that carries such a record is returned with `status: "error"` and the same error. The refusal reaches a program that sets its own `client_name`, which the client version floor does not refuse. [Later record versions](../reference/http-api#later-record-versions) describes the rule.
+
 ---
 
 ## Authenticate
@@ -486,6 +490,7 @@ The tenant's materialization rate can refuse an item in a `load_artifacts` reque
 | Every signed load fails with `materialize.signature_invalid`. | A key file at the default path, `~/.podium/standalone/registry-signing.key`, is left over from an earlier standalone registry. It counts as a configured key whether or not it holds the key of the registry the client reaches, so the policy resolves to `always` with an unrelated key. | Give the client the registry's key through `verify_keys` or `PODIUM_SIGNATURE_VERIFY_KEY`, or set the policy to `never`. |
 | The client fails with `config.signature_provider_unavailable` before any request. | The policy is `always` and no usable key resolves, or the Python `podium-sdk[verify]` extra is missing. | Configure a verification key, or install the SDK with `pip install 'podium-sdk[verify]'`. |
 | Requests fail with `ClientVersionUnsupported`. | The registry's minimum version for the SDK is above the installed release. | Upgrade the SDK to the version in `err.details["minimum"]` or later. |
+| Loads fail with `RecordVersionUnsupported`. | The registry runs a later release and served a delivery record version that the installed SDK does not implement. | Upgrade the SDK to a release that implements the version in `err.details["served"]`. |
 | Requests fail with `auth.token_expired`. | The device-code access token expired. The SDK does not refresh it. | Run `login()`, or the start and finish pair, again. |
 | `finish_login` fails with reason `consumed`. | A handle is single-use, and an earlier finish call used it. | Call `start_login()` again to obtain a new handle. |
 
