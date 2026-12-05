@@ -4,7 +4,7 @@ Project-wide rule for keeping `test/manual-validation.md` current with what user
 
 ## Top-level principle
 
-A pull request that adds or changes a user surface adds a manual validation scenario for it, or updates the scenario that already covers it, in the same pull request. A change that leaves every user surface as it was needs no scenario. The automated suites cover the rest, and the document stays a release checklist.
+A pull request that adds, modifies, or removes a user surface adds a manual validation scenario for it, or updates the scenario that already covers it, in the same pull request. A change that leaves every user surface as it was needs no scenario. The automated suites cover changes that alter no user surface, which keeps the document a release checklist.
 
 ## What counts as a user surface
 
@@ -14,11 +14,13 @@ A user surface is something a user, an author, or an operator invokes, configure
 - an HTTP route, status code, header, request member, response member, or error code;
 - an MCP meta-tool, resource, argument, or result member;
 - the public API of a language SDK;
-- an environment variable, `registry.yaml` key, `sync.yaml` key, or Helm chart value, and a startup refusal or a changed default;
+- an environment variable, `registry.yaml` key, or `sync.yaml` key, including its default and the startup refusals it causes;
 - a file that a consumer writes or reads, such as a harness layout, the sync lock, an output record, or a marketplace repository;
 - an authoring format: a manifest field, a layer layout rule, a lint code, or an ingest refusal;
+- an audit event or audit field, an outbound webhook or change-event payload, an exported span attribute, or a metric and the rule for who may read it;
+- a Helm chart resource or value, the published container image, the Compose file, or a released binary;
 - a web UI page, control, or displayed value;
-- an upgrade, migration, or rollback step an operator runs;
+- an upgrade, migration, or rollback step an operator runs; or
 - a security control a user or an operator relies on, such as a visibility rule, a signature or attestation check, or an authentication path.
 
 ## When a scenario is needed
@@ -30,22 +32,22 @@ A user surface is something a user, an author, or an operator invokes, configure
 A scenario is not needed for:
 
 - a refactor, a performance change, or an internal change that leaves every user surface as it was;
-- a fix that restores the specified behavior of a surface that a scenario already exercises, when that scenario's expected results already state the specified behavior;
-- a test-only, CI-only, documentation-only, or spec-only change;
-- a change that the automated suites cover completely and that a person would not check by hand before a release, such as a log line no one reads or an internal metric label.
+- a fix that restores the specified or documented behavior of an existing surface. When a scenario's expected result states the defective behavior, the fix corrects that expected result under *Changing an expected result*;
+- a test-only change, a CI change that alters no published artifact, a documentation-only change, or a spec-only change;
+- a change whose observable result no person reads directly, such as a log line no one reads.
 
-A small change to an existing surface gets a step in an existing scenario rather than a new scenario.
+A small change to an existing surface gets a step in an existing scenario rather than a new scenario. A scenario covers what a person checks by hand before a release, including what an automated test cannot see, and it does not repeat an automated test at the same level. The `## Manual validation` section of a proposal written under the `change-proposal` skill applies this rule.
 
 ## Changing an expected result
 
-An expected result changes only when the specified behavior changes. The pull request that edits an expected result cites the spec section or the documentation page that states the new behavior. Never rewrite an expected result to match what the build now prints. A scenario that fails against a build is a product finding until the spec shows that the new behavior is intended. The same applies to a removed check and to an expectation made looser.
+An expected result changes when the specified behavior changes, or when it contradicts the spec or the documentation as they stand. Either way, the pull request that edits it cites the spec section or the documentation page that states the behavior. Never rewrite an expected result to match what the build now prints. A scenario that fails against a build is a product finding until the spec shows that the new behavior is intended. The same applies to a removed check and to an expectation made looser.
 
 ## Writing and running the scenario
 
 - Expected results come from the spec and the documentation rather than from the output of the build.
-- The scenario follows the conventions of `test/manual-validation.md`: the isolation block, loopback ports that no other scenario binds, cleanup, commands that run under bash and under zsh, and, for a security control, a check that the control is switched on and a negative control.
-- A new scenario gets a line in the scenario index.
-- The author runs every new or changed step against the branch's build before the review, and states the result in the pull request description. A step that needs credentials or infrastructure the author lacks is marked as such in the description, with the steps that were run.
+- The scenario follows the "How to use this document" section of `test/manual-validation.md`, including its isolation block, its Conventions list, and its Cleanup step.
+- A new scenario takes the next ID after the highest one in the scenario index and adds its row there. When a merge of the base branch brings in the same ID, the branch renumbers its scenario.
+- The author runs each scenario that has a new or changed step against the branch's build before the review, and states the result in the pull request description. A scenario that needs credentials or infrastructure the author lacks is marked as such in the description, with the steps that were run.
 
 ## Review
 
@@ -53,12 +55,12 @@ The adversarial reviewer under [`merging-pull-requests.md`](merging-pull-request
 
 - A needed scenario or step that is missing is a finding. The fix adds it before the merge.
 - A scenario added for a change that needs none is a finding as well, because each scenario adds to the release checklist.
-- An expected result changed without a specified behavior change is a finding.
-- The reviewer runs each new or changed step that runs on a laptop without credentials against the branch's build, and records the result in the review. A step that needs credentials or external infrastructure is checked against the spec and recorded as not run.
+- An expected result changed without a basis under *Changing an expected result* is a finding.
+- The reviewer runs each scenario that has a new or changed step, from the isolation block through the last changed step, against the branch's build, and records the result in the review. A scenario that needs credentials or infrastructure that its Prerequisites name and the reviewer lacks is checked against the spec and recorded as not run, with the reason.
 
 ## Pull request description
 
-The description names the scenarios and steps the pull request adds or changes, or states in one sentence why none were needed, for example "No manual validation: the change restores the behavior that S12 step 4 already expects."
+A pull request that changes code under `pkg/`, `cmd/`, `internal/`, `sdks/`, `web/`, or `deploy/`, or the release workflow, names the scenarios and steps it adds or changes, or states in one sentence why none were needed, for example "No manual validation: the change restores the behavior that S12 step 4 already expects."
 
 ## Where this rule applies
 
