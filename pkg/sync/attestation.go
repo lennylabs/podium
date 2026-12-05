@@ -10,6 +10,8 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/lennylabs/podium/pkg/manifest"
+
 	"github.com/lennylabs/podium/pkg/attest"
 	"github.com/lennylabs/podium/pkg/layer"
 	"github.com/lennylabs/podium/pkg/registry/filesystem"
@@ -277,7 +279,8 @@ func checkRecord(ctx context.Context, rec *materialRecord, prior map[string][]Lo
 		return err
 	}
 	for _, w := range r.Warnings {
-		res.Warnings = append(res.Warnings, w.WarningText(rec.ID))
+		// §4.2: the warning line begins with the ID, quoted when it needs it.
+		res.Warnings = append(res.Warnings, w.WarningText(manifest.QuoteForLine(rec.ID)))
 	}
 	rec.PackageDigest = r.PackageDigest
 	rec.Attestations = lockAttestations(r.Accepted)
@@ -321,7 +324,7 @@ type SignerChange struct {
 
 // String renders the change for standard error.
 func (c SignerChange) String() string {
-	return fmt.Sprintf("%s: signers added [%s], removed [%s]", c.ID, joinSigners(c.Added), joinSigners(c.Removed))
+	return fmt.Sprintf("%s: signers added [%s], removed [%s]", manifest.QuoteForLine(c.ID), joinSigners(c.Added), joinSigners(c.Removed))
 }
 
 // joinSigners renders a list of signers.
@@ -418,5 +421,5 @@ func (a *Attestation) overlayApplies(id string) (bool, string) {
 		return true, ""
 	}
 	f := attest.NewFailure(attest.CodeAttestationUntrusted, attest.ConstraintOverlay, "")
-	return false, f.WarningText(id) + "; the overlay artifact is not applied"
+	return false, f.WarningText(manifest.QuoteForLine(id)) + "; the overlay artifact is not applied"
 }

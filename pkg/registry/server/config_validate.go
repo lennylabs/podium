@@ -71,6 +71,11 @@ var (
 type StartupConfig struct {
 	PublicMode       bool
 	IdentityProvider string
+	// IdentityProviderSource names the setting IdentityProvider came from, in
+	// the form `podium config show --server` prints a source, such as
+	// registry.yaml:identity_provider.type, so a refusal names the setting
+	// the operator wrote. Empty means PODIUM_IDENTITY_PROVIDER.
+	IdentityProviderSource string
 	// Bind is the resolved listen address (host:port). The §13.10 loopback
 	// guard inspects it when public mode is engaged.
 	Bind string
@@ -172,8 +177,8 @@ func (c StartupConfig) Validate() error {
 	// registry cannot tell whether the fronting authentication is the only
 	// path to it, so a non-loopback bind takes the same explicit opt-in.
 	if c.IdentityProvider == ExternalIdentityProvider && !c.AllowPublicBind && !isLoopbackBind(c.Bind) {
-		return fmt.Errorf("%w: PODIUM_IDENTITY_PROVIDER=external verifies no caller, so every caller that reaches the registry sees every layer, and it binds a loopback address; %q is not one (set PODIUM_ALLOW_PUBLIC_BIND=true or pass --allow-public-bind when the authentication in front of the registry is the only path to it)",
-			ErrPublicBindNonLoopback, c.Bind)
+		return fmt.Errorf("%w: %s=external verifies no caller, so every caller that reaches the registry sees every layer, and it binds a loopback address; %q is not one (set PODIUM_ALLOW_PUBLIC_BIND=true or pass --allow-public-bind when the authentication in front of the registry is the only path to it)",
+			ErrPublicBindNonLoopback, c.identityProviderSetting(), c.Bind)
 	}
 	// §6.3.3 / §13.10 "Bind restriction under trusted-headers": the provider
 	// trusts unverified identity headers, so the identity it trusts is exactly
@@ -249,8 +254,8 @@ func (c StartupConfig) validateBrowserFlow() error {
 			ErrWebUIAuthUnconfigured)
 	}
 	if c.IdentityProvider != "oidc-jwt" {
-		return fmt.Errorf("%w: the browser flow requires PODIUM_IDENTITY_PROVIDER=oidc-jwt (got %q), because the registry verifies the token it returns in __Host-podium_session against the issuer JWKS",
-			ErrWebUIAuthUnconfigured, c.IdentityProvider)
+		return fmt.Errorf("%w: the browser flow requires %s=oidc-jwt (got %q), because the registry verifies the token it returns in __Host-podium_session against the issuer JWKS",
+			ErrWebUIAuthUnconfigured, c.identityProviderSetting(), c.IdentityProvider)
 	}
 	// Unreachable: the public-mode exclusion above refuses public mode
 	// together with oidc-jwt, and without an identity provider the oidc-jwt
@@ -340,4 +345,15 @@ func isLoopbackHost(host string) bool {
 		return false
 	}
 	return ip.IsLoopback()
+}
+
+// identityProviderSetting names the setting the identity provider value came
+// from, PODIUM_IDENTITY_PROVIDER when the caller recorded no other source.
+//
+// Spec: §13.12
+func (c StartupConfig) identityProviderSetting() string {
+	if c.IdentityProviderSource != "" {
+		return c.IdentityProviderSource
+	}
+	return "PODIUM_IDENTITY_PROVIDER"
 }

@@ -11,6 +11,8 @@ import (
 	"slices"
 	"sort"
 
+	"github.com/lennylabs/podium/pkg/manifest"
+
 	"github.com/lennylabs/podium/pkg/adapter"
 	"github.com/lennylabs/podium/pkg/layer"
 	"github.com/lennylabs/podium/pkg/materialize"
@@ -242,7 +244,7 @@ func checkAssigned(ctx context.Context, assignments []assigned) ([]string, error
 			return nil, &RecordRefusedError{ID: a.source.ID, Err: err}
 		}
 		for _, w := range r.Warnings {
-			warnings = append(warnings, w.WarningText(a.source.ID))
+			warnings = append(warnings, w.WarningText(manifest.QuoteForLine(a.source.ID)))
 		}
 	}
 	return warnings, nil

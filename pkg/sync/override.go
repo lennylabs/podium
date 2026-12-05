@@ -7,6 +7,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lennylabs/podium/pkg/manifest"
+
 	"github.com/lennylabs/podium/internal/clock"
 	"github.com/lennylabs/podium/pkg/adapter"
 	"github.com/lennylabs/podium/pkg/layer"
@@ -175,7 +177,9 @@ func Override(opts OverrideOptions) (*OverrideResult, error) {
 		// include, and surface a warning.
 		layerOnDisk, onDisk := materialized[id]
 		if addedAs(lock.Toggles.Add, add) || (onDisk && !pendingRemove[id] && (add.Layer == "" || add.Layer == layerOnDisk)) {
-			warnings = append(warnings, fmt.Sprintf("%q is already materialized; --add is a no-op", add.String()))
+			// §4.2: the reference begins with the ID, written as itself
+			// unless it needs quoting.
+			warnings = append(warnings, fmt.Sprintf("%s is already materialized; --add is a no-op", manifest.QuoteForLine(add.String())))
 			continue
 		}
 		// A target holds one copy of an ID, so an add replaces an earlier

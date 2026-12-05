@@ -36,13 +36,16 @@ below assumes that.
 ### Shell
 
 The fenced blocks run under bash and under zsh, which is the macOS login shell.
-Three differences between the two shells have produced silent failures in these
+Differences between the two shells have produced silent failures in these
 scenarios before, so a block that behaves differently under one of them is a
 defect in this document. zsh does not word-split an unquoted expansion, it
 reserves `GID` as a read-only parameter holding the process group ID, and it
 expands `${1:+-H "Authorization: Bearer $1"}` as a single word, which drops the
-header and sends an authenticated caller to the registry as anonymous. Each of
-those reads as a product defect at the point it bites.
+header and sends an authenticated caller to the registry as anonymous. zsh
+also sets `MULTIOS`, so in `cmd 2>&1 >/dev/null | filter` standard output
+reaches the pipe as well as `/dev/null`; a step that filters standard error
+alone writes `{ cmd >/dev/null; } 2>&1 | filter`. Each of those reads as a
+product defect at the point it bites.
 
 ### Per-scenario isolation
 
@@ -96,6 +99,56 @@ for `go run`, and a subshell `(cd "$PODIUM_REPO" && ...)` for
 `PODIUM_SIGN=none` in its own steps, and S19, S64, S66, and S68 are the
 scenarios that do.
 
+The block cannot isolate `podium-mcp` from the account's own
+`~/.podium/sync.yaml`. `podium-mcp` reads that file from the home directory
+that the account database records for the user ID of the process, and never
+from `HOME`, so a `podium-mcp` started from this shell reads the operator's
+real file whatever the block exports. `podium sync`, the other `podium`
+commands, and the SDKs read the file under `HOME` and stay isolated. The
+account home is the operator's login home and can differ from the `HOME` the
+shell started with; `dscl . -read "/Users/$(id -un)" NFSHomeDirectory` prints
+it on macOS, and `getent passwd "$(id -u)" | cut -d: -f6` prints it on Linux.
+
+In the account's file, `defaults.registry`, `defaults.verify_signatures`, and
+`defaults.require_layer_verification` give way to `PODIUM_REGISTRY`,
+`PODIUM_VERIFY_SIGNATURES`, and `PODIUM_REQUIRE_LAYER_VERIFICATION`, so each
+scenario sets `PODIUM_REGISTRY` and `PODIUM_VERIFY_SIGNATURES` on every
+`podium-mcp` it starts, with verification on unless the policy is the
+scenario's subject. S65 step 3 and S68 step 4 read the default policy, and
+each says how to check the account's file first. The rest of the file has no
+override. `min_server_version` refuses the start of a binary whose
+version is lower, and no environment variable replaces it.
+`defaults.attestation` adds its rules to the policy, because a policy from the
+environment adds to the file's rules rather than replacing them. A top-level
+key other than `defaults`, `listing_budgets`, `profiles`, and `targets`, or an
+unknown key under `defaults`, refuses every `podium-mcp` start with
+`config.attestation_policy_unavailable`. Run the scenarios under an account
+whose `~/.podium/sync.yaml` sets no `min_server_version`, no
+`defaults.attestation`, no unknown key, and no
+`defaults.require_layer_verification: true`, and read the file under the
+account home to confirm it. The machine file `/etc/podium/sync.yaml` is
+outside the block's reach as well, so run the scenarios on a host that has
+none.
+
+A `podium-mcp` built with the `podiumtest` build tag accepts the hidden flags
+`--test-account-home` and `--test-machine-config-dir`, which replace the
+account home and the directory of the machine file. A release build defines
+neither flag, and the release workflow refuses a binary that carries the tag,
+so this build is a non-release build. It isolates `podium-mcp` fully on an
+account whose file breaks the conditions above. To use it, run this block
+after the isolation block; it puts a wrapper named `podium-mcp` first on
+`PATH` that passes both flags with empty scratch directories. Record in the
+run's results that `podium-mcp` came from this build.
+
+```bash
+mkdir -p "$WORK/mcp-test/bin" "$WORK/mcp-test/account" "$WORK/mcp-test/machine"
+go -C "$PODIUM_REPO" build -tags podiumtest -o "$WORK/mcp-test/podium-mcp" ./cmd/podium-mcp
+printf '#!/bin/sh\nexec "%s/podium-mcp" --test-account-home "%s/account" --test-machine-config-dir "%s/machine" "$@"\n' \
+  "$WORK/mcp-test" "$WORK/mcp-test" "$WORK/mcp-test" > "$WORK/mcp-test/bin/podium-mcp"
+chmod +x "$WORK/mcp-test/bin/podium-mcp"
+export PATH="$WORK/mcp-test/bin:$PATH"; hash -r
+```
+
 Confirm `which podium` prints the path under `$PODIUM_BIN`. If it prints a
 Homebrew or other path, the `PATH` export did not take; open a new shell and
 repeat.
@@ -112,6 +165,11 @@ repeat.
   on S44's, and S52 to S54 run on S51's. The Postgres and MinIO ports that
   `make services-up` publishes are shared infrastructure rather than a
   scenario's own bind.
+- `make services-up` takes the Compose project name from the directory of
+  `$PODIUM_REPO`. When that directory is not named `podium`, as for a
+  worktree, run it as `COMPOSE_PROJECT_NAME=podium make services-up`, because
+  the fixed container names `podium-postgres` and `podium-minio` otherwise
+  conflict with the containers of the main checkout's stack.
 - After a step's `/healthz` poll, run `server_alive "$SRV" <log>`, which the
   isolation block defines, with the PID variable and the log file the step
   recorded. The poll alone cannot tell the scenario's server from another
@@ -188,7 +246,7 @@ rm -rf "$WORK"
 | S30 | Offline-first cache resilience | standalone | none | none | none |
 | S31 | Import an existing skill tree into a layer | solo | none | none | none |
 | S32 | Gateway-delegated identity with trusted-headers | standalone | none | none | none |
-| S33 | Gateway-delegated providers fail closed on misconfig | standalone | none | none | none |
+| S33 | Gateway-delegated providers fail closed on misconfiguration | standalone | none | none | none |
 | S34 | Marketplace publishing through a `kind: marketplace` sync target | solo | none | none | local git |
 | S35 | Webhook receiver hardening: admin gate and SSRF policy | standalone | none | none | none |
 | S36 | Successful oidc-jwt verification against a live IdP | standalone | none | none | OIDC IdP (AD FS for the split-issuer steps) |
@@ -211,7 +269,7 @@ rm -rf "$WORK"
 | S58 | Every layer response reads in snake_case | standalone | none | none | none |
 | S59 | A personal layer's owner and visibility are fixed | standalone | none | none | Keycloak (Docker) + mkcert CA |
 | S60 | An admin-defined layer's visibility narrows | standalone | none | none | Keycloak (Docker) + mkcert CA |
-| S61 | SCIM membership does not grant under trusted-headers | standalone | none | none | none |
+| S61 | SCIM membership does not grant under `trusted-headers` | standalone | none | none | none |
 | S62 | A reingest that drops an artifact fails | standalone | none | none | none |
 | S63 | The two sync modes compose a shared merge target identically | solo then standalone | none | none | none |
 | S64 | A registry migrates its stored hashes on the first start | standalone | none | none | none |
@@ -255,9 +313,48 @@ rm -rf "$WORK"
 | S112 | The web UI's Similarity page, tab, and rail section render the overlap report in both themes | standalone | none | none | none |
 | S113 | Claude Code's top-level `when_to_use` in `SKILL.md` lints as a warning, reaches search on a SQLite registry, and stays in the materialized `SKILL.md` | solo then standalone | none | none | none |
 | S114 | The usage report counts loads, syncs, and search hits per layer, client, and harness, and reports them over time | standalone | none | none | none |
-| S115 | The usage report survives an upgrade from 0.6.0, a rollback to 0.6.0, and a second upgrade on SQLite and on Postgres | standalone then standard | none | none | Postgres (Docker) |
+| S115 | The usage report survives an upgrade from 0.6.0, a rollback to 0.6.0 by backup restore, and a second upgrade on SQLite and on Postgres | standalone then standard | none | none | Postgres (Docker) |
 | S116 | Search ranks tied artifacts by stored loads, ignores syncs, and keeps the order across a restart | standalone | none | none | none |
 | S117 | The web UI's Usage page, list lines, and rail section render the usage report in both themes | standalone | none | none | none |
+| S118 | Public mode gates layer writes and erasure behind the operator token, and a registry with no identity provider refuses a non-loopback bind | standalone | none | none | none |
+| S119 | A latest load warns when the newest version is deprecated | standalone | none | none | none |
+| S120 | Deleting an artifact's folder soft-deletes it, and restoring the folder brings it back | standalone | none | none | none |
+| S121 | Each caller is served the copy of its serving layer, and a layer-qualified load reads one layer's copy | standalone | none | none | none |
+| S122 | `podium-mcp` and `podium sync` load one layer's copy by name and report a move of the serving layer | standalone | none | none | none |
+| S123 | Layer IDs follow the layer ID rule, and declared layers keep the order and fields `registry.yaml` gives them | standalone, solo | none | none | none |
+| S124 | A store written by 0.7.0 gets its layer orders scaled once, and a stored layer whose ID breaks the rule serves nothing | standalone | none | none | none |
+| S125 | A source change of a `git` layer empties its ingested ref, and an unregister stops an ingest that is still running | standalone | none | none | none |
+| S126 | Layer writes and webhook deliveries disclose no layer the caller cannot see, and Bitbucket signatures verify | standalone | none | none | none |
+| S127 | Visibility follows the subject, the verified email, and the token's `podium:` scopes, and an unparseable `DOMAIN.md` hides its folder | standalone | none | none | none |
+| S128 | An anonymous caller sees public layers alone, visibility entries are non-empty and hold no control character, and a registry that applies no visibility says so | standalone | none | none | none |
+| S130 | A version 3 delivery record carries SHA-384 digests, a sync target keeps a record version floor that refuses a stripped request header before it writes, and `podium verify` refuses a tampered record | standalone | none | none | none |
+| S131 | A later delivery record version and a later lock floor are refused with an upgrade notice | standalone | none | none | Python 3.10+, Node.js 20+, package-index access for the SDK dependencies |
+| S132 | The registry refuses an old Podium client release with an upgrade notice before it authenticates, and the clients render the notice | standalone | none | none | none |
+| S133 | The version list, the domain listing, and the catalog read list the caller's serving copies and answer a hidden layer as a missing one | standalone | none | none | none |
+| S134 | The usage and overlap reports describe one layer's copy of an ID, and answer a hidden layer's copy as a missing one | standalone | none | none | none |
+| S135 | MCP resource requests answer failures with JSON-RPC errors, read the overlay copy, return a skill's file once, and leave out `mcp-server` artifacts | standalone | none | none | none |
+| S136 | Two identities over one `podium-mcp` cache directory keep their own resolutions and revision marks, and a `session_id` pin belongs to one caller | standalone | none | none | none |
+| S137 | A small resource in the filesystem object store is served from the bytes admission read, and an altered object is never served | standalone | none | none | none |
+| S140 | A key-signed layer under `require` ingests, and the registry serves its package digests, outcomes, bundles, coverage, and search filter | standalone | none | none | none |
+| S141 | The registry refuses unsigned, tampered, foreign-key, incomplete, and future-dated states under `require`, and stores them as `failed` under `warn` | standalone | none | none | none |
+| S142 | A replayed older signed state is refused by the attestation mark, a mark reset accepts it, and a saved trust policy is restored | standalone | none | none | none |
+| S143 | The tenant trust floor refuses policies below it, is read back with the layers it makes invalid, and fails a layer that a raised floor leaves behind | standalone | none | none | none |
+| S144 | `podium attest`, `attest import`, `attest check`, and `attest init` write, refuse, prune, and check without a registry | none | none | none | none |
+| S145 | `podium sync` and `podium verify` check author attestations under a consumer policy, pin signers, and keep the overlay off `require` IDs | standalone | none | none | none |
+| S146 | Output ownership skips a contested skill directory and holds it until `podium output release`, and a marketplace render fails its target on a refused record | standalone | none | none | none |
+| S147 | `podium-mcp` checks author attestations on each load under `require` and `warn`, and refuses an uncached bundle offline | standalone | none | none | none |
+| S148 | The Python and TypeScript SDKs check author attestations under a consumer policy | standalone | none | none | none |
+| S149 | A filesystem-source sync checks a layer signed under a root, and the signer and verifier refuse malformed hashes and 0.7.0 keyless envelopes | solo | none | none | none |
+| S150 | A SQLite store that 0.7.0 wrote migrates its keys at the first start in the default layout, refuses elsewhere until `layer-keys migrate` runs, and a store from a newer release is refused | standalone | none | none | none |
+| S151 | A Postgres store that 0.7.0 wrote refuses this build until `layer-keys migrate` runs, and the rollback restores the backup | standard | none | none | Postgres (Docker) |
+| S152 | `/metrics` is withheld behind a declared proxy, served with its token or on its own address, the denial counter moves for a missing ID, the quota read scopes storage, and every response is private to the caller's cache | standalone | none | none | none |
+| S153 | A failure inside the registry is answered with a fixed message and a `trace_id`, and the store's error stays in the log | standard | none | none | Postgres (Docker) |
+| S154 | A 0.7.0 SCIM directory file is imported once, ids are random, names are unique, a deactivated user loses its groups, PATCH applies, and each tenant's token reaches only its own directory | standalone | none | none | none |
+| S155 | Identity controls: an unrecognized provider value, a removed provider, strict group mapping, verified email, and the expected organization | standalone | none | none | none |
+| S156 | `${NAME}` references refuse the start when the variable holds no value, an environment variable beats `registry.yaml` whatever its value, `podium config show --server` names each source, and `PODIUM_SHUTDOWN_TIMEOUT` bounds a stop | standalone | none | none | none |
+| S157 | Two registries that start together on a new Postgres database both serve | standard | none | none | Postgres (Docker) |
+| S158 | Ingest refuses `.git`-aliasing names, control characters in IDs, and a skill without `SKILL.md`, and a slow Git remote fails at `PODIUM_GIT_FETCH_TIMEOUT` | standalone | none | none | none |
+| S159 | `podium sync` keeps an inject block closed, restores the operator's file byte for byte, keeps an edited stale file, refuses YAML anchors in `sync.yaml`, and refuses a `.podium` symbolic link | solo | none | none | none |
 | S160 | Request bodies over the configured limit are refused, and canonical IDs longer than 1024 characters are refused | standalone | none | none | none |
 
 ---
@@ -909,12 +1006,12 @@ reaches a running registry and the meta-tools return live results.
    printf '%s\n%s\n' \
      '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"manual","version":"0"}}}' \
      '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' \
-     | PODIUM_REGISTRY="$PODIUM_REGISTRY" podium-mcp 2>"$WORK/mcp.log" | head -40
+     | PODIUM_REGISTRY="$PODIUM_REGISTRY" PODIUM_VERIFY_SIGNATURES=always podium-mcp 2>"$WORK/mcp.log" | head -40
    ```
 
 4. Optionally, wire the bridge into Claude Code (`claude mcp add podium --
    env PODIUM_REGISTRY=$PODIUM_REGISTRY PODIUM_SIGN_KEY_PATH=$PODIUM_SIGN_KEY_PATH
-   -- $PODIUM_BIN/podium-mcp`), open the harness, and ask it to search the
+   PODIUM_VERIFY_SIGNATURES=always -- $PODIUM_BIN/podium-mcp`), open the harness, and ask it to search the
    catalog. The harness spawns the bridge outside this shell, so the entry
    names the key file the server wrote; without it the bridge resolves the key
    under the operator's real home and refuses to start with
@@ -2209,13 +2306,13 @@ registry.
    printf '%s\n%s\n' \
      '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"m","version":"0"}}}' \
      '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"search_artifacts","arguments":{"query":"skill"}}}' \
-     | PODIUM_REGISTRY="$PODIUM_REGISTRY" podium-mcp 2>/dev/null | grep -o '"id":"[^"]*"' | sort -u
+     | PODIUM_REGISTRY="$PODIUM_REGISTRY" PODIUM_VERIFY_SIGNATURES=always podium-mcp 2>/dev/null | grep -o '"id":"[^"]*"' | sort -u
 
    echo "--- with overlay: registry + local-draft ---"
    printf '%s\n%s\n' \
      '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"m","version":"0"}}}' \
      '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"search_artifacts","arguments":{"query":"skill"}}}' \
-     | PODIUM_REGISTRY="$PODIUM_REGISTRY" PODIUM_OVERLAY_PATH="$WORK/overlay" podium-mcp 2>/dev/null | grep -o '"id":"[^"]*"' | sort -u
+     | PODIUM_REGISTRY="$PODIUM_REGISTRY" PODIUM_OVERLAY_PATH="$WORK/overlay" PODIUM_VERIFY_SIGNATURES=always podium-mcp 2>/dev/null | grep -o '"id":"[^"]*"' | sort -u
    ```
 
 **Expected.**
@@ -2257,7 +2354,7 @@ cache mode.
    export PODIUM_REGISTRY=http://127.0.0.1:8124
    LOAD='{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"load_artifact","arguments":{"id":"runbook"}}}'
    INIT='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"m","version":"0"}}}'
-   printf '%s\n%s\n' "$INIT" "$LOAD" | PODIUM_REGISTRY="$PODIUM_REGISTRY" PODIUM_CACHE_DIR="$WORK/cache" podium-mcp 2>/dev/null | grep -c '"runbook"'
+   printf '%s\n%s\n' "$INIT" "$LOAD" | PODIUM_REGISTRY="$PODIUM_REGISTRY" PODIUM_CACHE_DIR="$WORK/cache" PODIUM_VERIFY_SIGNATURES=always podium-mcp 2>/dev/null | grep -c '"runbook"'
    find "$WORK/cache" -type f | head
    ```
 
@@ -2266,7 +2363,7 @@ cache mode.
    ```bash
    kill "$SRV" 2>/dev/null; wait "$SRV" 2>/dev/null
    printf '%s\n%s\n' "$INIT" "$LOAD" \
-     | PODIUM_REGISTRY="$PODIUM_REGISTRY" PODIUM_CACHE_DIR="$WORK/cache" PODIUM_CACHE_MODE=offline-first podium-mcp 2>"$WORK/offline.log" | grep -c '"runbook"'
+     | PODIUM_REGISTRY="$PODIUM_REGISTRY" PODIUM_CACHE_DIR="$WORK/cache" PODIUM_CACHE_MODE=offline-first PODIUM_VERIFY_SIGNATURES=always podium-mcp 2>"$WORK/offline.log" | grep -c '"runbook"'
    ```
 
 4. Inspect prunable cache buckets.
@@ -4784,8 +4881,9 @@ The refusal band on a row it was attempted from is validated by S57, which
 presses a control the caller was offered and then lost.
 
 **Covers.** The §7.3.1 layer read visibility rule, the §7.3.1 layer-write
-authorization rule, `auth.forbidden`, and the §13.10 rule that the panel offers
-a layer operation only where the caller may take it.
+authorization rule, `auth.forbidden`, the write refusals for a layer the caller
+cannot see, and the §13.10 rule that the panel offers a layer operation only
+where the caller may take it.
 
 **Why by hand.** The assertion is that a second person, signed in through the
 same UI, is offered no write control on a row that person can see, is refused
@@ -4898,12 +4996,16 @@ profile S47 signed in from cannot hold a second session.
    reads it. A request without it answers `400 registry.invalid_argument`
    before any authorization runs, and the handler reads no request body.
 
-   **Expect.** `auth.forbidden` at HTTP 403. A `200` means the server let a
-   non-owner delete another caller's layer, which is the failure this scenario
-   exists to catch. The refusal names neither the owner nor the state of the
-   session, because it carries neither, and it is the same refusal a caller who
-   can see the layer receives, so the narrowed list discloses nothing further
-   about it.
+   **Expect.** `registry.not_found` at HTTP 404 with the message
+   `no such layer: own-release`, which is the answer for an ID that names no
+   layer. Repeat the request with `id=no-such-layer` and compare: the two
+   bodies differ only in the ID. A `200` means the server let a non-owner
+   delete another caller's layer, which is the failure this scenario exists to
+   catch. A `403 auth.forbidden` means the refusal still tells bob that a layer
+   he cannot list exists, because `403` is the answer for a layer the caller
+   sees and may not write, as step 4 shows. The refusal names neither the owner
+   nor the state of the session, so the narrowed list discloses nothing further
+   about the layer.
 
 6. Read the list with a credential the registry cannot verify, then with none at
    all.
@@ -5756,7 +5858,11 @@ print("carries a secret value:", "webhook_secret" in doc)
    'webhook_url']`, and `response.layer` carries `['created_at', 'deleted_at',
    'git_provider', 'groups', 'id', 'last_ingested_ref', 'local_path', 'order',
    'organization', 'owner', 'public', 'ref', 'repo', 'repo_credential', 'root',
-   'source_type', 'user_defined', 'users']`. `records: [('own-release', None)]`,
+   'source_type', 'trust_layer_root', 'trust_mode', 'trust_require_types',
+   'trust_requirements', 'user_defined', 'users']`. The four `trust_` members
+   are the layer's trust policy, which every layer carries, with
+   `trust_requirements` and `trust_require_types` as `null` on a layer that
+   sets none. `records: [('own-release', None)]`,
    `go-cased keys: []`, `tenant mentions: 0`, and
    `carries a secret value: True`. A member spelled `ID`, `Order`, or
    `UserDefined` here is the §7.2.1 violation this scenario exists to catch,
@@ -5785,10 +5891,12 @@ print("carries a secret value:", "webhook_secret" in doc)
    ```
 
    **Expect.** `response ['layers']` and `response.layers[]` carrying the
-   step 1 members other than `repo_credential`, plus `last_ingested_at`. The
-   walk reports the first element, `reg`, which `--layer-path` serves as a
-   `local` layer, so it omits `repo_credential` (§7.3.1) and carries
-   `last_ingested_at` because it ingested at boot. `records: [('reg', None), ('own-release',
+   step 1 members other than `repo_credential`, plus `last_ingested_at` and
+   `visibility_source`. The walk reports the first element, `reg`, which
+   `--layer-path` serves as a `local` layer, so it omits `repo_credential`
+   (§7.3.1), carries `last_ingested_at` because it ingested at boot, and
+   carries `visibility_source` because it is a layer that `--layer-path`
+   bootstraps. `records: [('reg', None), ('own-release',
    None)]`, `go-cased keys: []`, `tenant mentions: 0`, and
    `carries a secret value: False`.
 
@@ -5860,7 +5968,12 @@ print("carries a secret value:", "webhook_secret" in doc)
    ```bash
    podium layer register --id mine --user-defined --owner alice@acme.com \
      --repo https://git.acme.internal/alice/mine.git --ref main > /dev/null
+   podium layer list | python3 -c 'import json,sys; print([(l["id"], l["order"]) for l in json.load(sys.stdin)["layers"]])'
    ```
+
+   The register prints a warning on standard error that `mine` declares
+   `users: ["alice@acme.com"]` on a registry that applies no layer
+   visibility. The list prints each layer's stored order.
 
    Open `http://127.0.0.1:8464/app/#/layers` and read the three rows, which
    stand in the precedence order the list reports: `reg`, `gl`, then `mine`.
@@ -5869,7 +5982,8 @@ print("carries a secret value:", "webhook_secret" in doc)
    `Last ingest`. The `reg` row's Source cell carries a `local` chip with its
    path, and the `gl` and `mine` rows carry a `git` chip with `main` beside it
    and the repository beneath. The `mine` row states
-   `order 3 · owner alice@acme.com` under its name, which is the class the
+   `order <n> · owner alice@acme.com` under its name, where `<n>` is the order
+   the list printed for `mine`, which is the class the
    panel reads from `user_defined` and `owner`, and its Visibility cell carries
    a `user: alice@acme.com` marker, which the panel reads from `users`. The
    `reg` and `gl` rows are public, so each carries the `public` marker. The
@@ -7159,13 +7273,20 @@ in Python, for example because the batch entry omits `sensitivity`.
    no `verify_signatures` key, and carries no `public:` or `private:` line. `ls
    -l` reads `-rw-------`.
 
-3. Load the artifact through the bridge with no registry, policy, provider, or
-   key in its environment.
+3. Load the artifact through the bridge with no policy, provider, or key in
+   its environment. The bridge reads `~/.podium/sync.yaml` from the account's
+   home directory rather than from `HOME`, so it cannot read the file that
+   step 2 bootstrapped, and the step names the registry with
+   `PODIUM_REGISTRY`. The step reads the bridge's default policy, so it needs
+   an account whose own `~/.podium/sync.yaml` sets no
+   `defaults.verify_signatures`. When
+   `grep verify_signatures "$REAL_HOME/.podium/sync.yaml"` prints a line,
+   record the step as not run.
 
    ```bash
    INIT='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"m","version":"0"}}}'
    LOAD='{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"load_artifact","arguments":{"id":"first-run"}}}'
-   printf '%s\n%s\n' "$INIT" "$LOAD" | podium-mcp 2>"$WORK/mcp.log" | tail -1 \
+   printf '%s\n%s\n' "$INIT" "$LOAD" | PODIUM_REGISTRY=http://127.0.0.1:8165 podium-mcp 2>"$WORK/mcp.log" | tail -1 \
      | python3 -c 'import sys,json; r=json.load(sys.stdin)["result"]["structuredContent"]; print(r.get("error") or "loaded " + r["content_hash"])'
    cat "$WORK/mcp.log"
    ```
@@ -7297,7 +7418,7 @@ column confirms what the registry holds rather than what a load reports.
      | python3 -c 'import sys,json; d=json.load(sys.stdin); print(d.get("code") or "loaded delivery_signature=" + repr(d.get("delivery_signature")))'; }
    load_mcp() { printf '%s\n%s\n' "$INIT" \
      "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"load_artifact\",\"arguments\":{\"id\":\"early\",\"version\":\"$1\"}}}" \
-     | PODIUM_CACHE_DIR="$(mktemp -d "$WORK/cache.XXXXXX")" podium-mcp 2>/dev/null | tail -1 \
+     | PODIUM_CACHE_DIR="$(mktemp -d "$WORK/cache.XXXXXX")" PODIUM_VERIFY_SIGNATURES=always podium-mcp 2>/dev/null | tail -1 \
      | python3 -c 'import sys,json; r=json.load(sys.stdin)["result"]["structuredContent"]; print(r.get("error") or "loaded")'; }
    load_http 0.1.0
    load_mcp 0.1.0
@@ -7435,9 +7556,15 @@ would be trusted.
 
 ## S68: A stale `never` is announced
 
-**Goal.** Validate that a machine carrying `defaults.verify_signatures: never`
-in `~/.podium/sync.yaml`, as an earlier release's standalone bootstrap wrote it,
-loads without verification and says so on the bridge's stderr.
+**Goal.** Validate that a `sync.yaml` carrying
+`defaults.verify_signatures: never`, as an earlier release's standalone
+bootstrap wrote it into `~/.podium/sync.yaml`, makes the bridge load without
+verification and say so on its stderr. Steps 2 to 4 put the line in the
+workspace `sync.yaml`, which stands in for the user file: the bridge reads the
+user file from the account's home directory, which the isolation block cannot
+redirect, and it resolves `defaults.verify_signatures` from either file by
+the same rule. Optional step 5 reads the line from the user file itself
+through a non-release `podiumtest` build.
 
 **Covers.** The §7.5.2 `defaults.verify_signatures` key and the §4.7.9 policy
 resolution.
@@ -7445,14 +7572,19 @@ resolution.
 **Why by hand.** No release rewrites that line, and a machine carrying it
 verifies nothing, including against another registry. The startup warning is
 the one place the operator learns that, and no assertion on a load result
-observes it.
+observes it. The workspace file exercises the same resolution and the same
+warning without touching the operator's own `~/.podium/sync.yaml`.
 
 **Steps.**
 
 1. Run the isolation block.
 
-2. Serve an unsigned registry and write the stale line into the user-global
-   `sync.yaml`, replacing the file the bootstrap wrote.
+2. Serve an unsigned registry and write the stale line into a `sync.yaml`.
+   The bridge reads `~/.podium/sync.yaml` from the account's home directory,
+   which the isolation block cannot redirect, so the step writes the line into
+   the workspace file `$WORK/.podium/sync.yaml`. The bridge discovers that
+   file from `$WORK` and resolves `defaults.verify_signatures` from it by the
+   same rule.
 
    ```bash
    podium artifact scaffold --type skill --description "Stale skill" "$WORK/reg/stale" > /dev/null
@@ -7461,7 +7593,8 @@ observes it.
    SRV=$!
    curl -s --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:8168/healthz
    server_alive "$SRV" "$WORK/srv.log"
-   printf 'defaults:\n  registry: http://127.0.0.1:8168\n  verify_signatures: never\n' > "$HOME/.podium/sync.yaml"
+   mkdir -p "$WORK/.podium"
+   printf 'defaults:\n  registry: http://127.0.0.1:8168\n  verify_signatures: never\n' > "$WORK/.podium/sync.yaml"
    ```
 
 3. Load through the bridge and read its stderr.
@@ -7476,12 +7609,16 @@ observes it.
 
    **Expect.** The load prints `loaded`. The stderr carries one line beginning
    `WARN: signature verification is off because defaults.verify_signatures is
-   never in` and naming `$HOME/.podium/sync.yaml`.
+   never in` and naming `$WORK/.podium/sync.yaml`.
 
-4. Negative control: remove the line and load again.
+4. Negative control: remove the line and load again. The control reads the
+   bridge's default policy, so it needs an account whose own
+   `~/.podium/sync.yaml` sets no `defaults.verify_signatures`. When
+   `grep verify_signatures "$REAL_HOME/.podium/sync.yaml"` prints a line,
+   record the control as not run.
 
    ```bash
-   printf 'defaults:\n  registry: http://127.0.0.1:8168\n' > "$HOME/.podium/sync.yaml"
+   printf 'defaults:\n  registry: http://127.0.0.1:8168\n' > "$WORK/.podium/sync.yaml"
    printf '%s\n%s\n' "$INIT" "$LOAD" | podium-mcp; echo "exit=$?"
    ```
 
@@ -7489,6 +7626,24 @@ observes it.
    `config.signature_provider_unavailable`, because under the `always` default
    it needs a verification key and the unsigned registry wrote none. A
    successful load means the `never` did not come from the file.
+
+5. Optional, on a non-release build: read the line from the user file. Run
+   the `podiumtest` block from "Per-scenario isolation", which points the
+   account home at `$WORK/mcp-test/account`, then write the stale line there
+   and remove the workspace file.
+
+   ```bash
+   mkdir -p "$WORK/mcp-test/account/.podium"
+   printf 'defaults:\n  registry: http://127.0.0.1:8168\n  verify_signatures: never\n' > "$WORK/mcp-test/account/.podium/sync.yaml"
+   rm "$WORK/.podium/sync.yaml"
+   printf '%s\n%s\n' "$INIT" "$LOAD" | podium-mcp 2>"$WORK/mcp5.log" | tail -1 \
+     | python3 -c 'import sys,json; r=json.load(sys.stdin)["result"]["structuredContent"]; print(r.get("error") or "loaded")'
+   cat "$WORK/mcp5.log"
+   ```
+
+   **Expect.** The load prints `loaded`, and the stderr carries the step 3
+   `WARN:` line naming `$WORK/mcp-test/account/.podium/sync.yaml`. Record that
+   this step ran on a `podiumtest` build.
 
 **Cleanup.** `kill "$SRV"; wait "$SRV"` then `rm -rf "$WORK"`.
 
@@ -7534,7 +7689,7 @@ the edits run against the SQLite file a deployment holds.
    LOAD='{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"load_artifact","arguments":{"id":"admit"}}}'
    load_http() { curl -s "$PODIUM_REGISTRY/v1/load_artifact?id=admit" \
      | python3 -c 'import sys,json; d=json.load(sys.stdin); print(d.get("code") or "loaded", d.get("message", ""))'; }
-   load_mcp() { printf '%s\n%s\n' "$INIT" "$LOAD" | PODIUM_CACHE_DIR="$1" podium-mcp 2>/dev/null | tail -1 \
+   load_mcp() { printf '%s\n%s\n' "$INIT" "$LOAD" | PODIUM_CACHE_DIR="$1" PODIUM_VERIFY_SIGNATURES=always podium-mcp 2>/dev/null | tail -1 \
      | python3 -c 'import sys,json; r=json.load(sys.stdin)["result"]["structuredContent"]; print(r.get("error") or "loaded")'; }
    serve
    load_http
@@ -7669,7 +7824,7 @@ rather than on the text an operator reads.
    INIT='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"m","version":"0"}}}'
    LOAD='{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"load_artifact","arguments":{"id":"rotated"}}}'
    load_mcp() { printf '%s\n%s\n' "$INIT" "$LOAD" \
-     | PODIUM_SIGNATURE_VERIFY_KEY="$1" PODIUM_CACHE_DIR="$(mktemp -d "$WORK/cache.XXXXXX")" podium-mcp 2>/dev/null | tail -1 \
+     | PODIUM_SIGNATURE_VERIFY_KEY="$1" PODIUM_CACHE_DIR="$(mktemp -d "$WORK/cache.XXXXXX")" PODIUM_VERIFY_SIGNATURES=always podium-mcp 2>/dev/null | tail -1 \
      | python3 -c 'import sys,json; r=json.load(sys.stdin)["result"]["structuredContent"]; print(r.get("error") or "loaded")'; }
    load_mcp "$OLD_KEY"
    ```
@@ -7768,7 +7923,7 @@ by that count.
    INIT='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"m","version":"0"}}}'
    LOAD='{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"load_artifact","arguments":{"id":"cached"}}}'
    load_mcp() { printf '%s\n%s\n' "$INIT" "$LOAD" \
-     | PODIUM_SIGNATURE_VERIFY_KEY="$1" PODIUM_CACHE_DIR="$2" podium-mcp 2>/dev/null | tail -1 \
+     | PODIUM_SIGNATURE_VERIFY_KEY="$1" PODIUM_CACHE_DIR="$2" PODIUM_VERIFY_SIGNATURES=always podium-mcp 2>/dev/null | tail -1 \
      | python3 -c 'import sys,json; r=json.load(sys.stdin)["result"]["structuredContent"]; print(r.get("error") or "loaded")'; }
    loads() { grep -c 'access op=load_artifact status=200' "$WORK/srv2.log"; }
    load_mcp "$OLD_KEY" "$WORK/cache"
@@ -7914,13 +8069,17 @@ reach `~/.podium/standalone/registry-signing.key`.
 `docs/deployment/operations/upgrade-notes.md` moves a clustered v0.4.0 install onto this
 release with no registry pod serving an unmigrated store, that the run Job
 refuses a plan other than the reviewed one, and that a registry pod refuses to
-start over an unmigrated store in either signing mode.
+start over an unmigrated store in either signing mode. This release is also a
+rollback floor for the per-layer keys, so the upgrade runs the migrate Job a
+second time, in the `layer-keys` mode, before the first pod serves.
 
 **Covers.** The §13.4 stop precondition and rewrite as the chart's migrate Job
 runs them, the chart's values-only migration guards, the §13.4 plan digest the
 run Job passes, the §13.4 boot refusal as a serving rollout meets it, the
 `post-install` hook on a reinstall over a restored store, the signing-off
-migrate Job, and a fresh install with no acknowledgement.
+migrate Job, the `layer-keys` mode of the migrate Job and the §13.4
+`config.layer_keys_migration_required` start refusal, and a fresh install with
+no acknowledgement.
 
 **Why by hand.** `test/chart/migrate_render_test.go` covers what `helm template`
 renders and every refusal that needs no cluster. The hook Job's lifecycle, the
@@ -8205,9 +8364,13 @@ The isolation block's `HOME` also keeps the kind cluster's kubeconfig under
 
    **Expect.** The upgrade fails once `--timeout` passes. `current_pod` prints
    the name of the pod on `podium-live:current`, which restarts, and its
-   `kubectl logs --previous` names `sign-stored-rows`. Both v0.4.0 pods still
-   report Ready, and `record` prints `0`. A pod on `podium-live:current` that
-   reports Ready means a registry served the unmigrated store.
+   `kubectl logs --previous` carries `config.layer_keys_migration_required`
+   and names `podium-server layer-keys migrate`, because the store holds its
+   tables in the form v0.4.0 wrote. This build checks the keys before the
+   content-hash rewrite; a log that names `sign-stored-rows` instead also
+   refuses as §13.4 requires. Both v0.4.0 pods still report Ready, and
+   `record` prints `0`. A pod on `podium-live:current` that reports Ready
+   means a registry served the unmigrated store.
 
 5. Create a pod that carries the registry's labels and fails, wait until it
    has failed, then run step 2 of the procedure with the v0.4.0 tag kept.
@@ -8344,8 +8507,9 @@ The isolation block's `HOME` also keeps the kind cluster's kubeconfig under
 
    **Expect.** The serving upgrade fails once `--timeout` passes, its pods
    restart, the previous log of the pod `current_pod` names carries
-   `sign-stored-rows`, and `record` prints `0`. The wait returns once the pods
-   are deleted.
+   `config.layer_keys_migration_required`, because no step has run the key
+   migration yet, and `record` prints `0`. The wait returns once the pods are
+   deleted.
 
 10. Stop MinIO and run step 4 with the digest from step 8's closing rerun.
 
@@ -8388,6 +8552,43 @@ The isolation block's `HOME` also keeps the kind cluster's kubeconfig under
     `class=body_unavailable` row. The run prints `exit=0`, `exit_code` prints
     `0`, `grep` prints the `rehash: 0 unsigned left` line, `record` prints
     `1`, and `rows` reports `2|0`.
+
+    Then run step 3 of the upgrade procedure of the rollback floor for
+    per-layer keys in `docs/deployment/operations/upgrade-notes.md`: the
+    migrate Job in the `layer-keys` mode, as a separate step from the
+    `sign-stored-rows` run. The function streams the Job's log to
+    `$WORK/layer-keys.log`. `keys` counts the key migration records.
+
+    ```bash
+    run_layer_keys() {
+      kubectl delete job podium-podium-migrate --ignore-not-found --wait=true
+      helm upgrade podium "$CHART" -f "$WORK/podium-values.yaml" --set replicaCount=0 \
+        --set migration.mode=layer-keys --timeout 30m &
+      helm_pid=$!
+      until kubectl get job podium-podium-migrate >/dev/null 2>&1 || ! kill -0 "$helm_pid" 2>/dev/null; do
+        sleep 2
+      done
+      if kubectl get job podium-podium-migrate >/dev/null 2>&1; then
+        kubectl logs -f job/podium-podium-migrate --pod-running-timeout=10m > "$WORK/layer-keys.log"
+      fi
+      wait "$helm_pid"
+    }
+    keys() { kubectl exec deploy/pg -- psql -U podium -d podium -At -c \
+      "SELECT count(*) FROM public.data_migrations WHERE name LIKE 'layer-keys-1/%'"; }
+    run_layer_keys; echo "exit=$?"
+    grep -c '^layer-keys: layer-keys-1/' "$WORK/layer-keys.log"
+    tail -n 1 "$WORK/layer-keys.log"
+    keys
+    run_layer_keys; echo "exit=$?"
+    tail -n 1 "$WORK/layer-keys.log"
+    ```
+
+    **Expect.** The first run prints `exit=0`. Its log carries one
+    `layer-keys: layer-keys-1/<tenant-id>` line per tenant schema and a
+    `layer-keys: layer-keys-1/public` line, followed by the `vector-keys-1` and
+    `layer-copies-1` parts, and its last line counts the committed parts. `keys`
+    prints the number of tenant schemas plus one. The second run prints
+    `exit=0` and a last line that counts no committed part.
 
 12. Run step 5 as documented, and verify a seeded artifact.
 
@@ -8468,9 +8669,10 @@ The isolation block's `HOME` also keeps the kind cluster's kubeconfig under
     ```
 
     **Expect.** The upgrade fails once `--timeout` passes, a pod on
-    `podium-live:current` restarts and its previous log names
-    `sign-stored-rows`, both v0.4.0 pods still report Ready, and `record`
-    prints `0`.
+    `podium-live:current` restarts and its previous log carries
+    `config.layer_keys_migration_required`, because the restored store
+    predates step 11's key migration, both v0.4.0 pods still report Ready, and
+    `record` prints `0`.
 
     Then reinstall over the restored store with the dry run as a
     `post-install` hook, capturing the Job's log as step 3 of the procedure
@@ -8521,7 +8723,8 @@ The isolation block's `HOME` also keeps the kind cluster's kubeconfig under
     `migration.previousImage: podium-live:v0.4.0` in place of the signing
     Secret. Repeat step 5. Then run step 3 of the procedure from `$WORK` as
     step 7 does, a serving upgrade, step 2's zero-replica command and its
-    wait, and the run and serve steps of the procedure with the digest.
+    wait, the run step of the procedure with the digest, `run_layer_keys` from
+    step 11, and the serve step of the procedure.
 
     ```bash
     helm upgrade podium "$CHART" -f "$WORK/podium-values.yaml" --wait --timeout 5m
@@ -8533,8 +8736,8 @@ The isolation block's `HOME` also keeps the kind cluster's kubeconfig under
       --field-selector=status.phase!=Succeeded,status.phase!=Failed
     ```
 
-    Run step 4 of the procedure with the digest, read `record`, run step 5,
-    and read the probes:
+    Run step 4 of the procedure with the digest, read `record`, run
+    `run_layer_keys` and read `keys`, run step 5, and read the probes:
 
     ```bash
     kubectl rollout status deployment/podium-podium --timeout=5m
@@ -8548,9 +8751,10 @@ The isolation block's `HOME` also keeps the kind cluster's kubeconfig under
     **Expect.** `rows` reports `2|2` after the seed. The dry-run log's header
     carries `signing_key=-`, and no row carries `sign=true`. The serving
     upgrade before the run fails, a pod on `podium-live:current` restarts, its
-    `kubectl logs --previous` names `sign-stored-rows` and not
-    `--plan-digest`, and `record` prints `0`. The run Job succeeds and
-    `record` prints `1`. Both serving pods become Ready with `0` restarts,
+    `kubectl logs --previous` carries `config.layer_keys_migration_required`,
+    and `record` prints `0`. The run Job succeeds and `record` prints `1`. The
+    `layer-keys` Job succeeds and `keys` prints `2` or more. Both serving pods
+    become Ready with `0` restarts,
     because the values file carries `replicaCount: 2` from this step's `helm
     get values`, and the probe path prints `/healthz`. The last command is
     refused naming `migration.includeUnsigned=false`.
@@ -9331,7 +9535,8 @@ after the withdrawal, is the defect this scenario catches.
    with `public: true` and `eng-internal` with `groups: [engineering]`), the
    runtime key, and the SCIM provisioning exactly as S12 steps 2 and 3 do, with
    `PODIUM_BOOTSTRAP_ADMINS=carol@acme.com` exported before `podium serve`.
-   Mint three tokens.
+   Replace every `8108` in those steps with `8139`, so this scenario binds
+   127.0.0.1:8139 rather than S12's port. Mint three tokens.
 
    ```bash
    ALICE=$(go -C "$PODIUM_REPO" run ./tools/minttoken --keys "$WORK/keys" --sub alice@acme.com --email alice@acme.com --groups engineering)
@@ -9456,7 +9661,7 @@ after the withdrawal, is the defect this scenario catches.
    INIT='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"m","version":"0"}}}'
    load_mcp() { ARGS="{\"id\":\"fresh\"${2:+,\"version\":\"$2\"}}"
      printf '%s\n%s\n' "$INIT" "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"load_artifact\",\"arguments\":$ARGS}}" \
-     | PODIUM_REGISTRY="$1" PODIUM_SIGNATURE_VERIFY_KEY="$KEY" PODIUM_CACHE_DIR="$WORK/cache" podium-mcp 2>/dev/null | tail -1 \
+     | PODIUM_REGISTRY="$1" PODIUM_SIGNATURE_VERIFY_KEY="$KEY" PODIUM_CACHE_DIR="$WORK/cache" PODIUM_VERIFY_SIGNATURES=always podium-mcp 2>/dev/null | tail -1 \
      | python3 -c 'import sys,json; r=json.load(sys.stdin)["result"]["structuredContent"]; print(json.dumps({k:r[k] for k in ("code","details") if k in r}) if r.get("code") else "loaded")'; }
    load_mcp "$REG"
    ```
@@ -9536,12 +9741,13 @@ Each `load_mcp` is a separate `podium-mcp` process, so step 4 already shows the 
 
 ## S85: Sigstore-keyless sign and verify against the staging instance
 
-**Goal.** Validate that `podium sign --provider sigstore-keyless` records a
-Rekor v2 inclusion proof and a timestamp-authority timestamp, that
-`podium verify` accepts the envelope only for the configured signer and
-issuer, that it makes no network call, that the envelope still verifies after
-the Fulcio certificate expires, and that `podium-mcp` refuses to start under
-`sigstore-keyless`.
+**Goal.** Validate that `podium sign --provider sigstore-keyless` prints a
+Sigstore bundle of version 0.3 that carries the leaf certificate, the message
+signature, one Rekor v2 entry with its inclusion proof and checkpoint, and one
+RFC 3161 timestamp, that `podium verify` accepts the bundle only for the
+configured signer and issuer, that it makes no network call, that the bundle
+still verifies after the Fulcio certificate expires, and that `podium-mcp`
+refuses to start under `sigstore-keyless`.
 
 **Covers.** The §4.7.9 Sigstore-keyless acceptance conditions, the §6.2
 `PODIUM_SIGSTORE_CERT_IDENTITY`, `PODIUM_SIGSTORE_CERT_OIDC_ISSUER`,
@@ -9590,18 +9796,35 @@ credentialed lane mints, and it writes every signature into a public log.
    **Expect.** `which podium` prints `$PODIUM_BIN/podium`, and `$H` is
    `sha256:` followed by 64 hex characters.
 
-2. Sign and inspect the envelope.
+2. Sign and inspect the bundle.
 
    ```bash
    podium sign --provider sigstore-keyless --content-hash "$H" > "$WORK/env.json"; echo "exit=$?"
-   python3 -c 'import json,sys; e=json.load(open(sys.argv[1])); print(sorted(e)); print(sorted(e["tlog"]))' "$WORK/env.json"
+   python3 - "$WORK/env.json" "${H#sha256:}" <<'PY'
+   import base64, json, sys
+   b = json.load(open(sys.argv[1])); vm = b["verificationMaterial"]
+   print(b["mediaType"])
+   print(sorted(b))
+   print(sorted(vm))
+   e = vm["tlogEntries"]
+   print(len(e), e[0]["kindVersion"], sorted(e[0]["inclusionProof"]))
+   print(len(vm["timestampVerificationData"]["rfc3161Timestamps"]))
+   md = b["messageSignature"]["messageDigest"]
+   print(md["algorithm"], base64.b64decode(md["digest"]).hex() == sys.argv[2])
+   PY
    ```
 
-   **Expect.** `exit=0`. The first list is
-   `['cert', 'signature', 'timestamp', 'tlog']`, and the second is
-   `['body', 'checkpoint', 'hashes', 'log_index']`. A `log_index` key at the
-   top level, or a missing `timestamp` or `checkpoint`, is the defect this
-   step catches.
+   **Expect.** `exit=0`. The lines are
+   `application/vnd.dev.sigstore.bundle.v0.3+json`,
+   `['mediaType', 'messageSignature', 'verificationMaterial']`,
+   `['certificate', 'timestampVerificationData', 'tlogEntries']`,
+   `1 {'kind': 'hashedrekord', 'version': '0.0.2'} ['checkpoint', 'hashes', 'logIndex', 'rootHash', 'treeSize']`,
+   `1`, and `SHA2_256 True`: the bundle carries the leaf certificate alone, one
+   Rekor v2 entry with its inclusion proof and checkpoint, one timestamp, and a
+   message signature over the digest that `$H` encodes. A `dsseEnvelope`
+   member, a missing timestamp or checkpoint, or the 0.7.0 keys `cert`, `tlog`,
+   and `timestamp` at the top level are the defects this step catches. S149
+   step 8 shows offline that 0.8.0 refuses the 0.7.0 envelope.
 
 3. Verify with the matching policy and with the network blocked for Rekor and
    the timestamp authority.
@@ -9649,13 +9872,13 @@ credentialed lane mints, and it writes every signature into a public log.
    ```
 
    **Expect.** `sign failed:` with `sigstore-keyless not configured`, then
-   `exit=1`, and no envelope on stdout.
+   `exit=1`, and no bundle on stdout.
 
-7. Start `podium-mcp` under `sigstore-keyless`, under the default policy and
-   under `never`.
+7. Start `podium-mcp` under `sigstore-keyless`, under the default policy,
+   `always`, and under `never`.
 
    ```bash
-   PODIUM_SIGNATURE_PROVIDER=sigstore-keyless PODIUM_REGISTRY=http://127.0.0.1:1 podium-mcp </dev/null; echo "exit=$?"
+   PODIUM_SIGNATURE_PROVIDER=sigstore-keyless PODIUM_REGISTRY=http://127.0.0.1:1 PODIUM_VERIFY_SIGNATURES=always podium-mcp </dev/null; echo "exit=$?"
    PODIUM_SIGNATURE_PROVIDER=sigstore-keyless PODIUM_VERIFY_SIGNATURES=never PODIUM_REGISTRY=http://127.0.0.1:1 podium-mcp </dev/null; echo "exit=$?"
    ```
 
@@ -9960,7 +10183,9 @@ The standard-stack end-to-end test skips silently on macOS.
 
 **Steps.**
 
-1. Run S87 step 1 with these additions before `podium serve`. Leave
+1. Run S87 step 1 with these additions before `podium serve`, and replace
+   every `8188` in that step with `8197`, so this scenario binds
+   127.0.0.1:8197 rather than S87's port. Leave
    `PODIUM_AUDIT_VERIFY_INTERVAL_SECONDS` unset, so the verify scheduler runs
    at its default interval and verifies once at start.
 
@@ -10001,7 +10226,7 @@ The standard-stack end-to-end test skips silently on macOS.
    }
    EOF
    go -C "$PODIUM_REPO" run "$WORK/seed.go" "$PODIUM_AUDIT_LOG_PATH"
-   podium serve --no-embeddings --bind 127.0.0.1:8188 >> "$WORK/srv.log" 2>&1 &
+   podium serve --no-embeddings --bind 127.0.0.1:8197 >> "$WORK/srv.log" 2>&1 &
    SRV=$!
    curl -s --retry 60 --retry-delay 1 --retry-all-errors -o /dev/null "$URL/healthz"
    jq -c 'select(.target=="legacy") | {caller: .caller.identity, tenant}' "$PODIUM_AUDIT_LOG_PATH"
@@ -10062,7 +10287,7 @@ The standard-stack end-to-end test skips silently on macOS.
 8. Restart the registry and check the chain.
 
    ```bash
-   podium serve --no-embeddings --bind 127.0.0.1:8188 >> "$WORK/srv.log" 2>&1 &
+   podium serve --no-embeddings --bind 127.0.0.1:8197 >> "$WORK/srv.log" 2>&1 &
    SRV=$!
    curl -s --retry 60 --retry-delay 1 --retry-all-errors -o /dev/null "$URL/healthz"
    jq -r 'select(.type=="audit.gap_detected") | .type' "$PODIUM_AUDIT_LOG_PATH" | wc -l
@@ -10321,7 +10546,7 @@ reading `none` where a credential is set means the credential was lost, and a
     unset PODIUM_S89_UNSET
     PODIUM_SQLITE_PATH="$WORK/declared3.db" podium serve --standalone --no-embeddings \
       --config "$WORK/declared3.yaml" --bind 127.0.0.1:8196 > "$WORK/declared3.log" 2>&1; echo "exit=$?"
-    grep -c "source.git.token" "$WORK/declared3.log"
+    grep 'config.invalid' "$WORK/declared3.log" | sed "s|$WORK/||"
     kill "$REMOTE"; wait "$REMOTE" 2>/dev/null
     ```
 
@@ -10331,7 +10556,10 @@ reading `none` where a credential is set means the credential was lost, and a
     `remote.log` is `Basic ` followed by the printed value, which shows that the
     declared credential reached the remote. The second and third starts print a
     non-zero `exit=`. The second log's first count is `1` or more, and its
-    `s89-token` count is `0`. The third log names `source.git.token`. A refused
+    `s89-token` count is `0`. The third log carries one `config.invalid` line
+    that names `declared3.yaml`, line `4`, and the variable
+    `PODIUM_S89_UNSET`: a `${NAME}` reference whose variable holds no value
+    refuses the start before the layer's keys are read. A refused
     first start, or a second or third registry that listens on 8196, is a
     defect.
 
@@ -11150,9 +11378,10 @@ with `details.constraint: "extends_removed"`, that a child an earlier release
 stored stops serving after the upgrade while its earlier version and the
 lower layer's copy of a same-ID overlay serve, and that a `podium-mcp` in
 `offline-first` that cached the merged child from the earlier registry keeps
-serving it until `podium cache prune` clears the cache, after which its
-revision mark refuses the older version until `podium cache reset-revisions`
-clears the mark.
+serving it until `podium cache prune` clears the cache, after which the
+registry's version 3 answer for the older version is accepted, because the
+mark that the earlier registry's version 2 answer set does not apply to a
+version 3 answer, and `podium cache reset-revisions` deletes both marks.
 
 **Covers.** The §4.6 no-inheritance rule and same-ID copies, §7.3.1 ingest
 outcome, §13.11.3 removed inheritance, §7.2 entity tag, and the §6.5 content
@@ -11230,7 +11459,7 @@ still serves `extends:`.
    mcp_load() {
      printf '%s\n%s\n' "$INIT" "$LOAD" | PODIUM_REGISTRY="$URL" PODIUM_CACHE_DIR="$WORK/mcp" \
        PODIUM_CACHE_MODE=offline-first PODIUM_HARNESS=none PODIUM_MATERIALIZE_ROOT="$1" \
-       podium-mcp > "$1.out" 2> "$1.err"
+       PODIUM_VERIFY_SIGNATURES=always podium-mcp > "$1.out" 2> "$1.err"
      grep -e '^version:' -e '^tags:' -e '- base$' "$1/ops/c/ARTIFACT.md"
    }
    mcp_load "$WORK/out-old"
@@ -11323,7 +11552,8 @@ still serves `extends:`.
    mcp_load "$WORK/out-warm"
    podium cache prune --dir "$WORK/mcp" --days 0
    mcp_load "$WORK/out-pruned"
-   grep -o 'materialize.stale_resolution' "$WORK/out-pruned.out"
+   grep -c 'materialize.stale_resolution' "$WORK/out-pruned.out"
+   grep -o '"layer":"team"' "$WORK/out-pruned.out" | sort -u
    podium cache reset-revisions --dir "$WORK/mcp" ops/c; echo "exit=$?"
    mcp_load "$WORK/out-reset"
    ```
@@ -11334,16 +11564,22 @@ still serves `extends:`.
    CHANGELOG states.
    After the prune the bridge finds no cached content and calls the
    registry, which serves `ops/c` 1.0.0 at an ingest time below the mark
-   step 3 recorded. The bridge refuses the load and writes no file, so the
-   pruned load's `grep` reports a missing `ARTIFACT.md`, and
-   `out-pruned.out` holds `materialize.stale_resolution`. The reset prints
-   `cache: reset 1 revision mark(s)` and `exit=0`, and the third load
-   prints `version: 1.0.0` with no `tags:` line and no `- base` entry.
-   `version: 2.0.0` after the prune means the prune left the merged record
-   in place. `version: 1.0.0` before the reset means the bridge did not
-   compare the answer with its revision mark. A cache filled by a `v0.5.2`
-   bridge is a miss under the 0.6.0 cache layout and does not reproduce the
-   warm load.
+   step 3 recorded. The `v0.5.2` registry of step 3 answered with a version
+   2 delivery record, which attests no layer, so the bridge recorded that
+   mark under the reserved layer key. The upgraded registry answers with a
+   version 3 record that frames the layer `team`, and the bridge compares a
+   version 3 answer only with the mark of its own credential scope and
+   layer, which holds none. The pruned load therefore prints
+   `version: 1.0.0` with no `tags:` line and no `- base` entry, the first
+   `grep` prints `0`, and the second prints `"layer":"team"`. The reset
+   prints `cache: reset 2 revision mark(s)`, the reserved-key mark of step
+   3 and the `team` mark of the pruned load, and `exit=0`, and the third
+   load prints `version: 1.0.0`. `version: 2.0.0` after the prune means the
+   prune left the merged record in place. A `materialize.stale_resolution`
+   after the prune means the bridge compared a version 3 answer with the
+   mark of a version 2 answer, which the per-layer marks exclude. A cache
+   filled by a `v0.5.2` bridge is a miss under the current cache layout and
+   does not reproduce the warm load.
 
 8. Clean up.
 
@@ -11567,7 +11803,7 @@ this scenario catches.
      '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"search_artifacts","arguments":{"query":"alice@acme.com budget"}}}' \
      | PODIUM_HARNESS=claude-code PODIUM_AUDIT_SINK="$WORK/local.log" \
        OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:8905 \
-       podium-mcp 2>"$WORK/mcp.log" > "$WORK/mcp.out"
+       PODIUM_VERIFY_SIGNATURES=always podium-mcp 2>"$WORK/mcp.log" > "$WORK/mcp.out"
    sleep 2
    wc -c < "$WORK/otlp.bin"
    grep -c search_artifacts "$WORK/otlp.bin"
@@ -11579,7 +11815,7 @@ this scenario catches.
      '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"search_artifacts","arguments":{"query":"bob@acme.com budget"}}}' \
      | PODIUM_REGISTRY=http://127.0.0.1:8907 \
        OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:8905 \
-       podium-mcp 2>>"$WORK/mcp.log" > /dev/null
+       PODIUM_VERIFY_SIGNATURES=always podium-mcp 2>>"$WORK/mcp.log" > /dev/null
    sleep 2
    grep -c bob "$WORK/otlp.bin" || true
    grep -c 'connection refused' "$WORK/otlp.bin"
@@ -11917,7 +12153,7 @@ start), 8904 (receiver R1), and 8909 (receiver R2).
      mkfifo "$WORK/mcp.in"
      PODIUM_REGISTRY=http://127.0.0.1:8143 \
      PODIUM_AUDIT_SINK="$WORK/mcp$1.log,http://127.0.0.1:8909/ingest" \
-       podium-mcp < "$WORK/mcp.in" > "$WORK/mcp$1.out" 2> "$WORK/mcp$1.err" &
+       PODIUM_VERIFY_SIGNATURES=always podium-mcp < "$WORK/mcp.in" > "$WORK/mcp$1.out" 2> "$WORK/mcp$1.err" &
      MCP=$!
      exec 3> "$WORK/mcp.in"
      sleep 1
@@ -12863,9 +13099,11 @@ scenario catches.
 ## S109: `command` and `context` are refused, stored rows of either type stop serving after an upgrade, hand-converted skills lint clean and serve, and user-invoked skills carry each harness's control
 
 **Goal.** Validate that lint, a filesystem-source sync, and ingest refuse an
-`ARTIFACT.md` of a removed type with `type_removed`, that a 0.7.0 registry
-serves no row of a removed type that 0.6.0 stored and that a cached newer
-`latest` is refused until its revision mark is reset, that
+`ARTIFACT.md` of a removed type with `type_removed`, that the current
+registry serves no row of a removed type that 0.6.0 stored, that a cached
+newer `latest` is served until the cache is pruned and the older version 3
+answer is then accepted over the mark of the 0.6.0 registry's version 2
+answer, that
 a layer converted by hand as the upgrade notes describe lints clean and
 serves, and that each harness receives the user-only control or the command-file
 fallback for a user-invoked skill.
@@ -12951,7 +13189,7 @@ address for both, because a revision mark is keyed by the registry URL.
    mcp_load() {
      printf '%s\n%s\n' "$INIT" "$LOAD" | PODIUM_REGISTRY="$URL" PODIUM_CACHE_DIR="$WORK/mcp-cache" \
        PODIUM_CACHE_MODE=offline-first PODIUM_HARNESS=none PODIUM_MATERIALIZE_ROOT="$1" \
-       podium-mcp > "$1.out" 2> "$1.err"
+       PODIUM_VERIFY_SIGNATURES=always podium-mcp > "$1.out" 2> "$1.err"
      grep -e '^type:' -e '^version:' "$1/ops/mixed/ARTIFACT.md"
    }
    mcp_load "$WORK/out-old"
@@ -13029,7 +13267,7 @@ address for both, because a revision mark is keyed by the registry URL.
    mcp_load "$WORK/out-warm"
    podium cache prune --dir "$WORK/mcp-cache" --days 0
    mcp_load "$WORK/out-pruned"
-   grep -o 'materialize.stale_resolution' "$WORK/out-pruned.out" | sort -u
+   grep -c 'materialize.stale_resolution' "$WORK/out-pruned.out"
    podium cache reset-revisions --dir "$WORK/mcp-cache" ops/mixed; echo "exit=$?"
    mcp_load "$WORK/out-reset"
    ```
@@ -13038,13 +13276,18 @@ address for both, because a revision mark is keyed by the registry URL.
    the cached command body, because `offline-first` serves a cached record
    without calling the registry, as the upgrade notes state. After the prune
    the bridge calls the registry, which serves `ops/mixed` 1.0.0 at an ingest
-   time below the mark step 2 recorded. The bridge refuses the load and
-   writes no file, so the pruned load's `grep` reports a missing
-   `ARTIFACT.md`, and the next line prints `materialize.stale_resolution`.
-   The reset prints `cache: reset 1 revision mark(s)` and `exit=0`, and the
-   third load prints `type: skill` and `version: 1.0.0`. `version: 1.0.0`
-   before the reset means the bridge did not compare the answer with its
-   revision mark.
+   time below the mark step 2 recorded. That mark came from the 0.6.0
+   registry's version 2 delivery record, which attests no layer, so the
+   bridge keeps it under the reserved layer key, and it compares the current
+   registry's version 3 answer, which frames the layer `reg`, only with the
+   mark of that layer, which holds none. The pruned load prints
+   `type: skill` and `version: 1.0.0`, and the `grep` prints `0`. The reset
+   prints `cache: reset 2 revision mark(s)`, the reserved-key mark of step 2
+   and the `reg` mark of the pruned load, and `exit=0`, and the third load
+   prints `type: skill` and `version: 1.0.0`. `type: command` after the
+   prune means the prune left the cached record in place, and a
+   `materialize.stale_resolution` means the bridge compared a version 3
+   answer with the mark of a version 2 answer.
 
 6. Convert `ops/cmd`, `ops/ref`, and `ops/mixed` by hand as the upgrade-notes
    procedure describes. Each `SKILL.md` takes the directory name as `name`,
@@ -13547,7 +13790,7 @@ loads in Claude Code without the extra context. An operator reads the lint
 lines, the search response, and the written file together.
 
 **Prerequisites.** None beyond the isolation block. The scenario binds
-127.0.0.1:8177.
+127.0.0.1:8171.
 
 **Steps.**
 
@@ -13583,11 +13826,11 @@ lines, the search response, and the written file together.
    top-level `when_to_use` holds.
 
    ```bash
-   podium serve --standalone --no-embeddings --layer-path "$WORK/root" --bind 127.0.0.1:8177 > "$WORK/srv.log" 2>&1 &
+   podium serve --standalone --no-embeddings --layer-path "$WORK/root" --bind 127.0.0.1:8171 > "$WORK/srv.log" 2>&1 &
    SRV=$!
-   curl -s --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:8177/healthz
+   curl -s --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:8171/healthz
    server_alive "$SRV" "$WORK/srv.log"
-   curl -s "http://127.0.0.1:8177/v1/search_artifacts?query=zorblax" | jq -c '{total_matched, ids: [.results[]?.id]}'
+   curl -s "http://127.0.0.1:8171/v1/search_artifacts?query=zorblax" | jq -c '{total_matched, ids: [.results[]?.id]}'
    kill "$SRV"; wait "$SRV" 2>/dev/null
    ```
 
@@ -13639,7 +13882,7 @@ lines, the search response, and the written file together.
 
 **Why by hand.** An operator reads the report beside the calls that produced it. A sync counted as a load, a harness that lands under a name the request did not send, a series whose periods do not add up to the totals, an unused artifact missing from the list, or a counts table that SQL cannot read is visible only when the three are compared. Per-caller layer visibility needs an identity provider, and the integration suite covers it.
 
-**Prerequisites.** `sqlite3` and `jq`. The scenario binds 127.0.0.1:8178.
+**Prerequisites.** `sqlite3` and `jq`. The scenario binds 127.0.0.1:8172.
 
 **Steps.**
 
@@ -13656,14 +13899,14 @@ lines, the search response, and the written file together.
    skill team ops/greet "Greet the user at the start of a session."
    skill team ops/farewell "Say goodbye to the user at the end of a session."
    skill finance fin/payroll "Run payroll for the finance team each month."
-   PODIUM_USAGE_FLUSH_INTERVAL=1s podium serve --standalone --no-embeddings --layer-path "$WORK/root" --bind 127.0.0.1:8178 > "$WORK/srv.log" 2>&1 &
+   PODIUM_USAGE_FLUSH_INTERVAL=1s podium serve --standalone --no-embeddings --layer-path "$WORK/root" --bind 127.0.0.1:8172 > "$WORK/srv.log" 2>&1 &
    SRV=$!
-   curl -s --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:8178/healthz
+   curl -s --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:8172/healthz
    server_alive "$SRV" "$WORK/srv.log"
-   URL=http://127.0.0.1:8178
+   URL=http://127.0.0.1:8172
    ```
 
-   **Expect.** `server_alive` prints nothing, and `srv.log` holds a line that contains `podium-server listening on 127.0.0.1:8178`.
+   **Expect.** `server_alive` prints nothing, and `srv.log` holds a line that contains `podium-server listening on 127.0.0.1:8172`.
 
 2. Load `ops/greet` as an agent from two harnesses, sync `ops/farewell`, search with a query and without one, and read the report after the flush.
 
@@ -13707,19 +13950,19 @@ lines, the search response, and the written file together.
 
 ---
 
-## S115: The usage report survives an upgrade from 0.6.0, a rollback to 0.6.0, and a second upgrade on SQLite and on Postgres
+## S115: The usage report survives an upgrade from 0.6.0, a rollback to 0.6.0 by backup restore, and a second upgrade on SQLite and on Postgres
 
-**Goal.** Validate that this build starts on a database 0.6.0 created and adds the `usage_daily` table, that 0.6.0 starts on a database this build has written to and serves it while leaving the usage rows untouched, and that a second upgrade adds to the rows the first one wrote. The scenario runs the round trip on SQLite and on a Postgres org schema.
+**Goal.** Validate that this build starts on a database 0.6.0 created and adds the `usage_daily` table, that a rollback to 0.6.0 restores the backup taken before the upgrade and serves it, and that a second upgrade from the restored database counts again from that backup. This build is a rollback floor for the per-layer keys, so no earlier release runs on a database it has written: the rollback restores the backup, and the counts this build stored after the upgrade are lost with it. The scenario runs the round trip on SQLite and on a Postgres org schema, where each upgrade runs `layer-keys migrate` before the first start.
 
-**Covers.** The §8.7 usage storage and retention pass across releases, the §13.4 additive migration of the `usage_daily` table, and the rollback behavior that the 0.7.0 upgrade notes state for the usage report.
+**Covers.** The §8.7 usage storage and retention pass across releases, the §13.4 additive migration of the `usage_daily` table, the §13.4 key migrations and rollback floor, and the backup restore that the 0.8.0 upgrade notes state for a rollback.
 
-**Why by hand.** The automated suites run one build against a database that build created. A table that an earlier release refuses, a startup retention pass that fails on an org schema an earlier release created, and counts lost across a rollback appear only when two releases take turns on the same database.
+**Why by hand.** The automated suites run one build against a database that build created. A table that an earlier release refuses, a startup retention pass that fails on an org schema an earlier release created, a key migration that a Postgres start refuses to run, and a restore that leaves state behind appear only when two releases take turns on the same database.
 
 **Prerequisites.** `sqlite3`, `jq`, Docker with the `make services-up` stack for step 6, and the `v0.6.0` tag in the checkout. The scenario binds 127.0.0.1:8179.
 
 **Steps.**
 
-1. Run the isolation block from "Per-scenario isolation" above. Build 0.6.0 from its tag into `$WORK/old`, author a one-layer root, and define `phase`, which serves the root with one binary, sends a load, a sync, and a search, reads `GET /v1/usage` after the flush, and stops the server.
+1. Run the isolation block. Build 0.6.0 from its tag into `$WORK/old`, author a one-layer root, and define `phase`, which serves the root with one binary, sends a load, a sync, and a search, reads `GET /v1/usage` after the flush, and stops the server.
 
    ```bash
    git -C "$PODIUM_REPO" worktree add --detach "$WORK/v060" v0.6.0
@@ -13763,35 +14006,39 @@ lines, the search response, and the written file together.
 
    **Expect.** `load 200`, `sync 200`, `["ops/greet","ops/farewell"]`, and `usage 404`, because 0.6.0 has no usage report. The `sqlite3` query prints nothing.
 
-3. Upgrade: serve the same database with this build and read the stored rows.
+3. Upgrade: back up the stopped database, serve it with this build, and read the stored rows and the key migration records.
 
    ```bash
+   sqlite3 "$PODIUM_SQLITE_PATH" ".backup '$WORK/backup1.db'"
    phase "$NEW" s2 --standalone
    rows
+   sqlite3 "$PODIUM_SQLITE_PATH" "SELECT name FROM data_migrations WHERE name IN ('layer-copies-1','layer-keys-1','vector-keys-1') ORDER BY 1"
    ```
 
-   **Expect.** `load 200`, `sync 200`, the same search line, `usage 200`, and `[{"artifact_id":"ops/greet","loads":1,"syncs":0,"search_hits":1},{"artifact_id":"ops/farewell","loads":0,"syncs":1,"search_hits":1}]`. `rows` prints four rows: `ops/farewell|cli|claude-code|0|1|0`, `ops/farewell|unknown|unknown|0|0|1`, `ops/greet|mcp|claude-code|1|0|0`, and `ops/greet|unknown|unknown|0|0|1`. The search sends no `X-Podium-Client` header, so its hits count under `unknown`. A server that exits in `server_alive`, or a report without the counts, is the defect.
+   **Expect.** `load 200`, `sync 200`, the same search line, `usage 200`, and `[{"artifact_id":"ops/greet","loads":1,"syncs":0,"search_hits":1},{"artifact_id":"ops/farewell","loads":0,"syncs":1,"search_hits":1}]`. `rows` prints four rows: `ops/farewell|cli|claude-code|0|1|0`, `ops/farewell|unknown|unknown|0|0|1`, `ops/greet|mcp|claude-code|1|0|0`, and `ops/greet|unknown|unknown|0|0|1`. The search sends no `X-Podium-Client` header, so its hits count under `unknown`. The records list `layer-copies-1`, `layer-keys-1`, and `vector-keys-1`: the database sits in the directory of the signing key file, so this build's first start ran the key migrations after it bound its address. A server that exits in `server_alive`, or a report without the counts, is the defect.
 
-4. Roll back: serve the same database with 0.6.0 and read the rows again.
+4. Roll back: restore the step 3 backup and serve it with 0.6.0.
 
    ```bash
+   sqlite3 "$PODIUM_SQLITE_PATH" ".restore '$WORK/backup1.db'"
+   sqlite3 "$PODIUM_SQLITE_PATH" "SELECT count(*) FROM sqlite_master WHERE name = 'usage_daily'"
    phase "$OLD" s3 --standalone
-   rows
    ```
 
-   **Expect.** `load 200`, `sync 200`, the same search line, and `usage 404`. `rows` prints the same four rows as step 3, because 0.6.0 neither counts nor removes usage. A 0.6.0 that refuses to start on the newer database is the defect. `$WORK/s3.log` can carry `audit integrity ALERT: hash-chain gap detected: audit: chain broken at index <n>: Hash mismatch`, where index `<n>` is the first record that carries `schema_version`. 0.6.0 cannot recompute the hash of a record 0.7.0 wrote, as the upgrade notes' audit chain verification after a rollback describes, and step 5's 0.7.0 start reports no break. The alert is not a defect of this scenario.
+   **Expect.** The count is `0`, because the backup predates the upgrade. `load 200`, `sync 200`, the same search line, and `usage 404`. A 0.6.0 that refuses to start on the restored database is the defect. The counts step 3 stored are gone with the restore, as the upgrade notes' table of what a rollback loses states for usage counts. Starting 0.6.0 on the step 3 database itself instead of the backup is outside the procedure, because 0.8.0 is a rollback floor. `$WORK/s3.log` can carry `audit integrity ALERT: hash-chain gap detected: audit: chain broken at index <n>: Hash mismatch`, where index `<n>` is the first record that carries `schema_version`. The restore leaves the audit log as this build wrote it, and 0.6.0 cannot recompute the hash of a record a later release wrote, as the upgrade notes' audit chain verification after a rollback describes. Step 5's start of this build reports no break. The alert is not a defect of this scenario.
 
-5. Upgrade again, read the rows, and read the `context.results` member of each `artifacts.searched` record for the query.
+5. Upgrade again from the restored database, read the rows, and read the `context.results` member of each `artifacts.searched` record for the query.
 
    ```bash
+   sqlite3 "$PODIUM_SQLITE_PATH" ".backup '$WORK/backup2.db'"
    phase "$NEW" s4 --standalone
    rows
    grep '"artifacts.searched"' "$PODIUM_AUDIT_LOG_PATH" | jq -r 'select(.context.query == "session") | .context.results // "none"'
    ```
 
-   **Expect.** `usage 200` and a report in which every count from step 3 is doubled. `rows` prints the four rows of step 3 with each count doubled, so the request served by 0.6.0 in step 4 is absent and the counts from step 3 survived it. The audit query prints four lines in order: `none`, a JSON array of two `{"artifact_id":...,"layer":"team"}` objects, `none`, and the same array. The `none` lines are the searches 0.6.0 served.
+   **Expect.** `usage 200` and the step 3 report with the same single counts, because the second upgrade starts from the restored backup, which holds no usage, and 0.6.0 counted nothing in step 4. `rows` prints the four rows of step 3. The audit log is a file that the restore does not touch, so the query prints four lines in order: `none`, a JSON array of two `{"artifact_id":...,"layer":"team"}` objects, `none`, and the same array. The `none` lines are the searches 0.6.0 served.
 
-6. Repeat the round trip on a throwaway Postgres database. A fresh `HOME` keeps the standalone files the SQLite steps bootstrapped out of the Postgres runs.
+6. Repeat the round trip on a throwaway Postgres database. A fresh `HOME` keeps the standalone files the SQLite steps bootstrapped out of the Postgres runs. On Postgres no start runs the key migrations, so each upgrade first checks that this build refuses the 0.6.0 database, then backs it up with `pg_dump` and runs `podium-server layer-keys migrate`.
 
    ```bash
    (cd "$PODIUM_REPO" && make services-up)
@@ -13800,21 +14047,34 @@ lines, the search response, and the written file together.
    export HOME="$WORK/home-pg"; mkdir -p "$HOME"
    export PODIUM_REGISTRY_STORE=postgres PODIUM_POSTGRES_DSN="postgres://podium:podium@127.0.0.1:5432/$DB?sslmode=disable"
    unset PODIUM_SQLITE_PATH
+   upgrade() {   # upgrade <dump file>: refused start, backup, migration
+     "$NEW/podium" serve --strict --no-embeddings --layer-path "$WORK/root" --bind 127.0.0.1:8179 > "$WORK/refused.log" 2>&1
+     echo "refused exit=$? $(grep -o 'config\.[a-z_]*' "$WORK/refused.log" | sort -u)"
+     docker exec podium-postgres pg_dump -U podium -d "$DB" > "$1"
+     "$NEW/podium-server" layer-keys migrate | tail -n 1
+   }
+   restore() {   # restore <dump file>
+     docker exec podium-postgres psql -q -U podium -d podium -c "DROP DATABASE $DB WITH (FORCE)" -c "CREATE DATABASE $DB"
+     docker exec -i podium-postgres psql -q -U podium -d "$DB" < "$1" > /dev/null
+   }
    phase "$OLD" pg1 --strict
+   upgrade "$WORK/pg-backup1.sql"
    phase "$NEW" pg2 --strict
+   restore "$WORK/pg-backup1.sql"
    phase "$OLD" pg3 --strict
+   upgrade "$WORK/pg-backup2.sql"
    phase "$NEW" pg4 --strict
    SCHEMA=$(docker exec podium-postgres psql -U podium -d "$DB" -At -c "SELECT table_schema FROM information_schema.tables WHERE table_name = 'usage_daily'")
    echo "$SCHEMA"
    docker exec podium-postgres psql -U podium -d "$DB" -At -c "SELECT artifact_id, client_kind, harness, loads, syncs, search_hits FROM \"$SCHEMA\".usage_daily ORDER BY 1, 2, 3"
    ```
 
-   **Expect.** The four phases print what steps 2 through 5 printed, in the same order: `usage 404`, the single counts, `usage 404`, and the doubled counts. `pg2` is this build's first start on an org schema that 0.6.0 created, so its startup retention pass meets the schema before `usage_daily` exists, and a `pg2` that exits in `server_alive` is the defect. `$SCHEMA` is a single `org_` schema, and the last query prints the four doubled rows of step 5.
+   **Expect.** The four phases print what steps 2 through 5 printed, in the same order: `usage 404`, the single counts, `usage 404`, and the single counts again. Each `upgrade` prints `refused exit=1 config.layer_keys_migration_required` and a `layer-keys:` summary line that counts the parts it committed, six for a database with one tenant. `pg2` is this build's first start on an org schema that 0.6.0 created, so its startup retention pass meets the schema before `usage_daily` exists, and a `pg2` that exits in `server_alive` is the defect. `$SCHEMA` is a single `org_` schema, and the last query prints the four single rows of step 5.
 
 **Cleanup.**
 
 ```bash
-docker exec podium-postgres psql -U podium -d podium -c "DROP DATABASE IF EXISTS $DB"
+docker exec podium-postgres psql -U podium -d podium -c "DROP DATABASE IF EXISTS $DB WITH (FORCE)"
 git -C "$PODIUM_REPO" worktree remove --force "$WORK/v060"
 rm -rf "$WORK"
 ```
@@ -13962,7 +14222,7 @@ rm -rf "$WORK"
 
 **Why by hand.** The suite drives the gate through the handler and the compiled CLI, and it stubs the web UI's posture read. This scenario reads the served posture body and the layer panel against the running registry. It also reads the startup refusal on a wildcard bind, which parts of the end-to-end suite skip on macOS.
 
-**Prerequisites.** `jq`, `openssl`, and a browser. The scenario binds 127.0.0.1:8182 and 0.0.0.0:8183.
+**Prerequisites.** `jq`, `openssl`, and a browser. The scenario binds 127.0.0.1:8186 and 0.0.0.0:8183.
 
 **Steps.**
 
@@ -13974,13 +14234,13 @@ rm -rf "$WORK"
    printf -- '---\ntype: agent\nversion: 1.0.0\ndescription: Hand over the on-call pager.\nsensitivity: low\n---\n\nBody.\n' > "$WORK/notes/ops/oncall/ARTIFACT.md"
    TOKEN="$(openssl rand -hex 32)"
    PODIUM_OPERATOR_TOKEN="$TOKEN" podium serve --standalone --no-embeddings --public-mode --web-ui \
-     --layer-path "$WORK/seed" --bind 127.0.0.1:8182 > "$WORK/srv.log" 2>&1 &
+     --layer-path "$WORK/seed" --bind 127.0.0.1:8186 > "$WORK/srv.log" 2>&1 &
    SRV=$!
    server_alive "$SRV" "$WORK/srv.log"
-   U=http://127.0.0.1:8182
+   U=http://127.0.0.1:8186
    ```
 
-   **Expect.** `server_alive` prints nothing, and `$WORK/srv.log` carries a `listening on 127.0.0.1:8182 (mode=public)` line.
+   **Expect.** `server_alive` prints nothing, and `$WORK/srv.log` carries a `listening on 127.0.0.1:8186 (mode=public)` line.
 
 2. Send a registration that names a path on the registry host, a malformed registration, and an erasure request, each without the token, then send the registration with it.
 
@@ -14004,7 +14264,7 @@ rm -rf "$WORK"
 
    **Expect.** The first command prints an `HTTP 403` envelope with `"code": "auth.forbidden"` on standard error and `exit=1`. The second prints the new order and `exit=0`.
 
-4. Read the posture with and without the token, then open `http://127.0.0.1:8182/app/#/layers`.
+4. Read the posture with and without the token, then open `http://127.0.0.1:8186/app/#/layers`.
 
    ```bash
    curl -s "$U/v1/ui/session" | jq -c '.layer_capabilities'
@@ -14017,7 +14277,7 @@ rm -rf "$WORK"
 
    ```bash
    kill "$SRV"; wait "$SRV" 2>/dev/null
-   podium serve --standalone --no-embeddings --public-mode --layer-path "$WORK/seed" --bind 127.0.0.1:8182 > "$WORK/srv2.log" 2>&1 &
+   podium serve --standalone --no-embeddings --public-mode --layer-path "$WORK/seed" --bind 127.0.0.1:8186 > "$WORK/srv2.log" 2>&1 &
    SRV=$!
    server_alive "$SRV" "$WORK/srv2.log"
    curl -s -X POST "$U/v1/layers" -H "X-Podium-Operator-Token: $TOKEN" \
@@ -14056,7 +14316,7 @@ rm -rf "$WORK"
 
 **Why by hand.** The suite pins the members in each component. This scenario reads them as the CLI prints them and as the registry answers a revalidation, against two versions a real reingest stored.
 
-**Prerequisites.** `jq` and `curl`. The scenario binds 127.0.0.1:8184.
+**Prerequisites.** `jq` and `curl`. The scenario binds 127.0.0.1:8187.
 
 **Steps.**
 
@@ -14068,10 +14328,10 @@ rm -rf "$WORK"
      printf -- '---\ntype: agent\nversion: %s\ndescription: Meeting notes template for weekly team syncs.\n%b---\n\nBody of %s.\n' "$1" "$2" "$1" > "$WORK/layer/team/notes/ARTIFACT.md"
    }
    note 1.0.0 ""
-   podium serve --standalone --no-embeddings --bind 127.0.0.1:8184 > "$WORK/srv.log" 2>&1 &
+   podium serve --standalone --no-embeddings --bind 127.0.0.1:8187 > "$WORK/srv.log" 2>&1 &
    SRV=$!
    server_alive "$SRV" "$WORK/srv.log"
-   U=http://127.0.0.1:8184
+   U=http://127.0.0.1:8187
    podium layer register --registry "$U" --id notes --local "$WORK/layer" > /dev/null
    podium layer reingest --registry "$U" notes > /dev/null; echo "exit=$?"
    ```
@@ -14096,7 +14356,7 @@ rm -rf "$WORK"
    curl -s -I "$U/v1/load_artifact?id=team/notes" | grep -i '^x-podium-deprecation-warning'
    curl -s -o /dev/null -w '%{http_code}\n' -H "If-None-Match: \"$HASH\"" "$U/v1/load_artifact?id=team/notes"
    curl -s -o /dev/null -w '%{http_code}\n' -H "If-None-Match: \"$HASH\"" "$U/v1/load_artifact?id=team/notes&version=1.0.0"
-   podium artifact show --version 1.0.0 --registry "$U" team/notes 2>&1 >/dev/null | grep -c warning
+   { podium artifact show --version 1.0.0 --registry "$U" team/notes >/dev/null; } 2>&1 | grep -c warning
    kill "$SRV"; wait "$SRV" 2>/dev/null
    ```
 
@@ -14169,6 +14429,6915 @@ rm -rf "$WORK"
 ```
 
 ---
+
+## S121: Each caller is served the copy of its serving layer, and a layer-qualified load reads one layer's copy
+
+**Goal.** Validate that when three layers hold one artifact ID, each caller is
+served the copy of the first layer in that caller's resolution order: a
+personal copy for its owner, a group-restricted copy for a group member, and
+the organization copy for every other signed-in caller. Validate that the load
+response, the `HEAD` headers, the entity tag, `podium artifact show`, and
+`podium search` name the serving layer and the overridden layers; that a load
+which names a layer reads that layer's copy alone; that a hidden, missing,
+malformed, or reserved layer name gets one `registry.not_found` answer; and that
+unregistering and restoring the personal layer moves its owner's serving layer
+and back.
+
+**Covers.** Same-ID copies, the serving layer and `overrides`, layer-qualified
+reads, the `layer` parameter of `load_artifact`, the `X-Podium-Layer` header,
+the entity tag that names the served copy, `podium artifact show --layer`, and
+changes of the serving layer.
+
+**Why by hand.** The integration suite pins the resolution order per caller. A
+person reads three callers' answers side by side and confirms that the bytes,
+the version, the layer, and the overridden layers move together, and that the
+refusals for a hidden layer and for a layer that does not exist are
+byte-identical in the terminal.
+
+**Prerequisites.** `git` with `git daemon` (part of the standard Git install),
+`python3`, and Go for `tools/minttoken`.
+
+**Steps.**
+
+1. Run the isolation block. Write two admin layers that each hold `ops/x`: `org`
+   at 1.0.0 for every signed-in caller and `team` at 2.0.0 for the `ops` group.
+   Put a third copy at 3.0.0 in a Git repository and serve it with
+   `git daemon`, so a caller who is not an admin can register it as a network
+   source.
+
+   ```bash
+   mkdir -p "$WORK/org/ops/x" "$WORK/team/ops/x" "$WORK/git/mine/ops/x"
+   printf -- '---\ntype: agent\nversion: 1.0.0\ndescription: Ops runbook from org\n---\n\nORG BODY\n' > "$WORK/org/ops/x/ARTIFACT.md"
+   printf -- '---\ntype: agent\nversion: 2.0.0\ndescription: Ops runbook from team\n---\n\nTEAM BODY\n' > "$WORK/team/ops/x/ARTIFACT.md"
+   printf -- '---\ntype: agent\nversion: 3.0.0\ndescription: Ops runbook from alice\n---\n\nALICE BODY\n' > "$WORK/git/mine/ops/x/ARTIFACT.md"
+   (cd "$WORK/git/mine" && git init -q -b main && git add -A && git -c user.email=alice@acme.com -c user.name=alice commit -qm mine)
+   git daemon --reuseaddr --export-all --base-path="$WORK/git" --listen=127.0.0.1 --port=8601 "$WORK/git" > "$WORK/gitd.log" 2>&1 &
+   GITD=$!
+   cat > "$WORK/registry.yaml" <<YAML
+   registry:
+     layers:
+       - id: org
+         source: { local: { path: $WORK/org } }
+         visibility: { organization: true }
+       - id: team
+         source: { local: { path: $WORK/team } }
+         visibility: { groups: [ops] }
+   YAML
+   sleep 1; git ls-remote git://127.0.0.1:8601/mine | head -1
+   ```
+
+   **Expect.** `git ls-remote` prints one commit hash followed by `HEAD`.
+
+2. Generate the runtime key, start the registry in injected-session-token mode,
+   and mint three tokens: `alice` and `bob` in the `ops` group, and `carol` in
+   no group. Then register alice's personal layer as alice and ingest it.
+
+   ```bash
+   go -C "$PODIUM_REPO" run ./tools/minttoken --keys "$WORK/keys" >/dev/null 2>&1
+   podium admin runtime register --keys-file "$WORK/keys/runtimes.json" --issuer manual-runtime --algorithm RS256 --public-key-file "$WORK/keys/runtime-pub.pem" >/dev/null
+   export PODIUM_IDENTITY_PROVIDER=injected-session-token
+   export PODIUM_RUNTIME_KEYS_PATH="$WORK/keys/runtimes.json"
+   export PODIUM_OAUTH_AUDIENCE=https://podium.manual
+   podium serve --standalone --no-embeddings --config "$WORK/registry.yaml" --bind 127.0.0.1:8600 > "$WORK/srv.log" 2>&1 &
+   SRV=$!
+   curl -s --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:8600/healthz
+   server_alive "$SRV" "$WORK/srv.log"
+   export PODIUM_REGISTRY=http://127.0.0.1:8600
+   ALICE=$(go -C "$PODIUM_REPO" run ./tools/minttoken --keys "$WORK/keys" --sub alice --groups ops)
+   BOB=$(go -C "$PODIUM_REPO" run ./tools/minttoken --keys "$WORK/keys" --sub bob --groups ops)
+   CAROL=$(go -C "$PODIUM_REPO" run ./tools/minttoken --keys "$WORK/keys" --sub carol)
+   PODIUM_SESSION_TOKEN="$ALICE" podium layer register --id alice-personal --repo git://127.0.0.1:8601/mine --ref main \
+     2>/dev/null | python3 -c 'import json,sys; l=json.load(sys.stdin)["layer"]; print(l["id"], l["user_defined"], l["owner"], l["users"])'
+   PODIUM_SESSION_TOKEN="$ALICE" podium layer reingest alice-personal
+   ```
+
+   **Expect.** The register line prints `alice-personal True alice ['alice']`:
+   a registration by a caller who is not an admin makes a user-defined layer
+   owned by the caller's subject. The reingest reports `ops/x@3.0.0` accepted
+   in layer `alice-personal`.
+
+3. Load `ops/x` as each caller and as an anonymous caller. The helper prints
+   the members that name the copy, the body, and the entity tag. `auth`
+   writes the header as one word, because zsh expands a
+   `${1:+-H "..."}` form as a single argument and would send every caller
+   anonymously.
+
+   ```bash
+   auth() { if [ -n "$1" ]; then printf 'Authorization: Bearer %s' "$1"; else printf 'X-Anonymous: 1'; fi; }
+   load() { curl -s -D "$WORK/h.txt" -o "$WORK/b.json" -H "$(auth "$1")" "$PODIUM_REGISTRY/v1/load_artifact?$2"
+     python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print({k:d[k] for k in ("code","version","layer","overrides","manifest_body") if k in d})' "$WORK/b.json"
+     grep -i '^etag:' "$WORK/h.txt" | tr -d '\r'; }
+   echo "--- alice"; load "$ALICE" 'id=ops/x'
+   echo "--- bob";   load "$BOB"   'id=ops/x'
+   echo "--- carol"; load "$CAROL" 'id=ops/x'
+   echo "--- anonymous"; load "" 'id=ops/x'
+   ```
+
+   **Expect.**
+
+   - alice: `version` `3.0.0`, `layer` `alice-personal`, `overrides`
+     `['team', 'org']`, body `ALICE BODY`. Her own user-defined layer ranks
+     above the admin layers for her.
+   - bob: `version` `2.0.0`, `layer` `team`, `overrides` `['org']`, body
+     `TEAM BODY`. alice's personal layer is not in bob's view, so it is neither
+     served to him nor named in his `overrides`.
+   - carol: `version` `1.0.0`, `layer` `org`, body `ORG BODY`, and no
+     `overrides` member.
+   - anonymous: `code` `auth.untrusted_runtime`, because injected-session-token
+     mode refuses a request without a verified token.
+   - The three `ETag` lines differ from each other, and each has the form
+     `"sha256:<64 hex>+<32 hex>"`.
+
+   bob receiving `3.0.0`, or carol receiving `2.0.0`, means a copy leaked across
+   the visibility boundary. alice receiving `2.0.0` means the personal layer
+   does not rank above the admin layers for its owner.
+
+4. Read one layer's copy by name, and pin a version that only another layer
+   holds.
+
+   ```bash
+   echo "--- alice pins 2.0.0 by ID alone";      load "$ALICE" 'id=ops/x&version=2.0.0'
+   echo "--- alice names team and pins 2.0.0";   load "$ALICE" 'id=ops/x&layer=team&version=2.0.0'
+   echo "--- bob names alice-personal";          load "$BOB" 'id=ops/x&layer=alice-personal'; cp "$WORK/b.json" "$WORK/hidden.json"
+   echo "--- bob names a layer that does not exist"; load "$BOB" 'id=ops/x&layer=no-such'; cp "$WORK/b.json" "$WORK/missing.json"
+   echo "--- bob names Team";                    load "$BOB" 'id=ops/x&layer=Team'; cp "$WORK/b.json" "$WORK/upper.json"
+   echo "--- bob names overlay";                 load "$BOB" 'id=ops/x&layer=overlay'; cp "$WORK/b.json" "$WORK/overlay.json"
+   cmp "$WORK/hidden.json" "$WORK/missing.json" && cmp "$WORK/hidden.json" "$WORK/upper.json" && cmp "$WORK/hidden.json" "$WORK/overlay.json" && echo identical
+   cat "$WORK/hidden.json"; echo
+   echo "--- a qualified reference in id"; load "$ALICE" 'id=ops/x@layer:team'; cat "$WORK/b.json"; echo
+   curl -s -I -H "Authorization: Bearer $BOB" "$PODIUM_REGISTRY/v1/load_artifact?id=ops/x" | grep -i '^x-podium-\(layer\|version\)' | tr -d '\r'
+   ```
+
+   **Expect.**
+
+   - alice's pin of `2.0.0` by ID alone answers `code` `registry.not_found`:
+     a version resolves within the serving layer, `alice-personal`, which holds
+     only `3.0.0`.
+   - alice's load that names `team` with the same pin answers `version`
+     `2.0.0`, `layer` `team`, body `TEAM BODY`, and no `overrides` member,
+     because a response to a request that names a layer carries none.
+   - bob's four loads all answer `registry.not_found`, `identical` is printed,
+     and the body is
+     `{"code": "registry.not_found", "message": "registry.not_found: artifact ops/x", "retryable": false}`
+     (pretty-printed). A hidden layer, a layer that does not exist, an ID with
+     an uppercase letter, and the reserved ID `overlay` read the same. A body
+     that names `alice-personal`, or one that differs between the four, is a
+     disclosure.
+   - The `id=ops/x@layer:team` request answers `code`
+     `registry.invalid_argument` with a message stating that `id` must be a
+     bare canonical ID. A request carries the layer in `layer`.
+   - The `HEAD` prints `X-Podium-Layer: team` and `X-Podium-Version: 2.0.0`.
+
+5. Read the same copies through the CLI.
+
+   ```bash
+   { PODIUM_SESSION_TOKEN="$ALICE" podium artifact show ops/x >/dev/null; } 2>&1 | grep '^layer:'
+   { PODIUM_SESSION_TOKEN="$BOB" podium artifact show ops/x >/dev/null; } 2>&1 | grep '^layer:'
+   { PODIUM_SESSION_TOKEN="$CAROL" podium artifact show ops/x >/dev/null; } 2>&1 | grep '^layer:'
+   PODIUM_SESSION_TOKEN="$ALICE" podium artifact show --layer org ops/x 2>"$WORK/show.err" | grep BODY; grep '^layer:' "$WORK/show.err"
+   PODIUM_SESSION_TOKEN="$BOB" podium artifact show --layer alice-personal ops/x > /dev/null 2>&1; echo "exit=$?"
+   for T in "$ALICE" "$BOB" "$CAROL"; do
+     PODIUM_SESSION_TOKEN="$T" podium search --json "" | python3 -c 'import json,sys; print([(r["id"], r["version"], r["layer"]) for r in json.load(sys.stdin)["results"]])'
+   done
+   ```
+
+   **Expect.** The three `layer:` lines read
+   `layer: alice-personal (overrides team, org)`, `layer: team (overrides org)`,
+   and `layer: org`. The `--layer org` load prints `ORG BODY` and
+   `layer: org`, with no parenthesis because a load that names a layer
+   overrides nothing. bob's `--layer alice-personal` exits with a non-zero
+   status. The three search lines are
+   `[('ops/x', '3.0.0', 'alice-personal')]`, `[('ops/x', '2.0.0', 'team')]`,
+   and `[('ops/x', '1.0.0', 'org')]`: search lists the ID once per caller, as
+   the serving copy.
+
+6. Unregister alice's personal layer as alice, load again, then restore it.
+
+   ```bash
+   PODIUM_SESSION_TOKEN="$ALICE" podium layer unregister alice-personal
+   echo "--- alice after unregister"; load "$ALICE" 'id=ops/x'
+   echo "--- alice names the unregistered layer"; load "$ALICE" 'id=ops/x&layer=alice-personal'
+   PODIUM_SESSION_TOKEN="$ALICE" podium layer restore alice-personal > /dev/null; echo "restore exit=$?"
+   echo "--- alice after restore"; load "$ALICE" 'id=ops/x'
+   ```
+
+   **Expect.** The unregister prints `{"unregistered": "alice-personal"}`.
+   alice's next load answers `version` `2.0.0`, `layer` `team`, and
+   `overrides` `['org']`: the next layer in her order that holds the ID. The
+   load that names the unregistered layer answers `registry.not_found`.
+   `restore exit=0`, after which alice is served `3.0.0` from
+   `alice-personal` with `overrides` `['team', 'org']` again, because a
+   restored layer's rows are servable again.
+
+**Cleanup.**
+
+```bash
+kill "$SRV" "$GITD" 2>/dev/null; wait "$SRV" "$GITD" 2>/dev/null
+rm -rf "$WORK"
+```
+
+---
+
+## S122: `podium-mcp` and `podium sync` load one layer's copy by name and report a move of the serving layer
+
+**Goal.** Validate that `podium-mcp` serves the copy that a `load_artifact`
+call's `layer` argument or a `podium://artifact/<id>@layer:<layer>` resource
+names, answers the reserved `overlay` label as a layer that does not exist, and
+logs a line when the serving layer of a `latest` load moves. Validate that
+`podium sync` honors a layer-qualified include from the command line and from a
+profile, refuses two qualified includes that select two layers for one ID and a
+qualified exclude, selects nothing through a layer the caller cannot see, keeps
+the named layer's copy over the workspace overlay, records the layer and the
+record version in the lock, and writes a `served from` line when the layer the
+lock records changes.
+
+**Covers.** The `layer` argument of the `load_artifact` meta-tool, the
+layer-qualified resource URI, the overlay layer label, the MCP serving-layer
+change line, layer-qualified includes and excludes, the lock's `layer` and
+`delivery_record` members, the sync layer-change line, the `overrides` member
+of `podium sync --dry-run --json`, and the overlay's collision rule.
+
+**Why by hand.** A person reads the JSON-RPC answers and the standard error of
+one long-lived `podium-mcp` process, and the stderr lines and lock files that a
+developer's terminal shows across several syncs against a registry whose
+layers change between runs.
+
+**Prerequisites.** `git` with `git daemon`, `python3`, and Go for
+`tools/minttoken`. `podium-mcp` reads `~/.podium/sync.yaml` from the home
+directory that the account database records for the user, whatever `HOME`
+holds, so the scenario sets `PODIUM_VERIFY_SIGNATURES` on it, as
+"Per-scenario isolation" describes.
+
+**Steps.**
+
+1. Run the isolation block. Build the three copies of S121 step 1, serve the
+   Git repository on port 8605, and start the registry on port 8604 as in S121
+   step 2.
+
+   ```bash
+   mkdir -p "$WORK/org/ops/x" "$WORK/team/ops/x" "$WORK/git/mine/ops/x"
+   printf -- '---\ntype: agent\nversion: 1.0.0\ndescription: Ops runbook from org\n---\n\nORG BODY\n' > "$WORK/org/ops/x/ARTIFACT.md"
+   printf -- '---\ntype: agent\nversion: 2.0.0\ndescription: Ops runbook from team\n---\n\nTEAM BODY\n' > "$WORK/team/ops/x/ARTIFACT.md"
+   printf -- '---\ntype: agent\nversion: 3.0.0\ndescription: Ops runbook from alice\n---\n\nALICE BODY\n' > "$WORK/git/mine/ops/x/ARTIFACT.md"
+   (cd "$WORK/git/mine" && git init -q -b main && git add -A && git -c user.email=alice@acme.com -c user.name=alice commit -qm mine)
+   git daemon --reuseaddr --export-all --base-path="$WORK/git" --listen=127.0.0.1 --port=8605 "$WORK/git" > "$WORK/gitd.log" 2>&1 &
+   GITD=$!
+   cat > "$WORK/registry.yaml" <<YAML
+   registry:
+     layers:
+       - id: org
+         source: { local: { path: $WORK/org } }
+         visibility: { organization: true }
+       - id: team
+         source: { local: { path: $WORK/team } }
+         visibility: { groups: [ops] }
+   YAML
+   go -C "$PODIUM_REPO" run ./tools/minttoken --keys "$WORK/keys" >/dev/null 2>&1
+   podium admin runtime register --keys-file "$WORK/keys/runtimes.json" --issuer manual-runtime --algorithm RS256 --public-key-file "$WORK/keys/runtime-pub.pem" >/dev/null
+   export PODIUM_IDENTITY_PROVIDER=injected-session-token
+   export PODIUM_RUNTIME_KEYS_PATH="$WORK/keys/runtimes.json"
+   export PODIUM_OAUTH_AUDIENCE=https://podium.manual
+   podium serve --standalone --no-embeddings --config "$WORK/registry.yaml" --bind 127.0.0.1:8604 > "$WORK/srv.log" 2>&1 &
+   SRV=$!
+   curl -s --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:8604/healthz
+   server_alive "$SRV" "$WORK/srv.log"
+   export PODIUM_REGISTRY=http://127.0.0.1:8604
+   ALICE=$(go -C "$PODIUM_REPO" run ./tools/minttoken --keys "$WORK/keys" --sub alice --groups ops)
+   CAROL=$(go -C "$PODIUM_REPO" run ./tools/minttoken --keys "$WORK/keys" --sub carol)
+   export PODIUM_SESSION_TOKEN="$ALICE"
+   podium layer register --id alice-personal --repo git://127.0.0.1:8605/mine --ref main > /dev/null 2>&1
+   podium layer reingest alice-personal
+   ```
+
+   **Expect.** `server_alive` reports the server running, and the reingest
+   reports `ops/x@3.0.0` accepted in layer `alice-personal`. Every command
+   after this one runs as alice unless it sets `PODIUM_SESSION_TOKEN` itself.
+
+2. Drive one `podium-mcp` process as alice. It loads `ops/x` by ID, loads the
+   `org` copy with the `layer` argument, reads the `team` copy through a
+   qualified resource URI, and names the `overlay` label. The process then
+   waits while alice unregisters her personal layer, and loads `ops/x` by ID
+   again.
+
+   ```bash
+   INIT='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"m","version":"0"}}}'
+   call() { printf '{"jsonrpc":"2.0","id":%s,"method":"tools/call","params":{"name":"load_artifact","arguments":%s}}' "$1" "$2"; }
+   { printf '%s\n' "$INIT" "$(call 2 '{"id":"ops/x"}')" "$(call 3 '{"id":"ops/x","layer":"org"}')" \
+       '{"jsonrpc":"2.0","id":4,"method":"resources/read","params":{"uri":"podium://artifact/ops/x@layer:team"}}' \
+       "$(call 5 '{"id":"ops/x","layer":"overlay"}')"
+     sleep 3; podium layer unregister alice-personal > /dev/null 2>&1; sleep 1
+     printf '%s\n' "$(call 6 '{"id":"ops/x"}')"; sleep 3
+   } | PODIUM_CACHE_DIR="$WORK/mcpcache" PODIUM_VERIFY_SIGNATURES=always podium-mcp > "$WORK/mcp.out" 2> "$WORK/mcp.err"
+   python3 - "$WORK/mcp.out" <<'EOF'
+   import json, sys
+   for line in open(sys.argv[1]):
+       d = json.loads(line); r = d.get("result", {})
+       if d["id"] == 1: continue
+       sc = r.get("structuredContent")
+       if sc is not None:
+           print(d["id"], {k: sc[k] for k in ("code", "version", "layer", "overrides") if k in sc})
+       elif "contents" in r:
+           print(d["id"], [(c["uri"], c.get("text", "").strip().splitlines()[-1]) for c in r["contents"]])
+       else:
+           print(d["id"], d.get("error"))
+   EOF
+   grep 'served from' "$WORK/mcp.err"
+   ```
+
+   **Expect.**
+
+   - `2 {'version': '3.0.0', 'layer': 'alice-personal', 'overrides': ['team', 'org']}`.
+   - `3 {'version': '1.0.0', 'layer': 'org'}`, with no `overrides`, because
+     the call named a layer.
+   - `4 [('podium://artifact/ops/x@layer:team', 'TEAM BODY')]`.
+   - `5 {'code': 'registry.not_found'}`: `overlay` is a label for the workspace
+     overlay, and a `layer` argument that names it is answered as one that
+     names a layer that does not exist.
+   - `6 {'version': '2.0.0', 'layer': 'team', 'overrides': ['org']}`. The
+     older `2.0.0` is accepted rather than refused with
+     `materialize.stale_resolution`, because `podium-mcp` keeps its revision
+     marks per layer, so the mark that the `alice-personal` answer set is not
+     compared with an answer from `team`.
+   - `$WORK/mcp.err` holds one line that names `ops/x`, the new serving layer
+     `team`, and the previous one `alice-personal`, such as
+     `podium-mcp: ops/x: served from layer "team" (was "alice-personal")`.
+     No such line appears for the qualified loads 3 and 4, which name a layer.
+
+3. Restore the personal layer and sync three targets: one with a qualified
+   include, one with no include, and one through a profile whose include names
+   a layer. Read each target's file and lock.
+
+   ```bash
+   podium layer restore alice-personal > /dev/null
+   lk() { python3 -c 'import re,sys; print(re.findall(r"(?m)^\s*(delivery_record: \d+|layer: \S+)", open(sys.argv[1]).read()))' "$1/.podium/sync.lock"; }
+   podium sync --target "$WORK/t1" --harness none --include 'ops/x@layer:org'; echo "exit=$?"
+   grep BODY "$WORK/t1/ops/x/ARTIFACT.md"; lk "$WORK/t1"
+   podium sync --target "$WORK/t2" --harness none; echo "exit=$?"
+   grep BODY "$WORK/t2/ops/x/ARTIFACT.md"; lk "$WORK/t2"
+   mkdir -p "$WORK/ws/.podium"
+   printf 'defaults:\n  registry: %s\n  harness: none\n  target: %s\n  profile: pinned\nprofiles:\n  pinned:\n    include: ["ops/x@layer:team"]\n' \
+     "$PODIUM_REGISTRY" "$WORK/t3" > "$WORK/ws/.podium/sync.yaml"
+   (cd "$WORK/ws" && podium sync); echo "exit=$?"
+   grep BODY "$WORK/t3/ops/x/ARTIFACT.md"
+   podium sync --target "$WORK/dry" --harness none --dry-run --json \
+     | python3 -c 'import json,sys; print([(a["id"], a["layer"], a.get("overrides")) for a in json.load(sys.stdin)["artifacts"]])'
+   ```
+
+   **Expect.** Each sync prints `exit=0`. `t1` holds `ORG BODY` and its lock
+   reads `['delivery_record: 3', 'layer: org']`. `t2` holds `ALICE BODY` and
+   its lock reads `['delivery_record: 3', 'layer: alice-personal']`. `t3`
+   holds `TEAM BODY`. The dry-run prints
+   `[('ops/x', 'alice-personal', ['team', 'org'])]`. A `delivery_record: 3`
+   line shows the target wrote a record that frames its layer.
+
+4. Try the refused and empty forms.
+
+   ```bash
+   podium sync --target "$WORK/t4" --harness none --include 'ops/x@layer:org' --include 'ops/*@layer:team'; echo "exit=$?"
+   ls "$WORK/t4" 2>&1
+   podium sync --target "$WORK/t5" --harness none --exclude 'ops/x@layer:org'; echo "exit=$?"
+   PODIUM_SESSION_TOKEN="$CAROL" podium sync --target "$WORK/t6" --harness none --include 'ops/x@layer:team'; echo "exit=$?"
+   ls "$WORK/t6/ops" 2>&1
+   ```
+
+   **Expect.** The two qualified includes exit with status 2 with
+   `config.invalid` and a message that names `ops/x` and both layers, and `ls` reports that `$WORK/t4` does not exist. The qualified exclude exits
+   with status 2 and `config.invalid`. carol's sync exits 0 and writes no
+   `ops` directory: `team` is not in her view, so the qualified include selects
+   nothing for that ID and reveals nothing about it.
+
+5. Add a workspace overlay copy of `ops/x`, then sync once with no include and
+   once with the qualified include.
+
+   ```bash
+   mkdir -p "$WORK/ov/ops/x"
+   printf -- '---\ntype: agent\nversion: 9.0.0\ndescription: Ops runbook from overlay\n---\n\nOVERLAY BODY\n' > "$WORK/ov/ops/x/ARTIFACT.md"
+   podium sync --target "$WORK/t7" --harness none --overlay "$WORK/ov"; echo "exit=$?"
+   grep BODY "$WORK/t7/ops/x/ARTIFACT.md"
+   podium sync --target "$WORK/t8" --harness none --overlay "$WORK/ov" --include 'ops/x@layer:org'; echo "exit=$?"
+   grep BODY "$WORK/t8/ops/x/ARTIFACT.md"
+   ```
+
+   **Expect.** Both print `exit=0`. `t7` holds `OVERLAY BODY`: the overlay
+   replaces the copy the registry serves alice. `t8` holds `ORG BODY`: an entry
+   that a layer-qualified include selects is answered by the named layer's
+   copy, and the overlay does not answer it.
+
+6. Unregister the personal layer and sync `t2` again, twice.
+
+   ```bash
+   podium layer unregister alice-personal > /dev/null
+   podium sync --target "$WORK/t2" --harness none 2> "$WORK/t2.err"; echo "exit=$?"
+   cat "$WORK/t2.err"; grep BODY "$WORK/t2/ops/x/ARTIFACT.md"; lk "$WORK/t2"
+   podium sync --target "$WORK/t2" --harness none 2> "$WORK/t2b.err"; echo "exit=$?"; wc -l < "$WORK/t2b.err"
+   ```
+
+   **Expect.** The first sync prints `exit=0`, its standard error holds
+   `ops/x: served from team (was alice-personal)`, the file holds `TEAM BODY`,
+   and the lock reads `['delivery_record: 3', 'layer: team']`. The second sync
+   prints `exit=0` and an empty standard error (`0`), because the lock now
+   records `team`.
+
+7. Sync a target with an overlay directory whose name is a layer ID the
+   registry serves, `team`, after a sync without it.
+
+   ```bash
+   podium layer restore alice-personal > /dev/null
+   mkdir -p "$WORK/named/team/ops/x"; cp "$WORK/ov/ops/x/ARTIFACT.md" "$WORK/named/team/ops/x/ARTIFACT.md"
+   podium sync --target "$WORK/t9" --harness none > /dev/null 2>&1
+   podium sync --target "$WORK/t9" --harness none --overlay "$WORK/named/team" > "$WORK/t9.out" 2> "$WORK/t9.err"; echo "exit=$?"
+   grep BODY "$WORK/t9/ops/x/ARTIFACT.md"; grep 'ops/x' "$WORK/t9.out"; cat "$WORK/t9.err"; lk "$WORK/t9"
+   ```
+
+   **Expect.** `exit=0` and `OVERLAY BODY`. Standard error holds one line,
+   `ops/x: served from overlay (was alice-personal)`, the listing line is
+   `ops/x  [overlay]`, and the lock reads
+   `['delivery_record: 3', 'layer: overlay']`. Every
+   consumer names the overlay `overlay` whatever the overlay directory is
+   called, and sync reports an overlay replacement with the layer-change line
+   alone (§6.4 *Overlay layer label*, §7.5). A line that names `team` as the
+   new layer, a listing line `ops/x  [team]`, or a lock entry `layer: team`
+   means sync names the overlay after its directory, and a later sync then
+   cannot tell the overlay's copy from the registry's `team` copy.
+
+**Cleanup.**
+
+```bash
+kill "$SRV" "$GITD" 2>/dev/null; wait "$SRV" "$GITD" 2>/dev/null
+unset PODIUM_SESSION_TOKEN
+rm -rf "$WORK"
+```
+
+---
+
+## S123: Layer IDs follow the layer ID rule, and declared layers keep the order and fields `registry.yaml` gives them
+
+**Goal.** Validate that a registration whose ID breaks the layer ID rule is
+refused with `details.constraint: "layer_id"`, that a declared `id` that breaks
+the rule refuses the start, that a directory-derived layer takes the derived ID
+of its directory name, and that two directories deriving one ID, or a directory
+deriving the reserved ID, refuse a filesystem-source sync and a server start.
+Validate that a start writes declared layers the orders 10 and 20, and that an
+update, a reorder, and an unregister that the next start would undo on a
+declared layer are refused while a request that restates the stored values is
+admitted. Validate that a layer removed from the declaration stays registered
+with a start warning until it is unregistered.
+
+**Covers.** The layer ID rule and its derived IDs, the declared layer rules,
+the order scale of declared layers and reorders, and the start warning for a
+layer that is no longer declared.
+
+**Why by hand.** The operator reads the refusal messages as they reach the
+terminal and the start log, which is where a misnamed layer or a write that
+the next restart would undo first becomes visible.
+
+**Prerequisites.** None beyond the build and `python3`.
+
+**Steps.**
+
+1. Run the isolation block. Write two declared `local` layers, `org` and
+   `team`, and start a registry with no identity provider, which admits every
+   layer write.
+
+   ```bash
+   mkdir -p "$WORK/org/a" "$WORK/team/b"
+   for d in org/a team/b; do
+     printf -- '---\ntype: agent\nversion: 1.0.0\ndescription: Example agent for the layer checks\n---\n\nbody\n' > "$WORK/$d/ARTIFACT.md"
+   done
+   cat > "$WORK/registry.yaml" <<YAML
+   registry:
+     layers:
+       - id: org
+         source: { local: { path: $WORK/org } }
+         visibility: { public: true }
+       - id: team
+         source: { local: { path: $WORK/team } }
+         visibility: { public: true }
+   YAML
+   podium serve --standalone --no-embeddings --config "$WORK/registry.yaml" --bind 127.0.0.1:8606 > "$WORK/srv.log" 2>&1 &
+   SRV=$!
+   curl -s --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:8606/healthz
+   server_alive "$SRV" "$WORK/srv.log"
+   export PODIUM_REGISTRY=http://127.0.0.1:8606
+   lst() { podium layer list | python3 -c 'import json,sys; print([(l["id"], l["order"]) for l in json.load(sys.stdin)["layers"]])'; }
+   lst
+   ```
+
+   **Expect.** `[('org', 10), ('team', 20)]`: a start writes each declared
+   layer ten times its position in the list.
+
+2. Register layers whose IDs break the rule, then IDs at the edge of it.
+
+   ```bash
+   reg() { curl -s -X POST "$PODIUM_REGISTRY/v1/layers" -H 'Content-Type: application/json' \
+     -d "{\"id\":\"$1\",\"source_type\":\"git\",\"repo\":\"https://git.acme.internal/a.git\",\"ref\":\"main\"}" \
+     | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("code"), (d.get("details") or {}).get("constraint"), (d.get("layer") or {}).get("id"))'; }
+   LONG65=$(python3 -c 'print("a" * 65)'); LONG64=$(python3 -c 'print("a" * 64)')
+   for id in Team a/b overlay .hidden x. "team finance" "$LONG65"; do printf '%.20s => ' "$id"; reg "$id"; done
+   curl -s -X POST "$PODIUM_REGISTRY/v1/layers" -H 'Content-Type: application/json' \
+     -d '{"id":"Team","source_type":"git","repo":"https://git.acme.internal/a.git","ref":"main"}' \
+     | python3 -c 'import json,sys; print(json.load(sys.stdin)["message"])'
+   for id in "$LONG64" acme.legal 2026_q4; do printf '%.20s => ' "$id"; reg "$id"; done
+   ```
+
+   **Expect.** Each of the seven IDs in the first loop prints
+   `registry.invalid_argument layer_id None` (the 65-character ID is shown cut
+   to 20 characters), and the message states the rule:
+   1 to 64 characters, each a lowercase ASCII letter, an ASCII digit, `-`,
+   `_`, or `.`, beginning and ending with a letter or a digit, and not
+   `overlay`. The three IDs in the second loop print `None None <id>`: a
+   64-character ID, `acme.legal`, and `2026_q4` meet the rule and are
+   registered.
+
+3. Try the writes that the next start would undo on a declared layer, and the
+   writes that restate what the layer stores.
+
+   ```bash
+   podium layer update --id org --local "$WORK/team" > /dev/null; echo "update local_path exit=$?"
+   podium layer reorder team org > /dev/null; echo "reorder exit=$?"
+   podium layer unregister team > /dev/null; echo "unregister exit=$?"
+   podium layer update --id org --public > /dev/null; echo "restating update exit=$?"
+   podium layer reorder org team acme.legal > /dev/null; echo "restating reorder exit=$?"
+   lst
+   ```
+
+   **Expect.** The update exits 1 with `registry.invalid_argument` and a
+   message that names `local_path` and states that it is declared in
+   `registry.yaml`. The reorder exits 1 with `registry.invalid_argument` and a
+   message that names `team`. The unregister exits 1 with
+   `registry.invalid_argument` and a message stating that `team` is declared in
+   `registry.yaml`. The restating update and the restating reorder exit 0,
+   because each writes the declared layers the values they store. The list
+   holds `('org', 10)`, `('team', 20)`, and `('acme.legal', 30)`: the reorder
+   wrote `acme.legal` the order of its third position. The other registered
+   layers keep the orders their registrations gave them, and a layer that
+   shares an order with `acme.legal` ranks by layer ID. A `0` on any of the
+   first three exits means the API took a write that the next start reverts.
+
+4. Stop the registry and start it with a declared `id` that breaks the rule.
+
+   ```bash
+   kill "$SRV"; wait "$SRV" 2>/dev/null
+   sed 's/id: team/id: Team/' "$WORK/registry.yaml" > "$WORK/bad.yaml"
+   podium serve --standalone --no-embeddings --config "$WORK/bad.yaml" --bind 127.0.0.1:8606 > "$WORK/bad.log" 2>&1; echo "exit=$?"
+   grep 'config.invalid' "$WORK/bad.log"
+   ```
+
+   **Expect.** A non-zero exit, and a `config.invalid` line that names the
+   declaration's position, `2`, and the ID `Team`, and states the rule. The
+   registry does not bind.
+
+5. Remove `team` from the declaration, start the registry again, and
+   unregister `team`.
+
+   ```bash
+   python3 -c 'import sys; p=sys.argv[1]; s=open(p).read(); open(p, "w").write(s[:s.index("    - id: team")])' "$WORK/registry.yaml"
+   podium serve --standalone --no-embeddings --config "$WORK/registry.yaml" --bind 127.0.0.1:8606 > "$WORK/srv2.log" 2>&1 &
+   SRV=$!
+   curl -s --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:8606/healthz
+   server_alive "$SRV" "$WORK/srv2.log"
+   grep 'warning: layer team' "$WORK/srv2.log"
+   lst
+   podium layer unregister team; echo "unregister exit=$?"
+   kill "$SRV"; wait "$SRV" 2>/dev/null
+   ```
+
+   **Expect.** One warning line names `team`, states that it stays registered,
+   and gives the command `podium layer unregister team`. The list still holds
+   `('team', 20)`. The unregister prints `{"unregistered": "team"}` and
+   `unregister exit=0`, because the layer is no longer declared.
+
+6. Serve a `--layer-path` directory named `My Skills`, then sync a filesystem
+   registry whose layer directories derive one ID, and then one whose
+   directory derives the reserved ID.
+
+   ```bash
+   mkdir -p "$WORK/My Skills/c" "$WORK/fsreg/team a/x" "$WORK/fsreg/team-a/y"
+   cp "$WORK/org/a/ARTIFACT.md" "$WORK/My Skills/c/ARTIFACT.md"
+   cp "$WORK/org/a/ARTIFACT.md" "$WORK/fsreg/team a/x/ARTIFACT.md"
+   cp "$WORK/org/a/ARTIFACT.md" "$WORK/fsreg/team-a/y/ARTIFACT.md"
+   printf 'multi_layer: true\n' > "$WORK/fsreg/.registry-config"
+   PODIUM_SQLITE_PATH="$WORK/skills.db" podium serve --standalone --no-embeddings --layer-path "$WORK/My Skills" \
+     --bind 127.0.0.1:8606 > "$WORK/srv3.log" 2>&1 &
+   SRV=$!
+   curl -s --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:8606/healthz
+   server_alive "$SRV" "$WORK/srv3.log"
+   lst
+   kill "$SRV"; wait "$SRV" 2>/dev/null
+   podium sync --registry "$WORK/fsreg" --target "$WORK/fsout" --harness none; echo "exit=$?"
+   PODIUM_SQLITE_PATH="$WORK/fs.db" podium serve --standalone --no-embeddings --layer-path "$WORK/fsreg" \
+     --bind 127.0.0.1:8606 > "$WORK/srv4.log" 2>&1; echo "serve exit=$?"
+   grep -c 'config.invalid' "$WORK/srv4.log"
+   mv "$WORK/fsreg/team-a" "$WORK/fsreg/Overlay"
+   podium sync --registry "$WORK/fsreg" --target "$WORK/fsout" --harness none; echo "exit=$?"
+   mv "$WORK/fsreg/Overlay" "$WORK/fsreg/Team_Finance"
+   podium sync --registry "$WORK/fsreg" --target "$WORK/fsout" --harness none; echo "exit=$?"
+   ```
+
+   **Expect.** The `--layer-path` registry lists `[('my-skills', 10)]`. The
+   first sync exits 2 with `config.invalid` and a message that names the
+   directories `team a` and `team-a`, and the server start over the same
+   directory exits non-zero with a `config.invalid` line (count `1`). The sync
+   with `Overlay` exits 2 with `config.invalid` naming `Overlay`. The last sync
+   exits 0 and lists `x  [team-a]` and `y  [team_finance]`: `team a` derives
+   `team-a` and `Team_Finance` derives `team_finance`.
+
+**Cleanup.**
+
+```bash
+rm -rf "$WORK"
+```
+
+---
+
+## S124: A store written by 0.7.0 gets its layer orders scaled once, and a stored layer whose ID breaks the rule serves nothing
+
+**Goal.** Validate that the first start of this build on a SQLite store that
+v0.7.0 wrote multiplies every stored layer order by ten once, logs a
+`layer order scale:` line, and keeps the precedence of the layers; that a
+second start leaves the orders alone; and that a stored layer whose ID breaks
+the layer ID rule stays stored, is reported at start and with `invalid_id:
+true`, serves nothing, is refused by `update`, `reorder`, `reingest`, and
+`restore` with `details.constraint: "layer_id"`, and is removed by
+`unregister`.
+
+**Covers.** The one-time order scale pass, stored layers whose ID breaks the
+layer ID rule, and the start warning that names them.
+
+**Why by hand.** An upgrade is read in the start log and in the layer list an
+operator prints afterwards. The automated suites start this build on a store
+the test writes itself; this scenario starts it on a store the released v0.7.0
+binary wrote.
+
+**Prerequisites.** Go, to build the `v0.7.0` `podium` binary from the tag, as
+S102 and S109 build earlier releases. The upgrade notes describe 0.8.0 as a
+rollback floor, so the store this scenario upgrades is not served by v0.7.0
+again.
+
+**Steps.**
+
+1. Run the isolation block. Build the `v0.7.0` `podium` binary into
+   `$WORK/old`, and write three layer directories, one of them named `Team`.
+
+   ```bash
+   mkdir -p "$WORK/src" "$WORK/old" "$WORK/alpha/ops/a" "$WORK/Team/ops/t" "$WORK/beta/ops/b"
+   git -C "$PODIUM_REPO" archive v0.7.0 | tar -x -C "$WORK/src"
+   go -C "$WORK/src" build -o "$WORK/old/" ./cmd/podium
+   "$WORK/old/podium" version
+   for d in alpha/ops/a Team/ops/t beta/ops/b; do
+     printf -- '---\ntype: agent\nversion: 1.0.0\ndescription: Example agent for the order checks\n---\n\nbody\n' > "$WORK/$d/ARTIFACT.md"
+   done
+   ```
+
+   **Expect.** `podium 0.7.0`.
+
+2. Serve with v0.7.0, register the three directories as `local` layers, ingest
+   them, and stop. v0.7.0 accepts the ID `Team`.
+
+   ```bash
+   export PODIUM_REGISTRY=http://127.0.0.1:8607
+   "$WORK/old/podium" serve --standalone --no-embeddings --bind 127.0.0.1:8607 > "$WORK/old.log" 2>&1 &
+   SRV=$!
+   curl -s --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:8607/healthz
+   server_alive "$SRV" "$WORK/old.log"
+   for id in alpha Team beta; do
+     "$WORK/old/podium" layer register --id "$id" --local "$WORK/$id" --public > /dev/null 2>&1
+     "$WORK/old/podium" layer reingest "$id"
+   done
+   "$WORK/old/podium" layer list | python3 -c 'import json,sys; print([(l["id"], l["order"]) for l in json.load(sys.stdin)["layers"]])' | tee "$WORK/orders-070.txt"
+   kill "$SRV"; wait "$SRV" 2>/dev/null
+   ```
+
+   **Expect.** Three reingest lines, one accepted artifact each, and the list
+   in the order `alpha`, `Team`, `beta` with three increasing orders. Record
+   the three values; step 3 compares them.
+
+3. Start this build on the same store, read the start log, and list the
+   layers.
+
+   ```bash
+   podium serve --standalone --no-embeddings --bind 127.0.0.1:8607 > "$WORK/new.log" 2>&1 &
+   SRV=$!
+   curl -s --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:8607/healthz
+   server_alive "$SRV" "$WORK/new.log"
+   grep 'layer order scale:' "$WORK/new.log"
+   grep 'warning: layer "Team"' "$WORK/new.log"
+   podium layer list | python3 -c 'import json,sys; print([(l["id"], l["order"], l.get("invalid_id")) for l in json.load(sys.stdin)["layers"]])'
+   cat "$WORK/orders-070.txt"
+   for id in ops/a ops/t ops/b; do
+     curl -s "$PODIUM_REGISTRY/v1/load_artifact?id=$id" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(sys.argv[1], d.get("code") or d.get("layer"))' "$id"
+   done
+   ```
+
+   **Expect.**
+
+   - One line, `layer order scale: multiplied the order of 3 stored layer(s) by 10`.
+   - One warning line that writes the ID as the quoted string `"Team"`, states
+     that the registry serves nothing from the layer, and gives the command
+     `podium layer unregister 'Team'`.
+   - The list holds `alpha`, `Team`, and `beta` in the same order as step 2,
+     each with ten times the order step 2 recorded, and only `Team` carries
+     `True` for `invalid_id`; the other two carry `None`, because the member is
+     omitted on a layer whose ID meets the rule.
+   - `ops/a alpha`, `ops/t registry.not_found`, and `ops/b beta`. No read
+     serves a version of a layer whose ID breaks the rule.
+
+4. Try every write on `Team`, then unregister it and try to restore it.
+
+   ```bash
+   refusal() { python3 -c 'import json,sys; t=sys.stdin.read(); d=json.loads(t[t.index("{"):]); print(d["code"], d["details"]["constraint"])'; }
+   { podium layer update --id Team --public >/dev/null; } 2>&1 | refusal
+   { podium layer reorder beta Team alpha >/dev/null; } 2>&1 | refusal
+   { podium layer reingest Team >/dev/null; } 2>&1 | refusal
+   podium layer reorder beta alpha > /dev/null; echo "reorder of the others exit=$?"
+   podium layer unregister Team; echo "unregister exit=$?"
+   { podium layer restore Team >/dev/null; } 2>&1 | refusal
+   kill "$SRV"; wait "$SRV" 2>/dev/null
+   ```
+
+   **Expect.** Three lines, `registry.invalid_argument layer_id`, for the
+   update, the reorder, and the reingest. The reorder of `beta` and `alpha`
+   alone exits 0. The unregister prints `{"unregistered": "Team"}` and exits 0.
+   The restore prints `registry.invalid_argument layer_id`: a restore would
+   return a layer the registry serves nothing from.
+
+5. Start this build again.
+
+   ```bash
+   podium serve --standalone --no-embeddings --bind 127.0.0.1:8607 > "$WORK/new2.log" 2>&1 &
+   SRV=$!
+   curl -s --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:8607/healthz
+   server_alive "$SRV" "$WORK/new2.log"
+   grep -c 'layer order scale:' "$WORK/new2.log"
+   grep -c 'warning: layer "Team"' "$WORK/new2.log"
+   podium layer list | python3 -c 'import json,sys; print([(l["id"], l["order"]) for l in json.load(sys.stdin)["layers"]])'
+   ```
+
+   **Expect.** Both counts are `0`: the scale pass recorded that it ran and
+   does not multiply again, and the unregistered `Team` draws no warning. The
+   list prints `[('beta', 10), ('alpha', 20)]`, the orders the step 4 reorder
+   wrote.
+
+**Cleanup.**
+
+```bash
+kill "$SRV" 2>/dev/null; wait "$SRV" 2>/dev/null
+rm -rf "$WORK"
+```
+
+---
+
+## S125: A source change of a `git` layer empties its ingested ref, and an unregister stops an ingest that is still running
+
+**Goal.** Validate that a `podium layer update` that moves a strict `git`
+layer to a ref whose history lacks the ingested commit empties
+`last_ingested_ref`, keeps `last_ingested_at`, and lets the next ingest
+succeed, while a force-push on the same ref is still refused. Validate that a
+start that writes a declared `git` layer a different `ref` empties
+`last_ingested_ref` in the same way, that a start with an unchanged
+declaration keeps the ingest record, and that an update of the declared `ref`
+is refused. Validate that an unregister that lands while an ingest is fetching
+makes the ingest report `superseded` and store nothing.
+
+**Covers.** Source changes of a `git` layer, the force-push policy `strict`,
+the declared-layer start write and its refusals, and ingests that an
+unregister overtakes.
+
+**Why by hand.** The race between an unregister and an ingest needs a slow
+remote. A person controls the timing with a throttling proxy and reads what
+`podium layer reingest` prints and what the layer list holds afterwards.
+
+**Prerequisites.** `git` 2.23 or later with `git daemon`, and `python3`.
+
+**Steps.**
+
+1. Run the isolation block. Build a repository with a `main` branch holding
+   `ops/a` and an unrelated `rewrite` branch holding `ops/r`, and a second
+   repository holding `ops/s`. Serve both with `git daemon`, declare a `git`
+   layer `decl` on `main`, and start the registry with no identity provider.
+
+   ```bash
+   gc() { git -c user.email=alice@acme.com -c user.name=alice commit -qm "$1"; }
+   mkdir -p "$WORK/git/src/ops/a" "$WORK/git/other/ops/s"
+   (cd "$WORK/git/src" && git init -q -b main \
+     && printf -- '---\ntype: agent\nversion: 1.0.0\ndescription: Agent on the main branch\n---\n\nMAIN\n' > ops/a/ARTIFACT.md \
+     && git add -A && gc a && git switch -q --orphan rewrite && mkdir -p ops/r \
+     && printf -- '---\ntype: agent\nversion: 1.0.0\ndescription: Agent on the rewrite branch\n---\n\nREWRITE\n' > ops/r/ARTIFACT.md \
+     && git add -A && gc r && git switch -q main)
+   (cd "$WORK/git/other" && git init -q -b main \
+     && printf -- '---\ntype: agent\nversion: 1.0.0\ndescription: Agent in the other repository\n---\n\nOTHER\n' > ops/s/ARTIFACT.md \
+     && git add -A && gc s)
+   git daemon --reuseaddr --export-all --base-path="$WORK/git" --listen=127.0.0.1 --port=8609 "$WORK/git" > "$WORK/gitd.log" 2>&1 &
+   GITD=$!
+   cat > "$WORK/registry.yaml" <<'YAML'
+   registry:
+     layers:
+       - id: decl
+         source: { git: { repo: "git://127.0.0.1:8609/src", ref: main } }
+         visibility: { public: true }
+   YAML
+   start() { podium serve --standalone --no-embeddings --config "$WORK/registry.yaml" --bind 127.0.0.1:8608 > "$WORK/srv$1.log" 2>&1 &
+     SRV=$!
+     curl -s --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:8608/healthz
+     server_alive "$SRV" "$WORK/srv$1.log"; }
+   stop() { kill "$SRV" 2>/dev/null; wait "$SRV" 2>/dev/null; }
+   start 1
+   export PODIUM_REGISTRY=http://127.0.0.1:8608
+   show() { podium layer list | python3 -c 'import json,sys; [print(l["id"], l["ref"], repr(l["last_ingested_ref"][:12]), l.get("last_ingested_at")) for l in json.load(sys.stdin)["layers"]]'; }
+   ```
+
+   **Expect.** `server_alive` reports the server running.
+
+2. Register a strict `git` layer `src` on `main` and ingest it. Then move
+   `main` to the unrelated `rewrite` commit, as a force-push would, and
+   reingest.
+
+   ```bash
+   podium layer register --id src --repo git://127.0.0.1:8609/src --ref main --force-push-policy strict --public > /dev/null 2>&1
+   podium layer reingest src; show
+   MAIN=$(git -C "$WORK/git/src" rev-parse main)
+   git -C "$WORK/git/src" update-ref refs/heads/main refs/heads/rewrite
+   podium layer reingest src; echo "exit=$?"
+   git -C "$WORK/git/src" update-ref refs/heads/main "$MAIN"
+   ```
+
+   **Expect.** The first reingest accepts `ops/a@1.0.0`, and the `src` line
+   shows `main`, the first 12 hex digits of the `main` commit, and an ingest
+   time. The second reingest exits 1 with `ingest.history_rewritten`, naming
+   the prior commit as no longer reachable. That refusal shows `strict` is in
+   force before step 3 changes the ref.
+
+3. Move `src` to the `rewrite` ref with an update, and reingest.
+
+   ```bash
+   podium layer update --id src --ref rewrite \
+     | python3 -c 'import json,sys; l=json.load(sys.stdin)["layer"]; print(l["ref"], repr(l["last_ingested_ref"]), "last_ingested_at kept:", l.get("last_ingested_at") is not None)'
+   podium layer reingest src; echo "exit=$?"; show
+   ```
+
+   **Expect.** The update prints `rewrite '' last_ingested_at kept: True`. The
+   reingest accepts `ops/r@1.0.0`, reports `removed: ops/a`, and exits 0, and
+   the `src` line shows `rewrite` with the first digits of the `rewrite`
+   commit. An `ingest.history_rewritten` here means the update kept the commit
+   of the earlier ref.
+
+4. Ingest the declared layer, restart with the declaration unchanged, then
+   change the declared `ref` to `rewrite` and restart again.
+
+   ```bash
+   podium layer reingest decl > /dev/null; show | grep '^decl'
+   stop; start 2; show | grep '^decl'
+   sed 's/ref: main/ref: rewrite/' "$WORK/registry.yaml" > "$WORK/r2.yaml" && mv "$WORK/r2.yaml" "$WORK/registry.yaml"
+   stop; start 3; show | grep '^decl'
+   podium layer reingest decl; show | grep '^decl'
+   podium layer update --id decl --ref main > /dev/null; echo "update exit=$?"
+   ```
+
+   **Expect.** After the first reingest the `decl` line shows `main`, a commit
+   prefix, and an ingest time. After the restart with an unchanged declaration
+   the line is identical. After the restart with `ref: rewrite` the line shows
+   `rewrite`, `''`, and the same ingest time as before. The next reingest
+   accepts `ops/r@1.0.0`, reports `removed: ops/a`, and records the `rewrite`
+   commit. The update exits 1 with `registry.invalid_argument` and a message
+   stating that `decl` declares `ref` in `registry.yaml`.
+
+5. Put a proxy in front of the Git daemon that holds each answer for three
+   seconds. Register a layer `slow` on the second repository through it,
+   start its first ingest in the background, and unregister the layer while
+   the ingest is fetching.
+
+   ```bash
+   cat > "$WORK/slow.py" <<'EOF'
+   import socket, sys, threading, time
+   listen, upstream, delay = int(sys.argv[1]), int(sys.argv[2]), float(sys.argv[3])
+   def pipe(src, dst, pause):
+       try:
+           while True:
+               data = src.recv(65536)
+               if not data:
+                   break
+               time.sleep(pause)
+               dst.sendall(data)
+       except OSError:
+           pass
+       finally:
+           for s in (src, dst):
+               try:
+                   s.shutdown(socket.SHUT_RDWR)
+               except OSError:
+                   pass
+   srv = socket.socket()
+   srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+   srv.bind(("127.0.0.1", listen))
+   srv.listen()
+   while True:
+       c, _ = srv.accept()
+       u = socket.create_connection(("127.0.0.1", upstream))
+       threading.Thread(target=pipe, args=(c, u, 0), daemon=True).start()
+       threading.Thread(target=pipe, args=(u, c, delay), daemon=True).start()
+   EOF
+   python3 "$WORK/slow.py" 8610 8609 3 & SLOW=$!
+   podium layer register --id slow --repo git://127.0.0.1:8610/other --ref main --public > /dev/null 2>&1
+   podium layer reingest slow > "$WORK/slow.out" 2>&1 & ING=$!
+   sleep 2; podium layer unregister slow
+   wait "$ING"; echo "reingest exit=$?"; cat "$WORK/slow.out"
+   podium layer restore slow > /dev/null; echo "restore exit=$?"
+   show | grep '^slow'
+   curl -s "$PODIUM_REGISTRY/v1/load_artifact?id=ops/s" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("code") or d.get("layer"))'
+   ```
+
+   **Expect.** The unregister prints `{"unregistered": "slow"}` while the
+   reingest is still running. The reingest then prints one line that begins
+   `superseded: a later ingest cycle of layer slow, an unregister of the layer,`
+   as the upgrade notes give it, and exits 0. After the restore, the `slow`
+   line shows `main`, `''`, and
+   `None`, and the load of `ops/s` answers `registry.not_found`: the overtaken
+   cycle stored no version and recorded no reference. An `ops/s` served from
+   `slow` here means the ingest stored versions after the unregister.
+
+**Cleanup.**
+
+```bash
+kill "$SRV" "$GITD" "$SLOW" 2>/dev/null; wait "$SRV" "$GITD" "$SLOW" 2>/dev/null
+rm -rf "$WORK"
+```
+
+---
+
+## S126: Layer writes and webhook deliveries disclose no layer the caller cannot see, and Bitbucket signatures verify
+
+**Goal.** Validate that `unregister`, `update`, `reorder`, `reingest`, and
+`restore` answer a layer the caller cannot see with `404 registry.not_found`
+and the message of an ID that names no layer, while a layer the caller sees and
+may not write still gets `403 auth.forbidden`. Validate that the inbound webhook
+route answers a missing layer, a `local` layer, a legacy `X-Hub-Signature`
+(`sha1=`) delivery to a `github` layer, and a wrong signature with one
+`401 ingest.webhook_invalid` body, and that a `bitbucket` layer verifies the
+`sha256=` value in `X-Hub-Signature` and reads no other header.
+
+**Covers.** Write refusals for a layer the caller cannot see, the layer write
+authorization rule, inbound webhook refusals, and the `github` and `bitbucket`
+signature schemes.
+
+**Why by hand.** The point of both rules is that two answers a caller compares
+in a terminal are byte-identical. A person diffs them, and reads the positive
+controls that show each route still accepts the request it should.
+
+**Prerequisites.** `git` with `git daemon`, `openssl`, `python3`, and Go for
+`tools/minttoken`.
+
+**Steps.**
+
+1. Run the isolation block. Declare a public layer `pub` and a layer `fin`
+   visible to the `finance` group, serve a Git repository for two webhook
+   layers, and start the registry in injected-session-token mode with `erin`
+   as a bootstrap admin. Mint tokens for `alice` (in `finance`), `bob` (in no
+   group), and `erin`.
+
+   ```bash
+   mkdir -p "$WORK/pub/p" "$WORK/fin/f" "$WORK/git/hooks-src/ops/h"
+   for d in pub/p fin/f git/hooks-src/ops/h; do
+     printf -- '---\ntype: agent\nversion: 1.0.0\ndescription: Example agent for the refusal checks\n---\n\nbody\n' > "$WORK/$d/ARTIFACT.md"
+   done
+   (cd "$WORK/git/hooks-src" && git init -q -b main && git add -A && git -c user.email=alice@acme.com -c user.name=alice commit -qm h)
+   git daemon --reuseaddr --export-all --base-path="$WORK/git" --listen=127.0.0.1 --port=8612 "$WORK/git" > "$WORK/gitd.log" 2>&1 &
+   GITD=$!
+   cat > "$WORK/registry.yaml" <<YAML
+   registry:
+     layers:
+       - id: pub
+         source: { local: { path: $WORK/pub } }
+         visibility: { public: true }
+       - id: fin
+         source: { local: { path: $WORK/fin } }
+         visibility: { groups: [finance] }
+   YAML
+   go -C "$PODIUM_REPO" run ./tools/minttoken --keys "$WORK/keys" >/dev/null 2>&1
+   podium admin runtime register --keys-file "$WORK/keys/runtimes.json" --issuer manual-runtime --algorithm RS256 --public-key-file "$WORK/keys/runtime-pub.pem" >/dev/null
+   export PODIUM_IDENTITY_PROVIDER=injected-session-token
+   export PODIUM_RUNTIME_KEYS_PATH="$WORK/keys/runtimes.json"
+   export PODIUM_OAUTH_AUDIENCE=https://podium.manual
+   export PODIUM_BOOTSTRAP_ADMINS=erin
+   podium serve --standalone --no-embeddings --config "$WORK/registry.yaml" --bind 127.0.0.1:8611 > "$WORK/srv.log" 2>&1 &
+   SRV=$!
+   curl -s --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:8611/healthz
+   server_alive "$SRV" "$WORK/srv.log"
+   export PODIUM_REGISTRY=http://127.0.0.1:8611
+   ALICE=$(go -C "$PODIUM_REPO" run ./tools/minttoken --keys "$WORK/keys" --sub alice --groups finance)
+   BOB=$(go -C "$PODIUM_REPO" run ./tools/minttoken --keys "$WORK/keys" --sub bob)
+   ERIN=$(go -C "$PODIUM_REPO" run ./tools/minttoken --keys "$WORK/keys" --sub erin)
+   ```
+
+   **Expect.** `server_alive` reports the server running.
+
+2. As erin, register a `github` layer `gh`, a `bitbucket` layer `bb`, and a
+   layer `fin-old` visible to `finance`, then unregister `fin-old` so it sits
+   in the recovery window. `git_provider` has no CLI flag, so the bodies are
+   written by hand.
+
+   ```bash
+   regl() { curl -s -X POST "$PODIUM_REGISTRY/v1/layers" -H "Authorization: Bearer $ERIN" -H 'Content-Type: application/json' -d "$1"; }
+   regl '{"id":"gh","source_type":"git","repo":"git://127.0.0.1:8612/hooks-src","ref":"main","public":true}' > "$WORK/gh.json"
+   regl '{"id":"bb","source_type":"git","repo":"git://127.0.0.1:8612/hooks-src","ref":"main","public":true,"git_provider":"bitbucket"}' > "$WORK/bb.json"
+   regl '{"id":"fin-old","source_type":"git","repo":"git://127.0.0.1:8612/hooks-src","ref":"main","groups":["finance"]}' > /dev/null
+   PODIUM_SESSION_TOKEN="$ERIN" podium layer unregister fin-old
+   python3 -c 'import json,sys; print([json.load(open(f))["layer"]["git_provider"] for f in sys.argv[1:]])' "$WORK/gh.json" "$WORK/bb.json"
+   ```
+
+   **Expect.** The unregister prints `{"unregistered": "fin-old"}`, and the
+   last line prints `['', 'bitbucket']`. The layer object of a registration
+   that names no provider carries an empty `git_provider`, which resolves to
+   `github`, as the layer object table of the HTTP API reference states
+   ("Empty resolves to `github`"). Step 5's GitHub-signed delivery is the
+   positive control for that default.
+
+3. As bob, who cannot see `fin` or `fin-old`, name each of them on every write
+   operation, and name IDs that exist nowhere. The helper prints the status,
+   the code, and the message of each answer.
+
+   ```bash
+   ans() { python3 -c 'import json,sys; t=sys.stdin.read(); d=json.loads(t[t.index("{"):]); print(d.get("code"), "|", d.get("message"))'; }
+   w() { curl -s -X "$1" -H "Authorization: Bearer $BOB" -H 'Content-Type: application/json' --data "${3:-}" "$PODIUM_REGISTRY$2" -w '\n%{http_code}\n' > "$WORK/w.out"
+     printf '%s ' "$(tail -n 1 "$WORK/w.out")"; sed '$d' "$WORK/w.out" | ans; }
+   w DELETE '/v1/layers?id=fin'
+   w DELETE '/v1/layers?id=no-such'
+   w POST '/v1/layers/update?id=fin' '{"public":true}'
+   w POST '/v1/layers/update?id=no-such' '{"public":true}'
+   w POST /v1/layers/reorder '{"order":["fin","pub"]}'
+   w POST /v1/layers/reorder '{"order":["no-such","pub"]}'
+   w POST '/v1/layers/reingest?id=fin'
+   w POST '/v1/layers/reingest?id=no-such'
+   w POST '/v1/layers/restore?id=fin-old'
+   w POST '/v1/layers/restore?id=no-such'
+   ```
+
+   `w` always sends `--data`, with an empty body where the operation takes
+   none, rather than a `${3:+--data "$3"}` form that zsh would pass as one
+   word.
+
+   **Expect.** Each pair prints the same status, code, and message apart from
+   the ID: `404 registry.not_found | no such layer: fin` and
+   `404 registry.not_found | no such layer: no-such` for `unregister`,
+   `update`, `reorder`, and `reingest`, and
+   `404 registry.not_found | no recoverable layer: fin-old` and
+   `404 registry.not_found | no recoverable layer: no-such` for `restore`. A
+   `403` on any `fin` or `fin-old` line means the refusal still tells bob the
+   layer exists.
+
+4. Confirm that `403` remains for a layer the caller sees and may not write,
+   and that the CLI reports the same answers.
+
+   ```bash
+   PODIUM_SESSION_TOKEN="$BOB" podium layer unregister pub 2>&1 | ans
+   PODIUM_SESSION_TOKEN="$ALICE" podium layer unregister fin 2>&1 | ans
+   PODIUM_SESSION_TOKEN="$BOB" podium layer reingest fin 2>&1 | ans
+   PODIUM_SESSION_TOKEN="$BOB" podium layer restore fin-old 2>&1 | ans
+   ```
+
+   **Expect.** `auth.forbidden` for bob on `pub`, which he sees, and for alice
+   on `fin`, which she sees through `finance`, each with a message that names
+   the caller and no tenant identifier. Then `registry.not_found | no such
+   layer: fin` and `registry.not_found | no recoverable layer: fin-old` for
+   bob. The two `403` lines are the negative control: the `404` of step 3 is
+   not a blanket answer to every refused write.
+
+5. Send webhook deliveries. The first is a correctly signed `github` delivery,
+   which is the positive control. The next four are refused.
+
+   ```bash
+   GHS=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["webhook_secret"])' "$WORK/gh.json")
+   BBS=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["webhook_secret"])' "$WORK/bb.json")
+   BODY='{"ref":"refs/heads/main"}'
+   mac() { printf '%s' "$BODY" | openssl dgst "-$1" -hmac "$2" | awk '{print $NF}'; }
+   hook() { curl -s -o "$WORK/hook-$3.json" -w "%{http_code}\n" -X POST -H "Content-Type: application/json" -H "$2" \
+     --data "$BODY" "$PODIUM_REGISTRY/v1/ingest/webhook/$1"; }
+   hook gh "X-Hub-Signature-256: sha256=$(mac sha256 "$GHS")" ok
+   hook gh "X-Hub-Signature: sha1=$(mac sha1 "$GHS")" sha1
+   hook gh "X-Hub-Signature-256: sha256=deadbeef" wrong
+   hook no-such "X-Hub-Signature-256: sha256=$(mac sha256 "$GHS")" missing
+   hook pub "X-Hub-Signature-256: sha256=$(mac sha256 "$GHS")" local
+   python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["accepted"])' "$WORK/hook-ok.json"
+   cat "$WORK/hook-sha1.json"; echo
+   for f in wrong missing local; do cmp "$WORK/hook-sha1.json" "$WORK/hook-$f.json" && echo "$f identical"; done
+   ```
+
+   **Expect.** `200`, then `401` four times. The signed delivery reports `1`
+   accepted artifact. The `sha1` body is `ingest.webhook_invalid` with a fixed
+   message that names no layer, tenant, source type, or provider, and
+   `wrong identical`, `missing identical`, and `local identical` follow. A
+   `404` for `no-such`, a `400` for `pub`, or a body that differs between them
+   discloses which layers exist and what their sources are.
+
+6. Send deliveries to the `bitbucket` layer: the signature in `X-Hub-Signature`
+   with the `sha256=` prefix, the same value in `X-Hub-Signature-256`, and a
+   bare digest in `X-Hub-Signature`.
+
+   ```bash
+   hook bb "X-Hub-Signature: sha256=$(mac sha256 "$BBS")" bb-ok
+   hook bb "X-Hub-Signature-256: sha256=$(mac sha256 "$BBS")" bb-256
+   hook bb "X-Hub-Signature: $(mac sha256 "$BBS")" bb-bare
+   python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["accepted"])' "$WORK/hook-bb-ok.json"
+   cmp "$WORK/hook-sha1.json" "$WORK/hook-bb-256.json" && cmp "$WORK/hook-sha1.json" "$WORK/hook-bb-bare.json" && echo "bitbucket refusals identical"
+   ```
+
+   **Expect.** `200`, `401`, `401`, then `1` accepted artifact and
+   `bitbucket refusals identical`. Bitbucket Cloud, Server, and Data Center
+   send `sha256=<hex>` in `X-Hub-Signature`, so the first delivery is the one a
+   Bitbucket webhook sends. A `401` on it means Bitbucket deliveries cannot
+   reach the layer.
+
+**Cleanup.**
+
+```bash
+kill "$SRV" "$GITD" 2>/dev/null; wait "$SRV" "$GITD" 2>/dev/null
+rm -rf "$WORK"
+```
+
+---
+
+## S127: Visibility follows the subject, the verified email, and the token's `podium:` scopes, and an unparseable `DOMAIN.md` hides its folder
+
+**Goal.** Validate that the `users` entry of a user-defined layer admits only
+the caller whose subject equals it, while a `users` entry of an admin-defined
+layer also admits a caller whose verified email equals it and no caller whose
+email is unverified. Validate that a token's `podium:` scopes narrow the
+caller's view: a scope outside the namespace narrows nothing, a well-formed
+grant admits its resource, and a malformed scope or a scope with a layer
+qualifier grants nothing and still narrows. Validate that a `DOMAIN.md` whose
+`unlisted` value does not parse hides its folder from `load_domain` and
+`search_domains`, is reported as `lint.domain_unparseable` at ingest, and
+leaves its artifacts loadable and searchable.
+
+**Covers.** The visibility evaluator for `users` entries of user-defined and
+admin-defined layers, verified email, the `podium:` scope namespace and its
+malformed forms, and `DOMAIN.md` files that do not parse.
+
+**Why by hand.** Each check compares what one caller sees with what another
+sees through the same catalog, and the operator reads the token claims that
+cause the difference next to the answers.
+
+**Prerequisites.** `git` with `git daemon`, `python3`, and Go for
+`tools/minttoken`.
+
+**Steps.**
+
+1. Run the isolation block. Write a public layer `docs` that holds
+   `ops/runbook`, `ops/checklist`, a folder `guides` whose `DOMAIN.md` quotes
+   its `unlisted` value, and a folder `manuals` whose `DOMAIN.md` parses; an admin-defined layer `staff` whose `users`
+   entry is `alice`; and a Git repository for alice's personal layer. Start the
+   registry in injected-session-token mode.
+
+   ```bash
+   art() { mkdir -p "$1"; printf -- '---\ntype: agent\nversion: 1.0.0\ndescription: %s\n---\n\nbody\n' "$2" > "$1/ARTIFACT.md"; }
+   art "$WORK/docs/ops/runbook" "Runbook for the on-call rotation"
+   art "$WORK/docs/ops/checklist" "Checklist for a production release"
+   art "$WORK/docs/guides/style" "Style guide for operator notes"
+   printf -- '---\ndescription: Guides for operators\nunlisted: "true"\n---\n' > "$WORK/docs/guides/DOMAIN.md"
+   art "$WORK/docs/manuals/deploy" "Manual for the deploy pipeline"
+   printf -- '---\ndescription: Manuals for operators\nunlisted: false\n---\n' > "$WORK/docs/manuals/DOMAIN.md"
+   art "$WORK/staff/staff/roster" "Roster of the staff on call"
+   art "$WORK/git/mine/personal/notes" "Notes alice keeps for herself"
+   (cd "$WORK/git/mine" && git init -q -b main && git add -A && git -c user.email=alice@acme.com -c user.name=alice commit -qm mine)
+   git daemon --reuseaddr --export-all --base-path="$WORK/git" --listen=127.0.0.1 --port=8614 "$WORK/git" > "$WORK/gitd.log" 2>&1 &
+   GITD=$!
+   cat > "$WORK/registry.yaml" <<YAML
+   registry:
+     layers:
+       - id: docs
+         source: { local: { path: $WORK/docs } }
+         visibility: { public: true }
+       - id: staff
+         source: { local: { path: $WORK/staff } }
+         visibility: { users: [alice] }
+   YAML
+   go -C "$PODIUM_REPO" run ./tools/minttoken --keys "$WORK/keys" >/dev/null 2>&1
+   podium admin runtime register --keys-file "$WORK/keys/runtimes.json" --issuer manual-runtime --algorithm RS256 --public-key-file "$WORK/keys/runtime-pub.pem" >/dev/null
+   export PODIUM_IDENTITY_PROVIDER=injected-session-token
+   export PODIUM_RUNTIME_KEYS_PATH="$WORK/keys/runtimes.json"
+   export PODIUM_OAUTH_AUDIENCE=https://podium.manual
+   podium serve --standalone --no-embeddings --config "$WORK/registry.yaml" --bind 127.0.0.1:8613 > "$WORK/srv.log" 2>&1 &
+   SRV=$!
+   curl -s --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:8613/healthz
+   server_alive "$SRV" "$WORK/srv.log"
+   export PODIUM_REGISTRY=http://127.0.0.1:8613
+   grep 'ingested declared layer docs' "$WORK/srv.log"
+   ```
+
+   **Expect.** The `docs` ingest line reports `accepted=4` and an
+   `advisories` count of at least `1`; the unparseable `guides/DOMAIN.md` is
+   one of the advisories, and step 4 reads it.
+
+2. Mint the callers. `alice` has the subject `alice`. `mallory` has another
+   subject and the verified email `alice`, which equals alice's subject.
+   `oscar` carries the same email unverified. As alice, register and ingest her
+   personal layer.
+
+   ```bash
+   mint() { go -C "$PODIUM_REPO" run ./tools/minttoken --keys "$WORK/keys" "$@"; }
+   ALICE=$(mint --sub alice --email alice@acme.com)
+   MALLORY=$(mint --sub mallory --email alice)
+   OSCAR=$(mint --sub oscar --email alice --email-unverified)
+   PODIUM_SESSION_TOKEN="$ALICE" podium layer register --id alice-personal --repo git://127.0.0.1:8614/mine --ref main \
+     2>/dev/null | python3 -c 'import json,sys; l=json.load(sys.stdin)["layer"]; print(l["user_defined"], l["users"])'
+   PODIUM_SESSION_TOKEN="$ALICE" podium layer reingest alice-personal > /dev/null
+   ids() { PODIUM_SESSION_TOKEN="$1" podium search --json "" | python3 -c 'import json,sys; print(sorted(r["id"] for r in json.load(sys.stdin)["results"]))'; }
+   echo "alice:   $(ids "$ALICE")"
+   echo "mallory: $(ids "$MALLORY")"
+   echo "oscar:   $(ids "$OSCAR")"
+   ```
+
+   **Expect.** The register line prints `True ['alice']`. Then:
+
+   - `alice:   ['guides/style', 'manuals/deploy', 'ops/checklist', 'ops/runbook', 'personal/notes', 'staff/roster']`.
+   - `mallory: ['guides/style', 'manuals/deploy', 'ops/checklist', 'ops/runbook', 'staff/roster']`.
+     mallory's verified email equals the `users` entry of the admin-defined
+     `staff`, so she sees it. It also equals the `users` entry of the
+     user-defined `alice-personal`, and she does not see that layer, because a
+     user-defined layer's entry is matched against the subject alone.
+   - `oscar:   ['guides/style', 'manuals/deploy', 'ops/checklist', 'ops/runbook']`. An email
+     without `email_verified` matches no `users` entry. oscar's line is the
+     control that shows mallory's access to `staff` comes from the verified
+     email.
+
+3. Mint tokens for `carol` with different scope claims and read the catalog
+   with each.
+
+   ```bash
+   for sc in openid "podium:read:* podium:load:*" "openid podium:load:ops/runbook" "podium:Load:ops/*" \
+     "podium:read:ops/*@layer:docs podium:load:ops/*@layer:docs" "podium:load:ops/*@" "podium:read:/*"; do
+     T=$(mint --sub carol --scope "$sc")
+     printf '%-58s search=%s load=%s\n' "$sc" "$(ids "$T")" \
+       "$(curl -s -H "Authorization: Bearer $T" "$PODIUM_REGISTRY/v1/load_artifact?id=ops/runbook" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("code") or d["version"])')"
+   done
+   ```
+
+   The `for` list is written as quoted words, which bash and zsh both iterate
+   one element at a time.
+
+   **Expect.**
+
+   - `openid`: the four `docs` IDs, and `load=1.0.0`. A scope outside the
+     namespace neither grants nor narrows.
+   - `podium:read:* podium:load:*`: the four `docs` IDs, and `load=1.0.0`.
+   - `openid podium:load:ops/runbook`: `['ops/runbook']` and `load=1.0.0`.
+   - `podium:Load:ops/*`, the scope with `@layer:docs`, `podium:load:ops/*@`,
+     and `podium:read:/*`: `[]` and `load=registry.not_found` for each. Each is
+     malformed, grants nothing, and still narrows, so the token reaches no
+     artifact. A non-empty list on any of these four lines means a malformed
+     scope widens the caller back to the whole visible catalog.
+
+4. Read the domain map and the domain search as alice, then load and search
+   the artifact inside the hidden folder.
+
+   ```bash
+   curl -s -H "Authorization: Bearer $ALICE" "$PODIUM_REGISTRY/v1/load_domain" \
+     | python3 -c 'import json,sys; d=json.load(sys.stdin); print(sorted(s["path"] for s in d.get("subdomains", [])))'
+   PODIUM_SESSION_TOKEN="$ALICE" podium domain search --json operators \
+     | python3 -c 'import json,sys; print([r["path"] for r in json.load(sys.stdin)["results"]])'
+   curl -s -H "Authorization: Bearer $ALICE" "$PODIUM_REGISTRY/v1/load_artifact?id=guides/style" \
+     | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("code") or d["version"])'
+   podium lint --registry "$WORK/docs" > "$WORK/lint.out" 2>&1; grep -c 'lint.domain_unparseable' "$WORK/lint.out"
+   grep -A1 'guides' "$WORK/lint.out"
+   ```
+
+   **Expect.** The root map lists `manuals`, `ops`, `personal`, and `staff`,
+   and no `guides`. The domain search for `operators`, which both folder
+   descriptions contain, returns `['manuals']` and no `guides` entry. The load
+   of `guides/style` returns `1.0.0`, and step 2's search listed it: an
+   unlisted folder leaves its artifacts loadable and searchable. `podium lint`
+   reports one `lint.domain_unparseable` warning (count `1`) that names
+   `guides` and gives the reason the file does not parse, here the quoted
+   `true` that does not decode as a boolean. A `guides` entry in the map means a
+   value its author meant as `true` listed the folder.
+
+**Cleanup.**
+
+```bash
+kill "$SRV" "$GITD" 2>/dev/null; wait "$SRV" "$GITD" 2>/dev/null
+rm -rf "$WORK"
+```
+
+---
+
+## S128: An anonymous caller sees public layers alone, visibility entries are non-empty and hold no control character, and a registry that applies no visibility says so
+
+**Goal.** Validate that on a `trusted-headers` registry a request without
+gateway identity, or with identity headers but no proxy secret, sees only the
+layers that set `public: true`, while identified callers see the
+`organization`, `groups`, and `users` layers their identity matches. Validate
+that a layer registration with an empty `groups` or `users` entry, or one that
+holds a line feed or a tab, is refused with a message that names the member and
+the entry's position, and that the same entries in `registry.yaml` or in a
+`.layer-config` read through `--layer-path` refuse the start with
+`config.invalid`. Validate that a registry with no identity provider warns on a
+registration that declares restricted visibility and logs the stored layers
+that declare it at start.
+
+**Covers.** The visibility evaluator for anonymous and identified callers under
+`trusted-headers`, visibility entries that are empty or hold a control
+character, and the unapplied-visibility warnings.
+
+**Why by hand.** An operator reads the refusal messages to find the entry to
+fix, and the warnings are the only signal that a registry is serving
+restricted layers to every caller.
+
+**Prerequisites.** None beyond the build and `python3`.
+
+**Steps.**
+
+1. Run the isolation block. Declare four layers, one per visibility field, and
+   start the registry with `trusted-headers` and a proxy secret, with `erin` as
+   a bootstrap admin.
+
+   ```bash
+   art() { mkdir -p "$1"; printf -- '---\ntype: agent\nversion: 1.0.0\ndescription: %s\n---\n\nbody\n' "$2" > "$1/ARTIFACT.md"; }
+   for l in pub org grp usr; do art "$WORK/$l/$l/item" "Item held by the $l layer"; done
+   cat > "$WORK/registry.yaml" <<YAML
+   registry:
+     layers:
+       - id: pub
+         source: { local: { path: $WORK/pub } }
+         visibility: { public: true }
+       - id: org
+         source: { local: { path: $WORK/org } }
+         visibility: { organization: true }
+       - id: grp
+         source: { local: { path: $WORK/grp } }
+         visibility: { groups: [eng] }
+       - id: usr
+         source: { local: { path: $WORK/usr } }
+         visibility: { users: [alice] }
+   YAML
+   export PODIUM_IDENTITY_PROVIDER=trusted-headers
+   export PODIUM_TRUSTED_PROXY_SECRET=gateway-secret
+   export PODIUM_BOOTSTRAP_ADMINS=erin
+   podium serve --standalone --no-embeddings --config "$WORK/registry.yaml" --bind 127.0.0.1:8615 > "$WORK/srv.log" 2>&1 &
+   SRV=$!
+   curl -s --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:8615/healthz
+   server_alive "$SRV" "$WORK/srv.log"
+   URL=http://127.0.0.1:8615
+   SEC="X-Podium-Proxy-Secret: gateway-secret"
+   ```
+
+   **Expect.** `server_alive` reports the server running.
+
+2. Search the catalog as an anonymous caller, with the secret alone, as three
+   identified callers, and with alice's identity but no secret.
+
+   ```bash
+   see() { curl -s "$@" "$URL/v1/search_artifacts?query=" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("code") or sorted(r["id"] for r in d["results"]))'; }
+   echo "anonymous:          $(see)"
+   echo "secret only:        $(see -H "$SEC")"
+   echo "alice:              $(see -H "$SEC" -H 'X-Podium-User-Sub: alice')"
+   echo "bob in eng:         $(see -H "$SEC" -H 'X-Podium-User-Sub: bob' -H 'X-Podium-User-Groups: eng')"
+   echo "carol, email alice: $(see -H "$SEC" -H 'X-Podium-User-Sub: carol' -H 'X-Podium-User-Email: alice')"
+   echo "alice, no secret:   $(see -H 'X-Podium-User-Sub: alice')"
+   ```
+
+   **Expect.**
+
+   - `anonymous`, `secret only`, and `alice, no secret`: `['pub/item']`. A
+     request that carries no identity the registry accepts is anonymous, and an
+     anonymous caller matches no `organization`, `groups`, or `users` field.
+   - `alice`: `['org/item', 'pub/item', 'usr/item']`.
+   - `bob in eng`: `['grp/item', 'org/item', 'pub/item']`.
+   - `carol, email alice`: `['org/item', 'pub/item', 'usr/item']`. Under
+     `trusted-headers` the `X-Podium-User-Email` header is the verified email,
+     and an admin-defined layer's `users` entry matches the subject or the
+     verified email.
+
+   `org/item` in an anonymous line means an unauthenticated caller was treated
+   as a member of the organization.
+
+3. As erin, register layers whose `users` or `groups` entry holds a line feed,
+   is empty, or holds a tab, then list the layers.
+
+   ```bash
+   regl() { curl -s -X POST "$URL/v1/layers" -H "$SEC" -H 'X-Podium-User-Sub: erin' -H 'Content-Type: application/json' -d "$1" \
+     -w ' %{http_code}\n' | python3 -c 'import json,sys; t=sys.stdin.read(); b,_,c=t.rpartition(" "); d=json.loads(b); print(c.strip(), d.get("code"), "|", d.get("message"))'; }
+   regl '{"id":"lf","source_type":"git","repo":"https://git.acme.internal/a.git","ref":"main","users":["bob\nmallory"]}'
+   regl '{"id":"empty","source_type":"git","repo":"https://git.acme.internal/a.git","ref":"main","groups":["eng",""]}'
+   regl '{"id":"tabbed","source_type":"git","repo":"https://git.acme.internal/a.git","ref":"main","groups":["eng\tops"]}'
+   curl -s "$URL/v1/layers" -H "$SEC" -H 'X-Podium-User-Sub: erin' | python3 -c 'import json,sys; print([l["id"] for l in json.load(sys.stdin)["layers"]])'
+   kill "$SRV"; wait "$SRV" 2>/dev/null
+   ```
+
+   **Expect.** Three lines that begin `400 registry.invalid_argument |`. Their
+   messages name `users[0]` with a control character, `groups[1]` as empty,
+   and `groups[0]` with a control character: each names the member, the
+   entry's position, and the condition it breaks. The list prints
+   `['pub', 'org', 'grp', 'usr']`: the refused registrations wrote nothing. A
+   `201` on the line-feed registration means the store could read the entry
+   back as two entries, `bob` and `mallory`.
+
+4. Start the registry on the same store and identity provider with an empty
+   `users` entry in `registry.yaml`, then with a line feed in a `groups` entry,
+   and then serve a `--layer-path` directory whose `.layer-config` holds an
+   empty `groups` entry.
+
+   ```bash
+   sed 's/users: \[alice\]/users: [alice, ""]/' "$WORK/registry.yaml" > "$WORK/bad1.yaml"
+   podium serve --standalone --no-embeddings --config "$WORK/bad1.yaml" --bind 127.0.0.1:8615 > "$WORK/bad1.log" 2>&1; echo "exit=$?"
+   grep 'config.invalid' "$WORK/bad1.log"
+   sed 's/groups: \[eng\]/groups: ["eng\\nops"]/' "$WORK/registry.yaml" > "$WORK/bad2.yaml"
+   grep 'groups' "$WORK/bad2.yaml"
+   podium serve --standalone --no-embeddings --config "$WORK/bad2.yaml" --bind 127.0.0.1:8615 > "$WORK/bad2.log" 2>&1; echo "exit=$?"
+   grep 'config.invalid' "$WORK/bad2.log"
+   art "$WORK/lp/x" "Item in the path layer"
+   printf 'visibility:\n  groups: ["eng", ""]\n' > "$WORK/lp/.layer-config"
+   PODIUM_SQLITE_PATH="$WORK/lp.db" podium serve --standalone --no-embeddings --layer-path "$WORK/lp" --bind 127.0.0.1:8615 > "$WORK/lp.log" 2>&1; echo "exit=$?"
+   grep 'config.invalid' "$WORK/lp.log"
+   ```
+
+   **Expect.** Three non-zero exits. The first `config.invalid` line names the
+   layer `usr` and the position of the empty `users` entry. `bad2.yaml` shows
+   `groups: ["eng\nops"]`, a double-quoted YAML string that holds a line feed,
+   and its `config.invalid` line names `grp` and the entry's position. The
+   last line names the layer `lp`, its `.layer-config`, and `groups[1]`. None
+   of the three starts binds.
+
+5. Start a registry with no identity provider on its own store, register one
+   layer for the `eng` group and one public layer, and restart it.
+
+   ```bash
+   unset PODIUM_IDENTITY_PROVIDER PODIUM_TRUSTED_PROXY_SECRET PODIUM_BOOTSTRAP_ADMINS
+   ni() { PODIUM_SQLITE_PATH="$WORK/ni.db" podium serve --standalone --no-embeddings --bind 127.0.0.1:8615 > "$WORK/ni$1.log" 2>&1 &
+     SRV=$!
+     curl -s --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:8615/healthz
+     server_alive "$SRV" "$WORK/ni$1.log"; }
+   ni 1
+   podium layer register --registry "$URL" --id restricted --repo https://git.acme.internal/r.git --ref main --group eng 2> "$WORK/restricted.err" \
+     | python3 -c 'import json,sys; print(json.load(sys.stdin).get("warnings"))'
+   grep -c '^warning:' "$WORK/restricted.err"
+   { podium layer register --registry "$URL" --id open --repo https://git.acme.internal/o.git --ref main --public >/dev/null; } 2>&1 | grep -c '^warning:'
+   kill "$SRV"; wait "$SRV" 2>/dev/null
+   ni 2
+   grep 'declare visibility other than public' "$WORK/ni2.log"
+   ```
+
+   **Expect.** The `restricted` registration succeeds, its response carries a
+   `warnings` entry stating that the layer declares `groups: ["eng"]` and that
+   this registry verifies no caller and applies no layer visibility, so every
+   caller sees the layer, and standard error carries the same warning (count
+   `1`). The public registration carries no warning (count `0`). The restart
+   logs one warning line that counts 1 stored layer declaring visibility other
+   than public and names `restricted`.
+
+**Cleanup.**
+
+```bash
+kill "$SRV" 2>/dev/null; wait "$SRV" 2>/dev/null
+rm -rf "$WORK"
+```
+
+---
+
+## S130: A version 3 delivery record carries SHA-384 digests, a sync target keeps a record version floor that refuses a stripped request header before it writes, and `podium verify` refuses a tampered record
+
+**Goal.** Validate that the registry serves a version 3 delivery record, with a
+`sha384:` delivery hash and a `content_digest`, only to a request whose
+`X-Podium-Delivery-Record` header names a version from 3 to 2147483647, that
+`podium-mcp` and a server-source `podium sync` take version 3, that the sync
+lock then records `delivery_record: 3`, that a proxy which removes the request
+header makes the next sync of that target fail with
+`materialize.request_mismatch` and the constraint `delivery_record` before it
+writes anything while a fresh target accepts the version 2 records, that the
+layer verification setting makes `podium-mcp` and `podium verify` refuse the
+version 2 record, and that `podium verify <artifact>` and `podium-mcp` refuse a
+record whose served body a party on the path altered.
+
+**Covers.** Record version negotiation, the SHA-384 digests of record version
+3, the record version floor of the sync lock, the layer verification setting,
+and the delivery check of `podium verify <artifact>` and `podium-mcp`, through
+the compiled `podium`, `podium-server`, and `podium-mcp` binaries and a local
+HTTP proxy.
+
+**Why by hand.** An operator reads the raw responses, the lock file, the
+refusal line, and the files on disk together. A `sha256:` hash on a version 3
+answer, a lock without `delivery_record: 3`, a sync through the proxy that
+rewrites the target or the lock, or `verify ok` for a tampered record is the
+defect this scenario catches. The proxy stands in for an intermediary that
+removes a header or rewrites a body, which no automated suite drives through
+the binaries.
+
+**Prerequisites.** `python3` for the proxy and the JSON reads. No container or
+external service. The scenario binds 127.0.0.1:8620 for the registry and
+127.0.0.1:8621 for the proxy.
+
+**Steps.**
+
+1. Run the isolation block from "Per-scenario isolation" above.
+
+2. Generate the signing key, scaffold skill `ops/rotate` with a bundled
+   script, and serve it.
+
+   ```bash
+   podium admin signing-key generate --key-file "$PODIUM_SIGN_KEY_PATH" > /dev/null
+   KEY="$(awk '/^public:/{print $2}' "$PODIUM_SIGN_KEY_PATH")"
+   podium artifact scaffold --type skill --description "Rotate the staging credentials safely" \
+     "$WORK/reg/ops/rotate" > /dev/null
+   mkdir -p "$WORK/reg/ops/rotate/scripts"
+   printf '#!/bin/sh\necho rotate\n' > "$WORK/reg/ops/rotate/scripts/run.sh"
+   podium serve --standalone --no-embeddings --layer-path "$WORK/reg" \
+     --bind 127.0.0.1:8620 > "$WORK/srv.log" 2>&1 &
+   SRV=$!
+   curl -s --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:8620/healthz
+   server_alive "$SRV" "$WORK/srv.log"
+   REG=http://127.0.0.1:8620
+   ```
+
+   **Expect.** `server_alive` prints nothing and returns 0.
+
+3. Read `ops/rotate` with no header and with several header values. Each line
+   prints the header value, the `delivery_record` member, the tag and the
+   digit count of `delivery_hash`, and whether `content_digest` is present.
+
+   ```bash
+   rec() { python3 -c 'import json,sys; d=json.load(sys.stdin); t,h=d["delivery_hash"].split(":"); print(sys.argv[1], d.get("delivery_record"), t, len(h), "content_digest" in d, d.get("content_digest","")[:7])' "$1"; }
+   curl -s "$REG/v1/load_artifact?id=ops/rotate" | rec none
+   for H in 3 4 2147483647 03 2147483648; do
+     curl -s -H "X-Podium-Delivery-Record: $H" "$REG/v1/load_artifact?id=ops/rotate" | rec "$H"
+   done
+   ```
+
+   **Expect.** Six lines:
+   `none None sha256 64 False`, then `3 3 sha384 96 True sha384:`,
+   `4 3 sha384 96 True sha384:`, `2147483647 3 sha384 96 True sha384:`,
+   `03 None sha256 64 False`, and `2147483648 None sha256 64 False`. A request
+   that names a version from 3 to 2147483647 receives version 3, which carries
+   `delivery_record: 3`, a `sha384:` delivery hash of 96 hexadecimal digits,
+   and a `sha384:` `content_digest`. A request with no header, or with a value
+   that is not such an integer (a leading zero, a value above 2147483647),
+   receives version 2, which carries no `delivery_record` and no
+   `content_digest` and a `sha256:` delivery hash. A version 3 answer to `03`
+   means the registry parses a leading zero.
+
+4. Load `ops/rotate` through `podium-mcp` with signature verification on, and
+   read the record the bridge kept in its content cache. `podium-mcp` reads
+   `~/.podium/sync.yaml` from the account's home directory rather than from
+   `HOME`, so every call sets `PODIUM_REGISTRY` and `PODIUM_VERIFY_SIGNATURES`
+   explicitly. `mcp_load` takes the registry URL, an output directory, and
+   optional extra environment assignments, and it uses a cache directory of
+   its own per call.
+
+   ```bash
+   INIT='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"m","version":"0"}}}'
+   LOAD='{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"load_artifact","arguments":{"id":"ops/rotate"}}}'
+   mcp_load() {
+     R="$1"; O="$2"; shift 2
+     printf '%s\n%s\n' "$INIT" "$LOAD" \
+       | env PODIUM_REGISTRY="$R" PODIUM_VERIFY_SIGNATURES=always PODIUM_SIGNATURE_VERIFY_KEY="$KEY" \
+           PODIUM_CACHE_DIR="$O.cache" PODIUM_HARNESS=none PODIUM_MATERIALIZE_ROOT="$O" "$@" \
+           podium-mcp 2> "$O.err" | tail -n 1 \
+       | python3 -c 'import json,sys; r=json.load(sys.stdin)["result"]["structuredContent"]; print(json.dumps({k:r[k] for k in ("code","details") if k in r}) if r.get("code") else "loaded %s %s" % (r["version"], r.get("layer")))'
+   }
+   mcp_load "$REG" "$WORK/m1"
+   ls "$WORK/m1/ops/rotate"
+   for F in record_version delivery_hash content_digest; do
+     find "$WORK/m1.cache" -path '*/delivery/*' -type f -name "$F" -exec awk '{print substr($0, 1, 7)}' {} \;
+   done
+   ```
+
+   **Expect.** `loaded 0.1.0 reg`, then `SKILL.md` and `scripts`, then `3`,
+   `sha384:`, and `sha384:`: the cached delivery directory holds a version 3
+   record, its `sha384:` delivery hash, and its `sha384:` content digest. A version 2 record or an empty content
+   digest here means `podium-mcp` did not ask for version 3.
+
+5. Sync the registry into a target and read the lock's top-level members.
+
+   ```bash
+   podium sync --registry "$REG" --target "$WORK/ws" --harness none > /dev/null; echo "exit=$?"
+   grep -e '^delivery_record:' -e '^version:' "$WORK/ws/.podium/sync.lock"
+   ```
+
+   **Expect.** `exit=0`, then `version: 2` and `delivery_record: 3`: the
+   target wrote an artifact from a version 3 record, so its lock records the
+   record version floor.
+
+6. Start a proxy on 127.0.0.1:8621 that forwards every request to the
+   registry and, in `strip` mode, removes the `X-Podium-Delivery-Record`
+   request header. Publish `ops/rotate` 0.2.0 with a changed body, and sync
+   the floored target through the proxy. Then sync a fresh target through the
+   proxy, load through it with `podium-mcp` and `podium verify` under the
+   default and the strict layer verification setting, and finally sync the
+   floored target from the registry directly.
+
+   ```bash
+   cat > "$WORK/proxy.py" <<'EOF'
+   import http.server, json, sys, urllib.error, urllib.request
+   port, upstream, mode, log = int(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
+   HOP = {"connection", "keep-alive", "transfer-encoding", "content-length", "host"}
+   class H(http.server.BaseHTTPRequestHandler):
+       def relay(self):
+           with open(log, "a") as f:
+               f.write(f"{self.command} {self.path}\n")
+           n = int(self.headers.get("Content-Length") or 0)
+           req = urllib.request.Request(upstream + self.path, data=self.rfile.read(n) if n else None, method=self.command)
+           for k, v in self.headers.items():
+               if k.lower() in HOP or (mode == "strip" and k.lower() == "x-podium-delivery-record"):
+                   continue
+               req.add_header(k, v)
+           try:
+               r = urllib.request.urlopen(req)
+           except urllib.error.HTTPError as e:
+               r = e
+           body = r.read()
+           if self.command == "GET" and self.path.startswith("/v1/load_artifact") and r.status == 200 and mode in ("tamper", "v4"):
+               d = json.loads(body)
+               if mode == "tamper":
+                   d["manifest_body"] = d["manifest_body"].replace("do Y", "do Z")
+               elif d.get("delivery_record") == 3:
+                   d["delivery_record"] = 4
+               body = json.dumps(d).encode()
+           self.send_response(r.status)
+           for k, v in r.headers.items():
+               if k.lower() not in HOP:
+                   self.send_header(k, v)
+           self.send_header("Content-Length", str(len(body)))
+           self.end_headers()
+           if self.command != "HEAD":
+               self.wfile.write(body)
+       do_GET = do_POST = do_HEAD = do_PUT = do_DELETE = relay
+       def log_message(self, *a):
+           pass
+   http.server.ThreadingHTTPServer(("127.0.0.1", port), H).serve_forever()
+   EOF
+   proxy() { python3 "$WORK/proxy.py" 8621 "$REG" "$1" "$WORK/proxy-$1.log" & PRX=$!
+     curl -s --retry 20 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:8621/healthz; }
+   unproxy() { kill "$PRX" 2>/dev/null; wait "$PRX" 2>/dev/null; }
+   PROXY=http://127.0.0.1:8621
+   proxy strip
+   curl -s -H 'X-Podium-Delivery-Record: 3' "$PROXY/v1/load_artifact?id=ops/rotate" | rec proxied
+   sed -i.bak -e 's/do Y\./do Y now./' -e 's/version: "0.1.0"/version: "0.2.0"/' "$WORK/reg/ops/rotate/SKILL.md"
+   rm "$WORK/reg/ops/rotate/SKILL.md.bak"
+   podium layer reingest --registry "$REG" reg > /dev/null; echo "reingest exit=$?"
+   cp "$WORK/ws/.podium/sync.lock" "$WORK/lock.before"
+   podium sync --registry "$PROXY" --target "$WORK/ws" --harness none > /dev/null; echo "floored exit=$?"
+   cmp -s "$WORK/lock.before" "$WORK/ws/.podium/sync.lock" && echo "lock unchanged"
+   grep -c 'do Y now' "$WORK/ws/ops/rotate/SKILL.md"
+   podium sync --registry "$PROXY" --target "$WORK/fresh" --harness none > /dev/null; echo "fresh exit=$?"
+   grep -c '^delivery_record:' "$WORK/fresh/.podium/sync.lock"
+   mcp_load "$PROXY" "$WORK/m2"
+   mcp_load "$PROXY" "$WORK/m3" PODIUM_REQUIRE_LAYER_VERIFICATION=true
+   ls "$WORK/m3" 2>&1 | grep -c 'No such file'
+   podium verify --registry "$PROXY" ops/rotate > "$WORK/v2.out" 2>&1; echo "verify exit=$?"
+   tail -n 1 "$WORK/v2.out"
+   PODIUM_REQUIRE_LAYER_VERIFICATION=true podium verify --registry "$PROXY" ops/rotate > "$WORK/v.out" 2>&1
+   echo "strict verify exit=$?"; grep -o 'materialize.request_mismatch' "$WORK/v.out" | sort -u
+   unproxy
+   podium sync --registry "$REG" --target "$WORK/ws" --harness none > /dev/null; echo "direct exit=$?"
+   grep -c 'do Y now' "$WORK/ws/ops/rotate/SKILL.md"
+   grep '^delivery_record:' "$WORK/ws/.podium/sync.lock"
+   ```
+
+   **Expect.** The proxied read prints `proxied None sha256 64 False`, which
+   confirms the proxy removes the header: the registry answers the forwarded
+   request with version 2. `reingest exit=0`. The floored sync prints one
+   standard-error line that begins
+   `sync failed: load_artifact ops/rotate: materialize.request_mismatch (delivery_record):`
+   and states that the target's lock records a version 3 record floor, that a
+   party on the network path may have removed the request header or the
+   registry was restored to a release before 0.8.0, and which lock member to
+   remove after a deliberate change, as §6.10 states for this refusal,
+   then `floored exit=1`, `lock unchanged`, and `0`: the target still holds
+   the 0.1.0 body and the run wrote nothing. The fresh target, whose lock
+   records no floor, is the negative control: `fresh exit=0` and `0`, because
+   a load that names its layer implicitly accepts a version 2 record and a
+   target that wrote no version 3 record records no floor. `podium-mcp` under
+   the default setting prints `loaded 0.2.0 reg`, and under
+   `PODIUM_REQUIRE_LAYER_VERIFICATION=true` it prints
+   `{"code": "materialize.request_mismatch", "details": {"artifact_id": "ops/rotate", "constraint": "delivery_record", "required": 3, "served": 2}}`
+   and writes no file, so the `grep` prints `1`. `podium verify` under the
+   default setting prints `verify exit=0` and ends with `verify ok`, and under the
+   strict setting prints `strict verify exit=1` and
+   `materialize.request_mismatch`. The direct sync prints `direct exit=0`,
+   `1`, and `delivery_record: 3`: with the header intact the target takes
+   0.2.0 and keeps its floor. A floored sync that exits 0, rewrites the lock,
+   or writes `do Y now` through the proxy means the floor is not enforced
+   before the write.
+
+7. Restart the proxy in `tamper` mode, which rewrites the `manifest_body` of
+   every successful `load_artifact` answer, and verify the artifact directly
+   and through the proxy.
+
+   ```bash
+   proxy tamper
+   podium verify --registry "$REG" ops/rotate > "$WORK/vd.out" 2>&1; echo "direct verify exit=$?"
+   tail -n 1 "$WORK/vd.out"
+   podium verify --registry "$PROXY" ops/rotate > "$WORK/vt.out" 2>&1; echo "tampered verify exit=$?"
+   grep -o -e 'verify failed: materialize.content_hash_mismatch' -e 'verify ok' "$WORK/vt.out"
+   mcp_load "$PROXY" "$WORK/m4"
+   ls "$WORK/m4" 2>&1 | grep -c 'No such file'
+   unproxy
+   ```
+
+   **Expect.** `direct verify exit=0` and `verify ok`. The tampered read
+   prints `tampered verify exit=1` and `verify failed:
+   materialize.content_hash_mismatch` and no `verify ok`: the command
+   recomputes the delivery hash from the record it decoded, and the altered
+   body does not reproduce the served `sha384:` value, so the record is refused
+   before the request binding runs. `podium-mcp` prints
+   `{"code": "materialize.content_hash_mismatch"}` and writes no file, so the
+   `grep` prints `1`. Step 6 is the negative control for the proxy itself: the
+   `strip` proxy forwards bodies unchanged and `podium verify` passed through
+   it. `verify ok` here means the command checked the signature over the
+   served hash without recomputing it from the record.
+
+**Cleanup.**
+
+```bash
+kill "$SRV" 2>/dev/null; wait "$SRV" 2>/dev/null
+rm -rf "$WORK"
+```
+
+---
+
+## S131: A later delivery record version and a later lock floor are refused with an upgrade notice
+
+**Goal.** Validate that `podium-mcp`, a server-source `podium sync`, the
+Python SDK, and the TypeScript SDK refuse a delivery record whose
+`delivery_record` member names version 4 with
+`materialize.record_version_unsupported`, the upgrade-notice message, and
+`details` `served` 4 and `implemented` 3, and write nothing, and that a target
+whose lock records a `delivery_record` above 3 makes `podium sync` from a
+server and from a filesystem source, `podium sync override`, and a marketplace
+render fail with the same code before they send any request, leaving the lock
+as it was.
+
+**Covers.** The record version check of the delivery verification procedure,
+the `materialize.record_version_unsupported` envelope, the
+`RecordVersionUnsupported` error of both language SDKs, and the record version
+floor of a later release in the sync lock, through the compiled `podium` and
+`podium-mcp` binaries, the SDKs installed from the checkout, and a local HTTP
+proxy.
+
+**Why by hand.** An operator reads each client's refusal and checks the target
+and the proxy's request log. A loaded artifact, a missing upgrade notice, a
+request reaching the proxy, or a rewritten lock is the defect this scenario
+catches. No registry of a later release exists yet, so a proxy that rewrites
+the `delivery_record` member of each answer stands in for one.
+
+**Prerequisites.** `python3` 3.10 or later, Node.js 20 or later with `npm`,
+and network access to the Python and npm package indexes for the SDK
+dependencies (PyYAML and `tsx`). No container. The scenario binds
+127.0.0.1:8622 for the registry and 127.0.0.1:8623 for the proxy.
+
+**Steps.**
+
+1. Run the isolation block from "Per-scenario isolation" above. Install the
+   Python SDK into a virtual environment and the TypeScript SDK with `tsx`
+   into a Node project, both under `$WORK` and both from the checkout.
+
+   ```bash
+   python3 -c 'import sys; print(sys.version_info >= (3, 10))'
+   python3 -m venv "$WORK/venv"
+   "$WORK/venv/bin/pip" install -q -e "$PODIUM_REPO/sdks/podium-py"; echo "pip exit=$?"
+   mkdir -p "$WORK/node"
+   (cd "$WORK/node" && npm init -y > /dev/null && npm install -s --no-audit --no-fund tsx@4.19.2 "$PODIUM_REPO/sdks/podium-ts"); echo "npm exit=$?"
+   ```
+
+   **Expect.** `True`, `pip exit=0`, and `npm exit=0`.
+
+2. Generate the signing key, scaffold skill `ops/rotate`, serve it, and
+   materialize it into a workspace target and a marketplace render target, so
+   both locks record the record version floor `delivery_record: 3`.
+
+   ```bash
+   podium admin signing-key generate --key-file "$PODIUM_SIGN_KEY_PATH" > /dev/null
+   KEY="$(awk '/^public:/{print $2}' "$PODIUM_SIGN_KEY_PATH")"
+   podium artifact scaffold --type skill --description "Rotate the staging credentials safely" \
+     "$WORK/reg/ops/rotate" > /dev/null
+   podium serve --standalone --no-embeddings --layer-path "$WORK/reg" \
+     --bind 127.0.0.1:8622 > "$WORK/srv.log" 2>&1 &
+   SRV=$!
+   curl -s --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:8622/healthz
+   server_alive "$SRV" "$WORK/srv.log"
+   REG=http://127.0.0.1:8622 PROXY=http://127.0.0.1:8623
+   podium sync --registry "$REG" --target "$WORK/ws" --harness none > /dev/null; echo "sync exit=$?"
+   mkdir -p "$WORK/mk"
+   cat > "$WORK/mk/sync.yaml" <<YAML
+   defaults:
+     registry: $PROXY
+   targets:
+     - id: acme-agents
+       kind: marketplace
+       target: $WORK/mk/out
+       harnesses: [claude-code]
+       plugins:
+         - name: ops-pack
+           include: ["ops/**"]
+   YAML
+   sed "s|$PROXY|$REG|" "$WORK/mk/sync.yaml" > "$WORK/mk/direct.yaml"
+   podium sync --config "$WORK/mk/direct.yaml" > /dev/null; echo "render exit=$?"
+   grep '^delivery_record:' "$WORK/ws/.podium/sync.lock" "$WORK/mk/out/.podium/sync.lock" | sed "s|$WORK/||"
+   ```
+
+   **Expect.** `sync exit=0`, `render exit=0`, then
+   `ws/.podium/sync.lock:delivery_record: 3` and
+   `mk/out/.podium/sync.lock:delivery_record: 3`. The render config names the
+   proxy, and `direct.yaml` is the same config pointed at the registry.
+
+3. Start a proxy on 127.0.0.1:8623 that forwards every request to the
+   registry, logs each request it forwards, and, in `v4` mode, rewrites `"delivery_record": 3` to `4` in every
+   successful `load_artifact` answer, as a registry of a later release would
+   serve it. Load through it with `podium-mcp`, a fresh `podium sync`, and
+   both SDKs.
+
+   ```bash
+   cat > "$WORK/proxy.py" <<'EOF'
+   import http.server, json, sys, urllib.error, urllib.request
+   port, upstream, mode, log = int(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
+   HOP = {"connection", "keep-alive", "transfer-encoding", "content-length", "host"}
+   class H(http.server.BaseHTTPRequestHandler):
+       def relay(self):
+           with open(log, "a") as f:
+               f.write(f"{self.command} {self.path}\n")
+           n = int(self.headers.get("Content-Length") or 0)
+           req = urllib.request.Request(upstream + self.path, data=self.rfile.read(n) if n else None, method=self.command)
+           for k, v in self.headers.items():
+               if k.lower() not in HOP:
+                   req.add_header(k, v)
+           try:
+               r = urllib.request.urlopen(req)
+           except urllib.error.HTTPError as e:
+               r = e
+           body = r.read()
+           if self.command == "GET" and self.path.startswith("/v1/load_artifact") and r.status == 200 and mode == "v4":
+               d = json.loads(body)
+               if d.get("delivery_record") == 3:
+                   d["delivery_record"] = 4
+               body = json.dumps(d).encode()
+           self.send_response(r.status)
+           for k, v in r.headers.items():
+               if k.lower() not in HOP:
+                   self.send_header(k, v)
+           self.send_header("Content-Length", str(len(body)))
+           self.end_headers()
+           if self.command != "HEAD":
+               self.wfile.write(body)
+       do_GET = do_POST = do_HEAD = do_PUT = do_DELETE = relay
+       def log_message(self, *a):
+           pass
+   http.server.ThreadingHTTPServer(("127.0.0.1", port), H).serve_forever()
+   EOF
+   proxy() { python3 "$WORK/proxy.py" 8623 "$REG" "$1" "$WORK/proxy-$1.log" & PRX=$!
+     until curl -s -o /dev/null "$PROXY/healthz"; do sleep 1; done
+     : > "$WORK/proxy-$1.log"; }
+   unproxy() { kill "$PRX" 2>/dev/null; wait "$PRX" 2>/dev/null; }
+   proxy v4
+   curl -s -H 'X-Podium-Delivery-Record: 3' "$PROXY/v1/load_artifact?id=ops/rotate" \
+     | python3 -c 'import json,sys; print(json.load(sys.stdin)["delivery_record"])'
+   INIT='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"m","version":"0"}}}'
+   LOAD='{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"load_artifact","arguments":{"id":"ops/rotate"}}}'
+   printf '%s\n%s\n' "$INIT" "$LOAD" \
+     | PODIUM_REGISTRY="$PROXY" PODIUM_VERIFY_SIGNATURES=always PODIUM_SIGNATURE_VERIFY_KEY="$KEY" \
+       PODIUM_CACHE_DIR="$WORK/mcp" PODIUM_HARNESS=none PODIUM_MATERIALIZE_ROOT="$WORK/m1" \
+       podium-mcp 2> "$WORK/m1.err" | tail -n 1 \
+     | python3 -c 'import json,sys; r=json.load(sys.stdin)["result"]; s=r["structuredContent"]; print(r.get("isError"), s["code"], json.dumps(s["details"], sort_keys=True), s["retryable"]); print(s["message"])'
+   ls "$WORK/m1" 2>&1 | grep -c 'No such file'
+   podium sync --registry "$PROXY" --target "$WORK/fresh" --harness none > /dev/null; echo "sync exit=$?"
+   ls "$WORK/fresh" 2>&1 | grep -c 'No such file'
+   cat > "$WORK/load.py" <<'EOF'
+   import sys
+   from podium import Client, RecordVersionUnsupported, RegistryError
+   try:
+       a = Client(registry=sys.argv[1], verify_signatures="never").load_artifact("ops/rotate")
+       print("loaded", a.version)
+   except RecordVersionUnsupported as e:
+       print(type(e).__name__, isinstance(e, RegistryError), e.code, e.details, e.retryable)
+       print(e)
+   EOF
+   "$WORK/venv/bin/python" -I "$WORK/load.py" "$REG"
+   "$WORK/venv/bin/python" -I "$WORK/load.py" "$PROXY"
+   cat > "$WORK/node/load.mts" <<'EOF'
+   import { Client, RecordVersionUnsupported, RegistryError } from "@lennylabs/podium-sdk";
+   try {
+     const a = await new Client({ registry: process.argv[2], verifySignatures: "never" }).loadArtifact("ops/rotate");
+     console.log("loaded", a.version);
+   } catch (e) {
+     if (!(e instanceof RecordVersionUnsupported)) throw e;
+     console.log(e.name, e instanceof RegistryError, e.code, JSON.stringify(e.details), e.retryable);
+     console.log(e.message);
+   }
+   EOF
+   (cd "$WORK/node" && npx tsx load.mts "$REG" && npx tsx load.mts "$PROXY")
+   unproxy
+   ```
+
+   **Expect.** The proxied read prints `4`, which confirms the proxy
+   rewrites the member. `podium-mcp` prints
+   `True materialize.record_version_unsupported {"implemented": 3, "served": 4} False`
+   and the message
+   `The registry served delivery record version 4, which this release of the Podium client does not implement; update the client.`,
+   and writes no file, so the `grep` prints `1`. The sync prints
+   `sync failed: load_artifact ops/rotate: materialize.record_version_unsupported: The registry served delivery record version 4, which this release of the Podium client does not implement; update the client.`
+   on standard error, then `sync exit=1` and `1`: the target directory does
+   not exist. Each SDK first loads from the registry directly, the negative
+   control: Python prints `loaded 0.1.0` and TypeScript prints
+   `loaded 0.1.0`. Through the proxy, Python prints
+   `RecordVersionUnsupported True materialize.record_version_unsupported {'served': 4, 'implemented': 3} False`
+   and TypeScript prints
+   `RecordVersionUnsupported true materialize.record_version_unsupported {"served":4,"implemented":3} false`,
+   each followed by the same message. A loaded artifact or a
+   `materialize.content_hash_mismatch` through the proxy means the client read
+   the record before it checked the version.
+
+4. Restart the proxy in pass-through mode. `proxy` empties the request log
+   once its readiness probe has passed through. Write a
+   floor of 7 into both locks, which a later release would record, and run
+   every entry point that writes a target: a server-source sync and a
+   filesystem-source sync of the workspace, `podium sync override`, and the
+   marketplace render. Then lower the workspace floor to 2 as a negative
+   control.
+
+   ```bash
+   proxy pass
+   for L in "$WORK/ws/.podium/sync.lock" "$WORK/mk/out/.podium/sync.lock"; do
+     sed -i.bak 's/^delivery_record: 3$/delivery_record: 7/' "$L" && rm "$L.bak"
+   done
+   cp "$WORK/ws/.podium/sync.lock" "$WORK/ws.lock"; cp "$WORK/mk/out/.podium/sync.lock" "$WORK/mk.lock"
+   podium sync --registry "$PROXY" --target "$WORK/ws" --harness none; echo "server sync exit=$?"
+   podium sync --registry "$WORK/reg" --target "$WORK/ws" --harness none; echo "fs sync exit=$?"
+   podium sync override --registry "$PROXY" --target "$WORK/ws" --add ops/rotate; echo "override exit=$?"
+   podium sync --config "$WORK/mk/sync.yaml"; echo "render exit=$?"
+   cmp -s "$WORK/ws.lock" "$WORK/ws/.podium/sync.lock" && cmp -s "$WORK/mk.lock" "$WORK/mk/out/.podium/sync.lock" && echo "locks unchanged"
+   wc -l < "$WORK/proxy-pass.log" | tr -d ' '
+   sed -i.bak 's/^delivery_record: 7$/delivery_record: 2/' "$WORK/ws/.podium/sync.lock" && rm "$WORK/ws/.podium/sync.lock.bak"
+   podium sync --registry "$PROXY" --target "$WORK/ws" --harness none > /dev/null; echo "floor 2 exit=$?"
+   grep '^delivery_record:' "$WORK/ws/.podium/sync.lock"
+   [ -s "$WORK/proxy-pass.log" ] && echo "requests sent"
+   unproxy
+   ```
+
+   **Expect.** Each of the four runs prints a standard-error line that ends
+   in `materialize.record_version_unsupported: The registry served delivery record version 7, which this release of the Podium client does not implement; update the client.`
+   (`sync failed:` for both syncs, `override failed:` for the override, and
+   `target acme-agents: publish "acme-agents":` after the `== target
+   acme-agents ==` header for the render), and exits 1: `server sync exit=1`,
+   `fs sync exit=1`, `override exit=1`, and `render exit=1`. The message names
+   the lock's value 7. Then `locks unchanged` and `0`: no run sent a request to
+   the proxy, and no run rewrote either lock. With a floor of 2, which records
+   no floor, the sync prints `floor 2 exit=0`, rewrites the member as
+   `delivery_record: 3` because it wrote an artifact from a version 3 record,
+   and `requests sent` confirms the proxy logs requests when a run sends them.
+   A request in the log before the floor-2 run means a client contacted the
+   registry before it checked the lock.
+
+**Cleanup.**
+
+```bash
+kill "$SRV" 2>/dev/null; wait "$SRV" 2>/dev/null
+rm -rf "$WORK"
+```
+
+---
+
+## S132: The registry refuses an old Podium client release with an upgrade notice before it authenticates, and the clients render the notice
+
+**Goal.** Validate that the registry refuses a request from a `podium-mcp`
+release older than the built-in `mcp` minimum with
+`400 registry.client_version_unsupported`, that an operator minimum and an
+operator message raise and reword the refusal, that the refusal precedes
+authentication, that the health, metrics, and web UI routes are outside the
+floor, that an invalid setting refuses the start with `config.invalid`, and
+that the `podium` CLI, `podium sync`, and `podium-mcp` render a refusal
+message without its control characters.
+
+**Covers.** The `X-Podium-Client` value, the client version floor
+(minimums, refusal, routes outside the floor, order, message, response, and
+clients), the `registry.client_version_unsupported` envelope, and the
+`PODIUM_CLIENT_MIN_VERSIONS` and `PODIUM_CLIENT_UPGRADE_MESSAGE` settings,
+through the compiled binaries.
+
+**Why by hand.** An operator who retires an old client reads the refusal a
+user of that client sees, the log line the registry writes for it, and the
+start refusal for a mistyped minimum. A `200` for a release below the
+minimum, a `401` in place of the upgrade notice for a caller with a bad
+credential, a refused `/healthz`, or a terminal escape sequence that reaches
+the user's terminal is the defect this scenario catches.
+
+**Prerequisites.** Built binaries on `PATH`, a Go toolchain for
+`tools/minttoken`, and `python3`. The built-in `mcp` minimum is set in the
+release prep commit, because an untagged build reports the previous
+release's version in `X-Podium-Client` and a minimum equal to the release
+being prepared would refuse the `podium-mcp` built from the same source.
+On a build whose `podium version` prints a version below `0.8.0`, such as
+an untagged build of `main` (`v0.7.0-<n>-g<commit>`), the built-in `mcp`
+minimum is absent, so the step 2 refusal of `mcp` 0.7.0, the step 5 refusal
+of `mcp=0.7.0`, and the `mcp=0.8.0` entry of the step 5 `config show` line
+do not apply. Record those three checks as skipped for such a build. The
+scenario binds 127.0.0.1:8626 for the registry, 127.0.0.1:8627 for the
+starts step 5 expects to be refused, and 127.0.0.1:8628 for a stub.
+
+**Steps.**
+
+1. Run the isolation block from "Per-scenario isolation" above, then print
+   the build's version.
+
+   ```bash
+   podium version
+   ```
+
+   **Expect.** `which podium` prints `$PODIUM_BIN/podium`. A release build
+   prints `podium 0.8.0` or later; see Prerequisites for any other value.
+
+2. Serve a one-artifact layer with neither client setting, and send search
+   requests that report several client names and versions. `probe` prints
+   the status, then the code and message of an error envelope or `ok` for a
+   search result.
+
+   ```bash
+   mkdir -p "$WORK/reg/ops/x"
+   printf -- '---\ntype: agent\nversion: 1.0.0\ndescription: Example agent for the client floor.\n---\n\nBody.\n' \
+     > "$WORK/reg/ops/x/ARTIFACT.md"
+   export URL=http://127.0.0.1:8626
+   serve() { podium serve --standalone --no-embeddings --web-ui --layer-path "$WORK/reg" \
+       --bind 127.0.0.1:8626 > "$WORK/srv$1.log" 2>&1 & SRV=$!
+     curl -s --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null "$URL/healthz"
+     server_alive "$SRV" "$WORK/srv$1.log"; }
+   stop() { kill "$SRV" 2>/dev/null; wait "$SRV" 2>/dev/null; }
+   probe() {
+     if [ -n "$2" ]; then
+       curl -s -o "$WORK/p.json" -w '%{http_code} ' -H "X-Podium-Client: $1" -H "Authorization: Bearer $2" "$URL/v1/search_artifacts?query=example"
+     elif [ -n "$1" ]; then
+       curl -s -o "$WORK/p.json" -w '%{http_code} ' -H "X-Podium-Client: $1" "$URL/v1/search_artifacts?query=example"
+     else
+       curl -s -o "$WORK/p.json" -w '%{http_code} ' "$URL/v1/search_artifacts?query=example"
+     fi
+     python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(json.dumps({k: d[k] for k in ("code","message","details","retryable") if k in d}) if "code" in d else "ok")' "$WORK/p.json"
+   }
+   serve 1
+   for V in 'name=mcp&version=0.7.0' 'name=mcp&version=0.8.0' 'name=cli&version=0.1.0' 'name=sdk&version=0.1.0'; do
+     printf '%s -> ' "$V"; probe "$V"
+   done
+   stop
+   ```
+
+   **Expect.** `name=mcp&version=0.7.0` prints `400` and an object with
+   `"code": "registry.client_version_unsupported"`, the message
+   `Podium client version 0.7.0 is no longer supported by this registry; update to version 0.8.0 or later.`,
+   `"details": {"client": "mcp", "version": "0.7.0", "minimum": "0.8.0"}`,
+   and `"retryable": false`: the built-in `mcp` minimum of 0.8.0 applies with
+   no setting. The other three print `200 ok`, because the built-in `cli`
+   and `sdk` minimums are absent and `mcp` 0.8.0 meets its minimum.
+
+3. Restart the registry with an identity provider that verifies every
+   caller, an operator minimum for `cli`, and an operator message. Send the
+   requests with a bearer token that no registered runtime signed, then read
+   the registry log and the audit log.
+
+   ```bash
+   go -C "$PODIUM_REPO" run ./tools/minttoken --keys "$WORK/keys" > /dev/null 2>&1
+   podium admin runtime register --keys-file "$WORK/keys/runtimes.json" --issuer manual-runtime \
+     --algorithm RS256 --public-key-file "$WORK/keys/runtime-pub.pem" > /dev/null
+   export PODIUM_IDENTITY_PROVIDER=injected-session-token
+   export PODIUM_RUNTIME_KEYS_PATH="$WORK/keys/runtimes.json"
+   export PODIUM_OAUTH_AUDIENCE=https://podium.manual
+   export PODIUM_CLIENT_MIN_VERSIONS=' mcp = 0.8.0 , cli=0.9.0 ,'
+   export PODIUM_CLIENT_UPGRADE_MESSAGE='Client {version} is retired; install {minimum}. {other} {version}'
+   serve 2
+   BAD=not-a-token
+   A0=$(wc -l < "$WORK/audit.log")
+   for V in 'name=cli&version=0.8.9' 'name=mcp&version=0.8.0-rc.1' 'name=mcp&version=0.7.0'; do
+     printf '%s -> ' "$V"; probe "$V" "$BAD"
+   done
+   A1=$(wc -l < "$WORK/audit.log")
+   echo "audit lines added by refusals: $((A1 - A0))"
+   for V in 'name=cli&version=0.9.0' 'name=cli&version=0.9.0+build.7' 'name=cli&version=v0.1.0' 'name=cli' \
+            'name=sdk&version=0.1.0' 'name=other&version=0.1.0' 'name=CLI&version=0.1.0'; do
+     printf '%s -> ' "$V"; probe "$V" "$BAD"
+   done
+   printf 'no header -> '; curl -s -o "$WORK/p.json" -w '%{http_code} ' -H "Authorization: Bearer $BAD" "$URL/v1/search_artifacts?query=example"
+   python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["code"])' "$WORK/p.json"
+   grep 'client floor' "$WORK/srv2.log"
+   ```
+
+   **Expect.** The variable's white space and blank entry are accepted, so
+   the registry starts. `name=cli&version=0.8.9` prints `400` with
+   `"code": "registry.client_version_unsupported"`, the message
+   `Client 0.8.9 is retired; install 0.9.0. {other} 0.8.9`, where each
+   `{version}` and `{minimum}` is replaced once and `{other}` is kept as
+   written, and `"details": {"client": "cli", "version": "0.8.9", "minimum": "0.9.0"}`.
+   `name=mcp&version=0.8.0-rc.1` prints `400` with minimum `0.8.0`, because
+   a pre-release orders below its release, and `name=mcp&version=0.7.0`
+   prints `400` with minimum `0.8.0`. Each refusal carries the operator
+   message whichever minimum caused it. None of the three is `401`: the floor
+   runs before the registry verifies the token. The audit line count does
+   not move (`audit lines added by refusals: 0`). The seven admitted values,
+   which are the minimum itself, the minimum with build metadata, a leading
+   `v` that does not parse, no `version`, a name with no minimum, another
+   name, and `CLI`, which is compared exactly and is not `cli`, each print
+   `401 {"code": "auth.untrusted_runtime", ...}`, as does the request with no
+   header: they pass the floor and reach authentication, which refuses the
+   token. The log holds exactly three `client floor` lines, one per refusal,
+   each naming the client name, the reported version, and the minimum, such
+   as `client floor: refused cli version 0.8.9, below the minimum 0.9.0`.
+
+4. Send a refused client value to the routes outside the floor.
+
+   ```bash
+   for P in /healthz /readyz /metrics /app/ / /v1/ui/session; do
+     printf '%s ' "$P"
+     curl -s -o "$WORK/r.body" -w '%{http_code} ' -H 'X-Podium-Client: name=cli&version=0.1.0' "$URL$P"
+     grep -c 'client_version_unsupported' "$WORK/r.body"
+   done
+   stop
+   ```
+
+   **Expect.** `/healthz`, `/readyz`, `/metrics`, and `/app/` print `200 0`,
+   `/` prints `302 0` (the redirect to `/app/`), and `/v1/ui/session` prints
+   a status other than `400` and `0`. A `400` or a count of `1` on any of
+   them means the floor covers a route the spec places outside it.
+
+5. Start the registry with invalid settings on 127.0.0.1:8627 and read each
+   refusal, then read `podium config show --server`. `refused` starts the
+   registry in the background and reports `STARTED` when it is still running
+   after three seconds, which is the defect.
+
+   ```bash
+   refused() {
+     env "$@" PODIUM_SQLITE_PATH="$WORK/refused.db" podium serve --standalone --no-embeddings \
+       --layer-path "$WORK/reg" --bind 127.0.0.1:8627 > "$WORK/refused.log" 2>&1 & R=$!
+     sleep 3
+     if kill -0 "$R" 2>/dev/null; then echo STARTED; kill "$R"; fi
+     wait "$R"; echo "exit=$?"
+     grep -o 'config.invalid.*' "$WORK/refused.log"
+   }
+   unset PODIUM_CLIENT_MIN_VERSIONS PODIUM_CLIENT_UPGRADE_MESSAGE
+   refused PODIUM_CLIENT_MIN_VERSIONS=mcp=0.7.0
+   refused PODIUM_CLIENT_MIN_VERSIONS=cli=v0.9.0
+   refused PODIUM_CLIENT_MIN_VERSIONS=bogus=1.0.0
+   refused PODIUM_CLIENT_MIN_VERSIONS=cli=0.9.0,cli=1.0.0
+   refused "PODIUM_CLIENT_UPGRADE_MESSAGE=$(printf 'Update\tnow')"
+   PODIUM_CLIENT_MIN_VERSIONS=cli=0.9.0 PODIUM_CLIENT_UPGRADE_MESSAGE='Install {minimum}.' \
+     podium config show --server | grep -e '^client_min_versions' -e '^client_upgrade_message'
+   ```
+
+   **Expect.** No start prints `STARTED`. Each prints `exit=1` and a
+   `config.invalid` line naming `PODIUM_CLIENT_MIN_VERSIONS` or
+   `PODIUM_CLIENT_UPGRADE_MESSAGE`: the `mcp=0.7.0` line names both `0.7.0`
+   and the built-in `0.8.0`, the `v0.9.0` line names a version that is not a
+   Semantic Versioning version, the `bogus` line names the unknown client
+   name, the repeated `cli` line names the client listed twice, and the
+   message line names the control character. The `config show` lines report
+   `client_min_versions` with `cli=0.9.0` and the built-in `mcp=0.8.0`, and
+   `client_upgrade_message` with `Install {minimum}.`, each with its source
+   variable.
+
+6. Start a stub on 127.0.0.1:8628 that answers every request with a
+   `registry.client_version_unsupported` envelope whose message carries an
+   escape sequence, a bell, a tab, a line feed, and a byte that is not valid
+   UTF-8, then run a CLI search, the same search with `--json`, a
+   server-source `podium sync`, and a `podium-mcp` search through it. Then
+   serve a message made of control characters alone.
+
+   ```bash
+   cat > "$WORK/floorstub.py" <<'EOF'
+   import http.server, sys
+   if sys.argv[1] == "empty":
+       msg = b'"\\u001b\\u0007"'
+   else:
+       msg = b'"Update \\u001b[31mnow\\u0007\\tfrom \\u00e9 ' + b'\xff' + b' to 0.9.0\\n."'
+   body = (b'{"code":"registry.client_version_unsupported","message":' + msg +
+           b',"details":{"client":"cli","version":"0.8.9","minimum":"0.9.0"},"retryable":false}')
+   class H(http.server.BaseHTTPRequestHandler):
+       def _any(self):
+           self.send_response(400)
+           self.send_header("Content-Type", "application/json")
+           self.send_header("Content-Length", str(len(body)))
+           self.end_headers()
+           self.wfile.write(body)
+       do_GET = do_POST = _any
+       def log_message(self, *a): pass
+   http.server.HTTPServer(("127.0.0.1", 8628), H).serve_forever()
+   EOF
+   STUB_URL=http://127.0.0.1:8628
+   python3 "$WORK/floorstub.py" escapes & STUB=$!; sleep 1
+   podium search --registry "$STUB_URL" example > "$WORK/o1" 2> "$WORK/e1"; echo "exit=$?"
+   python3 -c 'import sys; print(repr(open(sys.argv[1], "rb").read()))' "$WORK/e1"; wc -c < "$WORK/o1"
+   podium search --json --registry "$STUB_URL" example > "$WORK/o2" 2> "$WORK/e2"; echo "exit=$?"
+   cat "$WORK/e2"; wc -c < "$WORK/o2"
+   podium sync --registry "$STUB_URL" --target "$WORK/t" --harness none > "$WORK/o3" 2> "$WORK/e3"; echo "exit=$?"
+   cat "$WORK/e3"; wc -c < "$WORK/o3"; ls -A "$WORK/t" 2>/dev/null | wc -l
+   INIT='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"m","version":"0"}}}'
+   CALL='{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"search_artifacts","arguments":{"query":"example"}}}'
+   printf '%s\n%s\n' "$INIT" "$CALL" | PODIUM_REGISTRY="$STUB_URL" PODIUM_VERIFY_SIGNATURES=never \
+     PODIUM_CACHE_DIR="$WORK/mcp" podium-mcp 2>/dev/null | tail -1 \
+     | python3 -c 'import json,sys; r=json.load(sys.stdin)["result"]; print(r["isError"], repr(r["content"][0]["text"]), r["structuredContent"]["code"])'
+   kill "$STUB"; wait "$STUB" 2>/dev/null
+   python3 "$WORK/floorstub.py" empty & STUB=$!; sleep 1
+   podium search --registry "$STUB_URL" example; echo "exit=$?"
+   kill "$STUB"; wait "$STUB" 2>/dev/null
+   ```
+
+   **Expect.** The first search prints `exit=1`, and its standard error
+   reads `b'Update [31mnowfrom \xc3\xa9 \xef\xbf\xbd to 0.9.0.\n'`: the
+   escape, the bell, the tab, and the embedded line feed are removed, the
+   invalid byte is replaced by U+FFFD (`\xef\xbf\xbd`), the valid `é` is
+   kept, and one newline ends the line. Its standard output is empty (`0`). The `--json` search prints `exit=1`,
+   the same line on standard error, and `0` bytes on standard output. The
+   sync prints `exit=1`, the same line, `0` bytes on standard output, and
+   `0` entries in `$WORK/t`: the refusal is not a degraded-network
+   condition, so the sync writes nothing from a cache. The `podium-mcp` line
+   prints `True`, the same rendered text as the content block, and
+   `registry.client_version_unsupported`. The message of control characters
+   alone renders empty, so the last search prints
+   `registry.client_version_unsupported` on standard error and `exit=1`.
+   `PODIUM_REGISTRY` and `PODIUM_VERIFY_SIGNATURES` are set on the
+   `podium-mcp` command because `podium-mcp` reads `~/.podium/sync.yaml`
+   from the account's home directory rather than from `$HOME`.
+
+**Cleanup.**
+
+```bash
+stop; rm -rf "$WORK"
+```
+
+---
+
+## S133: The version list, the domain listing, and the catalog read list the caller's serving copies and answer a hidden layer as a missing one
+
+**Goal.** Validate that `GET /v1/artifact_versions` lists the versions of the
+caller's serving copy, or of a named layer's copy, newest ingest first with
+deprecated versions marked, pages and filters them, and answers a layer the
+caller cannot see exactly as it answers a layer that does not exist; that
+`GET /v1/domain_artifacts` lists a domain's direct and subtree sets as the
+caller's serving copies, sorts and pages them, and refuses parameters outside
+their values before it resolves the path; that `GET /v1/catalog` names the
+caller's serving layer of each artifact; and that none of the reads changes a
+usage count or writes an audit event.
+
+**Covers.** The browse reads (the version list and the domain listing) and
+the catalog read, same-ID copies and the serving layer, `latest` selection
+with deprecated versions, the `registry.invalid_argument`,
+`registry.not_found`, and `domain.not_found` envelopes, and the usage
+counts, through the compiled binaries.
+
+**Why by hand.** The web UI's version picker and domain table read these
+endpoints, and a person reads their JSON against two callers whose views
+differ. A `latest` that names a deprecated version, a list that shows the
+copy of a layer the caller cannot see, a version-list answer for a hidden
+layer that differs from the answer for a missing one, a domain listing that
+lists an overridden copy, or a read that moves the usage counts is the defect
+this scenario catches.
+
+**Prerequisites.** Built binaries on `PATH`, a Go toolchain for
+`tools/minttoken`, `python3`, and `jq`. The scenario binds 127.0.0.1:8629.
+
+**Steps.**
+
+1. Run the isolation block from "Per-scenario isolation" above. Build two
+   layers. `org` is public and holds `ops/x` 1.0.0, `ops/y`, `ops/sub/w`, and
+   `ops/sub/z`. `team` is visible to the `eng` group, ranks above `org`, and
+   holds its own copy of `ops/x` at 0.9.0 and `sec/a`, which no other layer
+   holds.
+
+   ```bash
+   mkdir -p "$WORK/org/ops/x" "$WORK/org/ops/y" "$WORK/org/ops/sub/w" "$WORK/org/ops/sub/z" \
+     "$WORK/team/ops/x" "$WORK/team/sec/a"
+   art() { printf -- '---\ntype: agent\nversion: %s\ndescription: %s\n%b---\n\nBody of %s.\n' "$2" "$3" "$4" "$1" \
+       > "$WORK/$1/ARTIFACT.md"; }
+   art org/ops/x 1.0.0 'Org copy of the x agent for every caller.' ''
+   art org/ops/y 1.0.0 'Deploys the payments service to staging.' ''
+   art org/ops/sub/w 1.0.0 'Rotates the staging database credentials.' ''
+   art org/ops/sub/z 1.0.0 'Summarizes the nightly build failures.' ''
+   art team/ops/x 0.9.0 'Team copy of the x agent for engineering.' ''
+   art team/sec/a 1.0.0 'Reviews a change for secret material.' ''
+   cat > "$WORK/registry.yaml" <<YAML
+   registry:
+     layers:
+       - id: org
+         source: { local: { path: $WORK/org } }
+         visibility: { public: true }
+       - id: team
+         source: { local: { path: $WORK/team } }
+         visibility: { groups: [eng] }
+   YAML
+   ```
+
+   **Expect.** The six `ARTIFACT.md` files exist.
+
+2. Register a runtime key, start the registry in injected-session-token mode
+   with `alice@acme.com` as an admin, and mint a token for `alice`, who is in
+   `eng`, and for `bob`, who is not. Then publish `ops/x` 1.1.0 and a
+   deprecated 2.0.0 in `org`, one reingest each, so the `org` copy holds
+   three versions with three ingest times.
+
+   ```bash
+   go -C "$PODIUM_REPO" run ./tools/minttoken --keys "$WORK/keys" > /dev/null 2>&1
+   podium admin runtime register --keys-file "$WORK/keys/runtimes.json" --issuer manual-runtime \
+     --algorithm RS256 --public-key-file "$WORK/keys/runtime-pub.pem" > /dev/null
+   export PODIUM_IDENTITY_PROVIDER=injected-session-token
+   export PODIUM_RUNTIME_KEYS_PATH="$WORK/keys/runtimes.json"
+   export PODIUM_OAUTH_AUDIENCE=https://podium.manual
+   export PODIUM_BOOTSTRAP_ADMINS=alice@acme.com
+   export URL=http://127.0.0.1:8629
+   PODIUM_USAGE_FLUSH_INTERVAL=1s podium serve --standalone --no-embeddings --config "$WORK/registry.yaml" \
+     --bind 127.0.0.1:8629 > "$WORK/srv.log" 2>&1 &
+   SRV=$!
+   curl -s --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null "$URL/healthz"
+   server_alive "$SRV" "$WORK/srv.log"
+   ALICE=$(go -C "$PODIUM_REPO" run ./tools/minttoken --keys "$WORK/keys" --sub alice@acme.com --email alice@acme.com --groups eng)
+   BOB=$(go -C "$PODIUM_REPO" run ./tools/minttoken --keys "$WORK/keys" --sub bob@acme.com --email bob@acme.com)
+   art org/ops/x 1.1.0 'Org copy of the x agent for every caller.' ''
+   PODIUM_SESSION_TOKEN="$ALICE" podium layer reingest --registry "$URL" org > /dev/null; echo "exit=$?"
+   sleep 1
+   art org/ops/x 2.0.0 'Org copy of the x agent for every caller.' 'deprecated: true\n'
+   PODIUM_SESSION_TOKEN="$ALICE" podium layer reingest --registry "$URL" org > /dev/null; echo "exit=$?"
+   get() { curl -s -H "Authorization: Bearer $1" "$URL$2"; }
+   code() { get "$1" "$2" | jq -r '.code // "ok"'; }
+   A0=$(wc -l < "$WORK/audit.log")
+   ```
+
+   **Expect.** Both reingests print `exit=0`.
+
+3. Read the version list of `ops/x` as `bob`, whose serving copy is the
+   `org` copy, and page and filter it.
+
+   ```bash
+   get "$BOB" "/v1/artifact_versions?id=ops/x" \
+     | jq -c '{id, layer, latest, version_count, next_cursor, v: [.versions[] | [.version, .deprecated]]}'
+   get "$BOB" "/v1/artifact_versions?id=ops/x" \
+     | jq -r '[.versions[].ingested_at] | (. == (sort | reverse)), .[0]'
+   P1=$(get "$BOB" "/v1/artifact_versions?id=ops/x&limit=2")
+   echo "$P1" | jq -c '[.versions[].version, .version_count, (.next_cursor | type)]'
+   C=$(echo "$P1" | jq -r .next_cursor)
+   get "$BOB" "/v1/artifact_versions?id=ops/x&limit=2&cursor=$C" | jq -c '[.versions[].version, .next_cursor]'
+   get "$BOB" "/v1/artifact_versions?id=ops/x&query=1." | jq -c '[.latest, .version_count, [.versions[].version]]'
+   get "$BOB" "/v1/artifact_versions?id=ops/x&query=9" | jq -c '[.latest, .version_count, .versions]'
+   ```
+
+   **Expect.** The first line is
+   `{"id":"ops/x","layer":"org","latest":"1.1.0","version_count":3,"next_cursor":null,"v":[["2.0.0",true],["1.1.0",null],["1.0.0",null]]}`:
+   the list holds every version of the `org` copy in descending ingest time,
+   marks the deprecated 2.0.0 and carries no `deprecated` member on the
+   others, and `latest` is 1.1.0, the most recently ingested non-deprecated
+   version, which is what a load naming no version serves. The second
+   command prints `true` and an RFC 3339 UTC timestamp with six fractional
+   digits and a `Z` suffix. The first page prints
+   `["2.0.0","1.1.0",3,"string"]`, and the next page `["1.0.0",null]`. The
+   `query=1.` read prints `["1.1.0",2,["1.1.0","1.0.0"]]`: `latest` does not
+   depend on `query`. The `query=9` read prints `["1.1.0",0,[]]`.
+
+4. Read the version list as `alice`, with and without a layer, and send
+   `bob`'s reads for the hidden layer and the hidden ID.
+
+   ```bash
+   get "$ALICE" "/v1/artifact_versions?id=ops/x" | jq -c '[.layer, .latest, [.versions[].version]]'
+   get "$ALICE" "/v1/artifact_versions?id=ops/x&layer=org" | jq -c '[.layer, .latest, [.versions[].version]]'
+   get "$ALICE" "/v1/artifact_versions?id=ops/x&layer=" | jq -c '[.layer, .latest]'
+   N=0
+   for Q in 'id=ops/x&layer=team' 'id=ops/x&layer=nosuch' 'id=sec/a' 'id=sec/a&layer=team' 'id=nosuch/q'; do
+     N=$((N + 1))
+     curl -s -o "$WORK/nf$N.json" -w "%{http_code} " -H "Authorization: Bearer $BOB" "$URL/v1/artifact_versions?$Q"
+     printf '%s %s\n' "$(jq -c '{code, message}' "$WORK/nf$N.json")" "$Q"
+   done
+   cmp -s "$WORK/nf1.json" "$WORK/nf2.json" && echo "ops/x: hidden layer equals missing layer"
+   cmp -s "$WORK/nf3.json" "$WORK/nf4.json" && echo "sec/a: bare equals qualified"
+   sed 's/nosuch\/q/sec\/a/g' "$WORK/nf5.json" | cmp -s - "$WORK/nf3.json" && echo "sec/a: hidden ID equals missing ID"
+   ```
+
+   **Expect.** `alice` without a layer prints `["team","0.9.0",["0.9.0"]]`,
+   the copy of her serving layer. With `layer=org` she prints
+   `["org","1.1.0",["2.0.0","1.1.0","1.0.0"]]`. An empty `layer` is treated
+   as absent and prints `["team","0.9.0"]`. Each of `bob`'s five reads prints
+   `404` and `"code":"registry.not_found"` with a message that names the
+   requested ID. The three comparisons print
+   `ops/x: hidden layer equals missing layer`, `sec/a: bare equals qualified`,
+   and `sec/a: hidden ID equals missing ID`: the body for the hidden `team`
+   layer is byte-identical to the body for a layer that does not exist, and
+   the body for the hidden `sec/a` differs from the body for the missing
+   `nosuch/q` only in the ID it names. A missing comparison line means the
+   answer reveals that a hidden layer exists or holds the ID.
+
+5. Send version-list requests outside the parameter values, including one
+   that names the hidden layer.
+
+   ```bash
+   C2=$(get "$BOB" "/v1/artifact_versions?id=ops/x&limit=1&query=1." | jq -r .next_cursor)
+   LONG=$(python3 -c 'print("1" * 201)')
+   for Q in 'id=' 'limit=5' 'id=ops/x@1.0.0' 'id=ops/x&limit=0' 'id=ops/x&limit=201' 'id=ops/x&limit=two' \
+            "id=ops/x&query=$LONG" 'id=ops/x&cursor=garbage' "id=ops/x&query=1.0&cursor=$C2" \
+            "id=ops/y&query=1.&cursor=$C2" 'id=ops/x&layer=team&limit=0'; do
+     printf '%s ' "$(code "$BOB" "/v1/artifact_versions?$Q")"; echo "$Q" | cut -c1-40
+   done
+   ```
+
+   **Expect.** Every line prints `registry.invalid_argument`: an absent or
+   empty `id`, an `id` that holds `@`, a `limit` outside 1 to 200 or not an
+   integer, a `query` of 201 characters, a cursor that does not parse, and a
+   cursor issued for another `query` or another `id`. The last line names
+   the hidden layer and still prints `registry.invalid_argument`, because the
+   read checks its parameters before it resolves anything.
+
+6. List the `ops` domain as each caller, in both sets, with a filter, sorted
+   by version, and page by page.
+
+   ```bash
+   dl() { get "$1" "/v1/domain_artifacts?$2"; }
+   dl "$BOB" 'path=ops' | jq -c '{path, include_subdomains, direct_count, subtree_count, matched, next_cursor,
+     a: [.artifacts[] | [.id, .version, .layer, .domain]]}'
+   dl "$ALICE" 'path=ops' | jq -c '[.direct_count, .subtree_count, [.artifacts[] | [.id, .version, .layer]]]'
+   dl "$BOB" 'path=ops&include_subdomains=true' | jq -c '[.direct_count, .subtree_count, .matched, [.artifacts[] | [.id, .domain]]]'
+   dl "$BOB" 'path=ops&include_subdomains=true&query=SUB' | jq -c '[.direct_count, .subtree_count, .matched, [.artifacts[].id]]'
+   dl "$BOB" 'path=ops&include_subdomains=true&sort=version&order=desc' | jq -c '[.artifacts[] | [.id, .version]]'
+   dl "$BOB" 'path=ops&include_subdomains=true&sort=id&order=desc' | jq -c '[.artifacts[].id]'
+   IDS=""; CUR=""
+   while :; do
+     PAGE=$(dl "$BOB" "path=ops&include_subdomains=true&limit=1${CUR:+&cursor=$CUR}")
+     IDS="$IDS $(echo "$PAGE" | jq -r '.artifacts[].id')"
+     CUR=$(echo "$PAGE" | jq -r '.next_cursor // empty')
+     [ -z "$CUR" ] && break
+   done
+   echo "pages:$IDS"
+   ```
+
+   **Expect.** `bob`'s direct set prints
+   `{"path":"ops","include_subdomains":false,"direct_count":2,"subtree_count":4,"matched":2,"next_cursor":null,"a":[["ops/x","1.1.0","org","ops"],["ops/y","1.0.0","org","ops"]]}`:
+   `ops/x` is listed once, at the latest version of `bob`'s serving copy,
+   with its layer. `alice`'s direct set prints
+   `[2,4,[["ops/x","0.9.0","team"],["ops/y","1.0.0","org"]]]`: her serving
+   copy of `ops/x` is the `team` copy, the overridden `org` copy is listed
+   nowhere, and the counts do not change. `bob`'s subtree set prints
+   `[2,4,4,[["ops/sub/w","ops/sub"],["ops/sub/z","ops/sub"],["ops/x","ops"],["ops/y","ops"]]]`,
+   with each `domain` the domain of the artifact's canonical home. The
+   `query=SUB` read prints `[2,4,2,["ops/sub/w","ops/sub/z"]]`: the query
+   compares without regard to case and changes neither count. The version
+   sort prints `[["ops/x","1.1.0"],["ops/sub/w","1.0.0"],["ops/sub/z","1.0.0"],["ops/y","1.0.0"]]`,
+   with the three tied 1.0.0 entries in ascending `id` order. The descending
+   `id` sort prints `["ops/y","ops/x","ops/sub/z","ops/sub/w"]`. The paged
+   walk prints `pages: ops/sub/w ops/sub/z ops/x ops/y`, each ID once.
+
+7. Send domain-listing requests outside the parameter values and for paths
+   the caller cannot see.
+
+   ```bash
+   DC=$(dl "$BOB" 'path=ops&limit=1' | jq -r .next_cursor)
+   for Q in 'path=ops&include_subdomains=yes' 'path=ops&sort=name' 'path=ops&order=up' 'path=ops&limit=0' \
+            'path=ops&limit=201' 'path=ops&cursor=garbage' "path=ops&sort=version&cursor=$DC" \
+            "path=ops&query=$LONG" 'path=sec&sort=name' 'path=nosuch&order=up' \
+            'path=nosuch' 'path=sec' 'path=ops/x'; do
+     printf '%s ' "$(code "$BOB" "/v1/domain_artifacts?$Q")"; echo "$Q" | cut -c1-40
+   done
+   printf 'alice sec: '; dl "$ALICE" 'path=sec' | jq -c '[.direct_count, [.artifacts[] | [.id, .layer]]]'
+   ```
+
+   **Expect.** The first ten lines print `registry.invalid_argument`,
+   including `path=sec&sort=name` and `path=nosuch&order=up`, whose paths
+   `bob` cannot see: the parameters are checked first. `path=nosuch` and
+   `path=sec` print `domain.not_found`, so a domain that only a hidden layer
+   holds reads as a typo, and so does `path=ops/x`, an artifact's ID rather
+   than a domain. `alice` prints `[1,[["sec/a","team"]]]`.
+
+8. Read the catalog for one ID and for a domain as each caller.
+
+   ```bash
+   get "$BOB" "/v1/catalog?scope=ops/x" | jq -c '[.ids, .artifacts]'
+   get "$ALICE" "/v1/catalog?scope=ops/x" | jq -c '[.ids, .artifacts]'
+   get "$ALICE" "/v1/catalog?scope=sec" | jq -c '[.artifacts[] | [.id, .layer]]'
+   get "$BOB" "/v1/catalog?scope=sec" | jq -c '.ids'
+   curl -s -X POST -H "Authorization: Bearer $BOB" "$URL/v1/catalog" | jq -r .code
+   ```
+
+   **Expect.** `bob` prints
+   `[["ops/x"],[{"id":"ops/x","type":"agent","summary":"Org copy of the x agent for every caller.","layer":"org"}]]`,
+   the summary of the latest 1.1.0 version of his serving copy. `alice`
+   prints the same ID with `"summary":"Team copy of the x agent for engineering."`
+   and `"layer":"team"`. `alice`'s `sec` scope prints `[["sec/a","team"]]`,
+   and `bob`'s prints `[]`. The `POST` prints `registry.invalid_argument`.
+
+9. Confirm that none of the reads above counted usage or wrote an audit
+   event.
+
+   ```bash
+   sleep 2
+   echo "audit lines added by the reads: $(( $(wc -l < "$WORK/audit.log") - A0 ))"
+   get "$ALICE" "/v1/usage" | jq -c '.totals | {loads, syncs, search_hits}'
+   ```
+
+   **Expect.** `audit lines added by the reads: 0`, and the totals print
+   `{"loads":0,"syncs":0,"search_hits":0}`. A non-zero count means a browse read or
+   the catalog read counted as a load or a search, or recorded an event.
+
+**Cleanup.**
+
+```bash
+kill "$SRV"; wait "$SRV" 2>/dev/null
+rm -rf "$WORK"
+```
+
+---
+
+## S134: The usage and overlap reports describe one layer's copy of an ID, and answer a hidden layer's copy as a missing one
+
+**Goal.** Validate that `GET /v1/usage` with `copy_layer` reports the loads
+recorded under one layer's copy of an artifact, whether or not that layer is
+the caller's serving layer, that `GET /v1/overlap` with `artifact` and
+`layer` runs the description checks over that layer's copy, and that both
+reports answer a copy in a layer the caller cannot see exactly as they answer
+a layer that does not exist.
+
+**Covers.** The usage report and its `copy_layer` parameter, the catalog
+overlap report and its `layer` parameter, the `lint.thin_description`
+advisory, same-ID copies and layer-qualified reads, and the
+`registry.invalid_argument` envelope, through the compiled binaries.
+
+**Why by hand.** The web UI's copy pages read these two reports for a copy
+the caller is not served. A copy report that sums the other copy's loads, an
+overlap diagnostic that names the serving layer for an overridden copy, or a
+report whose answer for a hidden layer differs from its answer for a missing
+one is the defect this scenario catches.
+
+**Prerequisites.** Built binaries on `PATH`, a Go toolchain for
+`tools/minttoken`, `python3`, and `jq`. The scenario binds 127.0.0.1:8630.
+
+**Steps.**
+
+1. Run the isolation block from "Per-scenario isolation" above. Build a
+   public layer `org` that holds `ops/x` with a thin description and
+   `ops/y`, and a layer `team` visible to the `eng` group, above `org`, that
+   holds its own `ops/x` with a full description. Register a runtime key,
+   start the registry in injected-session-token mode with a one-second usage
+   flush, and mint a token for `alice`, who is in `eng`, and for `bob`, who
+   is not.
+
+   ```bash
+   mkdir -p "$WORK/org/ops/x" "$WORK/org/ops/y" "$WORK/team/ops/x"
+   art() { printf -- '---\ntype: agent\nversion: %s\ndescription: %s\n---\n\nBody of %s.\n' "$2" "$3" "$1" \
+       > "$WORK/$1/ARTIFACT.md"; }
+   art org/ops/x 1.0.0 'Thin x.'
+   art org/ops/y 1.0.0 'Deploys the payments service to staging.'
+   art team/ops/x 2.0.0 'Team copy of the x agent for engineering.'
+   cat > "$WORK/registry.yaml" <<YAML
+   registry:
+     layers:
+       - id: org
+         source: { local: { path: $WORK/org } }
+         visibility: { public: true }
+       - id: team
+         source: { local: { path: $WORK/team } }
+         visibility: { groups: [eng] }
+   YAML
+   go -C "$PODIUM_REPO" run ./tools/minttoken --keys "$WORK/keys" > /dev/null 2>&1
+   podium admin runtime register --keys-file "$WORK/keys/runtimes.json" --issuer manual-runtime \
+     --algorithm RS256 --public-key-file "$WORK/keys/runtime-pub.pem" > /dev/null
+   export PODIUM_IDENTITY_PROVIDER=injected-session-token
+   export PODIUM_RUNTIME_KEYS_PATH="$WORK/keys/runtimes.json"
+   export PODIUM_OAUTH_AUDIENCE=https://podium.manual
+   export URL=http://127.0.0.1:8630
+   PODIUM_USAGE_FLUSH_INTERVAL=1s podium serve --standalone --no-embeddings --config "$WORK/registry.yaml" \
+     --bind 127.0.0.1:8630 > "$WORK/srv.log" 2>&1 &
+   SRV=$!
+   curl -s --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null "$URL/healthz"
+   server_alive "$SRV" "$WORK/srv.log"
+   ALICE=$(go -C "$PODIUM_REPO" run ./tools/minttoken --keys "$WORK/keys" --sub alice@acme.com --email alice@acme.com --groups eng)
+   BOB=$(go -C "$PODIUM_REPO" run ./tools/minttoken --keys "$WORK/keys" --sub bob@acme.com --email bob@acme.com)
+   get() { curl -s -H "Authorization: Bearer $1" "$URL$2"; }
+   ```
+
+   **Expect.** The registry starts, and `ALICE` and `BOB` are non-empty.
+
+2. Load `ops/x` twice as `bob`, once as `alice`, and once as `alice` naming
+   the `org` layer, then wait for the flush.
+
+   ```bash
+   for T in "$BOB" "$BOB" "$ALICE"; do get "$T" "/v1/load_artifact?id=ops/x" | jq -r '[.version, .layer] | join(" ")'; done
+   get "$ALICE" "/v1/load_artifact?id=ops/x&layer=org" | jq -r '[.version, .layer] | join(" ")'
+   sleep 3
+   ```
+
+   **Expect.** `1.0.0 org` twice, then `2.0.0 team`, then `1.0.0 org`. The
+   usage counts key each load by the layer that served it, so the `org` copy
+   has three loads and the `team` copy one.
+
+3. Read the usage report for `ops/x` as each caller, with and without
+   `copy_layer`.
+
+   ```bash
+   U='{a: [.artifacts[] | [.artifact_id, .layer, .loads]], l: [.layers[] | [.layer, .loads]], t: .totals.loads}'
+   get "$ALICE" "/v1/usage?artifact=ops/x" | jq -c "$U"
+   get "$ALICE" "/v1/usage?artifact=ops/x&copy_layer=org" | jq -c "$U"
+   get "$ALICE" "/v1/usage?artifact=ops/x&copy_layer=team" | jq -c "$U"
+   get "$ALICE" "/v1/usage?artifact=ops/x&copy_layer=" | jq -c "$U"
+   get "$BOB" "/v1/usage?artifact=ops/x" | jq -c "$U"
+   get "$BOB" "/v1/usage?artifact=ops/x&copy_layer=team" > "$WORK/u-hidden.json"
+   get "$BOB" "/v1/usage?artifact=ops/x&copy_layer=nosuch" > "$WORK/u-missing.json"
+   jq -c "$U" "$WORK/u-hidden.json"
+   cmp -s "$WORK/u-hidden.json" "$WORK/u-missing.json" && echo "usage: hidden layer equals missing layer"
+   ```
+
+   **Expect.** `alice` without `copy_layer` prints
+   `{"a":[["ops/x","team",4]],"l":[["org",3],["team",1]],"t":4}`: her entry
+   names her serving layer and sums the rows of `ops/x` in every layer she
+   sees. With `copy_layer=org` she prints
+   `{"a":[["ops/x","org",3]],"l":[["org",3]],"t":3}`, the overridden copy,
+   which is not her serving copy, with its own counts alone. With
+   `copy_layer=team` she prints `{"a":[["ops/x","team",1]],"l":[["team",1]],"t":1}`.
+   An empty `copy_layer` is treated as absent and prints the first line
+   again. `bob` without `copy_layer` prints
+   `{"a":[["ops/x","org",3]],"l":[["org",3]],"t":3}`: the counts carry no
+   caller identity, and `bob`'s view holds `org` alone. `bob` with
+   `copy_layer=team` prints `{"a":[],"l":[],"t":0}`, and the comparison
+   prints `usage: hidden layer equals missing layer`.
+
+4. Send usage requests that misuse `copy_layer`.
+
+   ```bash
+   for Q in 'copy_layer=org' 'artifact=ops/x&copy_layer=org&layer=org' 'artifact=ops/x&copy_layer=org&copy_layer=team' \
+            'artifact=ops/x&artifact=ops/y&copy_layer=org'; do
+     printf '%s %s\n' "$(get "$ALICE" "/v1/usage?$Q" | jq -r '.code // "ok"')" "$Q"
+   done
+   ```
+
+   **Expect.** Each line prints `registry.invalid_argument`: a `copy_layer`
+   without exactly one `artifact`, together with `layer`, or repeated.
+
+5. Read the overlap report as each caller, for the whole catalog, for
+   `ops/x`, and for each layer's copy of `ops/x`.
+
+   ```bash
+   O='{d: [.diagnostics[] | [.artifact_id, .layer, .code]], c: .counts, s: .semantic_overlap.state}'
+   get "$BOB" "/v1/overlap" | jq -c "$O"
+   get "$ALICE" "/v1/overlap" | jq -c "$O"
+   get "$ALICE" "/v1/overlap?artifact=ops/x&layer=org" | jq -c "$O"
+   get "$ALICE" "/v1/overlap?artifact=ops/x" > "$WORK/o-bare.json"
+   get "$ALICE" "/v1/overlap?artifact=ops/x&layer=team" > "$WORK/o-serving.json"
+   cmp -s "$WORK/o-bare.json" "$WORK/o-serving.json" && echo "overlap: serving layer equals no layer"
+   get "$BOB" "/v1/overlap?artifact=ops/x&layer=team" > "$WORK/o-hidden.json"
+   get "$BOB" "/v1/overlap?artifact=ops/x&layer=nosuch" > "$WORK/o-missing.json"
+   jq -c "$O" "$WORK/o-hidden.json"
+   cmp -s "$WORK/o-hidden.json" "$WORK/o-missing.json" && echo "overlap: hidden layer equals missing layer"
+   for Q in 'layer=org' 'artifact=ops/x&threshold=0.4'; do
+     printf '%s %s\n' "$(get "$ALICE" "/v1/overlap?$Q" | jq -r '.code // "ok"')" "$Q"
+   done
+   ```
+
+   **Expect.** `bob` prints
+   `{"d":[["ops/x","org","lint.thin_description"]],"c":{"error":0,"warning":1,"info":0},"s":"off"}`,
+   a warning, as every catalog advisory is: his serving copy of
+   `ops/x` is the `org` copy, whose description has two words. `alice`
+   prints `{"d":[],"c":{"error":0,"warning":0,"info":0},"s":"off"}`, because
+   her serving copy of `ops/x` is the `team` copy and the overridden `org`
+   copy is not reported.
+   `alice` with `layer=org` prints the thin-description diagnostic of the
+   `org` copy with layer `org`. The comparison prints
+   `overlap: serving layer equals no layer`. `bob` with `layer=team` prints
+   `{"d":[],"c":{"error":0,"warning":0,"info":0},"s":"off"}`, and the next
+   comparison prints `overlap: hidden layer equals missing layer`. A `layer`
+   without `artifact` and a `threshold` below 0.5 print
+   `registry.invalid_argument`.
+
+**Cleanup.**
+
+```bash
+kill "$SRV"; wait "$SRV" 2>/dev/null
+rm -rf "$WORK"
+```
+
+---
+
+## S135: MCP resource requests answer failures with JSON-RPC errors, read the overlay copy, return a skill's file once, and leave out `mcp-server` artifacts
+
+**Goal.** Validate that `podium-mcp` answers a `resources/read` of a
+malformed URI with the JSON-RPC error `-32602` and of a missing ID with
+`-32002`, each carrying the error envelope as `error.data` and no `result`,
+that a successful read returns the artifact's file once (the `SKILL.md` of a
+skill, the `ARTIFACT.md` of every other type), that a bare read of an ID the
+workspace overlay holds returns the overlay copy while a layer-qualified read
+returns the registry layer's copy, and that an `mcp-server` artifact is
+neither listed by `resources/list` and `search_artifacts` nor returned by
+`resources/read` and `load_artifact`, while the registry still serves it to a
+caller that is not the MCP server.
+
+**Covers.** The resources mirror, the JSON-RPC errors of resource requests,
+the `mcp-server` filter of the MCP server, and the workspace overlay
+collision rule, through the
+compiled `podium-mcp`.
+
+**Why by hand.** An MCP host reads the JSON-RPC error object rather than the
+envelope inside a result, so a person reads the raw JSON-RPC lines. An error
+envelope inside `result`, `resources.not_found` or `resources.invalid_argument`
+as the code, a text that repeats the body or prepends the `ARTIFACT.md` to a
+skill's `SKILL.md`, the registry's copy for an overlay-held ID, or an
+`mcp-server` artifact in any MCP answer is the defect this scenario catches.
+
+**Prerequisites.** Built binaries on `PATH` and `python3`. The
+`oauth-device-code` arm, where the identity provider refuses to issue a
+credential and the read answers `auth.token_expired`, needs an identity
+provider with a device-code client and is not part of this scenario.
+
+**Steps.**
+
+1. Run the isolation block from "Per-scenario isolation" above.
+
+2. Build a one-layer registry and a workspace overlay. The layer holds a
+   skill `ops/greet` with an `ARTIFACT.md` and a `SKILL.md`, an agent
+   `ops/helper`, an agent `ops/shadow`, and an `mcp-server` `ops/tools`. The
+   overlay holds its own `ops/shadow` at 9.0.0 and an `mcp-server`
+   `ops/local-tools`. Serve the layer.
+
+   ```bash
+   mkdir -p "$WORK/reg/ops/greet" "$WORK/reg/ops/helper" "$WORK/reg/ops/shadow" "$WORK/reg/ops/tools" \
+     "$WORK/overlay/ops/shadow" "$WORK/overlay/ops/local-tools"
+   printf -- '---\ntype: skill\nversion: 1.0.0\n---\n\n<!-- Skill body lives in SKILL.md. -->\n' \
+     > "$WORK/reg/ops/greet/ARTIFACT.md"
+   printf -- '---\nname: greet\ndescription: Greet the user by name.\n---\n\nGreet the user by name, once.\n' \
+     > "$WORK/reg/ops/greet/SKILL.md"
+   printf -- '---\ntype: agent\nversion: 1.0.0\ndescription: Helper agent.\n---\n\nHelper agent body.\n' \
+     > "$WORK/reg/ops/helper/ARTIFACT.md"
+   printf -- '---\ntype: agent\nversion: 1.0.0\ndescription: Shadow agent from the registry.\n---\n\nRegistry shadow body.\n' \
+     > "$WORK/reg/ops/shadow/ARTIFACT.md"
+   printf -- '---\ntype: mcp-server\nname: tools\nversion: 1.0.0\ndescription: Tools server.\nserver_identifier: npx:@acme/tools-mcp\n---\n\nTools server.\n' \
+     > "$WORK/reg/ops/tools/ARTIFACT.md"
+   printf -- '---\ntype: agent\nversion: 9.0.0\ndescription: Shadow agent from the overlay.\n---\n\nOverlay shadow body.\n' \
+     > "$WORK/overlay/ops/shadow/ARTIFACT.md"
+   printf -- '---\ntype: mcp-server\nname: local-tools\nversion: 1.0.0\ndescription: Local tools server.\nserver_identifier: npx:@acme/local-tools-mcp\n---\n\nLocal tools server.\n' \
+     > "$WORK/overlay/ops/local-tools/ARTIFACT.md"
+   podium serve --standalone --no-embeddings --layer-path "$WORK/reg" \
+     --bind 127.0.0.1:8632 > "$WORK/srv.log" 2>&1 &
+   SRV=$!
+   curl -s --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:8632/healthz
+   server_alive "$SRV" "$WORK/srv.log"
+   export URL=http://127.0.0.1:8632
+   grep 'ingested layer' "$WORK/srv.log"
+   ```
+
+   **Expect.** The `ingested layer reg` line reports `accepted=4` and
+   `rejected=0`.
+
+3. Define a helper that sends one JSON-RPC request to a fresh `podium-mcp`
+   after `initialize` and prints the answer line. The helper names
+   `PODIUM_REGISTRY` and `PODIUM_VERIFY_SIGNATURES` explicitly, because
+   `podium-mcp` can read defaults from a `sync.yaml` outside `$WORK`. List
+   the resources.
+
+   ```bash
+   INIT='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"m","version":"0"}}}'
+   mcp() {
+     printf '%s\n%s\n' "$INIT" "$1" | PODIUM_REGISTRY="$URL" PODIUM_VERIFY_SIGNATURES=always \
+       PODIUM_HARNESS=claude-code PODIUM_MATERIALIZE_ROOT="$WORK/out" PODIUM_OVERLAY_PATH="$WORK/overlay" \
+       podium-mcp 2>> "$WORK/mcp.err" | tail -n 1
+   }
+   read_uri() { mcp '{"jsonrpc":"2.0","id":3,"method":"resources/read","params":{"uri":"'"$1"'"}}'; }
+   mcp '{"jsonrpc":"2.0","id":2,"method":"resources/list"}' \
+     | python3 -c 'import json,sys; print(sorted(r["uri"] for r in json.load(sys.stdin)["result"]["resources"]))'
+   ```
+
+   **Expect.** `['podium://artifact/ops/greet', 'podium://artifact/ops/helper', 'podium://artifact/ops/shadow']`.
+   `ops/tools` is absent, because the MCP server lists no `mcp-server`
+   artifact.
+
+4. Read three malformed URIs and two URIs that name nothing the caller can
+   load. Print the JSON-RPC error code, the envelope code, and whether the
+   answer carries a `result`.
+
+   ```bash
+   err() { python3 -c 'import json,sys; d=json.load(sys.stdin); e=d.get("error") or {}; print(e.get("code"), (e.get("data") or {}).get("code"), "result" in d, e.get("message"))'; }
+   for U in 'podium://other/ops/greet' 'podium://artifact/' 'podium://artifact/ops/greet@layer:Bad' \
+            'podium://artifact/ops/missing' 'podium://artifact/ops/greet@layer:nope'; do
+     printf '%s -> ' "$U"; read_uri "$U" | err
+   done
+   ```
+
+   **Expect.** The three malformed URIs each print
+   `-32602 registry.invalid_argument False` followed by a message that names
+   the accepted forms `podium://artifact/<id>` and
+   `podium://artifact/<id>@layer:<layer-ref>`. `ops/missing` and the
+   qualifier that names the layer `nope`, which does not exist, each print
+   `-32002 registry.not_found False` followed by the envelope's message. A
+   line with `True`, an error inside `result`, or the codes
+   `resources.invalid_argument` or `resources.not_found` is the 0.7.0
+   behavior.
+
+5. Read the skill and the agent, and compare each text with the file on
+   disk.
+
+   ```bash
+   same() { python3 -c 'import json,sys; t=json.load(sys.stdin)["result"]["contents"][0]["text"]; print(t == open(sys.argv[1]).read(), t.count(sys.argv[2]))' "$1" "$2"; }
+   read_uri 'podium://artifact/ops/greet' | same "$WORK/reg/ops/greet/SKILL.md" 'Greet the user by name, once.'
+   read_uri 'podium://artifact/ops/helper' | same "$WORK/reg/ops/helper/ARTIFACT.md" 'Helper agent body.'
+   ```
+
+   **Expect.** Each line prints `True 1`: the skill's text is its
+   `SKILL.md` exactly, without the `ARTIFACT.md` before it, and the agent's
+   text is its `ARTIFACT.md` exactly, with the body present once.
+
+6. Read `ops/shadow` bare and qualified with the registry layer.
+
+   ```bash
+   read_uri 'podium://artifact/ops/shadow' | same "$WORK/overlay/ops/shadow/ARTIFACT.md" 'Overlay shadow body.'
+   read_uri 'podium://artifact/ops/shadow@layer:reg' | same "$WORK/reg/ops/shadow/ARTIFACT.md" 'Registry shadow body.'
+   ```
+
+   **Expect.** Both lines print `True 1`. The bare read returns the
+   overlay's `ARTIFACT.md` at 9.0.0, as `load_artifact` with no layer does,
+   and the read that names `reg` returns the registry copy, because the
+   overlay answers no layer-qualified load. The registry's text for the bare
+   read is the 0.7.0 behavior.
+
+7. Ask for the `mcp-server` artifacts through every MCP surface, then ask
+   the registry directly with no client name.
+
+   ```bash
+   printf 'read ops/tools -> '; read_uri 'podium://artifact/ops/tools' | err
+   printf 'read ops/local-tools -> '; read_uri 'podium://artifact/ops/local-tools' | err
+   mcp '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"search_artifacts","arguments":{"query":"Tools"}}}' \
+     | python3 -c 'import json,sys; r=json.load(sys.stdin)["result"]["structuredContent"]; print("search", r["total_matched"], [x["id"] for x in r["results"]])'
+   mcp '{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"load_artifact","arguments":{"id":"ops/tools"}}}' \
+     | python3 -c 'import json,sys; r=json.load(sys.stdin)["result"]; print("load", r.get("isError"), r["structuredContent"].get("code"))'
+   ls -a "$WORK/out" 2>/dev/null | grep -c mcp.json
+   curl -s "$URL/v1/search_artifacts?query=Tools" \
+     | python3 -c 'import json,sys; print("direct", [(r["id"], r["type"]) for r in json.load(sys.stdin)["results"]])'
+   ```
+
+   **Expect.** Both reads print `-32002 registry.not_found False` and the
+   message a missing ID receives, so the registry-held and the overlay-held
+   `mcp-server` artifacts are refused alike. The search prints
+   `search 0 []`, and the load prints `load True registry.not_found`. The
+   `grep -c` prints `0`: no `.mcp.json` was written under `$WORK/out`. The
+   direct search prints `direct [('ops/tools', 'mcp-server')]`, which shows
+   the artifact exists and that the filter applies to the MCP server's
+   requests only.
+
+**Cleanup.**
+
+```bash
+kill "$SRV"; wait "$SRV" 2>/dev/null
+rm -rf "$WORK"
+```
+
+---
+
+## S136: Two identities over one `podium-mcp` cache directory keep their own resolutions and revision marks, and a `session_id` pin belongs to one caller
+
+**Goal.** Validate that `podium-mcp` keeps its resolution cache and its
+revision marks per identity when two tokens share one `PODIUM_CACHE_DIR`: a
+resolution `alice` recorded in `offline-first` never answers `bob`'s load,
+including a load of an artifact the registry withholds from `bob`, and a
+replayed older `latest` record is refused for `alice`, whose mark is newer,
+while `bob`, whose mark is the replayed revision, accepts it. Also validate
+that the registry records a `session_id` pin under the caller, so a
+`session_id` that `alice` pinned does not pin `bob`'s load.
+
+**Covers.** The credential scope of the `podium-mcp` resolution cache, the
+revision marks per credential scope and layer, the
+`materialize.stale_resolution` refusal, the offline cache miss, and the
+registry's session pins per tenant and caller,
+through the compiled `podium-mcp` and the registry HTTP API.
+
+**Why by hand.** The isolation of two identities in one cache directory is
+read from the codes each load returns. An artifact loaded for `bob` from
+`alice`'s cached resolution, a refusal for `bob` whose `reference_revision`
+is `alice`'s revision, or a session load of `bob` that returns the version
+`alice`'s session pinned is the defect this scenario catches.
+
+**Prerequisites.** Built binaries on `PATH`, a Go toolchain for
+`tools/minttoken`, and `python3`. The attestation bundle cache, which `podium-mcp`
+also keeps per identity, needs a layer with an attestation trust policy and
+a signing setup, and this scenario does not exercise it.
+
+**Steps.**
+
+1. Run the isolation block from "Per-scenario isolation" above.
+
+2. Build two layers. `shared` is public and holds `team/notes` 1.0.0.
+   `secret` is visible to `alice@acme.com` alone and holds `team/plan`
+   1.0.0. Register a runtime key and serve the registry in
+   injected-session-token mode with `alice@acme.com` as a bootstrap admin.
+   Mint a token for each caller.
+
+   ```bash
+   mkdir -p "$WORK/shared/team/notes" "$WORK/secret/team/plan"
+   setnotes() { printf -- '---\ntype: agent\nversion: %s\ndescription: Shared notes for the weekly team planning meeting.\n---\n\nShared notes %s.\n' "$1" "$1" \
+     > "$WORK/shared/team/notes/ARTIFACT.md"; }
+   setnotes 1.0.0
+   printf -- '---\ntype: agent\nversion: 1.0.0\ndescription: Secret plan for the next quarter of the team.\n---\n\nSecret plan body.\n' \
+     > "$WORK/secret/team/plan/ARTIFACT.md"
+   cat > "$WORK/registry.yaml" <<YAML
+   registry:
+     layers:
+       - id: shared
+         source: { local: { path: $WORK/shared } }
+         visibility: { public: true }
+       - id: secret
+         source: { local: { path: $WORK/secret } }
+         visibility: { users: [alice@acme.com] }
+   YAML
+   go -C "$PODIUM_REPO" run ./tools/minttoken --keys "$WORK/keys" > /dev/null 2>&1
+   podium admin runtime register --keys-file "$WORK/keys/runtimes.json" --issuer manual-runtime \
+     --algorithm RS256 --public-key-file "$WORK/keys/runtime-pub.pem" > /dev/null
+   export PODIUM_IDENTITY_PROVIDER=injected-session-token
+   export PODIUM_RUNTIME_KEYS_PATH="$WORK/keys/runtimes.json"
+   export PODIUM_OAUTH_AUDIENCE=https://podium.manual
+   export PODIUM_BOOTSTRAP_ADMINS=alice@acme.com
+   podium serve --standalone --no-embeddings --config "$WORK/registry.yaml" \
+     --bind 127.0.0.1:8633 > "$WORK/srv.log" 2>&1 &
+   SRV=$!
+   curl -s --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:8633/healthz
+   server_alive "$SRV" "$WORK/srv.log"
+   export URL=http://127.0.0.1:8633
+   ALICE=$(go -C "$PODIUM_REPO" run ./tools/minttoken --keys "$WORK/keys" --sub alice@acme.com --email alice@acme.com)
+   BOB=$(go -C "$PODIUM_REPO" run ./tools/minttoken --keys "$WORK/keys" --sub bob@acme.com --email bob@acme.com)
+   grep 'ingested declared layer' "$WORK/srv.log"
+   ```
+
+   **Expect.** Two `ingested declared layer` lines, `shared` and `secret`,
+   each with `accepted=1` and `rejected=0`. `ALICE` and `BOB` are non-empty.
+
+3. Define a helper that loads one artifact through a fresh `podium-mcp` as
+   one caller, in one cache mode, over the shared cache directory
+   `$WORK/mcp-cache`, and prints `loaded <version>` or the error envelope's
+   code and `details`. The helper names `PODIUM_REGISTRY` and
+   `PODIUM_VERIFY_SIGNATURES` explicitly, because `podium-mcp` can read
+   defaults from a `sync.yaml` outside `$WORK`. Load `team/plan` as `alice`
+   in `offline-first`, then as `bob` in `offline-only` and in
+   `offline-first`, then as `alice` in `offline-only`.
+
+   ```bash
+   INIT='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"m","version":"0"}}}'
+   load() {
+     printf '%s\n%s\n' "$INIT" '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"load_artifact","arguments":{"id":"'"$3"'"}}}' \
+       | PODIUM_SESSION_TOKEN="$1" PODIUM_CACHE_MODE="$2" PODIUM_REGISTRY="$URL" PODIUM_VERIFY_SIGNATURES=always \
+         PODIUM_CACHE_DIR="$WORK/mcp-cache" PODIUM_HARNESS=none PODIUM_MATERIALIZE_ROOT="$WORK/out" \
+         podium-mcp 2>> "$WORK/mcp.err" | tail -n 1 \
+       | python3 -c 'import json,sys; r=json.load(sys.stdin)["result"]["structuredContent"]; print(json.dumps({k:r[k] for k in ("code","details") if k in r}) if r.get("code") else "loaded " + r["version"])'
+   }
+   printf 'alice offline-first: '; load "$ALICE" offline-first team/plan
+   printf 'bob offline-only:    '; load "$BOB" offline-only team/plan
+   printf 'bob offline-first:   '; load "$BOB" offline-first team/plan
+   printf 'alice offline-only:  '; load "$ALICE" offline-only team/plan
+   ```
+
+   **Expect.** `alice offline-first: loaded 1.0.0`. `bob offline-only:`
+   prints `{"code": "network.offline_cache_miss"}`: the cache holds
+   `alice`'s resolution of `team/plan`, and a lookup under `bob`'s scope
+   misses. `bob offline-first:` prints `{"code": "registry.not_found"}`,
+   because the miss sends `bob` to the registry, which withholds the layer.
+   `alice offline-only: loaded 1.0.0` is the negative control: the cache
+   does hold the resolution, and it answers its own identity without the
+   registry. `loaded 1.0.0` for `bob` in either mode means one identity's
+   resolution answered another's load.
+
+4. Load `team/notes` as `bob`, which records `bob`'s revision mark at the
+   1.0.0 row's ingest time, and capture the registry's version 3 `latest`
+   body of 1.0.0. Record a `session_id` pin for `alice` at 1.0.0.
+
+   ```bash
+   printf 'bob latest: '; load "$BOB" always-revalidate team/notes
+   curl -s -H "Authorization: Bearer $BOB" -H 'X-Podium-Delivery-Record: 3' \
+     "$URL/v1/load_artifact?id=team/notes" -o "$WORK/v1.body"
+   python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["version"], d["delivery_hash"][:7], d["artifact_revision"])' "$WORK/v1.body"
+   sess() { curl -s -H "Authorization: Bearer $1" "$URL/v1/load_artifact?id=team/notes${2:+&session_id=$2}" \
+     | python3 -c 'import json,sys; print(json.load(sys.stdin)["version"])'; }
+   printf 'alice session s-1: '; sess "$ALICE" s-1
+   ```
+
+   **Expect.** `bob latest: loaded 1.0.0`. The body line prints `1.0.0
+   sha384: <time>`, a version 3 record whose ingest time is an RFC 3339 UTC
+   timestamp. `alice session s-1: 1.0.0`.
+
+5. Publish 2.0.0 and reingest `shared` as `alice`. Load `team/notes` with
+   the session `alice` pinned, as `bob` with the same `session_id`, and as
+   `alice` with no session. Then load `latest` through `podium-mcp` as
+   `alice`, which records her mark at the 2.0.0 row's ingest time.
+
+   ```bash
+   setnotes 2.0.0
+   PODIUM_SESSION_TOKEN="$ALICE" podium layer reingest --registry "$URL" shared; echo "exit=$?"
+   printf 'alice session s-1: '; sess "$ALICE" s-1
+   printf 'bob session s-1:   '; sess "$BOB" s-1
+   printf 'alice no session:  '; sess "$ALICE"
+   printf 'alice latest: '; load "$ALICE" always-revalidate team/notes
+   V2REV=$(curl -s -H "Authorization: Bearer $ALICE" -H 'X-Podium-Delivery-Record: 3' "$URL/v1/load_artifact?id=team/notes" \
+     | python3 -c 'import json,sys; print(json.load(sys.stdin)["artifact_revision"])'); echo "2.0.0 revision $V2REV"
+   ```
+
+   **Expect.** The reingest prints `artifact: team/notes@2.0.0   layer:
+   shared` and `exit=0`. `alice session s-1: 1.0.0`: her
+   session keeps the version it pinned. `bob session s-1: 2.0.0`: the same
+   `session_id` from another caller starts a session of its own and
+   resolves the current `latest`. `alice no session: 2.0.0`. `alice latest:
+   loaded 2.0.0`, and the last line names the 2.0.0 row's revision. `bob
+   session s-1: 1.0.0` means the pin crossed callers.
+
+6. Stop the registry and start a stub on the registry's own address that
+   answers every `load_artifact` request with the captured 1.0.0 body, as
+   S84 replays a record. Load `latest` through the stub as `alice`, then as
+   `bob`, over the same cache directory.
+
+   ```bash
+   kill "$SRV"; wait "$SRV" 2>/dev/null
+   cat > "$WORK/stub.py" <<'EOF'
+   import http.server, sys
+   body = open(sys.argv[1], "rb").read()
+   class H(http.server.BaseHTTPRequestHandler):
+       def _head(self):
+           self.send_response(200)
+           self.send_header("Content-Type", "application/json")
+           self.send_header("ETag", '"stub-no-match"')
+           self.send_header("Content-Length", str(len(body)))
+           self.end_headers()
+       def do_HEAD(self): self._head()
+       def do_GET(self): self._head(); self.wfile.write(body)
+       def log_message(self, *a): pass
+   http.server.HTTPServer(("127.0.0.1", 8633), H).serve_forever()
+   EOF
+   python3 "$WORK/stub.py" "$WORK/v1.body" & STUB=$!; sleep 1
+   printf 'alice replay: '; load "$ALICE" always-revalidate team/notes
+   printf 'bob replay:   '; load "$BOB" always-revalidate team/notes
+   kill "$STUB"; wait "$STUB" 2>/dev/null
+   ```
+
+   **Expect.** `alice replay:` prints a JSON object with `"code":
+   "materialize.stale_resolution"` and `details` naming `artifact_id`
+   `team/notes`, `served_version` `1.0.0`, a `served_revision` equal to the
+   1.0.0 revision of step 4, and a `reference_revision` equal to
+   `$V2REV`, her own mark. `bob replay: loaded 1.0.0`: `bob`'s mark is the
+   1.0.0 revision, and an equal value is accepted. A refusal for `bob`, or a
+   `reference_revision` for `bob` that names the 2.0.0 revision, means
+   `alice`'s mark decided `bob`'s load.
+
+**Cleanup.**
+
+```bash
+unset PODIUM_IDENTITY_PROVIDER PODIUM_RUNTIME_KEYS_PATH PODIUM_OAUTH_AUDIENCE PODIUM_BOOTSTRAP_ADMINS
+rm -rf "$WORK"
+```
+
+---
+
+## S137: A small resource in the filesystem object store is served from the bytes admission read, and an altered object is never served
+
+**Goal.** Validate that a load serves a small bundled resource from the bytes
+the registry's stored-row admission check read and checked: a resource the
+row holds inline is served from the row whatever the object store holds, a
+resource held only in object storage is served inline from the object bytes
+admission read, an object whose bytes changed or that is absent is refused
+with `materialize.content_hash_mismatch`, and an object that changes between
+two reads within one load cannot reach the response, because the registry
+reads it once per load.
+
+**Covers.** Stored-row admission, the data plane inline cutoff, and the
+delivery check in `podium-mcp`, through the compiled
+binaries and the filesystem object store.
+
+**Why by hand.** The store edit, the object alteration, and the single-read
+check are operator actions read against the raw response and the bridge's
+output. Altered bytes in a response, a load that succeeds over an altered or
+absent object, or a second read of the object within one load is the defect
+this scenario catches. In 0.7.0 the registry read a small object-held
+resource a second time to serve it inline, with no check against its content
+hash, so an object that changed after admission reached the response beside
+a delivery record that frames the admitted bytes.
+
+**Prerequisites.** Built binaries on `PATH`, `python3`, and the `sqlite3`
+command-line shell with its JSON functions, which the macOS system `sqlite3`
+carries.
+
+**Steps.**
+
+1. Run the isolation block from "Per-scenario isolation" above. The block
+   sets `PODIUM_FILESYSTEM_ROOT`, so the standalone registry keeps bundled
+   resources in a filesystem object store under `$WORK/objects`.
+
+2. Build a layer holding an agent `ops/fixture` 1.0.0 that bundles the
+   17-byte resource `scripts/data.txt`, serve it, and read where the
+   resource is held.
+
+   ```bash
+   mkdir -p "$WORK/reg/ops/fixture/scripts"
+   printf -- '---\ntype: agent\nversion: 1.0.0\ndescription: Agent that reads a bundled fixture file.\n---\n\nRead scripts/data.txt.\n' \
+     > "$WORK/reg/ops/fixture/ARTIFACT.md"
+   printf 'original fixture\n' > "$WORK/reg/ops/fixture/scripts/data.txt"
+   podium serve --standalone --no-embeddings --layer-path "$WORK/reg" \
+     --bind 127.0.0.1:8634 > "$WORK/srv.log" 2>&1 &
+   SRV=$!
+   curl -s --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:8634/healthz
+   server_alive "$SRV" "$WORK/srv.log"
+   export URL=http://127.0.0.1:8634
+   OBJ="$WORK/objects/$(shasum -a 256 "$WORK/reg/ops/fixture/scripts/data.txt" | cut -d' ' -f1)"
+   cat "$OBJ"
+   sqlite3 "$PODIUM_SQLITE_PATH" "select json_extract(resources, '\$[0].Inline') is not null from manifests where artifact_id='ops/fixture';"
+   ```
+
+   **Expect.** `cat` prints `original fixture`: ingest stored the resource
+   in the object store under its SHA-256 digest. The query prints `1`: the
+   row also holds the 17 bytes inline, because the resource is below the
+   256 KB inline cutoff.
+
+3. Define two loaders: a raw `curl` load that prints the served resource
+   body or the error code, and a `podium-mcp` load that prints the
+   materialized file or the error code. Each `podium-mcp` names
+   `PODIUM_REGISTRY` and `PODIUM_VERIFY_SIGNATURES` explicitly, because it
+   can read defaults from a `sync.yaml` outside `$WORK`. Alter the object
+   to other bytes of the same length and load.
+
+   ```bash
+   raw() { curl -s -H 'X-Podium-Delivery-Record: 3' "$URL/v1/load_artifact?id=ops/fixture" \
+     | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("code") or repr(d["resources"]["scripts/data.txt"]), "large_resources" in d)'; }
+   INIT='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"m","version":"0"}}}'
+   LOAD='{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"load_artifact","arguments":{"id":"ops/fixture"}}}'
+   mcp() { rm -rf "$WORK/out" "$WORK/mcp"
+     printf '%s\n%s\n' "$INIT" "$LOAD" | PODIUM_REGISTRY="$URL" PODIUM_VERIFY_SIGNATURES=always PODIUM_CACHE_DIR="$WORK/mcp" \
+       PODIUM_HARNESS=none PODIUM_MATERIALIZE_ROOT="$WORK/out" podium-mcp 2>> "$WORK/mcp.err" | tail -n 1 \
+       | python3 -c 'import json,sys; r=json.load(sys.stdin)["result"]["structuredContent"]; print(r.get("code") or "loaded")'
+     cat "$WORK/out/ops/fixture/scripts/data.txt" 2>/dev/null; }
+   chmod u+w "$OBJ"; printf 'tampered fixture\n' > "$OBJ"
+   raw; mcp
+   printf 'original fixture\n' > "$OBJ"
+   ```
+
+   **Expect.** `raw` prints `'original fixture\n' False`, and `mcp` prints
+   `loaded` and `original fixture`. A resource the row holds inline is
+   served from the row, and admission reads no object for it, so the
+   altered object does not reach the response.
+
+4. Remove the inline copy from the row, so the resource is held in object
+   storage alone, and load.
+
+   ```bash
+   sqlite3 "$PODIUM_SQLITE_PATH" "update manifests set resources = json_remove(resources, '\$[0].Inline') where artifact_id='ops/fixture';"
+   sqlite3 "$PODIUM_SQLITE_PATH" "select json_extract(resources, '\$[0].Inline') is null from manifests where artifact_id='ops/fixture';"
+   raw; mcp
+   ```
+
+   **Expect.** The query prints `1`. `raw` prints `'original fixture\n'
+   False`: admission read the object, checked it against the row's content
+   hash and size, and the response carries those bytes inline with no
+   `large_resources` link, because the resource is below the inline cutoff.
+   `mcp` prints `loaded` and `original fixture`.
+
+5. Alter the object to other bytes of the same length, then remove it, then
+   restore it, loading after each change.
+
+   ```bash
+   printf 'tampered fixture\n' > "$OBJ"; raw; mcp
+   rm "$OBJ"; raw
+   printf 'original fixture\n' > "$OBJ"; raw
+   ```
+
+   **Expect.** After the alteration, `raw` prints
+   `materialize.content_hash_mismatch False` and `mcp` prints
+   `materialize.content_hash_mismatch` and no file content. After the
+   removal, `raw` prints `materialize.content_hash_mismatch False`, because
+   admission refuses a body the object store reports as absent. After the
+   restore, `raw` prints `'original fixture\n' False`. `tampered fixture`
+   anywhere means altered bytes were served.
+
+6. Replace the object with a named pipe whose feeder hands out the original
+   bytes on the first open and the altered bytes on every later open, and
+   counts the opens. Load once through `podium-mcp`, read the count, then
+   load once more with `curl`.
+
+   ```bash
+   cat > "$WORK/feed.py" <<'EOF'
+   import os, sys
+   path, log = sys.argv[1], sys.argv[2]
+   n = 0
+   while True:
+       with open(path, "wb") as f:
+           n += 1
+           f.write(b"original fixture\n" if n == 1 else b"tampered fixture\n")
+       with open(log, "w") as l:
+           l.write(str(n) + "\n")
+   EOF
+   rm "$OBJ"; mkfifo "$OBJ"
+   python3 "$WORK/feed.py" "$OBJ" "$WORK/opens" & FEED=$!; sleep 1
+   mcp; echo "opens=$(cat "$WORK/opens")"
+   raw; echo "opens=$(cat "$WORK/opens")"
+   kill "$FEED"; wait "$FEED" 2>/dev/null
+   rm "$OBJ"; printf 'original fixture\n' > "$OBJ"; raw
+   ```
+
+   **Expect.** The first load prints `loaded`, `original fixture`, and
+   `opens=1`: the registry read the object once for the load, admitted
+   those bytes, and served them, and `podium-mcp` verified them against the
+   delivery record. The `curl` load prints
+   `materialize.content_hash_mismatch False` and `opens=2`, because its own
+   single read received the altered bytes, which admission refuses. The
+   final `raw` prints `'original fixture\n' False`. `opens=2` after the
+   first load means the registry read the object a second time within one
+   load, and a `podium-mcp` refusal with `materialize.content_hash_mismatch`
+   on the first load means that second read reached the response, which is
+   the 0.7.0 defect.
+
+**Cleanup.**
+
+```bash
+kill "$SRV"; wait "$SRV" 2>/dev/null
+rm -rf "$WORK"
+```
+
+---
+
+## S140: A key-signed layer under `require` ingests, and the registry serves its package digests, outcomes, bundles, coverage, and search filter
+
+**Goal.** Validate the registry side of author attestation with a key-based
+signer and no outside service: `podium attest` writes the subjects of a `git`
+layer, `cosign` signs them with an ECDSA P-256 key and no transparency log,
+`podium attest import` and `podium attest check` place and check the bundle, and
+a layer registered with `--trust require --trust-public-key` ingests the signed
+state. The registry then reports the package digest, the attestation record, the
+`verified` outcome, the linked bundle, the coverage report, and the
+`attestation_outcome` search filter.
+
+**Covers.** `podium attest --format statement --signed-time`, the key-signed
+bundle format, `podium attest import --public-key`, `podium attest check` with
+and without `--requirements`, `podium layer register --trust require
+--trust-public-key`, `podium layer show --requirements`, the attestation record,
+the package digest, the attestation outcome and links on `load_artifact` and
+`podium artifact show`, the key identifier of a key-based signer,
+`GET /v1/attestations/{digest}`, `GET /v1/attestation_coverage`, and the
+`attestation_outcome` filter of `search_artifacts`.
+
+**Why by hand.** A person reads the subjects, the bundle, and the registry's
+reports against one another, and confirms that no step reaches a Sigstore or
+GitHub service.
+
+**Prerequisites.**
+
+- `git`, `python3`, `curl`, and `openssl` on `PATH`.
+- `cosign` on `PATH`. The scenario was run with cosign 3.0.6. It signs with a
+  local key and no transparency log, so it needs no network access.
+
+**Steps.**
+
+1. Run the isolation block.
+
+2. Create the signing key pair and a Git repository whose layer root `skills`
+   holds two skills. `commit` records the working tree.
+
+   ```bash
+   export COSIGN_PASSWORD=
+   (cd "$WORK" && cosign generate-key-pair > /dev/null 2>&1); ls "$WORK"/cosign.*
+   git init -q -b main "$WORK/src"
+   git -C "$WORK/src" config user.email alice@acme.com
+   git -C "$WORK/src" config user.name alice
+   podium artifact scaffold --type skill --description "Close the monthly books for the finance team" "$WORK/src/skills/finance/close-books" > /dev/null
+   podium artifact scaffold --type skill --description "Pay a supplier invoice after the approval checks" "$WORK/src/skills/finance/pay-invoice" > /dev/null
+   commit() { git -C "$WORK/src" add -A && git -C "$WORK/src" commit -qm "$1"; }
+   commit "two skills"
+   ```
+
+   **Expect.** `ls` prints `$WORK/cosign.key` and `$WORK/cosign.pub`.
+
+3. Write the statements of the commit with a signed time, and read the one file.
+
+   ```bash
+   podium attest "$WORK/src" --root skills --commit HEAD --format statement --signed-time --out "$WORK/out"; echo "exit=$?"
+   python3 - "$WORK/out/podium-statement-1.json" <<'PY'
+   import json, sys
+   s = json.load(open(sys.argv[1]))
+   print(s["_type"], s["predicateType"], s["predicate"])
+   layer = s["subject"][0]["digest"]["sha256"]
+   for x in s["subject"]:
+       d = x["digest"]["sha256"]
+       print(x["name"], len(d), "same-as-layer" if d == layer else "")
+   PY
+   SIGNED_AT="$(python3 -c 'import json,sys; print([x["name"] for x in json.load(open(sys.argv[1]))["subject"] if x["name"].startswith(".podium/signed-at/")][0].rsplit("/",1)[1])' "$WORK/out/podium-statement-1.json")"
+   echo "signed at $SIGNED_AT"
+   ```
+
+   **Expect.** The command prints one path, `$WORK/out/podium-statement-1.json`,
+   then `exit=0`. The next line is
+   `https://in-toto.io/Statement/v1 https://lennylabs.github.io/podium/attestation/subjects/v1 {}`.
+   The subjects follow in this order, each with a 64-character digest:
+   `.podium/layer/skills 64 same-as-layer`, `.podium/signed-at/<seconds> 64
+   same-as-layer`, `finance/close-books@0.1.0 64`, and
+   `finance/pay-invoice@0.1.0 64`. The signed-time subject carries the layer
+   digest, and `<seconds>` is the current Unix time.
+
+4. Sign the statement with the key. The helper sets `HTTPS_PROXY` to a closed
+   loopback port, so any outside call cosign attempted would fail the signing.
+   Read the bundle's media type and verification material.
+
+   ```bash
+   sign() { for f in "$WORK"/out/podium-statement-*.json; do
+       HTTPS_PROXY=http://127.0.0.1:1 cosign attest-blob --key "${1:-$WORK/cosign.key}" --statement "$f" \
+         --bundle "$f.sigstore.json" --use-signing-config=false --tlog-upload=false --yes > /dev/null 2>&1 \
+         || echo "FAIL: cosign did not sign $f"; done; }
+   sign
+   python3 - "$WORK/out/podium-statement-1.json.sigstore.json" <<'PY'
+   import json, sys
+   b = json.load(open(sys.argv[1]))
+   print(b["mediaType"])
+   print(sorted(b["verificationMaterial"]), b["verificationMaterial"].get("tlogEntries", []))
+   print(b["dsseEnvelope"]["payloadType"], len(b["dsseEnvelope"]["signatures"]))
+   PY
+   ```
+
+   **Expect.** No `FAIL:` line. Then `application/vnd.dev.sigstore.bundle.v0.3+json`,
+   `['publicKey'] []`, and `application/vnd.in-toto+json 1`: a public key hint in
+   place of a certificate, no log entry, and one DSSE signature.
+
+5. Import the bundle without the key, then with it, and check the directory
+   without a requirements file.
+
+   ```bash
+   (cd "$WORK/src" && podium attest import "$WORK/out/podium-statement-1.json.sigstore.json" --root skills --commit HEAD); echo "exit=$?"
+   (cd "$WORK/src" && podium attest import "$WORK/out/podium-statement-1.json.sigstore.json" --root skills --commit HEAD --public-key "$WORK/cosign.pub"); echo "exit=$?"
+   ls "$WORK/src/skills/.podium/attestations"
+   B="$(ls "$WORK/src/skills/.podium/attestations")"; D="sha256:${B%.sigstore.json}"
+   [ "$D" = "sha256:$(shasum -a 256 "$WORK/src/skills/.podium/attestations/$B" | cut -c1-64)" ] && echo "file name is the digest"
+   (cd "$WORK/src" && podium attest check --root skills --commit HEAD); echo "exit=$?"
+   commit "sign"
+   ```
+
+   **Expect.** The first import prints an error that names the bundle and says it
+   is key-signed and names its key in no signed byte, with `--public-key` as the
+   remedy, then `exit=1`. The second prints `wrote
+   skills/.podium/attestations/<64 hex>.sigstore.json` and `exit=0`. `ls` lists
+   that one file, and `file name is the digest` follows. The check prints a
+   line stating that the working tree matches commit `HEAD`, a `note:` that no
+   signature was verified and that `--requirements <file>` verifies each
+   bundle, and an `ok:` line that names the layer subject
+   `.podium/layer/skills` and the two packages of the layer, then `exit=0`.
+
+6. Start the registry, register the layer with the public key under `require`,
+   and read the stored policy. `PODIUM_ATTESTATION_TRUSTED_ROOT_FILE` names the
+   `public-good` root that the source tree embeds, so the registry makes no TUF
+   request at its start.
+
+   ```bash
+   export PODIUM_ATTESTATION_TRUSTED_ROOT_FILE="$PODIUM_REPO/pkg/sign/embedded/public-good.trusted_root.json"
+   podium serve --standalone --no-embeddings --bind 127.0.0.1:8640 > "$WORK/srv.log" 2>&1 & SRV=$!
+   curl -s --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:8640/healthz
+   server_alive "$SRV" "$WORK/srv.log"
+   export PODIUM_REGISTRY=http://127.0.0.1:8640
+   grep -c 'TUF refresh' "$WORK/srv.log"
+   podium layer register --id finance --repo "file://$WORK/src" --ref main --root skills \
+     --trust require --trust-public-key "$WORK/cosign.pub" > "$WORK/reg.json" 2>&1; echo "exit=$?"
+   podium layer show finance 2>/dev/null | python3 -c 'import json,sys; l=json.load(sys.stdin); print(l["trust_mode"], [sorted(k for k,v in s.items() if v) for r in l["trust_requirements"] for s in r["signers"]], "attestation_status" in l)'
+   podium layer show finance --requirements > "$WORK/req.json"
+   python3 -c 'import json,sys; s=json.load(open(sys.argv[1]))["trust_requirements"][0]["signers"][0]; print(s["public_key"] == open(sys.argv[2]).read())' "$WORK/req.json" "$WORK/cosign.pub"
+   (cd "$WORK/src" && podium attest check --root skills --commit HEAD --requirements "$WORK/req.json"); echo "exit=$?"
+   ```
+
+   **Expect.** `grep` prints `0`. The registration exits 0. The policy line is
+   `require [['public_key']] False`: the signer names the key alone, and a
+   registration runs no ingest, so the layer carries no attestation record yet.
+   The requirements file holds the PEM block of `cosign.pub` byte for byte
+   (`True`). The check with the requirements file prints no `note:` line and ends
+   with the same `ok:` line, then `exit=0`.
+
+7. Ingest the layer and read the attestation record.
+
+   ```bash
+   podium layer reingest finance; echo "exit=$?"
+   podium layer show finance 2>/dev/null | python3 -c 'import json,sys; l=json.load(sys.stdin); print(l.get("attestation_status"), l.get("attestation_mark"), l.get("attested_commit"), bool(l.get("attestation_checked_at")))'
+   python3 -c 'import sys,datetime; print(datetime.datetime.fromtimestamp(int(sys.argv[1]), datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))' "$SIGNED_AT"
+   ```
+
+   **Expect.** The reingest lists `artifact: finance/close-books@0.1.0` and
+   `artifact: finance/pay-invoice@0.1.0` and exits 0. The record line is
+   `ok <time> None True`, where `<time>` equals the line after it: the
+   attestation mark is the signed time of the key-signed layer subject. A
+   key-signed bundle carries no certificate, so the record holds no attested
+   commit.
+
+8. Read the served version.
+
+   ```bash
+   { podium artifact show finance/close-books >/dev/null; } 2>&1 | grep -E '^(package_digest|attestation)'
+   python3 -c 'import json,sys; print([x["digest"]["sha256"] for x in json.load(open(sys.argv[1]))["subject"] if x["name"]=="finance/close-books@0.1.0"][0])' "$WORK/out/podium-statement-1.json"
+   echo "sha256:$(openssl pkey -pubin -in "$WORK/cosign.pub" -outform DER | shasum -a 256 | cut -c1-64)"
+   echo "$D"
+   curl -s "$PODIUM_REGISTRY/v1/load_artifact?id=finance/close-books" | python3 -c 'import json,sys; r=json.load(sys.stdin); print(r["attestation_outcome"]["outcome"], [(a["digest"], a["verdict"], a["signer"]) for a in r["attestations"]])'
+   ```
+
+   **Expect.** Three lines from `podium artifact show`:
+   `package_digest: sha256:<P>`, `attestation_outcome: "verified"
+   evaluated_at="<time>"`, and `attestation: "<D>" "verified"
+   predicate_type="https://lennylabs.github.io/podium/attestation/subjects/v1"
+   instance="" issuer="" identity="sha256:<K>" attested_at="<signed time>"`.
+   `<P>` equals the close-books subject digest that the next line prints, `<K>`
+   equals the SHA-256 of the key's DER encoding on the line after, and `<D>`
+   equals the bundle's file digest. The `load_artifact` line is `verified` with
+   one link: `<D>`, `verified`, and the signer `{'instance': '', 'issuer': '',
+   'identity': 'sha256:<K>'}`.
+
+9. Fetch the linked bundle, revalidate it, and ask for a digest the registry does
+   not hold.
+
+   ```bash
+   curl -s -D "$WORK/h.txt" -o "$WORK/att.json" "$PODIUM_REGISTRY/v1/attestations/$D"
+   tr -d '\r' < "$WORK/h.txt" | grep -i -E '^HTTP/|^cache-control:|^etag:'
+   python3 -c 'import json,base64,sys; print(base64.b64decode(json.load(open(sys.argv[1]))["bundle"]) == open(sys.argv[2],"rb").read())' "$WORK/att.json" "$WORK/src/skills/.podium/attestations/$B"
+   curl -s -o /dev/null -w '%{http_code}\n' -H "If-None-Match: \"$D\"" "$PODIUM_REGISTRY/v1/attestations/$D"
+   curl -s "$PODIUM_REGISTRY/v1/attestations/sha256:$(printf none | shasum -a 256 | cut -c1-64)" | python3 -c 'import json,sys; print(json.load(sys.stdin)["code"])'
+   ```
+
+   **Expect.** `HTTP/1.1 200 OK`, `Cache-Control: private, no-cache`, and
+   `Etag: "<D>"`. The decoded `bundle` member equals the file in the attestation
+   directory (`True`). The revalidation answers `304`. The unknown digest answers
+   `registry.not_found`.
+
+10. Read the coverage report and filter a search by outcome.
+
+    ```bash
+    curl -s "$PODIUM_REGISTRY/v1/attestation_coverage" | python3 -c 'import json,sys; r=json.load(sys.stdin); t=r["totals"]; print(t["artifacts"], t["verified"], t["failed"], t["not_evaluated"]); [print(l["layer"], l["artifacts"], l["verified"], l["failed_artifacts"]) for l in r["layers"]]'
+    for o in verified failed; do
+      curl -s "$PODIUM_REGISTRY/v1/search_artifacts?query=books&attestation_outcome=$o" | python3 -c 'import json,sys; r=json.load(sys.stdin); print(sys.argv[1], [(x["id"], x["attestation_outcome"]["outcome"]) for x in r.get("results") or []])' "$o"
+    done
+    curl -s "$PODIUM_REGISTRY/v1/search_artifacts?query=books&attestation_outcome=signed" | python3 -c 'import json,sys; print(json.load(sys.stdin)["code"])'
+    ```
+
+    **Expect.** `2 2 0 0`, then `finance 2 2 []`. The verified search prints
+    `verified [('finance/close-books', 'verified')]`, the failed search prints
+    `failed []`, and the unknown outcome answers `registry.invalid_argument`.
+
+**Cleanup.**
+
+```bash
+kill "$SRV" 2>/dev/null; wait "$SRV" 2>/dev/null
+rm -rf "$WORK"
+```
+
+---
+
+## S141: The registry refuses unsigned, tampered, foreign-key, incomplete, and future-dated states under `require`, and stores them as `failed` under `warn`
+
+**Goal.** Validate that every ingest of a layer under `require` refuses a state
+whose bundles do not meet the key-based policy, with the documented code and
+constraint, stores nothing, and keeps serving the versions the registry already
+holds; that the signed-time allowance bounds a future-dated key signature; and
+that under `warn` the same failure stores the content with the outcome `failed`
+while `trust_require_types` withholds a hook.
+
+**Covers.** The layer step and its codes `ingest.attestation_mismatch`
+(`layer_digest`), `ingest.attestation_missing` (`no_accepted_bundle`,
+`no_bundle`, `incomplete`), and `ingest.attestation_stale`
+(`signed_time_ahead`), the refusal reason `signature` for a tampered bundle and
+for a bundle of another key, `PODIUM_ATTESTATION_SIGNED_TIME_ALLOWANCE`, the
+next step that `podium layer show` prints, the `failed` outcome, the coverage
+report's `failed_artifacts`, the `attestation_outcome=failed` filter,
+`trust_require_types`, and `attestation_dropped`.
+
+**Why by hand.** A person breaks the signed state in each way an author or an
+attacker can and reads each refusal against the documented table.
+
+**Prerequisites.** `git`, `python3`, `curl`, and `cosign` (run with 3.0.6) on
+`PATH`.
+
+**Steps.**
+
+1. Run the isolation block.
+
+2. Create two key pairs, `A` in `$WORK` and `B` in `$WORK/b`, a repository with
+   two skills under the root `skills`, and the helpers: `stmts` writes the
+   statements of `HEAD`, `sign` signs them with a key, `imp` imports them with a
+   public key, `commit` records the tree, `clear` removes the attestation
+   directory, and `st` prints the layer's attestation status, its details, and
+   the next step `podium layer show` writes on standard error.
+
+   ```bash
+   export COSIGN_PASSWORD=
+   (cd "$WORK" && cosign generate-key-pair > /dev/null 2>&1)
+   mkdir "$WORK/b"; (cd "$WORK/b" && cosign generate-key-pair > /dev/null 2>&1)
+   git init -q -b main "$WORK/src"
+   git -C "$WORK/src" config user.email alice@acme.com
+   git -C "$WORK/src" config user.name alice
+   podium artifact scaffold --type skill --description "Close the monthly books for the finance team" "$WORK/src/skills/finance/close-books" > /dev/null
+   podium artifact scaffold --type skill --description "Pay a supplier invoice after the approval checks" "$WORK/src/skills/finance/pay-invoice" > /dev/null
+   commit() { git -C "$WORK/src" add -A && git -C "$WORK/src" commit -qm "$1"; }
+   stmts() { rm -rf "$WORK/out"; podium attest "$WORK/src" --root skills --commit HEAD --format statement --signed-time --out "$WORK/out" > /dev/null; }
+   sign() { for f in "$WORK"/out/podium-statement-*.json; do
+       HTTPS_PROXY=http://127.0.0.1:1 cosign attest-blob --key "${1:-$WORK/cosign.key}" --statement "$f" \
+         --bundle "$f.sigstore.json" --use-signing-config=false --tlog-upload=false --yes > /dev/null 2>&1 \
+         || echo "FAIL: cosign did not sign $f"; done; }
+   imp() { (cd "$WORK/src" && podium attest import "$WORK"/out/*.sigstore.json --root skills --commit HEAD --public-key "${1:-$WORK/cosign.pub}" > /dev/null); }
+   clear() { git -C "$WORK/src" rm -rq skills/.podium/attestations 2>/dev/null; rm -rf "$WORK/src/skills/.podium/attestations"; }
+   st() { podium layer show finance 2> "$WORK/show.err" | python3 -c 'import json,sys; l=json.load(sys.stdin); d=l.get("attestation_details") or {}; print("status:", l.get("attestation_status"), d.get("constraint"), d.get("bundles") or d.get("artifacts") or "")'; grep '^next step:' "$WORK/show.err" | cut -c1-100; }
+   setver() { sed -i.bak "s/^  version: .*/  version: $2/" "$WORK/src/skills/finance/$1/SKILL.md" && rm "$WORK/src/skills/finance/$1/SKILL.md.bak"; }
+   commit "two skills"; stmts; sign; imp; commit "sign"
+   ```
+
+   **Expect.** No output.
+
+3. Start the registry, register the layer under `require` with key `A`, and
+   ingest the signed state.
+
+   ```bash
+   export PODIUM_ATTESTATION_TRUSTED_ROOT_FILE="$PODIUM_REPO/pkg/sign/embedded/public-good.trusted_root.json"
+   serve() { podium serve --standalone --no-embeddings --bind 127.0.0.1:8641 > "$WORK/srv$1.log" 2>&1 & SRV=$!
+     curl -s --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:8641/healthz
+     server_alive "$SRV" "$WORK/srv$1.log"; }
+   serve 1
+   export PODIUM_REGISTRY=http://127.0.0.1:8641
+   podium layer register --id finance --repo "file://$WORK/src" --ref main --root skills \
+     --trust require --trust-public-key "$WORK/cosign.pub" > /dev/null 2>&1; echo "exit=$?"
+   podium layer reingest finance > /dev/null; echo "exit=$?"; st
+   served() { curl -s "$PODIUM_REGISTRY/v1/load_artifact?id=finance/close-books" | python3 -c 'import json,sys; r=json.load(sys.stdin); print("served:", r["version"], r["attestation_outcome"]["outcome"])'; }
+   served
+   ```
+
+   **Expect.** `exit=0` twice, `status: ok None`, and `served: 0.1.0 verified`.
+
+4. Change a skill and bump its version without signing again.
+
+   ```bash
+   setver close-books 0.2.0; printf '\nA second step.\n' >> "$WORK/src/skills/finance/close-books/SKILL.md"; commit "unsigned change"
+   podium layer reingest finance > "$WORK/r4.out" 2>&1; echo "exit=$?"
+   python3 -c 'import json,sys; t=open(sys.argv[1]).read(); e=json.loads(t[t.index("{"):]); print(e["code"], e["details"]["constraint"], e["details"]["layer_subject"])' "$WORK/r4.out"
+   st; served
+   ```
+
+   **Expect.** `exit=1`, then `ingest.attestation_mismatch layer_digest
+   .podium/layer/skills`. The status line repeats the code and the constraint,
+   and the next step begins `next step: The tracked ref holds content that no
+   bundle covers.` `served: 0.1.0 verified`: the cycle stored nothing, and the
+   version the registry held keeps serving.
+
+5. Sign the new state, flip one byte of the DSSE signature, try to import the
+   tampered bundle, and commit it in place of the import.
+
+   ```bash
+   stmts; sign
+   python3 - "$WORK/out/podium-statement-1.json.sigstore.json" <<'PY'
+   import base64, json, sys
+   p = sys.argv[1]; b = json.load(open(p))
+   s = bytearray(base64.b64decode(b["dsseEnvelope"]["signatures"][0]["sig"])); s[10] ^= 1
+   b["dsseEnvelope"]["signatures"][0]["sig"] = base64.b64encode(bytes(s)).decode()
+   json.dump(b, open(p, "w"))
+   PY
+   imp; echo "import exit=$?"
+   clear; mkdir -p "$WORK/src/skills/.podium/attestations"
+   cp "$WORK/out/podium-statement-1.json.sigstore.json" "$WORK/src/skills/.podium/attestations/"; commit "tampered"
+   podium layer reingest finance > /dev/null 2>&1; echo "exit=$?"; st; served
+   ```
+
+   **Expect.** The import prints an error that names the bundle and the
+   refusal reason `signature`, and `import exit=1`. The reingest exits 1. The
+   status line is `status: ingest.attestation_missing no_accepted_bundle
+   [{'digest': 'sha256:<hex>', 'reason': 'signature'}]`, and a `next step:`
+   line follows that refers to the refused bundles and their reasons, as the
+   troubleshooting page's row for `no_accepted_bundle` does. `served: 0.1.0
+   verified`.
+
+6. Sign the same state with key `B`, which the layer does not list.
+
+   ```bash
+   clear; stmts; sign "$WORK/b/cosign.key"; imp "$WORK/b/cosign.pub"; commit "key B"
+   podium layer reingest finance > /dev/null 2>&1; echo "exit=$?"; st
+   ```
+
+   **Expect.** `exit=1` and `status: ingest.attestation_missing
+   no_accepted_bundle [{'digest': 'sha256:<hex>', 'reason': 'signature'}]`. A
+   key-based signer verifies each bundle under its own key, whatever key the
+   bundle's hint names, so a bundle of key `B` fails as a bad signature.
+
+7. Remove every bundle.
+
+   ```bash
+   clear; commit "no bundle"
+   podium layer reingest finance > /dev/null 2>&1; echo "exit=$?"; st
+   ```
+
+   **Expect.** `exit=1`, `status: ingest.attestation_missing no_bundle`, and a
+   next step that begins `next step: Check that the tracked ref is the signed
+   ref`.
+
+8. Sign a statement that leaves out one artifact.
+
+   ```bash
+   stmts
+   python3 - "$WORK/out/podium-statement-1.json" <<'PY'
+   import json, sys
+   p = sys.argv[1]; s = json.load(open(p))
+   s["subject"] = [x for x in s["subject"] if not x["name"].startswith("finance/pay-invoice@")]
+   open(p, "w").write(json.dumps(s) + "\n")
+   PY
+   sign; imp; commit "incomplete"
+   podium layer reingest finance > /dev/null 2>&1; echo "exit=$?"; st
+   ```
+
+   **Expect.** `exit=1` and `status: ingest.attestation_missing incomplete
+   ['finance/pay-invoice@0.1.0']`.
+
+9. Sign a statement whose signed time lies one hour ahead of the clock, then
+   restart the registry with a two-hour allowance and ingest the same state.
+
+   ```bash
+   clear; stmts
+   python3 - "$WORK/out/podium-statement-1.json" <<'PY'
+   import json, sys, time
+   p = sys.argv[1]; s = json.load(open(p))
+   for x in s["subject"]:
+       if x["name"].startswith(".podium/signed-at/"):
+           x["name"] = ".podium/signed-at/%d" % (int(time.time()) + 3600)
+   open(p, "w").write(json.dumps(s) + "\n")
+   PY
+   sign; imp; commit "future"
+   podium layer reingest finance > "$WORK/r9.out" 2>&1; echo "exit=$?"
+   python3 -c 'import json,sys; t=open(sys.argv[1]).read(); d=json.loads(t[t.index("{"):])["details"]; print(d["constraint"], d["allowance"], d["signed_at"] > d["registry_time"])' "$WORK/r9.out"
+   st
+   kill "$SRV"; wait "$SRV" 2>/dev/null
+   PODIUM_ATTESTATION_SIGNED_TIME_ALLOWANCE=2h serve 2
+   podium layer reingest finance > /dev/null 2>&1; echo "exit=$?"; st; served
+   ```
+
+   **Expect.** `exit=1`, then `signed_time_ahead 5m0s True`. The status line is
+   `status: ingest.attestation_stale signed_time_ahead`, and a `next step:`
+   line follows that names the signed time of the key-signed layer subject and
+   the registry's clock, as the troubleshooting page's row for
+   `signed_time_ahead` does. After the restart with the allowance of `2h`, the reingest
+   exits 0, the status is `ok`, and `served: 0.2.0 verified`. The allowance
+   moved the bound, which shows the default refusal came from the setting rather
+   than from another check.
+
+10. Switch the layer to `warn` with the required type `hook`, then add an
+    unsigned hook and an unsigned version of the other skill.
+
+    ```bash
+    podium layer update --id finance --trust warn --trust-require-type hook > /dev/null 2>&1; echo "exit=$?"
+    podium artifact scaffold --type hook --hook-event post_tool_use --hook-action "echo paid" \
+      --description "Record each payment in the audit log" "$WORK/src/skills/finance/audit-hook" < /dev/null > /dev/null
+    setver pay-invoice 0.2.0; commit "unsigned under warn"
+    sleep 2
+    podium layer reingest finance; echo "exit=$?"
+    podium layer show finance 2>/dev/null | python3 -c 'import json,sys; l=json.load(sys.stdin); print(l["trust_mode"], l["trust_require_types"], l["attestation_status"], l["attestation_dropped"])'
+    { podium artifact show finance/pay-invoice >/dev/null; } 2>&1 | grep '^attestation_outcome'
+    curl -s -o /dev/null -w '%{http_code}\n' "$PODIUM_REGISTRY/v1/load_artifact?id=finance/audit-hook"
+    curl -s "$PODIUM_REGISTRY/v1/attestation_coverage" | python3 -c 'import json,sys; r=json.load(sys.stdin); t=r["totals"]; print(t["artifacts"], t["verified"], t["failed"]); print([(f["id"], f["version"], f["failure"]) for f in r["layers"][0]["failed_artifacts"]])'
+    curl -s "$PODIUM_REGISTRY/v1/search_artifacts?query=invoice&attestation_outcome=failed" | python3 -c 'import json,sys; print([x["id"] for x in json.load(sys.stdin).get("results") or []])'
+    ```
+
+    **Expect.** The update exits 0. The reingest prints `artifact:
+    finance/close-books@0.2.0` and `artifact: finance/pay-invoice@0.2.0` on
+    standard output and, on standard error,
+    `rejected: finance/audit-hook (ingest.attestation_mismatch)` stating that
+    the layer step failed and that `trust_require_types` lists the type, then
+    `exit=1`, because the cycle dropped an artifact. The layer line is `warn
+    ['hook'] ingest.attestation_mismatch 1`. The skill's outcome line is
+    `attestation_outcome: "failed" code="ingest.attestation_mismatch"
+    scope="layer" constraint="layer_digest" evaluated_at="<time>"`. The hook
+    answers `404`, because the cycle stored no version of it. The coverage line
+    is `2 1 1`, followed by `[('finance/pay-invoice', '0.2.0', {'code':
+    'ingest.attestation_mismatch', 'scope': 'layer', 'constraint':
+    'layer_digest'})]`, and the failed search prints `['finance/pay-invoice']`.
+
+**Cleanup.**
+
+```bash
+kill "$SRV" 2>/dev/null; wait "$SRV" 2>/dev/null
+rm -rf "$WORK"
+```
+
+---
+
+## S142: A replayed older signed state is refused by the attestation mark, a mark reset accepts it, and a saved trust policy is restored
+
+**Goal.** Validate that the attestation mark refuses a party who serves an older
+signed state of a key-signed layer, which a key signature alone cannot detect,
+that `podium layer reingest --reset-attestation-mark` accepts that state and
+records the reset in the audit log, that a change to `none` re-evaluates the
+stored links, and that `podium layer update --restore-trust-from` restores a
+policy saved with `podium layer show` and refuses any other file before it
+sends a request.
+
+**Covers.** The attestation mark, `ingest.attestation_stale` (`mark`),
+`--reset-attestation-mark` and its refusal of an invalid `--to-commit`, the
+`layer.attestation_mark_reset` audit event, re-evaluation after a change to
+`none` (`unverified` links, `not_evaluated` outcome), a version no longer in the
+tree keeping its last outcome, and `--restore-trust-from` with its refusals.
+
+**Why by hand.** A replay needs a person to rewrite the tracked branch to an
+older signed commit, which no unit test drives through a running registry and a
+real Git remote.
+
+**Prerequisites.** `git`, `python3`, `curl`, and `cosign` (run with 3.0.6) on
+`PATH`.
+
+**Steps.**
+
+1. Run the isolation block.
+
+2. Create the key pair, the repository, and the helpers of S141 step 2, and sign
+   the first state, `A`.
+
+   ```bash
+   export COSIGN_PASSWORD=
+   (cd "$WORK" && cosign generate-key-pair > /dev/null 2>&1)
+   git init -q -b main "$WORK/src"
+   git -C "$WORK/src" config user.email alice@acme.com
+   git -C "$WORK/src" config user.name alice
+   podium artifact scaffold --type skill --description "Close the monthly books for the finance team" "$WORK/src/skills/finance/close-books" > /dev/null
+   podium artifact scaffold --type skill --description "Pay a supplier invoice after the approval checks" "$WORK/src/skills/finance/pay-invoice" > /dev/null
+   commit() { git -C "$WORK/src" add -A && git -C "$WORK/src" commit -qm "$1"; }
+   stmts() { rm -rf "$WORK/out"; podium attest "$WORK/src" --root skills --commit HEAD --format statement --signed-time --out "$WORK/out" > /dev/null; }
+   sign() { for f in "$WORK"/out/podium-statement-*.json; do
+       HTTPS_PROXY=http://127.0.0.1:1 cosign attest-blob --key "$WORK/cosign.key" --statement "$f" \
+         --bundle "$f.sigstore.json" --use-signing-config=false --tlog-upload=false --yes > /dev/null 2>&1 \
+         || echo "FAIL: cosign did not sign $f"; done; }
+   imp() { (cd "$WORK/src" && podium attest import "$WORK"/out/*.sigstore.json --root skills --commit HEAD --public-key "$WORK/cosign.pub" > /dev/null); }
+   rec() { podium layer show finance 2> "$WORK/show.err" | python3 -c 'import json,sys; l=json.load(sys.stdin); d=l.get("attestation_details") or {}; print("record:", l["trust_mode"], l.get("attestation_status"), d.get("constraint"), l.get("attestation_mark"))'; grep '^next step:' "$WORK/show.err" | cut -c1-120; }
+   outcome() { curl -s "$PODIUM_REGISTRY/v1/load_artifact?id=finance/close-books&version=$1" | python3 -c 'import json,sys; r=json.load(sys.stdin); print(sys.argv[1], (r.get("attestation_outcome") or {}).get("outcome", "absent"), [a["verdict"] for a in r.get("attestations") or []])' "$1"; }
+   commit "two skills"; stmts; sign; imp; commit "sign A"
+   A="$(git -C "$WORK/src" rev-parse HEAD)"
+   ```
+
+   **Expect.** No output.
+
+3. Start the registry, register the layer under `require`, and ingest `A`.
+
+   ```bash
+   export PODIUM_ATTESTATION_TRUSTED_ROOT_FILE="$PODIUM_REPO/pkg/sign/embedded/public-good.trusted_root.json"
+   podium serve --standalone --no-embeddings --bind 127.0.0.1:8642 > "$WORK/srv.log" 2>&1 & SRV=$!
+   curl -s --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:8642/healthz
+   server_alive "$SRV" "$WORK/srv.log"
+   export PODIUM_REGISTRY=http://127.0.0.1:8642
+   podium layer register --id finance --repo "file://$WORK/src" --ref main --root skills \
+     --trust require --trust-public-key "$WORK/cosign.pub" > /dev/null 2>&1; echo "exit=$?"
+   podium layer reingest finance > /dev/null; echo "exit=$?"; rec
+   MARK_A="$(podium layer show finance 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["attestation_mark"])')"
+   ```
+
+   **Expect.** `exit=0` twice and `record: require ok None <time>`.
+
+4. Wait two seconds so the next signed time differs, then sign and ingest a
+   second state, `B`, which raises the skill's version.
+
+   ```bash
+   sleep 2
+   sed -i.bak 's/^  version: .*/  version: 0.2.0/' "$WORK/src/skills/finance/close-books/SKILL.md" && rm "$WORK/src/skills/finance/close-books/SKILL.md.bak"
+   commit "close-books 0.2.0"; stmts; sign; imp; commit "sign B"
+   podium layer reingest finance > /dev/null; echo "exit=$?"; rec
+   MARK_B="$(podium layer show finance 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["attestation_mark"])')"
+   [ "$MARK_B" \> "$MARK_A" ] && echo "mark moved forward"
+   ```
+
+   **Expect.** `exit=0`, `record: require ok None <time>`, and `mark moved
+   forward`.
+
+5. Replay `A`: rewrite `main` to the older signed commit, whose bundle verifies
+   under the key, and ingest.
+
+   ```bash
+   git -C "$WORK/src" reset -q --hard "$A"
+   podium layer reingest finance > "$WORK/r5.out" 2>&1; echo "exit=$?"
+   python3 -c 'import json,sys; t=open(sys.argv[1]).read(); e=json.loads(t[t.index("{"):]); print(e["code"], e["details"]["constraint"])' "$WORK/r5.out"
+   rec
+   [ "$(podium layer show finance 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["attestation_mark"])')" = "$MARK_B" ] && echo "mark unchanged"
+   curl -s "$PODIUM_REGISTRY/v1/load_artifact?id=finance/close-books" | python3 -c 'import json,sys; print("latest:", json.load(sys.stdin)["version"])'
+   ```
+
+   **Expect.** `exit=1`, then `ingest.attestation_stale mark`. The record line
+   is `record: require ingest.attestation_stale mark <MARK_B>`, followed by
+   `next step: The newest bundle on the tracked ref is older than the last
+   accepted one.` and the rest of that step. `mark unchanged` and `latest:
+   0.2.0`: the replay changed nothing that the registry serves.
+
+6. Send a reset with a malformed commit, then reset the mark with the reingest
+   that applies it.
+
+   ```bash
+   podium layer reingest finance --reset-attestation-mark --to-commit NOTACOMMIT; echo "exit=$?"
+   grep -c '"layer.attestation_mark_reset"' "$PODIUM_AUDIT_LOG_PATH"
+   podium layer reingest finance --reset-attestation-mark > /dev/null; echo "exit=$?"; rec
+   [ "$(podium layer show finance 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["attestation_mark"])')" = "$MARK_A" ] && echo "mark is A's signed time"
+   grep -c '"layer.attestation_mark_reset"' "$PODIUM_AUDIT_LOG_PATH"
+   ```
+
+   **Expect.** The first command prints `reingest failed: HTTP 400` and a
+   `registry.invalid_argument` envelope whose message names `NOTACOMMIT`, then
+   `exit=1`: the registry refuses the request before the write that would apply
+   the reset. The first `grep` prints `0`. The
+   reset exits 0, the record line is `record: require ok None <MARK_A>`, `mark
+   is A's signed time` follows, and the second `grep` prints `1`.
+
+7. Save the layer object, change the mode to `none`, and read the outcomes of
+   the version in the tree (`0.1.0`) and of the version that `A` no longer holds
+   (`0.2.0`).
+
+   ```bash
+   podium layer show finance > "$WORK/finance.json" 2>/dev/null
+   podium layer update --id finance --trust none > /dev/null 2>&1; echo "exit=$?"
+   sleep 3; rec; outcome 0.1.0; outcome 0.2.0
+   ```
+
+   **Expect.** `exit=0` and `record: none ok None <MARK_A>`: under `none` no
+   cycle writes the record. `0.2.0 absent ['unverified']`: the change to `none`
+   turned the verified link into `unverified` and the outcome into
+   `not_evaluated`, which the response leaves out, and no cycle touches a
+   version outside the tree. `0.1.0 absent []`: the cycle that the update
+   requested linked the version in the tree under `none`, and a cycle under
+   `none` links no key-signed bundle.
+
+8. Restore the saved policy.
+
+   ```bash
+   podium layer update --id finance --restore-trust-from "$WORK/finance.json" > /dev/null 2>&1; echo "exit=$?"
+   sleep 3; rec; outcome 0.1.0; outcome 0.2.0
+   podium layer show finance > "$WORK/now.json" 2>/dev/null
+   python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["trust_requirements"] == json.load(open(sys.argv[2]))["trust_requirements"])' "$WORK/finance.json" "$WORK/now.json"
+   ```
+
+   **Expect.** `exit=0` and `record: require ok None <time>`: the restore cleared
+   the mark, and the cycle it requested passed the layer step and set the mark
+   again. `0.1.0 verified ['verified']`, because the cycle linked the version in
+   the tree under the restored policy. `0.2.0 absent ['unverified']`, because a
+   version no longer in the tree keeps its last outcome. The last line is
+   `True`: the stored requirements equal the saved ones.
+
+9. Try to restore from files that are not the saved layer object of `finance`.
+
+   ```bash
+   podium layer list > "$WORK/list.json" 2>/dev/null
+   podium layer update --id finance --restore-trust-from "$WORK/list.json"; echo "exit=$?"
+   podium layer update --id other --restore-trust-from "$WORK/finance.json"; echo "exit=$?"
+   python3 -c 'import json,sys; o=json.load(open(sys.argv[1])); o["attested_commit"]="ABC123"; json.dump(o, open(sys.argv[2],"w"))' "$WORK/finance.json" "$WORK/badcommit.json"
+   podium layer update --id finance --restore-trust-from "$WORK/badcommit.json"; echo "exit=$?"
+   ```
+
+   **Expect.** Each command prints an error and `exit=1`: the list output has no
+   `id`, the saved object belongs to `finance` while `--id` names `other`, and
+   `ABC123` is not 40 or 64 lowercase hexadecimal digits.
+
+**Cleanup.**
+
+```bash
+kill "$SRV" 2>/dev/null; wait "$SRV" 2>/dev/null
+rm -rf "$WORK"
+```
+
+---
+
+## S143: The tenant trust floor refuses policies below it, is read back with the layers it makes invalid, and fails a layer that a raised floor leaves behind
+
+**Goal.** Validate the tenant trust floor of a single-tenant registry: a
+registration whose policy does not meet the floor is refused with a message that
+names the floor condition, the trust floor read reports the floor and each layer
+it makes invalid, a raised floor refuses each cycle of a layer it leaves behind
+and serves that layer's verified versions as `failed` until its policy is
+updated, a floor with a signer list admits no key-based signer, and a floor the
+registry cannot read refuses the start.
+
+**Covers.** `PODIUM_LAYER_TRUST_FLOOR_FILE`, `GET /v1/layers/trust_floor`, the
+floor checks of `podium layer register` and `podium layer update`, the floor's
+raise of an empty `trust_mode`, the start log line for a layer the floor makes
+invalid, `ingest.attestation_policy_invalid` with `below_floor`, the served
+outcome of a layer whose policy is invalid, `signer_outside_floor`, and
+`config.invalid_layer_trust`.
+
+**Why by hand.** The floor is deployment configuration read at each start, so a
+person restarts the registry under each floor and reads the read endpoint, the
+start log, and the served outcome together.
+
+**Prerequisites.** `git`, `python3`, `curl`, and `cosign` (run with 3.0.6) on
+`PATH`. The registry runs with no identity provider, so every caller reads the
+floor.
+
+**Steps.**
+
+1. Run the isolation block.
+
+2. Create the key pair and a signed repository with two skills.
+
+   ```bash
+   export COSIGN_PASSWORD=
+   (cd "$WORK" && cosign generate-key-pair > /dev/null 2>&1)
+   git init -q -b main "$WORK/src"
+   git -C "$WORK/src" config user.email alice@acme.com
+   git -C "$WORK/src" config user.name alice
+   podium artifact scaffold --type skill --description "Close the monthly books for the finance team" "$WORK/src/skills/finance/close-books" > /dev/null
+   podium artifact scaffold --type skill --description "Pay a supplier invoice after the approval checks" "$WORK/src/skills/finance/pay-invoice" > /dev/null
+   git -C "$WORK/src" add -A && git -C "$WORK/src" commit -qm "two skills"
+   podium attest "$WORK/src" --root skills --commit HEAD --format statement --signed-time --out "$WORK/out" > /dev/null
+   HTTPS_PROXY=http://127.0.0.1:1 cosign attest-blob --key "$WORK/cosign.key" --statement "$WORK/out/podium-statement-1.json" \
+     --bundle "$WORK/out/b.sigstore.json" --use-signing-config=false --tlog-upload=false --yes > /dev/null 2>&1 || echo "FAIL: cosign"
+   (cd "$WORK/src" && podium attest import "$WORK/out/b.sigstore.json" --root skills --commit HEAD --public-key "$WORK/cosign.pub" > /dev/null)
+   git -C "$WORK/src" add -A && git -C "$WORK/src" commit -qm "sign"
+   export PODIUM_ATTESTATION_TRUSTED_ROOT_FILE="$PODIUM_REPO/pkg/sign/embedded/public-good.trusted_root.json"
+   export PODIUM_LAYER_TRUST_FLOOR_FILE="$WORK/floor.json"
+   export PODIUM_REGISTRY=http://127.0.0.1:8643
+   serve() { podium serve --standalone --no-embeddings --bind 127.0.0.1:8643 > "$WORK/srv$1.log" 2>&1 & SRV=$!
+     curl -s --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:8643/healthz
+     server_alive "$SRV" "$WORK/srv$1.log"; }
+   stop() { kill "$SRV" 2>/dev/null; wait "$SRV" 2>/dev/null; }
+   floor() { curl -s "$PODIUM_REGISTRY/v1/layers/trust_floor" | python3 -c 'import json,sys; f=json.load(sys.stdin); print("floor:", f["source"], repr(f["trust_floor_mode"]), f["trust_floor_require_types"], f["trust_floor_signers"]); print("invalid:", [(l["id"], l["declared"], l["reasons"]) for l in f["layers_invalid_under_floor"]])'; }
+   msg() { python3 -c 'import json,sys; t=sys.stdin.read(); e=json.loads(t[t.index("{"):]); print(e["code"], "|", e["message"])'; }
+   ```
+
+   **Expect.** No output.
+
+3. Set a floor of `warn` that requires the type `hook`, start the registry, and
+   read the floor.
+
+   ```bash
+   printf '{"mode":"warn","require_types":["hook"]}\n' > "$WORK/floor.json"
+   serve 1
+   floor
+   ```
+
+   **Expect.** `floor: deployment 'warn' ['hook'] None` and `invalid: []`.
+
+4. Register layers whose policies fall below the floor, then one that meets it.
+
+   ```bash
+   podium layer register --id f1 --repo "file://$WORK/src" --ref main --root skills --trust none 2>&1 | msg
+   podium layer register --id f2 --repo "file://$WORK/src" --ref main --root skills 2>&1 | msg
+   podium layer register --id f3 --repo "file://$WORK/src" --ref main --root skills --trust warn --trust-public-key "$WORK/cosign.pub" 2>&1 | msg
+   podium layer register --id finance --repo "file://$WORK/src" --ref main --root skills \
+     --trust warn --trust-public-key "$WORK/cosign.pub" --trust-require-type hook > /dev/null 2>&1; echo "exit=$?"
+   podium layer reingest finance > /dev/null; echo "exit=$?"
+   { podium artifact show finance/close-books >/dev/null; } 2>&1 | grep '^attestation_outcome'
+   ```
+
+   **Expect.** Three refusals, each `registry.invalid_argument` with a message
+   that names the floor condition, as the trust policy page states: a
+   `trust_mode` of `none` below the floor's mode `warn`; an empty `trust_mode`
+   that resolves to `warn` through the floor and needs a requirement; and a
+   `trust_require_types` that does not list `hook`, which the floor
+   requires. The fourth registration and its
+   reingest exit 0, and the outcome line reads `attestation_outcome: "verified"`.
+
+5. Raise the floor to `require`, restart, and read the floor, the start log, a
+   reingest, the served outcome, and the coverage report.
+
+   ```bash
+   stop
+   printf '{"mode":"require","require_types":["hook"]}\n' > "$WORK/floor.json"
+   serve 2
+   grep 'tenant trust floor makes the trust policy of layer finance' "$WORK/srv2.log" | sed 's/.*warning: //' | cut -c1-200
+   floor
+   podium layer reingest finance > "$WORK/reingest5.txt" 2>&1
+   msg < "$WORK/reingest5.txt"
+   python3 -c 'import json,sys; t=open(sys.argv[1]).read(); print("suggested_action:", json.loads(t[t.index("{"):]).get("suggested_action"))' "$WORK/reingest5.txt"
+   { podium layer show finance >/dev/null; } 2>&1 | grep -E '^(attestation status|next step)'
+   { podium artifact show finance/close-books >/dev/null; } 2>&1 | grep '^attestation_outcome'
+   curl -s "$PODIUM_REGISTRY/v1/attestation_coverage" | python3 -c 'import json,sys; t=json.load(sys.stdin)["totals"]; print(t["artifacts"], t["verified"], t["failed"])'
+   ```
+
+   **Expect.** The start log names layer `finance` with `below_floor
+   (trust_mode "warn")` and states that its cycles are refused with
+   `ingest.attestation_policy_invalid`. `floor: deployment 'require' ['hook']
+   None` and `invalid: [('finance', False, [{'constraint': 'below_floor',
+   'trust_mode': 'warn'}])]`. The reingest prints
+   `ingest.attestation_policy_invalid` with a message that names the floor's
+   mode `require`, and its `suggested_action` says to update the layer's trust
+   policy with `podium layer update` until it meets the tenant trust floor.
+   `podium layer show` prints `attestation status
+   "ingest.attestation_policy_invalid" (constraint "below_floor")`, then a
+   `next step:` line that names the floor condition the policy breaks: the
+   layer's trust mode is below the mode of the tenant trust floor. The
+   Tenant trust floor page states both next steps. A `next step:` line that
+   names the registry default or the configured Sigstore instances instead of
+   the floor is the defect. The outcome
+   line begins `attestation_outcome: "failed" code="ingest.attestation_policy_invalid"
+   scope="layer" constraint="below_floor"`, and the coverage line is `2 0 2`:
+   the stored `verified` versions are served as `failed` while the policy is
+   invalid.
+
+6. Update the layer to meet the floor.
+
+   ```bash
+   podium layer update --id finance --trust require > /dev/null 2>&1; echo "exit=$?"
+   sleep 2; floor
+   { podium artifact show finance/close-books >/dev/null; } 2>&1 | grep '^attestation_outcome'
+   ```
+
+   **Expect.** `exit=0`, `invalid: []`, and `attestation_outcome: "verified"`:
+   the stored outcome is served again once the policy meets the floor.
+
+7. Replace the floor with one that admits only GitHub Actions signers of the
+   owner `acme`, restart, and register another key-based layer.
+
+   ```bash
+   stop
+   printf '{"mode":"warn","signers":[{"issuer":"https://token.actions.githubusercontent.com","source_repository_owner":"https://github.com/acme","source_repository_ref":"refs/heads/main"}]}\n' > "$WORK/floor.json"
+   serve 3
+   floor
+   podium layer register --id f4 --repo "file://$WORK/src" --ref main --root skills --trust warn --trust-public-key "$WORK/cosign.pub" 2>&1 | msg
+   stop
+   ```
+
+   **Expect.** The floor line lists the one signer entry, and `invalid:
+   [('finance', False, [{'constraint': 'signer_outside_floor', 'requirement': 0,
+   'signer': 0}])]`. The registration is refused with `registry.invalid_argument`
+   and a message stating that `trust_requirements[0].signers[0]` is a key-based
+   signer, which matches no signer entry of the floor, because every entry names
+   an issuer.
+
+8. Start the registry under floors it cannot read.
+
+   ```bash
+   printf '{"mode":"warn","bogus":1}\n' > "$WORK/floor.json"
+   podium serve --standalone --no-embeddings --bind 127.0.0.1:8643 > "$WORK/srv4.log" 2>&1; echo "exit=$?"; grep -o 'config.invalid_layer_trust.*' "$WORK/srv4.log" | sed 's|/.*floor.json|<floor.json>|' | cut -c1-160
+   printf '{"mode":"none","require_types":["hook"]}\n' > "$WORK/floor.json"
+   podium serve --standalone --no-embeddings --bind 127.0.0.1:8643 > "$WORK/srv5.log" 2>&1; echo "exit=$?"; grep -o 'config.invalid_layer_trust.*' "$WORK/srv5.log" | sed 's|/.*floor.json|<floor.json>|' | cut -c1-160
+   ```
+
+   **Expect.** Each start exits 1 with `config.invalid_layer_trust` naming
+   `PODIUM_LAYER_TRUST_FLOOR_FILE` and the file: the first names the member
+   `bogus`, and the second states that a floor that requires types sets the mode
+   `warn` or `require`.
+
+**Cleanup.**
+
+```bash
+stop
+rm -rf "$WORK"
+```
+
+---
+
+## S144: `podium attest`, `attest import`, `attest check`, and `attest init` write, refuse, prune, and check without a registry
+
+**Goal.** Validate the author-side commands on a laptop with no registry and no
+network: the subject files of `podium attest` and their usage errors, the
+`lint.non_portable_name` warning, the import refusals and the pruning of
+superseded bundles, the check against a requirements file with its `refused:`
+and `missing:` lines, and the GitHub Actions workflow that `podium attest init`
+writes, whose content is read but not run.
+
+**Covers.** `podium attest` (`checksums` and `statement` formats,
+`--max-subjects`, the working-tree warning, exit statuses 1 and 2),
+`lint.non_portable_name`, `podium attest import` (`--public-key`, `unchanged`,
+`removed`, refusal of a bundle another key signed), `podium attest check`
+(`--requirements`, `refused:`, `missing:`, a requirements file the policy rules
+refuse), and `podium attest init` (the workflow's triggers, concurrency, guard,
+pinned actions, job permissions, verified `podium` download, and refusals).
+
+**Why by hand.** The workflow file is read by a person against its documented
+parts, and `attest init` must be shown to write it when the GitHub API cannot be
+reached.
+
+**Prerequisites.** `git`, `python3`, `openssl`, and `cosign` (run with 3.0.6)
+on `PATH`. The scenario makes no outside call: `attest init` runs with
+`HTTPS_PROXY` set to a closed loopback port and no `GH_TOKEN` or
+`GITHUB_TOKEN`, so its one GitHub API request fails.
+
+**Steps.**
+
+1. Run the isolation block.
+
+2. Create two key pairs and a repository with two skills under the root
+   `skills`.
+
+   ```bash
+   export COSIGN_PASSWORD=
+   (cd "$WORK" && cosign generate-key-pair > /dev/null 2>&1)
+   mkdir "$WORK/b"; (cd "$WORK/b" && cosign generate-key-pair > /dev/null 2>&1)
+   git init -q -b main "$WORK/src"
+   git -C "$WORK/src" config user.email alice@acme.com
+   git -C "$WORK/src" config user.name alice
+   podium artifact scaffold --type skill --description "Close the monthly books for the finance team" "$WORK/src/skills/finance/close-books" > /dev/null
+   podium artifact scaffold --type skill --description "Pay a supplier invoice after the approval checks" "$WORK/src/skills/finance/pay-invoice" > /dev/null
+   commit() { git -C "$WORK/src" add -A && git -C "$WORK/src" commit -qm "$1"; }
+   commit "two skills"
+   cd "$WORK/src"
+   ```
+
+   **Expect.** No output. The remaining steps run in `$WORK/src`.
+
+3. Run `podium attest` with each usage error and with a root the commit does not
+   hold.
+
+   ```bash
+   podium attest --root skills --format yaml; echo "exit=$?"
+   podium attest --root skills --signed-time --max-subjects 2; echo "exit=$?"
+   podium attest --root skills --format statement --predicate-type relative/type; echo "exit=$?"
+   podium attest --root skills --predicate-type https://acme.com/scan/v1; echo "exit=$?"
+   podium attest --root ../skills; echo "exit=$?"
+   podium attest --root nothere --commit HEAD --out "$WORK/none"; echo "exit=$?"; ls "$WORK/none" 2>&1 | head -1
+   ```
+
+   **Expect.** The first five print an error that names the flag and exit 2: an
+   unknown format, `--max-subjects 2` with `--signed-time` (which needs at least
+   3), a predicate type that is not an absolute URI, a predicate type with the
+   checksums format, and a root with a `..` segment. The last prints an error
+   that names the commit and the missing directory `nothere`, exits 1, and
+   `$WORK/none` holds no file.
+
+4. Write checksums files, split them with `--max-subjects 2`, and run the default
+   again.
+
+   ```bash
+   podium attest --root skills --commit HEAD --out "$WORK/ck" > /dev/null; echo "exit=$?"; cat "$WORK"/ck/*
+   podium attest --root skills --commit HEAD --out "$WORK/ck" --max-subjects 2 > /dev/null; echo "exit=$?"
+   for f in "$WORK"/ck/*; do echo "$(basename "$f"): $(cut -c67- "$f" | tr '\n' ' ')"; done
+   podium attest --root skills --commit HEAD --out "$WORK/ck" > /dev/null; ls "$WORK/ck"
+   ```
+
+   **Expect.** The first run exits 0 and writes three lines in the `sha256sum`
+   format, `<64 hex>  .podium/layer/skills`, `<64 hex>
+   finance/close-books@0.1.0`, and `<64 hex>  finance/pay-invoice@0.1.0`. The
+   split run exits 0 and writes `podium-subjects-1.sha256:
+   .podium/layer/skills finance/close-books@0.1.0` and
+   `podium-subjects-2.sha256: .podium/layer/skills finance/pay-invoice@0.1.0`:
+   every file begins with the layer subject. The last run removes both files of
+   this layer and leaves `podium-subjects-1.sha256` as the only file.
+
+5. Run `podium attest` on the working tree without `--commit`, after adding a
+   skill whose name is not portable.
+
+   ```bash
+   podium artifact scaffold --type skill --description "Print a report in the auxiliary ledger format" "$WORK/src/skills/finance/aux" > /dev/null
+   podium attest --root skills --out "$WORK/wt" 2> "$WORK/wt.err" > /dev/null; echo "exit=$?"
+   sed "s|$WORK|\$WORK|g" "$WORK/wt.err" | cut -c1-120
+   rm -rf "$WORK/src/skills/finance/aux"
+   ```
+
+   **Expect.** `exit=0`. Standard error holds a warning that the layer lies in a
+   Git working tree and names `--commit HEAD`, and a `warning: finance/aux:`
+   line that names the segment `aux` and ends with `(lint.non_portable_name)`.
+   The warning does not change the exit status.
+
+6. Sign the statements with key `A`, import them, import them again, and import
+   them under key `B`.
+
+   ```bash
+   podium attest --root skills --commit HEAD --format statement --signed-time --out "$WORK/out" > /dev/null
+   HTTPS_PROXY=http://127.0.0.1:1 cosign attest-blob --key "$WORK/cosign.key" --statement "$WORK/out/podium-statement-1.json" \
+     --bundle "$WORK/out/a1.sigstore.json" --use-signing-config=false --tlog-upload=false --yes > /dev/null 2>&1 || echo "FAIL: cosign"
+   podium attest import "$WORK/out/a1.sigstore.json" --root skills --commit HEAD --public-key "$WORK/cosign.pub"; echo "exit=$?"
+   podium attest import "$WORK/out/a1.sigstore.json" --root skills --commit HEAD --public-key "$WORK/cosign.pub"; echo "exit=$?"
+   ls skills/.podium/attestations > "$WORK/before.txt"
+   podium attest import "$WORK/out/a1.sigstore.json" --root skills --commit HEAD --public-key "$WORK/b/cosign.pub" 2>&1 | sed "s|$WORK|\$WORK|g"; echo "exit=$?"
+   ls skills/.podium/attestations | cmp -s - "$WORK/before.txt" && echo "directory unchanged"
+   commit "sign"
+   ```
+
+   **Expect.** The first import prints `wrote skills/.podium/attestations/<64
+   hex>.sigstore.json` and `exit=0`. The second prints `unchanged` with the same
+   path and `exit=0`. The import under key `B` prints an error naming the bundle
+   and the refusal reason `signature`, and `directory unchanged` follows. The `exit=` after the pipe reports `sed` and reads 0; the error line
+   is the check.
+
+7. Check the bundles against requirements files: one that lists key `B`, one
+   that lists key `A`, one with an unknown member, and one with a P-384 key.
+
+   ```bash
+   req() { python3 -c 'import json,sys; print(json.dumps({"trust_requirements":[{"signers":[{"public_key":open(sys.argv[1]).read()}]}]}))' "$1"; }
+   req "$WORK/b/cosign.pub" > "$WORK/reqB.json"; req "$WORK/cosign.pub" > "$WORK/reqA.json"
+   podium attest check --root skills --commit HEAD --requirements "$WORK/reqB.json" | grep -E '^(refused|missing|ok)'; echo "exit=$?"
+   podium attest check --root skills --commit HEAD --requirements "$WORK/reqA.json" | grep -E '^(refused|missing|ok)'
+   python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); r["trust_requirements"][0]["signer"]=[]; print(json.dumps(r))' "$WORK/reqA.json" > "$WORK/reqX.json"
+   podium attest check --root skills --commit HEAD --requirements "$WORK/reqX.json" > /dev/null 2> "$WORK/x.err"; echo "exit=$?"; sed "s|$WORK|\$WORK|g" "$WORK/x.err"
+   openssl ecparam -name secp384r1 -genkey -noout 2>/dev/null | openssl ec -pubout 2>/dev/null > "$WORK/p384.pub"
+   req "$WORK/p384.pub" > "$WORK/req384.json"
+   podium attest check --root skills --commit HEAD --requirements "$WORK/req384.json" > /dev/null 2> "$WORK/p.err"; echo "exit=$?"; sed "s|$WORK|\$WORK|g" "$WORK/p.err"
+   ```
+
+   **Expect.** Under key `B`: `refused: <64 hex>.sigstore.json: signature`, a
+   `missing:` line for the layer subject `.podium/layer/skills` with the layer
+   digest, and one `missing:` line for each skill with its package digest. The
+   pipeline's `grep` succeeds, so read the refusal from the lines. Under key `A`:
+   an `ok:` line that names the layer subject `.podium/layer/skills` and the
+   two packages of the layer. The file with the member `signer` exits 1 with an
+   error that names the unknown field `signer`. The P-384 key exits 1 with an
+   error stating that the key is on the P-384 curve and that a key-based signer
+   takes an ECDSA P-256 key.
+
+8. Change a skill, check, sign again, and import the new bundle.
+
+   ```bash
+   sed -i.bak 's/^  version: .*/  version: 0.2.0/' skills/finance/pay-invoice/SKILL.md && rm skills/finance/pay-invoice/SKILL.md.bak
+   commit "pay-invoice 0.2.0"
+   podium attest check --root skills --commit HEAD --requirements "$WORK/reqA.json" | grep -E '^(missing|ok)'
+   podium attest --root skills --commit HEAD --format statement --signed-time --out "$WORK/out" > /dev/null
+   HTTPS_PROXY=http://127.0.0.1:1 cosign attest-blob --key "$WORK/cosign.key" --statement "$WORK/out/podium-statement-1.json" \
+     --bundle "$WORK/out/a2.sigstore.json" --use-signing-config=false --tlog-upload=false --yes > /dev/null 2>&1 || echo "FAIL: cosign"
+   podium attest import "$WORK/out/a2.sigstore.json" --root skills --commit HEAD --public-key "$WORK/cosign.pub" | cut -c1-200
+   podium attest check --root skills --commit HEAD --requirements "$WORK/reqA.json" | grep -E '^(missing|ok)'
+   ```
+
+   **Expect.** The first check prints a `missing:`
+   line for the layer subject and one for `finance/pay-invoice@0.2.0`, and none
+   for `finance/close-books@0.1.0`, which the old bundle still lists. The import
+   prints `wrote` for the new bundle and `removed <old file>: the imported
+   bundles of its signer and predicate type list its matching subjects`. The last
+   check prints the `ok:` line.
+
+9. Write the GitHub Actions workflow with the GitHub API unreachable.
+
+   ```bash
+   git remote add origin https://github.com/acme/finance-skills.git
+   git update-ref refs/remotes/origin/main HEAD
+   git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
+   unset GH_TOKEN GITHUB_TOKEN
+   HTTPS_PROXY=http://127.0.0.1:1 podium attest init --root skills 2>&1 | cut -c1-140; echo "exit=$?"
+   ls .github/workflows
+   ```
+
+   **Expect.** `Wrote .github/workflows/podium-attest.yml`, a statement that the
+   repository's visibility could not be read from the GitHub API and that the
+   preset covers a public repository, `Commit the file and push it to main. Then
+   register the layer:`, and `podium layer register --id <id> --repo
+   https://github.com/acme/finance-skills --root skills --trust-preset
+   github-actions`. `ls` lists `podium-attest.yml`.
+
+10. Read the workflow's parts. The script prints the job that holds each
+    permission, the triggers, the concurrency group, the pinned actions, and the
+    verification of the downloaded `podium` binary.
+
+    ```bash
+    python3 - .github/workflows/podium-attest.yml <<'PY'
+    import re, sys
+    lines = open(sys.argv[1]).read().split("\n")
+    job, in_jobs, perms = None, False, {}
+    for ln in lines:
+        if ln == "jobs:": in_jobs = True; continue
+        m = re.match(r"^  ([a-z-]+):$", ln)
+        if in_jobs and m: job = m.group(1)
+        m = re.match(r"^\s+(contents|id-token|attestations): (\w+)$", ln)
+        if in_jobs and m: perms.setdefault(job, []).append(m.group(1) + ":" + m.group(2))
+    print("jobs:", perms)
+    text = "\n".join(lines)
+    print("top-level permissions {}:", "\npermissions: {}\n" in text)
+    print("push main:", "branches: [main]" in text, "| ignores:", re.findall(r"- '(skills/\.podium/attestations/\*\*)'", text))
+    print("recover input:", "recover:" in text and "workflow_dispatch:" in text)
+    print("concurrency:", re.findall(r"group: (.+)", text), "| cancel-in-progress:", re.findall(r"cancel-in-progress: (\S+)", text) or "absent")
+    uses = re.findall(r"uses: ([^@\s]+)@(\S+) # (\S+)", text)
+    print("all actions pinned:", bool(uses) and all(re.fullmatch(r"[0-9a-f]{40}", c) for _, c, _ in uses), sorted({a for a, _, _ in uses}))
+    print("verify:", "gh attestation verify" in text, "release.yml@refs/tags/$PODIUM_VERSION" in text, "--deny-self-hosted-runners" in text)
+    print("version:", re.findall(r"PODIUM_VERSION: (\S+)", text))
+    print("attest/import:", "podium attest --commit HEAD --root" in text, "podium attest import --root" in text)
+    PY
+    ```
+
+    **Expect.**
+    `jobs: {'subjects': ['contents:read'], 'sign': ['contents:read',
+    'id-token:write', 'attestations:write'], 'publish': ['contents:write']}`: only
+    the signing job holds `id-token: write` and `attestations: write`, and only
+    the publishing job holds `contents: write`. `top-level permissions {}: True`,
+    `push main: True | ignores: ['skills/.podium/attestations/**']`, `recover
+    input: True`, and `concurrency: ['podium-attest-${{ github.ref }}'] |
+    cancel-in-progress: ['false']` or `absent`: no run of the group cancels a
+    run in progress. Every `uses:` names a 40-digit commit with
+    its tag in a comment (`all actions pinned: True`), among them
+    `actions/attest-build-provenance`. `verify: True True True`. `version:`
+    names the release whose binaries the workflow installs, and `attest/import:
+    True True`.
+
+11. Run `podium attest init` again, with `--force`, with conflicting flags, below
+    the top of the tree, and against a remote that is not on `github.com`.
+
+    ```bash
+    HTTPS_PROXY=http://127.0.0.1:1 podium attest init --root skills > /dev/null 2> "$WORK/i1.err"; echo "exit=$?"; cut -c1-100 "$WORK/i1.err"
+    HTTPS_PROXY=http://127.0.0.1:1 podium attest init --root skills --force > /dev/null 2>&1; echo "exit=$?"
+    podium attest init --reusable --root skills > /dev/null 2>&1; echo "exit=$?"
+    podium attest init --root skills --root skills > /dev/null 2>&1; echo "exit=$?"
+    (cd skills && podium attest init > /dev/null 2>&1); echo "exit=$?"
+    git remote set-url origin https://git.acme.com/acme/finance-skills.git
+    podium attest init --root skills --force > /dev/null 2> "$WORK/i2.err"; echo "exit=$?"; cut -c1-160 "$WORK/i2.err"
+    ```
+
+    **Expect.** `exit=1` with an error that the file exists and that `--force`
+    replaces it; `exit=0` with `--force`; `exit=2` for `--reusable` beside
+    `--root`; `exit=2` for a root named twice; `exit=1` below the top of the
+    working tree; and `exit=1` for the `git.acme.com` remote, with a message
+    that names the path for other CI systems, which signs the statements of
+    `podium attest --format statement` with a keyless signing tool.
+
+**Cleanup.**
+
+```bash
+cd "$REAL_HOME"
+rm -rf "$WORK"
+```
+
+---
+
+## S145: `podium sync` and `podium verify` check author attestations under a consumer policy, pin signers, and keep the overlay off `require` IDs
+
+**Goal.** Validate the consumer check of `podium sync` and `podium verify`
+against a registry that serves key-signed artifacts: a policy file named in the
+user's `~/.podium/sync.yaml` admits the artifacts and the version 2 lock records
+the package digest and the accepted bundle, every user source contributes so a
+second file that trusts another key refuses the record, `warn` writes with a
+warning, a policy that does not load stops the run with exit status 2, a
+repository source cannot lower a user's `require`, `pin_signers` refuses a
+change of signer, and the workspace overlay does not replace a `require` ID
+unless the user's file sets `overlay: allow`.
+
+**Covers.** `defaults.attestation` (`policy`, `policy_file`, `overlay`,
+`pin_signers`), `PODIUM_ATTESTATION_POLICY` and
+`PODIUM_ATTESTATION_POLICY_FILE`, key-based signers in a consumer policy file,
+the version 2 lock members `package_digest` and `attestations`, the `rejected:`
+line and the kept output, `materialize.attestation_invalid` (`signature`),
+`materialize.attestation_untrusted` (`user_rule`, `pinned_signer`, `overlay`),
+`config.attestation_policy_unavailable`, the `signer change:` line, and
+`podium verify <artifact>`.
+
+**Why by hand.** A person reads each `rejected:` line, the lock file, and the
+files on disk after each run, which is what a developer meets in a workspace.
+
+**Prerequisites.** `git`, `python3`, `curl`, and `cosign` (run with 3.0.6) on
+`PATH`.
+
+**Steps.**
+
+1. Run the isolation block.
+
+2. Create key pairs `A` and `B`, a repository that holds the layer `finance`
+   signed with `A`, a folder that holds the unsigned layer `team`, and the
+   helpers of S141 step 2.
+
+   ```bash
+   export COSIGN_PASSWORD=
+   (cd "$WORK" && cosign generate-key-pair > /dev/null 2>&1)
+   mkdir "$WORK/b"; (cd "$WORK/b" && cosign generate-key-pair > /dev/null 2>&1)
+   git init -q -b main "$WORK/src"
+   git -C "$WORK/src" config user.email alice@acme.com
+   git -C "$WORK/src" config user.name alice
+   podium artifact scaffold --type skill --description "Close the monthly books for the finance team" "$WORK/src/skills/finance/close-books" > /dev/null
+   podium artifact scaffold --type skill --description "Pay a supplier invoice after the approval checks" "$WORK/src/skills/finance/pay-invoice" > /dev/null
+   podium artifact scaffold --type skill --description "Keep meeting notes for the team in one format" "$WORK/team/team/notes" > /dev/null
+   commit() { git -C "$WORK/src" add -A && git -C "$WORK/src" commit -qm "$1"; }
+   stmts() { rm -rf "$WORK/out"; podium attest "$WORK/src" --root skills --commit HEAD --format statement --signed-time --out "$WORK/out" > /dev/null; }
+   sign() { for f in "$WORK"/out/podium-statement-*.json; do
+       HTTPS_PROXY=http://127.0.0.1:1 cosign attest-blob --key "${1:-$WORK/cosign.key}" --statement "$f" \
+         --bundle "$f.sigstore.json" --use-signing-config=false --tlog-upload=false --yes > /dev/null 2>&1 \
+         || echo "FAIL: cosign did not sign $f"; done; }
+   imp() { (cd "$WORK/src" && podium attest import "$WORK"/out/*.sigstore.json --root skills --commit HEAD --public-key "${1:-$WORK/cosign.pub}" > /dev/null); }
+   commit "two skills"; stmts; sign; imp; commit "sign A"
+   policy() { python3 - "$@" <<'PY'
+   import json, sys
+   out, mode, keys = sys.argv[1], sys.argv[2], sys.argv[3:]
+   rule = {"ids": ["finance/**"], "mode": mode, "requirements": [{"signers": [{"public_key": open(k).read()} for k in keys]}]}
+   json.dump({"version": 1, "rules": [rule, {"ids": ["**"], "mode": "none"}]}, open(out, "w"), indent=2)
+   PY
+   }
+   ```
+
+   **Expect.** No output.
+
+3. Start the registry, register `finance` under `require` with both keys and
+   `team` with no policy, and ingest both.
+
+   ```bash
+   export PODIUM_ATTESTATION_TRUSTED_ROOT_FILE="$PODIUM_REPO/pkg/sign/embedded/public-good.trusted_root.json"
+   podium serve --standalone --no-embeddings --bind 127.0.0.1:8645 > "$WORK/srv.log" 2>&1 & SRV=$!
+   curl -s --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:8645/healthz
+   server_alive "$SRV" "$WORK/srv.log"
+   export PODIUM_REGISTRY=http://127.0.0.1:8645
+   podium layer register --id finance --repo "file://$WORK/src" --ref main --root skills --trust require \
+     --trust-public-key "$WORK/cosign.pub" --trust-public-key "$WORK/b/cosign.pub" > /dev/null 2>&1; echo "exit=$?"
+   podium layer register --id team --local "$WORK/team" > /dev/null 2>&1; echo "exit=$?"
+   podium layer reingest finance > /dev/null; podium layer reingest team > /dev/null; echo "exit=$?"
+   KA="sha256:$(openssl pkey -pubin -in "$WORK/cosign.pub" -outform DER | shasum -a 256 | cut -c1-64)"
+   KB="sha256:$(openssl pkey -pubin -in "$WORK/b/cosign.pub" -outform DER | shasum -a 256 | cut -c1-64)"
+   ```
+
+   **Expect.** `exit=0` three times.
+
+4. Name a policy file that trusts keys `A` and `B` for `finance/**` in the
+   user's `~/.podium/sync.yaml`, sync, and read the lock.
+
+   ```bash
+   mkdir -p "$HOME/.podium"
+   policy "$HOME/.podium/acme-policy.json" require "$WORK/cosign.pub" "$WORK/b/cosign.pub"
+   printf 'defaults:\n  attestation:\n    policy_file: acme-policy.json\n' > "$HOME/.podium/sync.yaml"
+   podium sync --registry "$PODIUM_REGISTRY" --harness claude-code --target "$WORK/ws" > "$WORK/s4.out" 2>&1; echo "exit=$?"
+   grep -E '^  - |^rejected' "$WORK/s4.out"
+   python3 - "$WORK/ws/.podium/sync.lock" "$KA" <<'PY'
+   import re, sys
+   t = open(sys.argv[1]).read()
+   print("lock version:", re.search(r"^version: (\d+)", t, re.M).group(1))
+   for block in re.split(r"\n    - id: ", t)[1:]:
+       aid = block.split("\n", 1)[0]
+       pd = re.search(r"package_digest: (\S+)", block)
+       ids = re.findall(r"identity: (\S+)", block)
+       print(aid, "package_digest" if pd else "no package_digest", ["key A" if i == sys.argv[2] else i for i in ids])
+   PY
+   [ "$(grep -A9 'id: finance/close-books' "$WORK/ws/.podium/sync.lock" | awk '/package_digest:/{print $2}')" = \
+     "$({ podium artifact show finance/close-books >/dev/null; } 2>&1 | awk '/^package_digest:/{print $2}')" ] && echo "lock digest equals the registry's"
+   ```
+
+   **Expect.** `exit=0`. The listing names `finance/close-books [finance]`,
+   `finance/pay-invoice [finance]`, and `team/notes [team]`, and no `rejected:`
+   line follows. `lock version: 2`, then `finance/close-books package_digest
+   ['key A']`, `finance/pay-invoice package_digest ['key A']`, and `team/notes
+   no package_digest []`: the lock records the digest and the accepted bundle's
+   signer for an artifact whose check accepted a bundle, and nothing for an ID
+   under `none`. `lock digest equals the registry's` follows.
+
+5. Check one artifact of each rule with `podium verify`.
+
+   ```bash
+   podium verify finance/close-books 2>&1 | sed "s|$KA|<key A>|"; echo "exit=$?"
+   podium verify team/notes 2>&1; echo "exit=$?"
+   ```
+
+   **Expect.** For `finance/close-books`: `request binding: ok`, `attestation:
+   mode require`, `attestation: ok`, `package_digest: sha256:<hex>`,
+   `requirement 1: bundle sha256:<hex> signer instance="" issuer=""
+   identity="<key A>" attested_time=<time>`, and `verify ok`. For `team/notes`:
+   `request binding: ok`, `attestation: mode none`, a line that the check did
+   not run because the ID resolves to `none`, and `verify ok`. Read each
+   command's status from its output; the `exit=` after the pipe reports `sed`.
+
+6. Add a second user source, `PODIUM_ATTESTATION_POLICY_FILE`, that trusts key
+   `B` alone, edit a materialized file, and sync and verify again.
+
+   ```bash
+   policy "$WORK/only-b.json" require "$WORK/b/cosign.pub"
+   printf '\nlocal edit\n' >> "$WORK/ws/.claude/skills/close-books/SKILL.md"
+   PODIUM_ATTESTATION_POLICY_FILE="$WORK/only-b.json" podium sync --registry "$PODIUM_REGISTRY" --harness claude-code --target "$WORK/ws" > "$WORK/s6.out" 2>&1; echo "exit=$?"
+   grep -E '^  - |^rejected' "$WORK/s6.out"
+   tail -n 1 "$WORK/ws/.claude/skills/close-books/SKILL.md"
+   PODIUM_ATTESTATION_POLICY_FILE="$WORK/only-b.json" podium verify finance/close-books > "$WORK/v6.out" 2> "$WORK/v6.err"; echo "exit=$?"
+   grep '^attestation:' "$WORK/v6.out"; cat "$WORK/v6.err"
+   ```
+
+   **Expect.** `exit=1`. The listing names `team/notes [team]` alone, followed
+   by `rejected: finance/close-books (materialize.attestation_invalid):
+   materialize.attestation_invalid (signature): <reason>; the previous sync
+   output was kept` and the same line for `finance/pay-invoice`. `local edit` is still the last line of the file: the
+   refused record wrote nothing over the earlier output. The verify exits 1,
+   prints `attestation: mode require` and a line that begins `attestation:
+   refused: materialize.attestation_invalid (signature)`, and standard error says the delivery signature verifies
+   and the record is refused. The second source did not replace the first: the
+   record had to meet both.
+
+7. Make the second source a `warn` rule and sync into a new target.
+
+   ```bash
+   policy "$WORK/only-b-warn.json" warn "$WORK/b/cosign.pub"
+   PODIUM_ATTESTATION_POLICY_FILE="$WORK/only-b-warn.json" podium sync --registry "$PODIUM_REGISTRY" --harness claude-code --target "$WORK/ws-warn" > "$WORK/s7.out" 2>&1; echo "exit=$?"
+   grep -E '^  - |^rejected|^warning' "$WORK/s7.out"
+   ```
+
+   **Expect.** `exit=0`. All three artifacts are listed, and two lines follow:
+   `warning: finance/close-books: materialize.attestation_invalid (constraint
+   signature)` and the same for `finance/pay-invoice`.
+
+8. Stop the run with policies that do not load, in a user file, in the
+   environment, and through `--check`.
+
+   ```bash
+   cp "$HOME/.podium/sync.yaml" "$WORK/sync.yaml.good"
+   printf 'defaults:\n  attestation:\n    policy: strict\n' > "$HOME/.podium/sync.yaml"
+   podium sync --registry "$PODIUM_REGISTRY" --harness claude-code --target "$WORK/ws-x" 2>&1 | sed "s|$WORK|\$WORK|g" | cut -c1-160; echo "--"
+   podium sync --registry "$PODIUM_REGISTRY" --harness claude-code --target "$WORK/ws-x" > /dev/null 2>&1; echo "exit=$?"
+   printf 'defaults:\n  attestations:\n    policy: require\n' > "$HOME/.podium/sync.yaml"
+   podium sync --registry "$PODIUM_REGISTRY" --harness claude-code --target "$WORK/ws-x" > /dev/null 2>&1; echo "exit=$?"
+   podium sync --check --registry "$PODIUM_REGISTRY" --harness claude-code --target "$WORK/ws-x" > /dev/null 2>&1; echo "check exit=$?"
+   cp "$WORK/sync.yaml.good" "$HOME/.podium/sync.yaml"
+   PODIUM_ATTESTATION_POLICY=strict podium sync --registry "$PODIUM_REGISTRY" --harness claude-code --target "$WORK/ws-x" > /dev/null 2>&1; echo "exit=$?"
+   PODIUM_ATTESTATION_POLICY_FILE="$WORK/missing.json" podium verify finance/close-books > /dev/null 2>&1; echo "verify exit=$?"
+   ls "$WORK/ws-x" 2>&1 | head -1
+   ```
+
+   **Expect.** The first run prints an `error:` line with
+   `config.attestation_policy_unavailable` that names
+   `$WORK/home/.podium/sync.yaml`, the key `defaults.attestation.policy`, and
+   the value `strict`. Each later command exits 2: the same value, the
+   unknown key `defaults.attestations`, the same file under `--check`, the
+   environment value `strict`, and a policy file that cannot be read under
+   `podium verify`. `$WORK/ws-x` does not exist, because no run sent a request.
+
+9. Set `require` from the environment with no policy file in any user source,
+   then from the environment with a workspace `sync.yaml` that sets `none`.
+
+   ```bash
+   mv "$HOME/.podium/sync.yaml" "$WORK/sync.yaml.off"
+   PODIUM_ATTESTATION_POLICY=require podium sync --registry "$PODIUM_REGISTRY" --harness claude-code --target "$WORK/ws-r" 2>&1 | grep '^rejected' | cut -c1-150
+   mkdir -p "$WORK/proj/.podium"
+   printf 'defaults:\n  attestation:\n    policy: none\n    overlay: allow\n' > "$WORK/proj/.podium/sync.yaml"
+   (cd "$WORK/proj" && PODIUM_ATTESTATION_POLICY=require podium sync --registry "$PODIUM_REGISTRY" --harness claude-code --target "$WORK/ws-r2" 2>&1 | grep -E '^rejected|overlay' | sed "s|$WORK|\$WORK|g" | cut -c1-200)
+   mv "$WORK/sync.yaml.off" "$HOME/.podium/sync.yaml"
+   ```
+
+   **Expect.** The first run prints `rejected: <id> (materialize.attestation_untrusted):
+   materialize.attestation_untrusted (user_rule): <reason>` for each of the
+   three IDs. The second run
+   prints the same three refusals, and a line that names the workspace file's
+   `overlay` key as ignored: a repository source lowers no mode a user source
+   sets, and it cannot set `overlay`.
+
+10. Pin the signers, then change `finance/close-books` and sign the new version
+    with key `B`, which both the registry and the policy accept.
+
+    ```bash
+    printf 'defaults:\n  attestation:\n    policy_file: acme-policy.json\n    pin_signers: true\n' > "$HOME/.podium/sync.yaml"
+    sed -i.bak 's/^  version: .*/  version: 0.2.0/' "$WORK/src/skills/finance/close-books/SKILL.md" && rm "$WORK/src/skills/finance/close-books/SKILL.md.bak"
+    commit "close-books 0.2.0"; stmts; sign "$WORK/b/cosign.key"; imp "$WORK/b/cosign.pub"; commit "sign B"
+    podium layer reingest finance > /dev/null; echo "exit=$?"
+    podium sync --dry-run --registry "$PODIUM_REGISTRY" --harness claude-code --target "$WORK/ws" 2>&1 | grep -E '^signer change|^rejected' | sed "s|$KA|<key A>|; s|$KB|<key B>|" | cut -c1-200
+    podium sync --registry "$PODIUM_REGISTRY" --harness claude-code --target "$WORK/ws" > /dev/null 2>&1; echo "exit=$?"
+    grep -c 'local edit' "$WORK/ws/.claude/skills/close-books/SKILL.md"
+    printf 'defaults:\n  attestation:\n    policy_file: acme-policy.json\n' > "$HOME/.podium/sync.yaml"
+    podium sync --registry "$PODIUM_REGISTRY" --harness claude-code --target "$WORK/ws" 2>&1 | grep -E '^signer change|^rejected' | sed "s|$KA|<key A>|; s|$KB|<key B>|" | cut -c1-200
+    grep -A3 'id: finance/close-books' "$WORK/ws/.podium/sync.lock" | grep version
+    ```
+
+    **Expect.** The reingest exits 0. The new version of `finance/close-books`
+    links the bundle of key `B` alone, and the unchanged `finance/pay-invoice`
+    now links the bundles of both keys, both of which meet the requirement. The
+    dry run prints `signer change: finance/close-books: signers added [key <key
+    B>], removed [key <key A>]` and, on every run, `signer change:
+    finance/pay-invoice: signers added [key <key B>], removed []`, then a
+    `rejected: <id> (materialize.attestation_untrusted):
+    materialize.attestation_untrusted
+    (pinned_signer): ...; the previous sync output would be kept`. The real run
+    exits 1 and keeps the earlier file (`grep` prints `1`). Without
+    `pin_signers`, the run prints the two `signer change:` lines and no
+    `rejected:` line, and the lock records `version: 0.2.0`.
+
+11. Put a workspace overlay copy of `finance/close-books` and of `team/notes`
+    beside the registry, and sync under the default `overlay`, under `overlay:
+    allow`, and under `overlay: deny`.
+
+    ```bash
+    mkdir -p "$WORK/overlay/finance/close-books" "$WORK/overlay/team/notes"
+    printf -- '---\nname: close-books\ndescription: Overlay copy of close-books from the workspace\n---\n\nfrom-overlay\n' > "$WORK/overlay/finance/close-books/SKILL.md"
+    printf -- '---\nname: notes\ndescription: Overlay copy of notes from the workspace\n---\n\nfrom-overlay\n' > "$WORK/overlay/team/notes/SKILL.md"
+    ov() { podium sync --registry "$PODIUM_REGISTRY" --harness claude-code --target "$WORK/ws-ov" --overlay "$WORK/overlay" 2>&1 | grep -E 'overlay' | cut -c1-140
+      echo "close-books from overlay: $(grep -c from-overlay "$WORK/ws-ov/.claude/skills/close-books/SKILL.md"), notes from overlay: $(grep -c from-overlay "$WORK/ws-ov/.claude/skills/notes/SKILL.md")"; }
+    ov
+    printf 'defaults:\n  attestation:\n    policy_file: acme-policy.json\n    overlay: allow\n' > "$HOME/.podium/sync.yaml"; ov
+    printf 'defaults:\n  attestation:\n    policy_file: acme-policy.json\n    overlay: deny\n' > "$HOME/.podium/sync.yaml"; ov
+    ```
+
+    **Expect.** Default: the listing line `team/notes [overlay]`, a line that
+    begins `warning: finance/close-books: materialize.attestation_untrusted
+    (constraint overlay)`, and `close-books from overlay: 0, notes
+    from overlay: 1`: the overlay applies to the ID under `none` and not to the
+    ID under `require`. `overlay: allow`: the listing lines
+    `finance/close-books [overlay]` and `team/notes [overlay]`,
+    `finance/close-books: served from overlay (was finance)`, and `close-books
+    from overlay: 1, notes from overlay: 1`. `overlay: deny`:
+    `finance/close-books: served from finance (was overlay)`, `team/notes:
+    served from team (was overlay)`, and `close-books from overlay: 0, notes from
+    overlay: 0`: `deny` applies no overlay copy.
+
+**Cleanup.**
+
+```bash
+kill "$SRV" 2>/dev/null; wait "$SRV" 2>/dev/null
+rm -rf "$WORK"
+```
+
+---
+
+## S146: Output ownership skips a contested skill directory and holds it until `podium output release`, and a marketplace render fails its target on a refused record
+
+**Goal.** Validate output ownership and the marketplace render under a consumer
+policy. Two IDs whose last segment is `pay` contest the skill directory
+`.claude/skills/pay/`, and the ID under `require` keeps it while the ID under
+`none` is skipped. The `require` ID's paths stay reserved after a sync removes
+its output, until `podium output release` ends the hold. A `kind: marketplace`
+target checks each record a plugin selects, fails the whole target before it
+writes when one is refused, and fails on a contested component file whatever the
+modes.
+
+**Covers.** `materialize.output_conflict` (`directory`), `.podium/outputs.json`
+and its `reserved` units, `podium output release`, the no-policy consumer that
+refuses to write over recorded output, the marketplace render under
+`PODIUM_ATTESTATION_POLICY` and `PODIUM_ATTESTATION_POLICY_FILE`, a refused
+record failing the target with the remote unchanged, `warn` in a render, a record
+no plugin selects going unchecked, and a render that carries no bundle and
+records no attestation member in its lock.
+
+**Why by hand.** A person reads the files on disk, the output record, and the
+pushed repository after each run.
+
+**Prerequisites.** `git`, `python3`, `curl`, and `cosign` (run with 3.0.6) on
+`PATH`. The marketplace remote is a local bare repository. Set a git identity
+for the render's commits:
+
+```bash
+export GIT_AUTHOR_NAME="podium-bot" GIT_AUTHOR_EMAIL="bot@acme.com"
+export GIT_COMMITTER_NAME="podium-bot" GIT_COMMITTER_EMAIL="bot@acme.com"
+```
+
+**Steps.**
+
+1. Run the isolation block, then the git identity exports above.
+
+2. Create key pairs `A` and `B`, the layer `finance` with `finance/close-books`
+   and `finance/pay` signed with `A`, and the unsigned layer `team` with
+   `team/pay` and `team/notes`.
+
+   ```bash
+   export COSIGN_PASSWORD=
+   (cd "$WORK" && cosign generate-key-pair > /dev/null 2>&1)
+   mkdir "$WORK/b"; (cd "$WORK/b" && cosign generate-key-pair > /dev/null 2>&1)
+   git init -q -b main "$WORK/src"
+   podium artifact scaffold --type skill --description "Close the monthly books for the finance team" "$WORK/src/skills/finance/close-books" > /dev/null
+   podium artifact scaffold --type skill --description "Pay a vendor through the finance approval flow" "$WORK/src/skills/finance/pay" > /dev/null
+   podium artifact scaffold --type skill --description "Pay for team lunches from the team budget" "$WORK/team/team/pay" > /dev/null
+   podium artifact scaffold --type skill --description "Keep meeting notes for the team in one format" "$WORK/team/team/notes" > /dev/null
+   git -C "$WORK/src" add -A && git -C "$WORK/src" commit -qm "skills"
+   podium attest "$WORK/src" --root skills --commit HEAD --format statement --signed-time --out "$WORK/out" > /dev/null
+   HTTPS_PROXY=http://127.0.0.1:1 cosign attest-blob --key "$WORK/cosign.key" --statement "$WORK/out/podium-statement-1.json" \
+     --bundle "$WORK/out/a.sigstore.json" --use-signing-config=false --tlog-upload=false --yes > /dev/null 2>&1 || echo "FAIL: cosign"
+   (cd "$WORK/src" && podium attest import "$WORK/out/a.sigstore.json" --root skills --commit HEAD --public-key "$WORK/cosign.pub" > /dev/null)
+   git -C "$WORK/src" add -A && git -C "$WORK/src" commit -qm "sign"
+   policy() { python3 - "$@" <<'PY'
+   import json, sys
+   out, mode, key = sys.argv[1:4]
+   rule = {"ids": ["finance/**"], "mode": mode, "requirements": [{"signers": [{"public_key": open(key).read()}]}]}
+   json.dump({"version": 1, "rules": [rule, {"ids": ["**"], "mode": "none"}]}, open(out, "w"), indent=2)
+   PY
+   }
+   ```
+
+   **Expect.** No output.
+
+3. Start the registry, register both layers, and ingest them.
+
+   ```bash
+   export PODIUM_ATTESTATION_TRUSTED_ROOT_FILE="$PODIUM_REPO/pkg/sign/embedded/public-good.trusted_root.json"
+   podium serve --standalone --no-embeddings --bind 127.0.0.1:8646 > "$WORK/srv.log" 2>&1 & SRV=$!
+   curl -s --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:8646/healthz
+   server_alive "$SRV" "$WORK/srv.log"
+   export PODIUM_REGISTRY=http://127.0.0.1:8646
+   podium layer register --id finance --repo "file://$WORK/src" --ref main --root skills --trust require --trust-public-key "$WORK/cosign.pub" > /dev/null 2>&1
+   podium layer register --id team --local "$WORK/team" > /dev/null 2>&1
+   podium layer reingest finance > /dev/null; podium layer reingest team > /dev/null; echo "exit=$?"
+   ```
+
+   **Expect.** `exit=0`.
+
+4. Sync a workspace under a policy that sets `finance/**` to `require` and every
+   other ID to `none`.
+
+   ```bash
+   mkdir -p "$HOME/.podium"; policy "$HOME/.podium/acme-policy.json" require "$WORK/cosign.pub"
+   printf 'defaults:\n  attestation:\n    policy_file: acme-policy.json\n' > "$HOME/.podium/sync.yaml"
+   syncws() { podium sync --registry "$PODIUM_REGISTRY" --harness claude-code --target "$WORK/ws" "$@" > "$WORK/s.out" 2>&1; echo "exit=$?"; grep -E '^  - |^rejected' "$WORK/s.out"; }
+   syncws
+   grep '^description' "$WORK/ws/.claude/skills/pay/SKILL.md"
+   python3 -c 'import json,sys; [print(u["kind"], u["path"], u["id"], u["reserved"]) for u in json.load(open(sys.argv[1]))["units"] if "pay" in u["path"]]' "$WORK/ws/.podium/outputs.json"
+   ls "$WORK/ws/.podium"
+   ```
+
+   **Expect.** `exit=1`. The listing names `finance/close-books`, `finance/pay`,
+   and `team/notes`, and a `rejected: team/pay (materialize.output_conflict):
+   materialize.output_conflict (directory):` line that names `team/pay`,
+   `finance/pay`, and `.claude/skills/pay/` follows. The skill directory holds the description of
+   `finance/pay`. The output record lists `directory .claude/skills/pay
+   finance/pay False` and `file .claude/skills/pay/SKILL.md finance/pay False`.
+   `.podium` holds `outputs.json` and `sync.lock`. The run created
+   `outputs.json.lock` before it read the record and removed it after it
+   replaced the record, so no lock remains.
+
+5. Sync without `finance/pay`, release its hold, and sync again.
+
+   ```bash
+   syncws --exclude 'finance/pay'
+   ls "$WORK/ws/.claude/skills"
+   python3 -c 'import json,sys; [print(u["path"], u["id"], u["reserved"]) for u in json.load(open(sys.argv[1]))["units"] if "pay" in u["path"]]' "$WORK/ws/.podium/outputs.json"
+   podium output release finance/pay --target "$WORK/ws" | sed "s|$WORK|\$WORK|"
+   podium output release finance/nothing --target "$WORK/ws" 2>&1 | sed "s|$WORK|\$WORK|"
+   syncws --exclude 'finance/pay'
+   grep '^description' "$WORK/ws/.claude/skills/pay/SKILL.md"
+   ```
+
+   **Expect.** The first sync exits 1 and still rejects `team/pay` with the same
+   line, and `ls` no longer lists `pay`: the sync removed the output of
+   `finance/pay` and kept its paths reserved, as the record's `True` values
+   show. The release prints `released finance/pay at $WORK/ws`, and the release
+   of an ID the record does not hold prints an error that the output record
+   lists no unit of `finance/nothing`. The last sync exits 0, lists `team/pay`,
+   and the skill directory holds the description of `team/pay`.
+
+6. Remove the policy and sync every artifact into the workspace whose output
+   record lists `team/pay` at `.claude/skills/pay/`.
+
+   ```bash
+   mv "$HOME/.podium/sync.yaml" "$WORK/sync.yaml.off"
+   syncws
+   grep '^description' "$WORK/ws/.claude/skills/pay/SKILL.md"
+   mv "$WORK/sync.yaml.off" "$HOME/.podium/sync.yaml"
+   ```
+
+   **Expect.** `exit=1` and no listed artifact. Four `rejected:` lines follow,
+   each `materialize.output_conflict (file)`. One names `finance/pay`,
+   `team/pay`, and `.claude/skills/pay/SKILL.md`. Each of the other three, for
+   `finance/close-books`, `team/notes`, and `team/pay`, names its ID,
+   names the unit `.claude/skills/<name>/SKILL.md` that the output record
+   lists under that same ID, and ends with `the previous sync output was
+   kept`. The directory still holds the description of `team/pay`. A consumer
+   with no policy runs no attestation check, so it refuses a record whose
+   output would write a file that the output record lists under any ID, the ID
+   of the unit included, with `materialize.output_conflict`, and writes no unit
+   (§6.6.2 *A consumer with no policy*).
+
+7. Create a bare remote and a `kind: marketplace` target whose plugin selects
+   `finance/**`, and render under a policy in the job's environment that trusts
+   key `A`.
+
+   ```bash
+   git init -q --bare -b main "$WORK/remote.git"
+   git -C "$WORK" init -q -b main seed; git -C "$WORK/seed" commit -q --allow-empty -m init
+   git -C "$WORK/seed" push -q "$WORK/remote.git" main
+   mkdir -p "$WORK/mp/.podium"
+   mp() { cat > "$WORK/mp/.podium/sync.yaml" <<YAML
+   defaults:
+     registry: $PODIUM_REGISTRY
+   targets:
+     - id: acme-agents
+       kind: marketplace
+       target: $WORK/mp/build
+       git:
+         remote: $WORK/remote.git
+         branch: main
+       harnesses: [claude-code]
+       plugins:
+         - name: pack
+           include: [$1]
+       workflow:
+         prepare:
+           - sh: 'rm -rf "\$PODIUM_WORKDIR" && git clone -q --branch "\$PODIUM_GIT_BRANCH" "\$PODIUM_GIT_REMOTE" "\$PODIUM_WORKDIR"'
+         publish:
+           - run: ["git", "-C", "\$PODIUM_WORKDIR", "add", "-A"]
+           - run: ["git", "-C", "\$PODIUM_WORKDIR", "commit", "-q", "-m", "sync"]
+             skip_if_no_changes: true
+           - run: ["git", "-C", "\$PODIUM_WORKDIR", "push", "-q", "origin", "\$PODIUM_GIT_BRANCH"]
+   YAML
+   }
+   tip() { git -C "$WORK/remote.git" rev-parse main; }
+   policy "$WORK/pA.json" require "$WORK/cosign.pub"; policy "$WORK/pB.json" require "$WORK/b/cosign.pub"; policy "$WORK/pBw.json" warn "$WORK/b/cosign.pub"
+   mp '"finance/**"'
+   T0="$(tip)"
+   PODIUM_ATTESTATION_POLICY=require PODIUM_ATTESTATION_POLICY_FILE="$WORK/pA.json" podium sync --config "$WORK/mp/.podium/sync.yaml" > "$WORK/m7.out" 2>&1; echo "exit=$?"
+   grep -E '^  - |^published' "$WORK/m7.out"; [ "$(tip)" != "$T0" ] && echo "pushed"
+   git -C "$WORK/remote.git" ls-tree -r --name-only main | grep -c -i -E 'sigstore|attestation|provenance'
+   git -C "$WORK/remote.git" show main:.podium/sync.lock | grep -c -E 'attestations:|package_digest:'
+   ```
+
+   **Expect.** `exit=0`, the listing names `finance/close-books` and
+   `finance/pay`, `published: true`, and `pushed`. Both counts are `0`: the
+   rendered tree carries no bundle or provenance file, and the render's lock
+   records no attestation member.
+
+8. Render under a policy that trusts key `B` alone, then under the same policy
+   as `warn`.
+
+   ```bash
+   T1="$(tip)"
+   PODIUM_ATTESTATION_POLICY=require PODIUM_ATTESTATION_POLICY_FILE="$WORK/pB.json" podium sync --config "$WORK/mp/.podium/sync.yaml" 2>&1 | grep -v '^== ' | cut -c1-200; echo "--"
+   PODIUM_ATTESTATION_POLICY=require PODIUM_ATTESTATION_POLICY_FILE="$WORK/pB.json" podium sync --config "$WORK/mp/.podium/sync.yaml" > /dev/null 2>&1; echo "exit=$?"
+   [ "$(tip)" = "$T1" ] && echo "remote unchanged"
+   PODIUM_ATTESTATION_POLICY_FILE="$WORK/pBw.json" podium sync --config "$WORK/mp/.podium/sync.yaml" > "$WORK/m8.out" 2>&1; echo "exit=$?"; grep '^warning' "$WORK/m8.out"
+   ```
+
+   **Expect.** The refused render prints a line for the target `acme-agents`
+   that names `finance/close-books`, `materialize.attestation_invalid`, and the
+   constraint `(signature)`, exits 1, and
+   `remote unchanged` follows: the target failed before it wrote, and no
+   `publish` command ran. The `warn` render exits 0 and prints `warning:
+   finance/close-books: materialize.attestation_invalid (constraint signature)`
+   and the same for `finance/pay`.
+
+9. Select only `team/notes` under the key `B` policy, then select `finance/pay`
+   and `team/pay` together under the key `A` policy.
+
+   ```bash
+   mp '"team/notes"'
+   PODIUM_ATTESTATION_POLICY_FILE="$WORK/pB.json" podium sync --config "$WORK/mp/.podium/sync.yaml" > /dev/null 2>&1; echo "exit=$?"
+   mp '"finance/pay", "team/pay"'
+   T2="$(tip)"
+   PODIUM_ATTESTATION_POLICY_FILE="$WORK/pA.json" podium sync --config "$WORK/mp/.podium/sync.yaml" 2>&1 | grep 'output_conflict' | cut -c1-200
+   [ "$(tip)" = "$T2" ] && echo "remote unchanged"
+   ```
+
+   **Expect.** The `team/notes` render exits 0: a `finance` record that no
+   plugin selects is not checked. The second render prints a line for the
+   target `acme-agents` that names `finance/pay`,
+   `materialize.output_conflict (directory)`, `team/pay`, and
+   `claude/pack/skills/pay/`, the skill directory of the plugin `pack` in the
+   Claude tree, and `remote unchanged` follows.
+
+**Cleanup.**
+
+```bash
+kill "$SRV" 2>/dev/null; wait "$SRV" 2>/dev/null
+rm -rf "$WORK"
+```
+
+---
+
+## S147: `podium-mcp` checks author attestations on each load under `require` and `warn`, and refuses an uncached bundle offline
+
+**Goal.** Validate the attestation check of `podium-mcp` against a registry that
+serves key-signed artifacts: a load under a policy that trusts the signing key
+returns the artifact, a load under a policy that trusts another key is refused
+under `require` and carries an `attestation_warning` under `warn`, a malformed
+ID is refused before any request, an offline load whose bundle is not cached is
+refused, and a policy file that does not load refuses the start.
+
+**Covers.** The `podium-mcp` attestation check after the delivery check,
+`PODIUM_ATTESTATION_POLICY_FILE` as a repository source, the attestation cache
+under `${PODIUM_CACHE_DIR}/attestations/`, `materialize.attestation_invalid`
+(`signature`), the `attestation_warning` member, the well-formed rule,
+`PODIUM_CACHE_MODE=offline-only` with `materialize.attestation_missing`, and the
+start refusal `config.attestation_policy_unavailable`.
+
+**Why by hand.** A person reads the MCP tool results that a harness would show,
+including the warning text a `warn` policy places in a successful result.
+
+**Prerequisites.**
+
+- `git`, `python3`, `curl`, and `cosign` (run with 3.0.6) on `PATH`.
+- `podium-mcp` reads `~/.podium/sync.yaml` from the home directory that the
+  account database records rather than from `HOME`, so the isolation block does not
+  redirect it. The scenario sets `PODIUM_VERIFY_SIGNATURES=always` and names its
+  policy through the environment of `podium-mcp`. When the operator's own
+  `~/.podium/sync.yaml` sets a `defaults.attestation` block, its rules add to
+  the scenario's, and the results can differ; run the scenario under an account
+  whose file sets none. The overlay rules of `podium-mcp` follow the user
+  sources alone, so S145 covers the overlay through `podium sync` instead.
+
+**Steps.**
+
+1. Run the isolation block.
+
+2. Create key pairs `A` and `B` and a repository signed with `A`, and write four
+   policy files: `require` with `A`, `require` with `B`, `warn` with `B`, and
+   `none` for every ID.
+
+   ```bash
+   export COSIGN_PASSWORD=
+   (cd "$WORK" && cosign generate-key-pair > /dev/null 2>&1)
+   mkdir "$WORK/b"; (cd "$WORK/b" && cosign generate-key-pair > /dev/null 2>&1)
+   git init -q -b main "$WORK/src"
+   podium artifact scaffold --type skill --description "Close the monthly books for the finance team" "$WORK/src/skills/finance/close-books" > /dev/null
+   git -C "$WORK/src" add -A && git -C "$WORK/src" commit -qm "skill"
+   podium attest "$WORK/src" --root skills --commit HEAD --format statement --signed-time --out "$WORK/out" > /dev/null
+   HTTPS_PROXY=http://127.0.0.1:1 cosign attest-blob --key "$WORK/cosign.key" --statement "$WORK/out/podium-statement-1.json" \
+     --bundle "$WORK/out/a.sigstore.json" --use-signing-config=false --tlog-upload=false --yes > /dev/null 2>&1 || echo "FAIL: cosign"
+   (cd "$WORK/src" && podium attest import "$WORK/out/a.sigstore.json" --root skills --commit HEAD --public-key "$WORK/cosign.pub" > /dev/null)
+   git -C "$WORK/src" add -A && git -C "$WORK/src" commit -qm "sign"
+   policy() { python3 - "$@" <<'PY'
+   import json, sys
+   out, mode, key = sys.argv[1:4]
+   json.dump({"version": 1, "rules": [{"ids": ["finance/**"], "mode": mode, "requirements": [{"signers": [{"public_key": open(key).read()}]}]}]}, open(out, "w"))
+   PY
+   }
+   policy "$WORK/pA.json" require "$WORK/cosign.pub"; policy "$WORK/pB.json" require "$WORK/b/cosign.pub"; policy "$WORK/pBw.json" warn "$WORK/b/cosign.pub"
+   echo '{"version":1,"rules":[{"ids":["**"],"mode":"none"}]}' > "$WORK/none.json"
+   ```
+
+   **Expect.** No output.
+
+3. Start the registry, register the layer under `require` with key `A`, ingest
+   it, and define the load helper. `load_mcp <policy> [id]` starts one
+   `podium-mcp` process, calls `load_artifact`, and prints `loaded`, or the
+   result's `code`, `details`, and `attestation_warning`.
+
+   ```bash
+   export PODIUM_ATTESTATION_TRUSTED_ROOT_FILE="$PODIUM_REPO/pkg/sign/embedded/public-good.trusted_root.json"
+   podium serve --standalone --no-embeddings --bind 127.0.0.1:8647 > "$WORK/srv.log" 2>&1 & SRV=$!
+   curl -s --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:8647/healthz
+   server_alive "$SRV" "$WORK/srv.log"
+   export PODIUM_REGISTRY=http://127.0.0.1:8647
+   podium layer register --id finance --repo "file://$WORK/src" --ref main --root skills --trust require --trust-public-key "$WORK/cosign.pub" > /dev/null 2>&1
+   podium layer reingest finance > /dev/null; echo "exit=$?"
+   INIT='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"m","version":"0"}}}'
+   load_mcp() { CALL="{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"load_artifact\",\"arguments\":{\"id\":\"${2:-finance/close-books}\"}}}"
+     printf '%s\n%s\n' "$INIT" "$CALL" \
+     | PODIUM_VERIFY_SIGNATURES=always PODIUM_ATTESTATION_POLICY_FILE="$1" PODIUM_CACHE_DIR="${CACHE:-$WORK/cache}" podium-mcp 2> "$WORK/mcp.err" | tail -n 1 \
+     | python3 -c 'import sys,json; r=json.load(sys.stdin)["result"]; s=r.get("structuredContent") or {}; keep={k:s[k] for k in ("code","details","attestation_warning") if k in s}; print(json.dumps(keep) if keep else "loaded")'; }
+   ```
+
+   **Expect.** `exit=0`.
+
+4. Load under the policy that trusts key `A`.
+
+   ```bash
+   load_mcp "$WORK/pA.json"
+   grep -c 'signature verification is off' "$WORK/mcp.err"
+   ls "$WORK/cache/attestations" | wc -l | tr -d ' '
+   ```
+
+   **Expect.** `loaded`, with no `attestation_warning`. `grep` prints `0`, which
+   confirms the delivery signature check ran. The attestation cache holds at
+   least one entry.
+
+5. Load under the policy that trusts key `B` alone, under `require` and then
+   under `warn`.
+
+   ```bash
+   load_mcp "$WORK/pB.json"
+   load_mcp "$WORK/pBw.json"
+   ```
+
+   **Expect.** `{"code": "materialize.attestation_invalid", "details":
+   {"artifact_id": "finance/close-books", "constraint": "signature"}}`, then
+   `{"attestation_warning": "finance/close-books: materialize.attestation_invalid
+   (constraint signature)"}`: under `warn` the artifact is delivered and the
+   failure is in the result.
+
+6. Request a malformed ID.
+
+   ```bash
+   grep -c 'load_artifact' "$WORK/srv.log"
+   load_mcp "$WORK/pA.json" 'finance/../close-books'
+   grep -c 'load_artifact' "$WORK/srv.log"
+   load_mcp "$WORK/pA.json" 'finance/GIT~1'
+   grep -c 'load_artifact' "$WORK/srv.log"
+   ```
+
+   **Expect.** Each load prints `{"code": "materialize.request_mismatch",
+   "details": {"artifact_id": "<id>", "constraint": "id_form"}}`, and the three
+   counts of `load_artifact` lines in the registry's access log are equal: the
+   server refused each ID before it sent a request.
+
+7. Load into a new cache under the `none` policy, so the record is cached and no
+   bundle is fetched, then load offline under the `require` policy. Load online
+   once more, which fetches the bundle, and then offline again.
+
+   ```bash
+   export CACHE="$WORK/cache2"
+   load_mcp "$WORK/none.json"
+   PODIUM_CACHE_MODE=offline-only load_mcp "$WORK/pA.json"
+   load_mcp "$WORK/pA.json"
+   PODIUM_CACHE_MODE=offline-only load_mcp "$WORK/pA.json"
+   unset CACHE
+   ```
+
+   **Expect.** `loaded`, then `{"code": "materialize.attestation_missing",
+   "details": {"artifact_id": "finance/close-books"}}`, then `loaded` twice:
+   offline, a record whose bundles are not cached is refused, and one whose
+   bundle is cached is delivered.
+
+8. Start `podium-mcp` with a policy file that does not load.
+
+   ```bash
+   echo '{"version":1,"rules":[],"bogus":1}' > "$WORK/bad.json"
+   { printf '%s\n' "$INIT" | PODIUM_VERIFY_SIGNATURES=always PODIUM_ATTESTATION_POLICY_FILE="$WORK/bad.json" podium-mcp >/dev/null; } 2>&1 | sed "s|$WORK|\$WORK|" | cut -c1-200; echo "exit=$?"
+   printf '%s\n' "$INIT" | PODIUM_VERIFY_SIGNATURES=always PODIUM_ATTESTATION_POLICY_FILE="$WORK/bad.json" podium-mcp > /dev/null 2>&1; echo "exit=$?"
+   ```
+
+   **Expect.** The first command prints a refusal that carries the code
+   `config.attestation_policy_unavailable` and names the file
+   `$WORK/bad.json`. The rest of the message is not fixed. The second command
+   prints a non-zero `exit=`.
+
+**Cleanup.**
+
+```bash
+kill "$SRV" 2>/dev/null; wait "$SRV" 2>/dev/null
+rm -rf "$WORK"
+```
+
+---
+
+## S148: The Python and TypeScript SDKs check author attestations under a consumer policy
+
+**Goal.** Validate that `podium-py` and `podium-ts`, installed from the
+checkout, run the consumer attestation check on a key-signed artifact: a policy
+that trusts the signing key returns the record, with its package digest in
+Python, a policy that trusts another key refuses it under `require` and in a
+batch item, `warn` returns it with a warning, and a policy file that does not
+load stops the client before any request.
+
+**Covers.** The `attestation_policy_file` argument of the Python client and the
+`attestationPolicyFile` option of the TypeScript client, key-based signers in
+the SDKs, the `materialize.attestation_*` codes on `RegistryError`, the batch
+error item of `load_artifacts` and `loadArtifacts`, `AttestationWarning` and the
+`PodiumAttestationWarning` process warning, the Python `package_digest`, and
+`config.attestation_policy_unavailable`.
+
+**Why by hand.** The SDKs run as a program a developer writes, so a person
+installs each SDK from the checkout and reads what the program prints.
+
+**Prerequisites.** `git`, `python3` 3.10 or later, Node 20 or later with `npm`,
+`curl`, and `cosign` (run with 3.0.6) on `PATH`. Step 2 installs the Python SDK
+and its `verify` extra from PyPI into a virtual environment under `$WORK`, and
+the TypeScript SDK's packages from npm into the checkout's
+`sdks/podium-ts/node_modules`, which includes the `@sigstore` packages the
+TypeScript client loads for any policy above `none`.
+
+**Steps.**
+
+1. Run the isolation block.
+
+2. Install both SDKs from the checkout, and compile the TypeScript SDK into
+   `$WORK/sdk`, beside a link to its `node_modules`.
+
+   ```bash
+   python3 -m venv "$WORK/venv"
+   "$WORK/venv/bin/pip" install -q "$PODIUM_REPO/sdks/podium-py[verify]"
+   PY="$WORK/venv/bin/python"
+   (cd "$PODIUM_REPO/sdks/podium-ts" && npm ci --no-audit --no-fund > /dev/null)
+   "$PODIUM_REPO/sdks/podium-ts/node_modules/.bin/tsc" "$PODIUM_REPO/sdks/podium-ts/src/index.ts" --outDir "$WORK/sdk" \
+     --module nodenext --moduleResolution nodenext --target es2024 --skipLibCheck > /dev/null; echo "tsc exit=$?"
+   ln -s "$PODIUM_REPO/sdks/podium-ts/node_modules" "$WORK/sdk/node_modules"
+   "$PY" -c 'import podium, sys; print("podium-py from", "checkout" if sys.argv[1] in podium.__file__ else podium.__file__)' "$PODIUM_REPO/sdks/podium-py" 2>/dev/null || "$PY" -c 'import podium; print("podium-py installed")'
+   ```
+
+   **Expect.** `tsc` prints type diagnostics, if any, and writes the JavaScript;
+   the `tsc exit=` value does not matter as long as `$WORK/sdk/index.js` exists.
+   The last line names `podium-py`.
+
+3. Create key pairs `A` and `B`, a repository signed with `A`, a local layer
+   `team` with one unsigned skill, and the policy files of S147 step 2, with a
+   `none` rule for every other ID.
+
+   ```bash
+   export COSIGN_PASSWORD=
+   (cd "$WORK" && cosign generate-key-pair > /dev/null 2>&1)
+   mkdir "$WORK/b"; (cd "$WORK/b" && cosign generate-key-pair > /dev/null 2>&1)
+   git init -q -b main "$WORK/src"
+   podium artifact scaffold --type skill --description "Close the monthly books for the finance team" "$WORK/src/skills/finance/close-books" > /dev/null
+   podium artifact scaffold --type skill --description "Keep meeting notes for the team in one format" "$WORK/team/team/notes" > /dev/null
+   git -C "$WORK/src" add -A && git -C "$WORK/src" commit -qm "skill"
+   podium attest "$WORK/src" --root skills --commit HEAD --format statement --signed-time --out "$WORK/out" > /dev/null
+   HTTPS_PROXY=http://127.0.0.1:1 cosign attest-blob --key "$WORK/cosign.key" --statement "$WORK/out/podium-statement-1.json" \
+     --bundle "$WORK/out/a.sigstore.json" --use-signing-config=false --tlog-upload=false --yes > /dev/null 2>&1 || echo "FAIL: cosign"
+   (cd "$WORK/src" && podium attest import "$WORK/out/a.sigstore.json" --root skills --commit HEAD --public-key "$WORK/cosign.pub" > /dev/null)
+   git -C "$WORK/src" add -A && git -C "$WORK/src" commit -qm "sign"
+   policy() { python3 - "$@" <<'PY'
+   import json, sys
+   out, mode, key = sys.argv[1:4]
+   rule = {"ids": ["finance/**"], "mode": mode, "requirements": [{"signers": [{"public_key": open(key).read()}]}]}
+   json.dump({"version": 1, "rules": [rule, {"ids": ["**"], "mode": "none"}]}, open(out, "w"))
+   PY
+   }
+   policy "$WORK/pA.json" require "$WORK/cosign.pub"; policy "$WORK/pB.json" require "$WORK/b/cosign.pub"; policy "$WORK/pBw.json" warn "$WORK/b/cosign.pub"
+   echo '{"version":1,"rules":[],"bogus":1}' > "$WORK/bad.json"
+   ```
+
+   **Expect.** No output.
+
+4. Start the registry, register both layers, and ingest them.
+
+   ```bash
+   export PODIUM_ATTESTATION_TRUSTED_ROOT_FILE="$PODIUM_REPO/pkg/sign/embedded/public-good.trusted_root.json"
+   podium serve --standalone --no-embeddings --bind 127.0.0.1:8648 > "$WORK/srv.log" 2>&1 & SRV=$!
+   curl -s --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:8648/healthz
+   server_alive "$SRV" "$WORK/srv.log"
+   export PODIUM_REGISTRY=http://127.0.0.1:8648
+   podium layer register --id finance --repo "file://$WORK/src" --ref main --root skills --trust require --trust-public-key "$WORK/cosign.pub" > /dev/null 2>&1
+   podium layer register --id team --local "$WORK/team" > /dev/null 2>&1
+   podium layer reingest finance > /dev/null; podium layer reingest team > /dev/null; echo "exit=$?"
+   { podium artifact show finance/close-books >/dev/null; } 2>&1 | grep '^package_digest'
+   ```
+
+   **Expect.** `exit=0` and the registry's `package_digest: sha256:<P>`.
+
+5. Run the Python client under each policy. The program loads
+   `finance/close-books`, then batch-loads it with `team/notes`.
+
+   ```bash
+   cat > "$WORK/check.py" <<'PY'
+   import sys, warnings
+   from podium import Client, RegistryError
+   pol = sys.argv[1]
+   try:
+       c = Client(registry=sys.argv[2], attestation_policy_file=pol)
+   except RegistryError as e:
+       print("constructor:", e.code); sys.exit(0)
+   print("signature policy:", c.verify_signatures)
+   with warnings.catch_warnings(record=True) as w:
+       warnings.simplefilter("always")
+       try:
+           a = c.load_artifact("finance/close-books")
+           print("load: ok", a.package_digest or "(no package digest)")
+       except RegistryError as e:
+           print("load:", e.code, e.details)
+       for r in c.load_artifacts(["finance/close-books", "team/notes"]):
+           print("batch:", r.id, r.status, getattr(r, "error", None) and r.error.code)
+       for x in w:
+           if x.category.__name__ == "AttestationWarning":
+               print("warning:", x.message)
+   PY
+   for p in pA pB pBw bad; do echo "== $p"; "$PY" "$WORK/check.py" "$WORK/$p.json" "$PODIUM_REGISTRY"; done
+   ```
+
+   **Expect.**
+
+   - `pA`: `signature policy: always`, `load: ok sha256:<P>` with the digest of
+     step 4, `batch: finance/close-books ok None`, and `batch: team/notes ok
+     None`.
+   - `pB`: `load: materialize.attestation_invalid {'constraint': 'signature'}`,
+     `batch: finance/close-books error materialize.attestation_invalid`, and
+     `batch: team/notes ok None`: the refused item does not fail the batch.
+   - `pBw`: `load: ok (no package digest)`, both batch items `ok`, and at least
+     one `warning: finance/close-books: materialize.attestation_invalid
+     (constraint signature)`.
+   - `bad`: `constructor: config.attestation_policy_unavailable`.
+
+6. Run the TypeScript client under each policy.
+
+   ```bash
+   cat > "$WORK/check.mjs" <<JS
+   import { Client } from "$WORK/sdk/index.js";
+   const [pol, reg] = process.argv.slice(2);
+   process.on("warning", (w) => { if (w.name === "PodiumAttestationWarning") console.log("warning:", w.message); });
+   const c = new Client({ registry: reg, attestationPolicyFile: pol });
+   try { await c.loadArtifact("finance/close-books"); console.log("load: ok"); }
+   catch (e) { console.log("load:", e.code, JSON.stringify(e.details ?? {})); }
+   try {
+     for (const r of await c.loadArtifacts(["finance/close-books", "team/notes"])) console.log("batch:", r.id, r.status, r.error?.code ?? null);
+   } catch (e) { console.log("batch:", e.code); }
+   JS
+   for p in pA pB pBw bad; do echo "== $p"; node "$WORK/check.mjs" "$WORK/$p.json" "$PODIUM_REGISTRY" 2>/dev/null; done
+   ```
+
+   **Expect.**
+
+   - `pA`: `load: ok`, `batch: finance/close-books ok null`, and `batch:
+     team/notes ok null`.
+   - `pB`: `load: materialize.attestation_invalid {"constraint":"signature"}`,
+     `batch: finance/close-books error materialize.attestation_invalid`, and
+     `batch: team/notes ok null`.
+   - `pBw`: `load: ok`, both batch items `ok`, and at least one `warning:
+     finance/close-books: materialize.attestation_invalid (constraint
+     signature)`.
+   - `bad`: `load: config.attestation_policy_unavailable`, and the batch call
+     fails with the same code.
+
+**Cleanup.**
+
+```bash
+kill "$SRV" 2>/dev/null; wait "$SRV" 2>/dev/null
+rm -rf "$WORK"
+```
+
+---
+
+## S149: A filesystem-source sync checks a layer signed under a root, and the signer and verifier refuse malformed hashes and 0.7.0 keyless envelopes
+
+**Goal.** Validate two laptop-only parts of the attestation and signing
+surface. A filesystem-source `podium sync` reads a layer's own attestation
+directory, needs a `layer_roots` entry for a layer signed under a root, and
+then requires every layer that holds a `require` artifact to be listed. The
+registry-managed signer and verifier accept only `sha256:` and `sha384:` values
+in lowercase hexadecimal, and the Sigstore-keyless verifier refuses the keyless
+envelope of 0.7.0 with a message that says so, without contacting Sigstore.
+
+**Covers.** Filesystem-source attestation checks, `defaults.attestation.layer_roots`,
+`materialize.attestation_missing`, `materialize.attestation_mismatch`
+(`layer_digest`, `layer_root_unlisted`), a `layer_roots` key that breaks the
+layer ID rule, `podium sign --content-hash` and `podium verify --content-hash`
+value forms, and the refusal of a 0.7.0 keyless envelope by `podium verify
+--provider sigstore-keyless`.
+
+**Why by hand.** The filesystem path has no registry to serve bundles, and the
+keyless refusal is a message a person reads when they verify an envelope kept
+from 0.7.0. The keyless signing path itself needs a Sigstore instance and an
+OIDC token, which S85 covers.
+
+**Prerequisites.** `git`, `python3`, and `cosign` (run with 3.0.6) on `PATH`.
+The checkout holds the `v0.7.0` tag (`git -C "$PODIUM_REPO" fetch --tags`).
+
+**Steps.**
+
+1. Run the isolation block.
+
+2. Write a layer under the root `agents` of a directory that is not a Git
+   repository, sign its statements with a key, and import the bundle.
+
+   ```bash
+   export COSIGN_PASSWORD=
+   (cd "$WORK" && cosign generate-key-pair > /dev/null 2>&1)
+   podium artifact scaffold --type skill --description "Review a pull request against the team standards" "$WORK/repo/agents/team/review" > /dev/null
+   podium attest "$WORK/repo" --root agents --format statement --signed-time --out "$WORK/out" > /dev/null; echo "exit=$?"
+   head -c 200 "$WORK/out/podium-statement-1.json" | grep -o '"name":"[^"]*"' | head -n 1
+   HTTPS_PROXY=http://127.0.0.1:1 cosign attest-blob --key "$WORK/cosign.key" --statement "$WORK/out/podium-statement-1.json" \
+     --bundle "$WORK/out/a.sigstore.json" --use-signing-config=false --tlog-upload=false --yes > /dev/null 2>&1 || echo "FAIL: cosign"
+   podium attest import "$WORK/out/a.sigstore.json" --dir "$WORK/repo" --root agents --public-key "$WORK/cosign.pub" | sed "s|$WORK|\$WORK|"
+   ```
+
+   **Expect.** `exit=0`, the first subject `"name":".podium/layer/agents"`, and
+   `wrote $WORK/repo/agents/.podium/attestations/<64 hex>.sigstore.json`.
+
+3. Build a filesystem registry with two layers: `team-agents`, a copy of the
+   signed `agents` directory with its bundle, and `other`, which holds an
+   unsigned skill under the same `team/` prefix. Write a policy that sets
+   `team/**` to `require` with the key.
+
+   ```bash
+   mkdir -p "$WORK/fsreg"; printf 'multi_layer: true\n' > "$WORK/fsreg/.registry-config"
+   cp -R "$WORK/repo/agents" "$WORK/fsreg/team-agents"
+   podium artifact scaffold --type skill --description "Draft release notes from the merged changes" "$WORK/fsreg/other/team/notes" > /dev/null
+   mkdir -p "$HOME/.podium"
+   python3 -c 'import json,sys; json.dump({"version":1,"rules":[{"ids":["team/**"],"mode":"require","requirements":[{"signers":[{"public_key":open(sys.argv[1]).read()}]}]}]}, open(sys.argv[2],"w"))' "$WORK/cosign.pub" "$HOME/.podium/acme-policy.json"
+   fsync() { podium sync --registry "$WORK/fsreg" --harness claude-code --target "$WORK/$1" > "$WORK/$1.out" 2>&1; echo "exit=$?"; grep -E '^  - |^rejected' "$WORK/$1.out" | cut -c1-200; }
+   ```
+
+   **Expect.** No output.
+
+4. Sync with the policy and no `layer_roots`.
+
+   ```bash
+   printf 'defaults:\n  attestation:\n    policy_file: acme-policy.json\n' > "$HOME/.podium/sync.yaml"
+   fsync ws1
+   ```
+
+   **Expect.** `exit=1`, no listed artifact, a `rejected: team/notes
+   (materialize.attestation_missing):` line whose reason states that the
+   layer's attestation directory holds no bundle, and a `rejected: team/review
+   (materialize.attestation_mismatch): materialize.attestation_mismatch
+   (layer_digest): <reason>` line: a layer signed under a root needs a
+   `layer_roots` entry, because its bundle lists the layer subject of the root
+   `agents`.
+
+5. Map `team-agents` to the root `agents` and sync again.
+
+   ```bash
+   printf 'defaults:\n  attestation:\n    policy_file: acme-policy.json\n    layer_roots:\n      team-agents: agents\n' > "$HOME/.podium/sync.yaml"
+   fsync ws2
+   grep -A8 'id: team/review' "$WORK/ws2/.podium/sync.lock" | grep -c 'package_digest:'
+   ```
+
+   **Expect.** `exit=1`, the listing line `team/review [team-agents]`, and
+   `rejected: team/notes (materialize.attestation_mismatch):
+   materialize.attestation_mismatch (layer_root_unlisted): <reason>`. The lock records a
+   `package_digest` for `team/review` (`1`). Once `layer_roots` is set, every
+   layer that holds a `require` artifact must be listed, because the repository
+   chooses the layer's directory name.
+
+6. Set a `layer_roots` key that breaks the layer ID rule.
+
+   ```bash
+   printf 'defaults:\n  attestation:\n    policy_file: acme-policy.json\n    layer_roots:\n      Team Agents: agents\n' > "$HOME/.podium/sync.yaml"
+   podium sync --registry "$WORK/fsreg" --harness claude-code --target "$WORK/ws3" 2>&1 | sed "s|$WORK|\$WORK|" | cut -c1-180; echo "--"
+   podium sync --registry "$WORK/fsreg" --harness claude-code --target "$WORK/ws3" > /dev/null 2>&1; echo "exit=$?"
+   ```
+
+   **Expect.** An `error:` line with `config.attestation_policy_unavailable`
+   that names `$WORK/home/.podium/sync.yaml`,
+   `defaults.attestation.layer_roots`, and the layer `"Team Agents"`, then
+   `exit=2`.
+
+7. Sign and verify content hashes with the registry-managed key in each accepted
+   form and in forms the signer refuses.
+
+   ```bash
+   podium admin signing-key generate --key-file "$PODIUM_SIGN_KEY_PATH" > /dev/null
+   H="$(printf 'podium s149' | shasum -a 256 | cut -c1-64)"
+   HU="$(printf '%s' "$H" | tr a-f A-F)"
+   podium sign --content-hash "sha256:$H" > "$WORK/env.json"; echo "exit=$?"
+   python3 -c 'import json,sys; e=json.load(open(sys.argv[1])); print(sorted(e), len(e["key_id"]))' "$WORK/env.json"
+   podium sign --content-hash "sha384:$(printf 'podium s149' | shasum -a 384 | cut -c1-96)" > /dev/null; echo "exit=$?"
+   for v in "sha256:$HU" "SHA256:$H" "sha512:$(printf 'podium s149' | shasum -a 512 | cut -c1-128)" "sha256:${H%?}"; do
+     podium sign --content-hash "$v" > "$WORK/out.json" 2> "$WORK/err.txt"; echo "exit=$? stdout_bytes=$(wc -c < "$WORK/out.json" | tr -d ' ') $(cut -c1-60 "$WORK/err.txt")"
+   done
+   podium verify --content-hash "sha256:$H" --signature "$(cat "$WORK/env.json")"; echo "exit=$?"
+   podium verify --content-hash "sha256:$HU" --signature "$(cat "$WORK/env.json")" 2>&1 | cut -c1-80; echo "--"
+   ```
+
+   **Expect.** The first signing exits 0 and writes an envelope whose members are
+   `['key_id', 'signature']` with a 16-character `key_id`. The `sha384:` value
+   signs (`exit=0`). Each refused value prints `exit=1 stdout_bytes=0` and a
+   `sign failed:` message: an uppercase digit and the wrong digit count are not
+   `sha256:` followed by 64 lowercase hexadecimal digits, and `SHA256:` and
+   `sha512:` carry neither accepted tag. The verify of the lowercase value
+   prints `verify ok` and `exit=0`. The verify of the uppercase value prints
+   `verify failed:` naming `signature_invalid` and the value's form.
+
+8. Verify one Sigstore staging signature in two forms, offline: the keyless
+   envelope that a 0.7.0 test recorded, read from the `v0.7.0` tag, and the
+   same signature in the version 0.3 bundle that the checkout carries. The
+   recorded identity and issuer are those of the conformance workflow that
+   signed it, and its Fulcio certificate expired long ago. `HTTPS_PROXY` and
+   the two endpoint variables point at a closed port, so any network call
+   fails.
+
+   ```bash
+   K="$PODIUM_REPO/pkg/sign/testdata/keyless"
+   git -C "$PODIUM_REPO" show v0.7.0:pkg/sign/testdata/sigstore-staging/envelope.json > "$WORK/env070.json"; echo "exit=$?"
+   python3 -c 'import json,sys; print(sorted(json.load(open(sys.argv[1]))))' "$WORK/env070.json"
+   SH="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["content_hash"])' "$K/staging.meta.json")"
+   kverify() { HTTPS_PROXY=http://127.0.0.1:1 PODIUM_SIGSTORE_REKOR_URL=http://127.0.0.1:1 PODIUM_SIGSTORE_TSA_URL=http://127.0.0.1:1      PODIUM_SIGSTORE_TRUSTED_ROOT_FILE="$K/staging.trusted_root.json" PODIUM_SIGSTORE_CERT_OIDC_ISSUER=https://token.actions.githubusercontent.com      PODIUM_SIGSTORE_CERT_IDENTITY="${2-https://github.com/sigstore-conformance/extremely-dangerous-public-oidc-beacon/.github/workflows/extremely-dangerous-oidc-beacon.yml@refs/heads/main}"      podium verify --provider sigstore-keyless --content-hash "$SH" --signature "$(cat "$1")"; echo "exit=$?"; }
+   kverify "$WORK/env070.json"
+   kverify "$K/staging.sigstore.json"
+   kverify "$K/staging.sigstore.json" bob@acme.com 2>&1 | cut -c1-90
+   kverify "$K/staging.sigstore.json" ""
+   ```
+
+   **Expect.** `exit=0` for the tag read, then `['cert', 'signature',
+   'timestamp', 'tlog']`, the 0.7.0 keys. The 0.7.0 envelope prints `verify
+   failed:` naming `signature_invalid`, stating that the signature is not a
+   version 0.3 Sigstore bundle and that a keyless envelope from 0.7.0 or earlier
+   is not accepted, then `exit=1`. The same signature as a bundle prints `verify
+   ok` and `exit=0`, which shows the refusal concerns the format and that the
+   check runs at the timestamp's time rather than at the certificate's expiry.
+   Another identity prints `verify failed:` with `certificate identity mismatch`
+   and the identity the certificate carries, and no identity prints `verify
+   failed:` naming `PODIUM_SIGSTORE_CERT_IDENTITY`, each with `exit=1`. No line
+   names `127.0.0.1:1`.
+
+**Cleanup.**
+
+```bash
+rm -rf "$WORK"
+```
+
+---
+
+## S150: A SQLite store that 0.7.0 wrote migrates its keys at the first start in the default layout, refuses elsewhere until `layer-keys migrate` runs, and a store from a newer release is refused
+
+**Goal.** Validate the rollback floor of the per-layer keys on SQLite. A store
+that 0.7.0 wrote in the directory of the signing key file migrates at the
+first start of this build, and only after the start binds its address. The
+same store elsewhere refuses the start with
+`config.layer_keys_migration_required` and records no key migration until
+`podium-server layer-keys migrate` runs, which prints one line per part and
+writes nothing on a rerun. A store that records a key migration this build
+does not know refuses with `config.store_from_newer_release`. The scenario
+also records what a 0.7.0 binary does on the migrated store, which the upgrade
+procedure forbids, and runs the supported rollback, which restores the backup
+taken before the upgrade.
+
+**Covers.** The key migrations `layer-keys-1`, `vector-keys-1`, and
+`layer-copies-1` on SQLite, where a start runs them, the bind condition, the
+`layer-keys migrate` command, the newer-release refusal, and the rollback by
+backup restore.
+
+**Why by hand.** The automated suites run one build against a store that build
+created. A store that an earlier release wrote, a start that changes a store it
+should refuse, and a migration that runs before the bind appear only when two
+releases take turns on one file.
+
+**Prerequisites.** `sqlite3`, `jq`, `python3`, and the `v0.7.0` tag in the
+checkout. The scenario binds 127.0.0.1:8660.
+
+**Steps.**
+
+1. Run the isolation block. Build 0.7.0 from its tag into `$WORK/old`, author
+   a one-layer root, serve it once with 0.7.0, and stop.
+
+   ```bash
+   git -C "$PODIUM_REPO" worktree add --detach "$WORK/v070" v0.7.0
+   go -C "$WORK/v070" build -o "$WORK/old/" ./cmd/podium ./cmd/podium-server
+   OLD="$WORK/old" URL=http://127.0.0.1:8660
+   "$OLD/podium" version; podium version
+   mkdir -p "$WORK/root/team/ops/greet"
+   printf 'multi_layer: true\nlayer_order:\n  - team\n' > "$WORK/root/.registry-config"
+   printf 'visibility:\n  public: true\n' > "$WORK/root/team/.layer-config"
+   printf -- '---\nname: greet\ndescription: Greet the user at the start of a session.\nmetadata:\n  version: "1.0.0"\n---\n\nBody.\n' > "$WORK/root/team/ops/greet/SKILL.md"
+   "$OLD/podium" serve --standalone --no-embeddings --layer-path "$WORK/root" --bind 127.0.0.1:8660 > "$WORK/old1.log" 2>&1 &
+   SRV=$!
+   curl -s --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null "$URL/healthz"
+   server_alive "$SRV" "$WORK/old1.log"
+   curl -s "$URL/v1/load_artifact?id=ops/greet" | jq -r '.version'
+   kill "$SRV"; wait "$SRV" 2>/dev/null
+   sqlite3 "$PODIUM_SQLITE_PATH" 'SELECT name FROM data_migrations ORDER BY 1'
+   ```
+
+   **Expect.** The first version line is `podium 0.7.0`, and the second names
+   this checkout's build. The load prints `1.0.0`. The migration list holds no
+   name that starts with `layer-keys-`, `vector-keys-`, or `layer-copies-`.
+
+2. Back up the store, as the upgrade procedure requires, and copy it to a
+   directory other than the one that holds the signing key file. Start this
+   build on the copy.
+
+   ```bash
+   mkdir -p "$WORK/backup" "$WORK/elsewhere"
+   cp "$PODIUM_SQLITE_PATH" "$WORK/backup/podium.db"
+   cp "$PODIUM_SQLITE_PATH" "$WORK/elsewhere/podium.db"
+   PODIUM_SQLITE_PATH="$WORK/elsewhere/podium.db" podium serve --standalone --no-embeddings \
+     --layer-path "$WORK/root" --bind 127.0.0.1:8660 > "$WORK/else1.log" 2>&1; echo "exit=$?"
+   grep -o 'config\.[a-z_]*' "$WORK/else1.log" | sort -u
+   grep -c 'podium-server listening on' "$WORK/else1.log"
+   grep -c 'layer-keys migrate' "$WORK/else1.log"
+   sqlite3 "$WORK/elsewhere/podium.db" 'SELECT name FROM data_migrations ORDER BY 1'
+   ```
+
+   **Expect.** A non-zero `exit=`, the single code
+   `config.layer_keys_migration_required`, a listening count of `0`, and a
+   `layer-keys migrate` count of `1`: the message names the command. The
+   migration list is the step 1 list, so the refused start recorded no part. A
+   start that serves, or a list that gained a `layer-keys-1` row, is the
+   defect. The schema setup is additive and runs at every open, so the file's
+   bytes can change; the check reads the migration records rather than the
+   file's checksum.
+
+3. Run the migration on the copy twice, then serve it.
+
+   ```bash
+   PODIUM_SQLITE_PATH="$WORK/elsewhere/podium.db" podium-server layer-keys migrate; echo "exit=$?"
+   PODIUM_SQLITE_PATH="$WORK/elsewhere/podium.db" podium-server layer-keys migrate; echo "exit=$?"
+   sqlite3 "$WORK/elsewhere/podium.db" "SELECT name FROM data_migrations WHERE name LIKE '%-keys-%' OR name LIKE 'layer-copies-%' ORDER BY 1"
+   PODIUM_SQLITE_PATH="$WORK/elsewhere/podium.db" podium serve --standalone --no-embeddings \
+     --layer-path "$WORK/root" --bind 127.0.0.1:8660 > "$WORK/else2.log" 2>&1 &
+   SRV=$!
+   curl -s --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null "$URL/healthz"
+   server_alive "$SRV" "$WORK/else2.log"
+   curl -s "$URL/v1/load_artifact?id=ops/greet" | jq -c '{version, layer}'
+   kill "$SRV"; wait "$SRV" 2>/dev/null
+   ```
+
+   **Expect.** The first run prints one `layer-keys:` line for each of
+   `layer-keys-1`, `vector-keys-1`, and `layer-copies-1`, in that order, then a
+   summary line that counts three committed parts, and `exit=0`. The second run
+   prints a summary that counts no committed part, and `exit=0`. The query
+   lists `layer-copies-1`, `layer-keys-1`, and `vector-keys-1`. The server runs
+   and the load prints `{"version":"1.0.0","layer":"team"}`.
+
+4. On the store in the signing key's directory, start this build while
+   another process holds the address, then start it with the address free.
+
+   ```bash
+   python3 -m http.server 8660 --bind 127.0.0.1 > /dev/null 2>&1 &
+   HOLD=$!
+   sleep 1
+   podium serve --standalone --no-embeddings --layer-path "$WORK/root" --bind 127.0.0.1:8660 > "$WORK/bind.log" 2>&1; echo "exit=$?"
+   kill "$HOLD"; wait "$HOLD" 2>/dev/null
+   tail -n 1 "$WORK/bind.log"
+   sqlite3 "$PODIUM_SQLITE_PATH" "SELECT count(*) FROM data_migrations WHERE name LIKE 'layer-keys-%'"
+   podium serve --standalone --no-embeddings --layer-path "$WORK/root" --bind 127.0.0.1:8660 > "$WORK/new1.log" 2>&1 &
+   SRV=$!
+   curl -s --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null "$URL/healthz"
+   server_alive "$SRV" "$WORK/new1.log"
+   curl -s "$URL/v1/load_artifact?id=ops/greet" | jq -c '{version, layer}'
+   kill "$SRV"; wait "$SRV" 2>/dev/null
+   grep -c 'key migration part' "$WORK/new1.log"
+   sqlite3 "$PODIUM_SQLITE_PATH" "SELECT name FROM data_migrations WHERE name LIKE '%-keys-%' OR name LIKE 'layer-copies-%' ORDER BY 1"
+   ```
+
+   **Expect.** The first start prints a non-zero `exit=`, and its last log line
+   is a bind error for 127.0.0.1:8660. The count after it is `0`: a start whose
+   bind fails changes no key. The second start runs, the load prints
+   `{"version":"1.0.0","layer":"team"}`, the log carries three `key migration
+   part` lines, and the query lists the three records of step 3. A first start
+   that records `layer-keys-1` is the defect, because the process that holds
+   the address can be a 0.7.0 registry serving the same file.
+
+5. Record a key migration that this build does not know, and start and
+   migrate.
+
+   ```bash
+   sqlite3 "$PODIUM_SQLITE_PATH" "INSERT INTO data_migrations (name, applied_at) VALUES ('layer-keys-9', '2027-01-01T00:00:00Z')"
+   podium serve --standalone --no-embeddings --layer-path "$WORK/root" --bind 127.0.0.1:8660 > "$WORK/newer.log" 2>&1; echo "exit=$?"
+   grep -o 'config\.[a-z_]*' "$WORK/newer.log" | sort -u
+   grep -c 'layer-keys-9' "$WORK/newer.log"
+   podium-server layer-keys migrate > "$WORK/newer-migrate.out" 2>&1; echo "exit=$?"
+   grep -o 'config\.[a-z_]*' "$WORK/newer-migrate.out" | sort -u
+   sqlite3 "$PODIUM_SQLITE_PATH" "DELETE FROM data_migrations WHERE name = 'layer-keys-9'"
+   ```
+
+   **Expect.** Both commands print a non-zero `exit=` and the code
+   `config.store_from_newer_release`, and the start's message names
+   `layer-keys-9`, so the count is `1`.
+
+6. Start 0.7.0 on the migrated store and record the outcome. The upgrade
+   procedure forbids this start; the step shows why the rollback restores the
+   backup instead.
+
+   ```bash
+   "$OLD/podium" serve --standalone --no-embeddings --layer-path "$WORK/root" --bind 127.0.0.1:8660 > "$WORK/old2.log" 2>&1 &
+   SRV=$!
+   curl -s --retry 15 --retry-delay 1 --retry-all-errors -o /dev/null "$URL/healthz"
+   kill -0 "$SRV" 2>/dev/null && echo "0.7.0 running" || echo "0.7.0 exited"
+   curl -s "$URL/v1/load_artifact?id=ops/greet" | jq -c '{version, code}'
+   kill "$SRV" 2>/dev/null; wait "$SRV" 2>/dev/null
+   ```
+
+   **Expect.** Record what prints. The specification states no refusal for a
+   release before 0.8.0, which cannot read the records, so a 0.7.0 that starts
+   and serves is not a defect of this build. Its writes would be lost or
+   misread by the next 0.8.0 start, which is why the procedure forbids it.
+
+7. Roll back: restore the backup from step 2 and serve it with 0.7.0.
+
+   ```bash
+   cp "$WORK/backup/podium.db" "$PODIUM_SQLITE_PATH"
+   "$OLD/podium" serve --standalone --no-embeddings --layer-path "$WORK/root" --bind 127.0.0.1:8660 > "$WORK/old3.log" 2>&1 &
+   SRV=$!
+   curl -s --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null "$URL/healthz"
+   server_alive "$SRV" "$WORK/old3.log"
+   curl -s "$URL/v1/load_artifact?id=ops/greet" | jq -r '.version'
+   kill "$SRV"; wait "$SRV" 2>/dev/null
+   sqlite3 "$PODIUM_SQLITE_PATH" "SELECT count(*) FROM data_migrations WHERE name LIKE 'layer-keys-%'"
+   ```
+
+   **Expect.** The server runs, the load prints `1.0.0`, and the count is `0`.
+
+**Cleanup.**
+
+```bash
+git -C "$PODIUM_REPO" worktree remove --force "$WORK/v070"
+rm -rf "$WORK"
+```
+
+---
+
+## S151: A Postgres store that 0.7.0 wrote refuses this build until `layer-keys migrate` runs, and the rollback restores the backup
+
+**Goal.** Validate the rollback floor of the per-layer keys on Postgres, where
+no start changes a key. A store that 0.7.0 wrote refuses this build with
+`config.layer_keys_migration_required` and records nothing. `podium-server
+layer-keys migrate` runs one part per tenant schema and one for `public`,
+prints one line per part, and writes nothing on a rerun. A store that records a
+key migration this build does not know refuses with
+`config.store_from_newer_release`. A 0.7.0 start on the migrated store is
+recorded, and the rollback restores the `pg_dump` taken before the
+migration.
+
+**Covers.** The key migrations on Postgres, the parts per org schema and
+`public`, the `layer-keys migrate` command, the newer-release refusal, and the
+upgrade and rollback procedures for a registry outside the default single-node
+layout.
+
+**Why by hand.** The Postgres arm runs only where two releases take turns on one
+database, and the migration's per-part output and the refusal's message are
+read by an operator in a maintenance window.
+
+**Prerequisites.** Docker with the `make services-up` stack (Postgres on 5432),
+`jq`, and the `v0.7.0` tag in the checkout. The scenario binds 127.0.0.1:8661.
+
+**Steps.**
+
+1. Run the isolation block. Build 0.7.0, create a throwaway database, author a
+   one-layer root, and define `start`, which serves the root with one binary.
+
+   ```bash
+   (cd "$PODIUM_REPO" && make services-up)
+   git -C "$PODIUM_REPO" worktree add --detach "$WORK/v070" v0.7.0
+   go -C "$WORK/v070" build -o "$WORK/old/" ./cmd/podium ./cmd/podium-server
+   OLD="$WORK/old" URL=http://127.0.0.1:8661
+   DB="podium_s151_$$"
+   docker exec podium-postgres psql -U podium -d podium -c "CREATE DATABASE $DB"
+   export PODIUM_REGISTRY_STORE=postgres PODIUM_POSTGRES_DSN="postgres://podium:podium@127.0.0.1:5432/$DB?sslmode=disable"
+   unset PODIUM_SQLITE_PATH
+   psqldb() { docker exec podium-postgres psql -U podium -d "$DB" -At -c "$1"; }
+   mkdir -p "$WORK/root/team/ops/greet"
+   printf 'multi_layer: true\nlayer_order:\n  - team\n' > "$WORK/root/.registry-config"
+   printf 'visibility:\n  public: true\n' > "$WORK/root/team/.layer-config"
+   printf -- '---\nname: greet\ndescription: Greet the user at the start of a session.\nmetadata:\n  version: "1.0.0"\n---\n\nBody.\n' > "$WORK/root/team/ops/greet/SKILL.md"
+   start() {  # start <bin dir> <log>
+     "$1/podium" serve --strict --no-embeddings --layer-path "$WORK/root" --bind 127.0.0.1:8661 > "$WORK/$2.log" 2>&1 &
+     SRV=$!
+     curl -s --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null "$URL/healthz"
+     server_alive "$SRV" "$WORK/$2.log"
+   }
+   ```
+
+   **Expect.** `CREATE DATABASE`.
+
+2. Serve the database with 0.7.0, load, and stop.
+
+   ```bash
+   start "$OLD" old1
+   curl -s "$URL/v1/load_artifact?id=ops/greet" | jq -r '.version'
+   kill "$SRV"; wait "$SRV" 2>/dev/null
+   psqldb 'SELECT name FROM public.data_migrations ORDER BY 1'
+   ```
+
+   **Expect.** `1.0.0`, and a migration list with no `layer-keys-`,
+   `vector-keys-`, or `layer-copies-` name.
+
+3. Start this build on the 0.7.0 database.
+
+   ```bash
+   podium serve --strict --no-embeddings --layer-path "$WORK/root" --bind 127.0.0.1:8661 > "$WORK/new0.log" 2>&1; echo "exit=$?"
+   grep -o 'config\.[a-z_]*' "$WORK/new0.log" | sort -u
+   grep -c 'podium-server listening on' "$WORK/new0.log"
+   grep -c 'layer-keys migrate' "$WORK/new0.log"
+   psqldb 'SELECT name FROM public.data_migrations ORDER BY 1'
+   ```
+
+   **Expect.** A non-zero `exit=`, the single code
+   `config.layer_keys_migration_required`, a listening count of `0`, a
+   `layer-keys migrate` count of `1`, and the step 2 migration list.
+
+4. Back up the database, then migrate twice.
+
+   ```bash
+   docker exec podium-postgres pg_dump -U podium -d "$DB" > "$WORK/backup.sql"; echo "dump exit=$?"
+   podium-server layer-keys migrate; echo "exit=$?"
+   podium-server layer-keys migrate; echo "exit=$?"
+   psqldb "SELECT name FROM public.data_migrations WHERE name LIKE '%-keys-%' OR name LIKE 'layer-copies-%' ORDER BY 1"
+   ```
+
+   **Expect.** `dump exit=0`. The first run prints one `layer-keys:` line per
+   part: `layer-keys-1/<tenant-id>`, `layer-keys-1/public`,
+   `vector-keys-1/<tenant-id>`, `vector-keys-1/key`,
+   `layer-copies-1/<tenant-id>`, and `layer-copies-1/public`, where
+   `<tenant-id>` is the default tenant's UUID, then a summary that counts six
+   committed parts, and `exit=0`. The second run counts no committed part and
+   prints `exit=0`. The query lists the same six names.
+
+5. Serve the migrated database with this build.
+
+   ```bash
+   start "$PODIUM_BIN" new1
+   curl -s "$URL/v1/load_artifact?id=ops/greet" | jq -c '{version, layer}'
+   kill "$SRV"; wait "$SRV" 2>/dev/null
+   ```
+
+   **Expect.** The server runs, and the load prints
+   `{"version":"1.0.0","layer":"team"}`.
+
+6. Record a key migration this build does not know, start and migrate, and
+   remove the record.
+
+   ```bash
+   psqldb "INSERT INTO public.data_migrations (name, applied_at) VALUES ('layer-copies-7/public', now())"
+   podium serve --strict --no-embeddings --layer-path "$WORK/root" --bind 127.0.0.1:8661 > "$WORK/newer.log" 2>&1; echo "exit=$?"
+   grep -o 'config\.[a-z_]*' "$WORK/newer.log" | sort -u
+   grep -c 'layer-copies-7/public' "$WORK/newer.log"
+   podium-server layer-keys migrate 2>&1 | grep -o 'config\.[a-z_]*' | sort -u
+   psqldb "DELETE FROM public.data_migrations WHERE name = 'layer-copies-7/public'"
+   ```
+
+   **Expect.** A non-zero `exit=`, `config.store_from_newer_release` from the
+   start and from the command, and a count of `1`.
+
+7. Start 0.7.0 on the migrated database and record the outcome.
+
+   ```bash
+   "$OLD/podium" serve --strict --no-embeddings --layer-path "$WORK/root" --bind 127.0.0.1:8661 > "$WORK/old2.log" 2>&1 &
+   SRV=$!
+   curl -s --retry 15 --retry-delay 1 --retry-all-errors -o /dev/null "$URL/healthz"
+   kill -0 "$SRV" 2>/dev/null && echo "0.7.0 running" || echo "0.7.0 exited"
+   curl -s "$URL/v1/load_artifact?id=ops/greet" | jq -c '{version, code}'
+   kill "$SRV" 2>/dev/null; wait "$SRV" 2>/dev/null
+   tail -n 2 "$WORK/old2.log"
+   ```
+
+   **Expect.** Record what prints. As in S150 step 6, the specification states
+   no refusal for a release before 0.8.0, and the procedure forbids this start.
+
+8. Roll back: restore the step 4 dump into a new database of the same name, and
+   serve it with 0.7.0.
+
+   ```bash
+   docker exec podium-postgres psql -U podium -d podium -c "DROP DATABASE $DB WITH (FORCE)" -c "CREATE DATABASE $DB"
+   docker exec -i podium-postgres psql -q -U podium -d "$DB" < "$WORK/backup.sql" > /dev/null; echo "restore exit=$?"
+   psqldb "SELECT count(*) FROM public.data_migrations WHERE name LIKE 'layer-keys-%'"
+   start "$OLD" old3
+   curl -s "$URL/v1/load_artifact?id=ops/greet" | jq -r '.version'
+   kill "$SRV"; wait "$SRV" 2>/dev/null
+   ```
+
+   **Expect.** `restore exit=0`, a count of `0`, the server runs, and the load
+   prints `1.0.0`.
+
+**Cleanup.**
+
+```bash
+docker exec podium-postgres psql -U podium -d podium -c "DROP DATABASE IF EXISTS $DB WITH (FORCE)"
+git -C "$PODIUM_REPO" worktree remove --force "$WORK/v070"
+rm -rf "$WORK"
+```
+
+---
+
+## S152: `/metrics` is withheld behind a declared proxy, served with its token or on its own address, the denial counter moves for a missing ID, the quota read scopes storage, and every response is private to the caller's cache
+
+**Goal.** Validate the controls that keep operator aggregates from callers.
+On a loopback bind with no proxy declared, `/metrics` is served. Under
+`trusted-headers` it is withheld and the start log names
+`PODIUM_METRICS_TOKEN` and `PODIUM_METRICS_ADDR`. With the token, a request
+without it is refused with `403 auth.forbidden` whose message names the
+variable and not its value. With `PODIUM_METRICS_ADDR`, the main listener
+serves no `/metrics` and the separate listener serves only `/metrics`.
+`podium_visibility_denied_total` moves the same way for an ID that does not
+exist as for one the caller cannot see. The quota read reports the tenant's
+storage only to a tenant admin with an unscoped token. Every `/v1/` response,
+an error included, carries `Cache-Control: private, no-cache`, and `/healthz`
+carries none.
+
+**Covers.** The `/metrics` protection rule, `PODIUM_METRICS_TOKEN`,
+`PODIUM_METRICS_ADDR` and their start refusals, the metric content rule for
+the visibility-denial counter, `usage.scope` in the quota read, and the
+response caching rule.
+
+**Why by hand.** Each control is a negative: a withheld endpoint, a counter
+that must not tell two cases apart, and a header a shared cache obeys. An
+operator confirms each one by reading the raw status, header, and counter
+value side by side with the control switched on and off.
+
+**Prerequisites.** `jq`. The scenario binds 127.0.0.1:8662 and
+127.0.0.1:8663, and its refused starts name 0.0.0.0:8664.
+
+**Steps.**
+
+1. Run the isolation block. Author a public layer and a layer restricted to
+   the `engineering` group whose skill is about 20 KB, register a runtime key,
+   and define the helpers.
+
+   ```bash
+   mkdir -p "$WORK/pub" "$WORK/eng"
+   podium artifact scaffold --type skill --description "Greet the user at the start of a session." --force "$WORK/pub/ops/greet" > /dev/null
+   podium artifact scaffold --type skill --description "Deploy the service to production." --force "$WORK/eng/eng/deploy" > /dev/null
+   head -c 20000 /dev/zero | tr '\0' 'x' >> "$WORK/eng/eng/deploy/SKILL.md"
+   cat > "$WORK/registry.yaml" <<YAML
+   registry:
+     layers:
+       - id: pub
+         source: { local: { path: $WORK/pub } }
+         visibility: { public: true }
+       - id: eng
+         source: { local: { path: $WORK/eng } }
+         visibility: { groups: [engineering] }
+   YAML
+   go -C "$PODIUM_REPO" run ./tools/minttoken --keys "$WORK/keys" > /dev/null 2>&1
+   podium admin runtime register --keys-file "$WORK/keys/runtimes.json" --issuer manual-runtime \
+     --algorithm RS256 --public-key-file "$WORK/keys/runtime-pub.pem" > /dev/null
+   URL=http://127.0.0.1:8662
+   start() {  # start <log>; the caller sets the identity environment
+     podium serve --standalone --no-embeddings --config "$WORK/registry.yaml" --bind 127.0.0.1:8662 > "$WORK/$1.log" 2>&1 &
+     SRV=$!
+     curl -s --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null "$URL/healthz"
+     server_alive "$SRV" "$WORK/$1.log"
+   }
+   mint() { go -C "$PODIUM_REPO" run ./tools/minttoken --keys "$WORK/keys" "$@"; }
+   denied() { curl -s "$URL/metrics" | awk '/^podium_visibility_denied_total/ {print $2}'; }
+   cc() {  # cc <label> <curl args...>: prints the status and the Cache-Control value
+     label=$1; shift
+     printf '%s %s %s\n' "$label" \
+       "$(curl -s -o /dev/null -w '%{http_code}' "$@")" \
+       "$(curl -s -D - -o /dev/null "$@" | tr -d '\r' | awk -F': ' 'tolower($1) == "cache-control" {print $2}')"
+   }
+   ```
+
+2. Serve with `injected-session-token` on the loopback bind, with
+   `alice@acme.com` as a bootstrap admin. Read `/metrics`, then load a hidden
+   ID, a missing ID, and a visible ID as bob, who is in no group, and read the
+   counter after each.
+
+   ```bash
+   export PODIUM_IDENTITY_PROVIDER=injected-session-token PODIUM_RUNTIME_KEYS_PATH="$WORK/keys/runtimes.json"
+   export PODIUM_OAUTH_AUDIENCE=https://podium.manual PODIUM_BOOTSTRAP_ADMINS=alice@acme.com
+   start s1
+   ALICE=$(mint --sub alice@acme.com --email alice@acme.com --groups engineering)
+   ALICE_RO=$(mint --sub alice@acme.com --email alice@acme.com --groups engineering --scope 'podium:read:*')
+   BOB=$(mint --sub bob@acme.com --email bob@acme.com)
+   curl -s -o /dev/null -w 'metrics %{http_code}\n' "$URL/metrics"
+   echo "denied at start: $(denied)"
+   curl -s -o /dev/null -w 'bob hidden %{http_code}\n' -H "Authorization: Bearer $BOB" "$URL/v1/load_artifact?id=eng/deploy"
+   echo "denied: $(denied)"
+   curl -s -o /dev/null -w 'bob missing %{http_code}\n' -H "Authorization: Bearer $BOB" "$URL/v1/load_artifact?id=ops/no-such-skill"
+   echo "denied: $(denied)"
+   curl -s -o /dev/null -w 'bob visible %{http_code}\n' -H "Authorization: Bearer $BOB" "$URL/v1/load_artifact?id=ops/greet"
+   echo "denied: $(denied)"
+   ```
+
+   **Expect.** `metrics 200`. The loads print `bob hidden 404`, `bob missing
+   404`, and `bob visible 200`. The counter rises by one after the hidden load,
+   by one after the missing load, and not after the visible load. A counter
+   that rises for the hidden ID and not for the missing one tells a reader of
+   the metrics that the hidden ID exists, which is the defect.
+
+3. Read the quota as alice with an unscoped token, as alice with a read-scoped
+   token, and as bob, then through the CLI as bob.
+
+   ```bash
+   printf 'alice: '; curl -s -H "Authorization: Bearer $ALICE" "$URL/v1/quota" | jq -c '.usage'
+   printf 'alice read-scoped: '; curl -s -H "Authorization: Bearer $ALICE_RO" "$URL/v1/quota" | jq -c '.usage'
+   printf 'bob: '; curl -s -H "Authorization: Bearer $BOB" "$URL/v1/quota" | jq -c '.usage'
+   PODIUM_SESSION_TOKEN="$BOB" podium quota --registry "$URL" | jq -c '.usage'
+   ```
+
+   **Expect.** alice's unscoped read carries `"scope":"tenant"` and a
+   `storage_bytes` above 20000, which counts the hidden layer. alice's
+   read-scoped read carries `"scope":"visible"`. bob's reads, through `curl`
+   and through `podium quota`, carry `"scope":"visible"` and a
+   `storage_bytes` below 1000, which counts only the public skill. A figure
+   for bob that moves with the `eng` layer is the defect.
+
+4. Read the `Cache-Control` header of a successful load, of a load refused as
+   not found, of an unauthenticated request, of a search, and of `/healthz`.
+
+   ```bash
+   cc 'load ok' -H "Authorization: Bearer $ALICE" "$URL/v1/load_artifact?id=ops/greet"
+   cc 'load 404' -H "Authorization: Bearer $BOB" "$URL/v1/load_artifact?id=eng/deploy"
+   cc 'anonymous' "$URL/v1/load_artifact?id=ops/greet"
+   cc 'search' -H "Authorization: Bearer $BOB" "$URL/v1/search_artifacts?query=greet"
+   cc 'healthz' "$URL/healthz"
+   kill "$SRV"; wait "$SRV" 2>/dev/null
+   ```
+
+   **Expect.** `load ok 200 private, no-cache`, `load 404 404 private,
+   no-cache`, `anonymous 401 private, no-cache`, `search 200 private,
+   no-cache`, and `healthz 200` with no header value.
+
+5. Restart under `trusted-headers`, which declares a proxy in front of the
+   registry, and read `/metrics`, a path with no route, and the start log.
+   Read the quota anonymously and as alice through the gateway headers.
+
+   ```bash
+   unset PODIUM_RUNTIME_KEYS_PATH PODIUM_OAUTH_AUDIENCE
+   export PODIUM_IDENTITY_PROVIDER=trusted-headers
+   start s2
+   curl -s -o /dev/null -w 'metrics %{http_code}\n' "$URL/metrics"
+   curl -s -o /dev/null -w 'no route %{http_code}\n' "$URL/no-such-route"
+   grep 'withheld' "$WORK/s2.log"
+   printf 'anonymous: '; curl -s "$URL/v1/quota" | jq -c '.usage'
+   printf 'alice: '; curl -s -H 'X-Podium-User-Sub: alice@acme.com' -H 'X-Podium-User-Email: alice@acme.com' \
+     -H 'X-Podium-User-Groups: engineering' "$URL/v1/quota" | jq -c '.usage'
+   kill "$SRV"; wait "$SRV" 2>/dev/null
+   ```
+
+   **Expect.** `metrics 404` and `no route 404`, so the withheld endpoint
+   answers as a path with no route. The log carries one line that says
+   `/metrics` is withheld and names both `PODIUM_METRICS_TOKEN` and
+   `PODIUM_METRICS_ADDR`. The anonymous quota carries `"scope":"visible"`, and
+   alice's carries `"scope":"tenant"`. A `200` from `/metrics` here means any
+   client the proxy admits reads the metrics.
+
+6. Set `PODIUM_METRICS_TOKEN` and read `/metrics` without a token, with a wrong
+   token, and with the token.
+
+   ```bash
+   export PODIUM_METRICS_TOKEN=s152-metrics-token-0123456789abcdef
+   start s3
+   curl -s -o "$WORK/m.json" -w 'no token %{http_code}\n' "$URL/metrics"; jq -c '{code, message}' "$WORK/m.json"
+   grep -c "$PODIUM_METRICS_TOKEN" "$WORK/m.json"
+   curl -s -o /dev/null -w 'wrong token %{http_code}\n' -H 'Authorization: Bearer wrong-wrong-wrong-wrong-wrong-wrong' "$URL/metrics"
+   curl -s -o /dev/null -w 'with token %{http_code}\n' -H "Authorization: Bearer $PODIUM_METRICS_TOKEN" "$URL/metrics"
+   kill "$SRV"; wait "$SRV" 2>/dev/null
+   ```
+
+   **Expect.** `no token 403` with the code `auth.forbidden` and a message that
+   names `PODIUM_METRICS_TOKEN`; the token count is `0`. `wrong token 403` and
+   `with token 200`.
+
+7. Add `PODIUM_METRICS_ADDR` and read `/metrics` on both listeners, and a `/v1/`
+   route on the separate one.
+
+   ```bash
+   export PODIUM_METRICS_ADDR=127.0.0.1:8663
+   start s4
+   curl -s -o /dev/null -w 'main %{http_code}\n' -H "Authorization: Bearer $PODIUM_METRICS_TOKEN" "$URL/metrics"
+   curl -s -o /dev/null -w 'separate %{http_code}\n' -H "Authorization: Bearer $PODIUM_METRICS_TOKEN" http://127.0.0.1:8663/metrics
+   curl -s -o /dev/null -w 'separate without token %{http_code}\n' http://127.0.0.1:8663/metrics
+   curl -s -o /dev/null -w 'separate v1 %{http_code}\n' http://127.0.0.1:8663/v1/quota
+   kill "$SRV"; wait "$SRV" 2>/dev/null
+   ```
+
+   **Expect.** `main 404`, `separate 200`, `separate without token 403`, and
+   `separate v1 404`.
+
+8. Start with settings the registry refuses: a non-loopback metrics address
+   without a token, a short token, a token with a space, and an address that is
+   not `host:port`.
+
+   ```bash
+   unset PODIUM_METRICS_TOKEN PODIUM_METRICS_ADDR
+   refuse() {
+     podium serve --standalone --no-embeddings --config "$WORK/registry.yaml" --bind 127.0.0.1:8662 > "$WORK/r.log" 2>&1
+     echo "exit=$? $(grep -o 'config\.[a-z_]*' "$WORK/r.log" | sort -u | tr '\n' ' ')listening=$(grep -c 'podium-server listening on' "$WORK/r.log")"
+   }
+   PODIUM_METRICS_ADDR=0.0.0.0:8664 refuse
+   PODIUM_METRICS_TOKEN=short refuse
+   PODIUM_METRICS_TOKEN='s152 metrics token 0123456789abcdef' refuse
+   PODIUM_METRICS_ADDR=nonsense refuse
+   ```
+
+   **Expect.** Each line prints a non-zero `exit=`, `config.invalid`, and
+   `listening=0`. A start that serves with `0.0.0.0:8664` and no token is the
+   defect.
+
+**Cleanup.**
+
+```bash
+rm -rf "$WORK"
+```
+
+---
+
+## S153: A failure inside the registry is answered with a fixed message and a `trace_id`, and the store's error stays in the log
+
+**Goal.** Validate that a request the registry cannot complete because its
+metadata store is down is answered with a `5xx` status, the code
+`registry.unavailable`, a fixed message, and the request's trace ID in
+`trace_id`, and that no response carries the database host, port, driver, or
+SQL text. The registry log records the underlying error on a line that
+carries the same trace ID.
+
+**Covers.** The internal-failures rule for error envelopes, the quota read's
+`503 registry.unavailable`, and trace ID propagation from `traceparent`.
+
+**Why by hand.** The defect is text a caller should not see. Stopping the
+database under a running registry and reading the raw bodies is the direct
+check, and the automated suites stub the store instead of severing it.
+
+**Prerequisites.** Docker with the `pgvector/pgvector:pg16` image, which the
+`make services-up` stack uses, and `jq`. The scenario starts its own Postgres
+container on 127.0.0.1:8670 so stopping it affects no other run, and binds
+127.0.0.1:8665.
+
+**Steps.**
+
+1. Run the isolation block. Start a Postgres container, author a one-layer
+   root, and serve it on Postgres.
+
+   ```bash
+   docker run -d --name "podium-s153-$$" -e POSTGRES_USER=podium -e POSTGRES_PASSWORD=podium -e POSTGRES_DB=podium \
+     -p 127.0.0.1:8670:5432 pgvector/pgvector:pg16 > /dev/null
+   PG="podium-s153-$$"
+   until docker exec "$PG" pg_isready -U podium -d podium -q; do sleep 1; done; sleep 2
+   export PODIUM_REGISTRY_STORE=postgres PODIUM_POSTGRES_DSN="postgres://podium:podium@127.0.0.1:8670/podium?sslmode=disable"
+   unset PODIUM_SQLITE_PATH
+   mkdir -p "$WORK/root/team"
+   printf 'multi_layer: true\nlayer_order:\n  - team\n' > "$WORK/root/.registry-config"
+   printf 'visibility:\n  public: true\n' > "$WORK/root/team/.layer-config"
+   podium artifact scaffold --type skill --description "Greet the user at the start of a session." --force "$WORK/root/team/ops/greet" > /dev/null
+   URL=http://127.0.0.1:8665
+   podium serve --strict --no-embeddings --layer-path "$WORK/root" --bind 127.0.0.1:8665 > "$WORK/srv.log" 2>&1 &
+   SRV=$!
+   curl -s --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null "$URL/healthz"
+   server_alive "$SRV" "$WORK/srv.log"
+   curl -s -o /dev/null -w 'load %{http_code}\n' "$URL/v1/load_artifact?id=ops/greet"
+   ```
+
+   **Expect.** `load 200`.
+
+2. Stop the database and send four reads, each with one `traceparent`.
+
+   ```bash
+   docker stop "$PG" > /dev/null
+   TP="00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+   for path in "v1/load_artifact?id=ops/greet" "v1/search_artifacts?query=greet" "v1/quota" "v1/layers"; do
+     st=$(curl -s -o "$WORK/body.json" -w '%{http_code}' -H "traceparent: $TP" "$URL/$path")
+     echo "$path $st $(jq -c '{code, message, trace_id}' "$WORK/body.json")"
+     echo "  leaked terms: $(grep -i -c -E '8670|127\.0\.0\.1|dial|refused|postgres|pgx|sql|org_|select ' "$WORK/body.json")"
+   done
+   grep -c '4bf92f3577b34da6a3ce929d0e0e4736' "$WORK/srv.log"
+   grep '4bf92f3577b34da6a3ce929d0e0e4736' "$WORK/srv.log" | grep -c 'connection refused'
+   ```
+
+   **Expect.** Every read answers a `5xx` status with the code
+   `registry.unavailable` and `"trace_id":"4bf92f3577b34da6a3ce929d0e0e4736"`.
+   The load, search, and layer list carry the message `The registry could not
+   complete the request because of an internal failure.`, and the quota read
+   answers `503` with a fixed message that names no store. Every `leaked
+   terms` count is `0`. The log carries the trace ID on at least one line per
+   request, and those lines quote the store's error, so the last count is `1`
+   or more. A body that names the port, `dial`, or `connection refused` is the
+   defect.
+
+**Cleanup.**
+
+```bash
+kill "$SRV"; wait "$SRV" 2>/dev/null
+docker rm -f "$PG" > /dev/null
+rm -rf "$WORK"
+```
+
+---
+
+## S154: A 0.7.0 SCIM directory file is imported once, ids are random, names are unique, a deactivated user loses its groups, PATCH applies, and each tenant's token reaches only its own directory
+
+**Goal.** Validate the SCIM directory in the metadata store. A directory file
+that 0.7.0 wrote is imported at the first start into the empty directory of a
+single-tenant registry, merging two users whose `userName` values differ only
+in case, and is renamed to `<path>.imported.<time>`. The receiver assigns
+random ids and ignores an `id` in a creation body, refuses a second user whose
+`userName` differs only in case and a second group with one `displayName` with
+`409 uniqueness`, and refuses an empty `userName` with `400 invalidValue`. A
+user deactivated through `PATCH` loses its group grant, a `PUT` without
+`active` does not reactivate it, and `PATCH` adds and removes group members.
+On a multi-tenant registry, each token acts on its own tenant's directory, and
+a token entry without an organization, a short token, and a token listed for
+two organizations refuse the start with `config.invalid_scim_tokens`.
+
+**Covers.** The SCIM receiver and persistence rules, deactivation and PATCH,
+directory files of earlier releases, and `PODIUM_SCIM_TOKENS` on single- and
+multi-tenant registries.
+
+**Why by hand.** The import runs once, on a file that only a 0.7.0 process
+writes, and the grants it decides are visible only by loading an artifact as
+the affected caller after each directory change.
+
+**Prerequisites.** `jq`, `sqlite3`, and the `v0.7.0` tag in the checkout. The
+scenario binds 127.0.0.1:8666.
+
+**Steps.**
+
+1. Run the isolation block. Build 0.7.0, author a public layer and a layer
+   restricted to `engineering`, register a runtime key, and define the
+   helpers. `scim` sends a request with a body and `scimget` one without.
+
+   ```bash
+   git -C "$PODIUM_REPO" worktree add --detach "$WORK/v070" v0.7.0
+   go -C "$WORK/v070" build -o "$WORK/old/" ./cmd/podium
+   OLD="$WORK/old" URL=http://127.0.0.1:8666
+   mkdir -p "$WORK/pub" "$WORK/eng"
+   podium artifact scaffold --type skill --description "Greet the user at the start of a session." --force "$WORK/pub/ops/greet" > /dev/null
+   podium artifact scaffold --type skill --description "Deploy the service to production." --force "$WORK/eng/eng/deploy" > /dev/null
+   cat > "$WORK/registry.yaml" <<YAML
+   registry:
+     layers:
+       - id: pub
+         source: { local: { path: $WORK/pub } }
+         visibility: { public: true }
+       - id: eng
+         source: { local: { path: $WORK/eng } }
+         visibility: { groups: [engineering] }
+   YAML
+   go -C "$PODIUM_REPO" run ./tools/minttoken --keys "$WORK/keys" > /dev/null 2>&1
+   podium admin runtime register --keys-file "$WORK/keys/runtimes.json" --issuer manual-runtime \
+     --algorithm RS256 --public-key-file "$WORK/keys/runtime-pub.pem" > /dev/null
+   export PODIUM_IDENTITY_PROVIDER=injected-session-token PODIUM_RUNTIME_KEYS_PATH="$WORK/keys/runtimes.json"
+   export PODIUM_OAUTH_AUDIENCE=https://podium.manual
+   export PODIUM_SCIM_TOKENS=s154-scim-secret PODIUM_SCIM_STORE_PATH="$WORK/scim.json"
+   start() {  # start <bin dir> <log>
+     "$1/podium" serve --standalone --no-embeddings --config "$WORK/registry.yaml" --bind 127.0.0.1:8666 > "$WORK/$2.log" 2>&1 &
+     SRV=$!
+     curl -s --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null "$URL/healthz"
+     server_alive "$SRV" "$WORK/$2.log"
+   }
+   scim() {  # scim <method> <path> <json body>
+     curl -s -X "$1" -H "Authorization: Bearer ${TOK:-s154-scim-secret}" -H "Content-Type: application/scim+json" \
+       -d "$3" -w '\nHTTP %{http_code}\n' "$URL/scim/v2/$2"
+   }
+   scimget() {  # scimget <method> <path>
+     curl -s -X "$1" -H "Authorization: Bearer ${TOK:-s154-scim-secret}" -w '\nHTTP %{http_code}\n' "$URL/scim/v2/$2"
+   }
+   U='"schemas":["urn:ietf:params:scim:schemas:core:2.0:User"]'
+   G='"schemas":["urn:ietf:params:scim:schemas:core:2.0:Group"]'
+   P='"schemas":["urn:ietf:params:scim:api:messages:2.0:PatchOp"]'
+   mint() { go -C "$PODIUM_REPO" run ./tools/minttoken --keys "$WORK/keys" "$@"; }
+   load() { curl -s -o /dev/null -w "$1 eng/deploy %{http_code}\n" -H "Authorization: Bearer $2" "$URL/v1/load_artifact?id=eng/deploy"; }
+   ```
+
+2. Serve a separate store with 0.7.0, push two users whose `userName` values
+   differ only in case and a group that lists the second, and stop. 0.7.0
+   writes its directory to `$WORK/scim.json`.
+
+   ```bash
+   PODIUM_SQLITE_PATH="$WORK/old.db" start "$OLD" old
+   A1=$(scim POST Users "{$U,\"userName\":\"alice@acme.com\",\"active\":true}" | sed -n 1p | jq -r .id)
+   A2=$(scim POST Users "{$U,\"userName\":\"Alice@acme.com\",\"active\":false}" | sed -n 1p | jq -r .id)
+   scim POST Groups "{$G,\"displayName\":\"engineering\",\"members\":[{\"value\":\"$A2\"}]}" | tail -n 1
+   echo "ids: $A1 $A2"
+   kill "$SRV"; wait "$SRV" 2>/dev/null
+   ls "$WORK" | grep scim
+   ```
+
+   **Expect.** `HTTP 201`, two ids, and `scim.json`.
+
+3. Start this build on a new store with the same file, and load the
+   restricted skill as alice, whose token carries no `groups` claim.
+
+   ```bash
+   start "$PODIUM_BIN" new1
+   ls "$WORK" | grep scim
+   grep 'SCIM directory file' "$WORK/new1.log" | grep -c 'share one userName under case folding'
+   grep 'SCIM directory file' "$WORK/new1.log" | grep -o 'created [0-9]* users and [0-9]* groups, merged [0-9]* users'
+   sqlite3 "$PODIUM_SQLITE_PATH" "SELECT count(*) FROM data_migrations WHERE name LIKE 'scim-directory-file:%'"
+   ALICE=$(mint --sub alice@acme.com --email alice@acme.com)
+   BOB=$(mint --sub bob@acme.com --email bob@acme.com)
+   load alice "$ALICE"
+   scimget GET 'Users?filter=userName%20eq%20%22ALICE@ACME.COM%22' | sed -n 1p | jq -c '{totalResults, users: [.Resources[] | {id, userName, active}]}'
+   ```
+
+   **Expect.** The file is now `scim.json.imported.<time>`, with `<time>` in
+   the form `20060102T150405Z`, and no `scim.json` remains. The log names the
+   case-folding merge once and reports one user and one group created and one
+   user merged. One `scim-directory-file:` marker is recorded. `alice eng/deploy
+   200`: the group member that named the dropped user now names the kept one.
+   The filter in upper case finds one active user, `alice@acme.com`, with the
+   id `$A1`.
+
+4. Create users and groups that test the id and name rules.
+
+   ```bash
+   B1=$(scim POST Users "{$U,\"id\":\"bob-fixed\",\"userName\":\"bob@acme.com\"}" | sed -n 1p | jq -r .id)
+   C1=$(scim POST Users "{$U,\"userName\":\"carol@acme.com\"}" | sed -n 1p | jq -r .id)
+   echo "bob: $B1  carol: $C1"
+   scim POST Users "{$U,\"userName\":\"BOB@ACME.COM\"}" | tr '\n' ' '; echo
+   scim POST Users "{$U,\"userName\":\"\"}" | tr '\n' ' '; echo
+   R=$(scim POST Groups "{$G,\"displayName\":\"release\"}" | sed -n 1p | jq -r .id)
+   scim PUT "Groups/$R" "{$G,\"displayName\":\"engineering\"}" | tr '\n' ' '; echo
+   scim POST Groups "{$G,\"displayName\":\"engineering\"}" | tr '\n' ' '; echo
+   ```
+
+   **Expect.** bob's id is not `bob-fixed`, and bob's and carol's ids differ and
+   carry no timestamp: each is `u-` followed by a random UUID. The upper-case
+   bob answers `HTTP 409` with `"scimType":"uniqueness"`. The empty
+   `userName` answers `HTTP 400` with `"scimType":"invalidValue"`. The `PUT`
+   that renames `release` to `engineering` and the second `engineering`
+   creation each answer `HTTP 409` with `"scimType":"uniqueness"`.
+
+5. Deactivate alice with a `PATCH` that also carries a path the directory does
+   not hold, replace her without `active`, and reactivate her with the string
+   `"True"`, loading after each.
+
+   ```bash
+   scim PATCH "Users/$A1" "{$P,\"Operations\":[{\"op\":\"replace\",\"path\":\"active\",\"value\":false},{\"op\":\"replace\",\"path\":\"phoneNumbers[type eq \\\"work\\\"].value\",\"value\":\"555\"}]}" | tail -n 1
+   load alice "$ALICE"
+   scim PUT "Users/$A1" "{$U,\"userName\":\"alice@acme.com\"}" | sed -n 1p | jq -c '{active}'
+   load alice "$ALICE"
+   scim PATCH "Users/$A1" "{$P,\"Operations\":[{\"op\":\"Replace\",\"value\":{\"active\":\"True\"}}]}" | tail -n 1
+   load alice "$ALICE"
+   ```
+
+   **Expect.** `HTTP 200`, then `alice eng/deploy 404`. The `PUT` prints
+   `{"active":false}`, and alice is still refused with `404`. The second
+   `PATCH` answers `HTTP 200`, and alice loads with `200`. A `200` right after
+   the deactivation means a deactivated user kept its group grant.
+
+6. Add bob to `engineering` with a `PATCH`, remove him with the member filter,
+   and send a `remove` without a path.
+
+   ```bash
+   ENG=$(scimget GET 'Groups?filter=displayName%20eq%20%22engineering%22' | sed -n 1p | jq -r '.Resources[0].id')
+   load bob "$BOB"
+   scim PATCH "Groups/$ENG" "{$P,\"Operations\":[{\"op\":\"add\",\"path\":\"members\",\"value\":[{\"value\":\"$B1\"}]}]}" | tail -n 1
+   load bob "$BOB"
+   scim PATCH "Groups/$ENG" "{$P,\"Operations\":[{\"op\":\"remove\",\"path\":\"members[value eq \\\"$B1\\\"]\"}]}" | tail -n 1
+   load bob "$BOB"
+   scim PATCH "Groups/$ENG" "{$P,\"Operations\":[{\"op\":\"remove\"}]}" | tr '\n' ' '; echo
+   kill "$SRV"; wait "$SRV" 2>/dev/null
+   ```
+
+   **Expect.** `bob eng/deploy 404`, `HTTP 200`, `bob eng/deploy 200`, `HTTP
+   200`, and `bob eng/deploy 404`. The last request answers `HTTP 400` with
+   `"scimType":"noTarget"`.
+
+7. Start a multi-tenant registry on a new store behind `trusted-headers`, with
+   one SCIM token for `default` and one for a tenant created after the start.
+   Create the tenant, then use each token on the other tenant's user.
+
+   ```bash
+   unset PODIUM_SCIM_STORE_PATH PODIUM_RUNTIME_KEYS_PATH PODIUM_OAUTH_AUDIENCE
+   S=$$
+   export PODIUM_SQLITE_PATH="$WORK/mt.db" PODIUM_IDENTITY_PROVIDER=trusted-headers PODIUM_TRUSTED_PROXY_SECRET=gateway-secret
+   export PODIUM_OPERATOR_ADMINS=olivia@acme.com PODIUM_MULTI_TENANT=true
+   export PODIUM_SCIM_TOKENS="default=s154-default-scim-token,globex-$S=s154-globex-scim-token"
+   start "$PODIUM_BIN" mt
+   grep -c "names no active tenant" "$WORK/mt.log"
+   curl -s -o /dev/null -w 'tenant %{http_code}\n' -X POST -H 'X-Podium-Proxy-Secret: gateway-secret' \
+     -H 'X-Podium-User-Sub: olivia@acme.com' -H 'X-Podium-User-Org: default' -H 'Content-Type: application/json' \
+     -d "{\"name\":\"globex-$S\"}" "$URL/v1/admin/tenants"
+   D=$(TOK=s154-default-scim-token scim POST Users "{$U,\"userName\":\"dave@acme.com\"}" | sed -n 1p | jq -r .id)
+   echo "dave: $D"
+   TOK=s154-globex-scim-token scimget GET "Users/$D" | tail -n 1
+   TOK=s154-globex-scim-token scimget GET Users | sed -n 1p | jq -c '{globex: .totalResults}'
+   TOK=s154-default-scim-token scimget GET Users | sed -n 1p | jq -c '{default: .totalResults}'
+   TOK=s154-globex-scim-token scimget DELETE "Users/$D" | tail -n 1
+   TOK=s154-globex-scim-token scimget DELETE "Users/u-00000000-0000-0000-0000-000000000000" | tail -n 1
+   TOK=s154-default-scim-token scimget GET "Users/$D" | tail -n 1
+   TOK=s154-globex-scim-token scim POST Users "{$U,\"userName\":\"dave@acme.com\"}" | tail -n 1
+   kill "$SRV"; wait "$SRV" 2>/dev/null
+   ```
+
+   **Expect.** The start logs one warning that `globex-<pid>` names no active
+   tenant, and serves. `tenant 201`. The globex token's read of dave answers
+   `HTTP 404`, its list counts `0`, and the default token's list counts `1`.
+   The globex token's delete of dave answers as its delete of an id that names
+   nothing, both `HTTP 204`, and dave still reads `HTTP 200` with the default
+   token. The globex token creates its own `dave@acme.com` with `HTTP 201`,
+   because names are unique within one tenant.
+
+8. Start with token lists the multi-tenant registry refuses: a bare token, a
+   token shorter than 16 characters, and one token listed for two
+   organizations.
+
+   ```bash
+   refuse() {
+     PODIUM_SCIM_TOKENS="$1" podium serve --standalone --no-embeddings --config "$WORK/registry.yaml" --bind 127.0.0.1:8666 > "$WORK/r.log" 2>&1
+     echo "exit=$? $(grep -o 'config\.[a-z_]*' "$WORK/r.log" | sort -u | tr '\n' ' ')listening=$(grep -c 'podium-server listening on' "$WORK/r.log")"
+   }
+   refuse s154-scim-secret
+   refuse default=short-token
+   refuse "default=s154-shared-scim-token,globex-$S=s154-shared-scim-token"
+   ```
+
+   **Expect.** Each line prints a non-zero `exit=`,
+   `config.invalid_scim_tokens`, and `listening=0`.
+
+**Cleanup.**
+
+```bash
+git -C "$PODIUM_REPO" worktree remove --force "$WORK/v070"
+rm -rf "$WORK"
+```
+
+---
+
+## S155: Identity controls: an unrecognized provider value, a removed provider, strict group mapping, verified email, and the expected organization
+
+**Goal.** Validate the identity controls that close fail-open paths. A
+`PODIUM_IDENTITY_PROVIDER` of `oidc` or a mistyped `oidc-jwy` refuses the start
+with `config.identity_provider_unverified` naming the value. Under
+`injected-session-token`, a group claim value with no mapping entry passes
+through by default and is dropped under `PODIUM_IDP_GROUP_MAPPING_STRICT`; an
+email claim without `email_verified` matches no `users:` entry until
+`PODIUM_ACCEPT_UNVERIFIED_EMAIL` is set; and `PODIUM_EXPECTED_ORGANIZATION`
+resolves a caller of another organization, or of none, as anonymous. A store
+that ran with a verified provider refuses a start without one, under
+`external`, and in public mode with `config.identity_provider_removed`, until
+one start acknowledges the removal.
+
+**Covers.** The recognized identity provider values, the group-mapping table
+and its strict mode, the verified-email rule, organization membership on a
+single-tenant registry, and the identity-provider-removed refusal.
+
+**Why by hand.** Each control is the difference between a caller seeing a
+layer and not seeing it. The run reads one load per layer for each caller, with
+each control off and on, which is how an operator confirms the control took
+effect.
+
+**Prerequisites.** `sqlite3`. The scenario binds 127.0.0.1:8667. The JWKS stale
+grace and `podium login` with a string `groups` claim need an OIDC issuer and
+are not covered here.
+
+**Steps.**
+
+1. Run the isolation block. Author one skill in each of four layers: public,
+   `groups: [engineering]`, `users: [alice@acme.com]`, and `organization:
+   true`. Register a runtime key and define the helpers. `probe` loads each
+   layer's skill with one token and prints the statuses.
+
+   ```bash
+   for l in pub eng mine org; do
+     podium artifact scaffold --type skill --description "Skill of the $l layer." --force "$WORK/$l/$l/probe" > /dev/null
+   done
+   cat > "$WORK/registry.yaml" <<YAML
+   registry:
+     layers:
+       - id: pub
+         source: { local: { path: $WORK/pub } }
+         visibility: { public: true }
+       - id: eng
+         source: { local: { path: $WORK/eng } }
+         visibility: { groups: [engineering] }
+       - id: mine
+         source: { local: { path: $WORK/mine } }
+         visibility: { users: [alice@acme.com] }
+       - id: org
+         source: { local: { path: $WORK/org } }
+         visibility: { organization: true }
+   YAML
+   go -C "$PODIUM_REPO" run ./tools/minttoken --keys "$WORK/keys" > /dev/null 2>&1
+   podium admin runtime register --keys-file "$WORK/keys/runtimes.json" --issuer manual-runtime \
+     --algorithm RS256 --public-key-file "$WORK/keys/runtime-pub.pem" > /dev/null
+   URL=http://127.0.0.1:8667
+   start() {  # start <log> [podium serve flags]
+     log=$1; shift
+     podium serve --standalone --no-embeddings --config "$WORK/registry.yaml" --bind 127.0.0.1:8667 "$@" > "$WORK/$log.log" 2>&1 &
+     SRV=$!
+     curl -s --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null "$URL/healthz"
+     server_alive "$SRV" "$WORK/$log.log"
+   }
+   refuse() {
+     podium serve --standalone --no-embeddings --config "$WORK/registry.yaml" --bind 127.0.0.1:8667 > "$WORK/r.log" 2>&1
+     echo "exit=$? listening=$(grep -c 'podium-server listening on' "$WORK/r.log")"
+     grep -o 'config\.[a-z_]*: .\{0,90\}' "$WORK/r.log"
+   }
+   mint() { go -C "$PODIUM_REPO" run ./tools/minttoken --keys "$WORK/keys" "$@"; }
+   probe() {  # probe <label> <token>
+     printf '%-8s' "$1"
+     for l in pub eng mine org; do
+       printf ' %s=%s' "$l" "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $2" "$URL/v1/load_artifact?id=$l/probe")"
+     done
+     echo
+   }
+   ```
+
+2. Start with provider values the registry does not recognize.
+
+   ```bash
+   PODIUM_IDENTITY_PROVIDER=oidc refuse
+   PODIUM_IDENTITY_PROVIDER=oidc-jwy refuse
+   ```
+
+   **Expect.** Each prints a non-zero `exit=`, `listening=0`, and
+   `config.identity_provider_unverified` followed by text that quotes the value
+   (`"oidc"` and `"oidc-jwy"`). A registry that serves is the defect: it would
+   verify no caller and show every layer to every caller.
+
+3. Serve under `injected-session-token` with a mapping table whose one entry
+   maps an object ID to `engineering`, and probe as six callers.
+
+   ```bash
+   export PODIUM_IDENTITY_PROVIDER=injected-session-token PODIUM_RUNTIME_KEYS_PATH="$WORK/keys/runtimes.json"
+   export PODIUM_OAUTH_AUDIENCE=https://podium.manual PODIUM_IDP_GROUP_MAPPING=00g-eng-object-id=engineering
+   start s1
+   MAPPED=$(mint --sub bob@acme.com --org acme --groups 00g-eng-object-id)
+   RAW=$(mint --sub carol@acme.com --org acme --groups engineering)
+   ALICE=$(mint --sub alice@acme.com --org acme --email alice@acme.com)
+   MALLORY=$(mint --sub mallory@acme.com --org acme --email alice@acme.com --email-unverified)
+   GLOBEX=$(mint --sub dave@globex.com --org globex)
+   NOORG=$(mint --sub erin@acme.com)
+   probe mapped "$MAPPED"; probe raw "$RAW"; probe alice "$ALICE"
+   probe mallory "$MALLORY"; probe globex "$GLOBEX"; probe noorg "$NOORG"
+   kill "$SRV"; wait "$SRV" 2>/dev/null
+   sqlite3 "$PODIUM_SQLITE_PATH" "SELECT name FROM data_migrations WHERE name = 'identity-verified'"
+   ```
+
+   **Expect.** `mapped` and `raw` read `eng=200`: the mapped value resolves to
+   `engineering`, and the raw value passes through by default. `alice` reads
+   `mine=200`, and `mallory`, whose email claim names alice without
+   `email_verified`, reads `mine=404`. `globex` and `noorg` read `org=200`,
+   because a single-tenant registry admits every authenticated caller through
+   `organization: true` by default. Every caller reads `pub=200`. The store
+   records `identity-verified`.
+
+4. Restart with strict mapping, unverified email accepted, and the expected
+   organization `acme`, and probe again. Then start with strict values the
+   registry refuses.
+
+   ```bash
+   export PODIUM_IDP_GROUP_MAPPING_STRICT=true PODIUM_ACCEPT_UNVERIFIED_EMAIL=true PODIUM_EXPECTED_ORGANIZATION=acme
+   start s2
+   probe mapped "$MAPPED"; probe raw "$RAW"; probe alice "$ALICE"
+   probe mallory "$MALLORY"; probe globex "$GLOBEX"; probe noorg "$NOORG"
+   kill "$SRV"; wait "$SRV" 2>/dev/null
+   unset PODIUM_ACCEPT_UNVERIFIED_EMAIL PODIUM_EXPECTED_ORGANIZATION
+   PODIUM_IDP_GROUP_MAPPING_STRICT=maybe refuse
+   PODIUM_IDP_GROUP_MAPPING_STRICT=true PODIUM_IDP_GROUP_MAPPING= refuse
+   unset PODIUM_IDP_GROUP_MAPPING_STRICT
+   ```
+
+   **Expect.** `mapped` still reads `eng=200`, and `raw` now reads `eng=404`.
+   `mallory` now reads `mine=200`. `globex` and `noorg` read `pub=200` and
+   `404` for every other layer, and `alice` still reads `org=200`. Both refused
+   starts print a non-zero `exit=`, `listening=0`, and
+   `config.invalid_idp_group_mapping`; the first quotes `"maybe"`, and the
+   second states that no table is configured.
+
+5. Start without the identity provider, with `external`, and in public mode.
+   Then acknowledge the removal for one start, and start once more without the
+   flag.
+
+   ```bash
+   unset PODIUM_IDENTITY_PROVIDER PODIUM_RUNTIME_KEYS_PATH PODIUM_OAUTH_AUDIENCE PODIUM_IDP_GROUP_MAPPING
+   refuse
+   PODIUM_IDENTITY_PROVIDER=external refuse
+   PODIUM_PUBLIC_MODE=true refuse
+   start s3 --allow-identity-provider-removal
+   grep -c 'warning: identity provider removed' "$WORK/s3.log"
+   curl -s -o /dev/null -w 'anonymous mine %{http_code}\n' "$URL/v1/load_artifact?id=mine/probe"
+   kill "$SRV"; wait "$SRV" 2>/dev/null
+   start s4
+   grep -c 'identity_provider_removed' "$WORK/s4.log"
+   kill "$SRV"; wait "$SRV" 2>/dev/null
+   ```
+
+   **Expect.** The three refused starts each print a non-zero `exit=`,
+   `listening=0`, and `config.identity_provider_removed`. The acknowledged
+   start serves, logs one removal warning, and serves `mine/probe` to an
+   anonymous caller with `200`, because no verifier runs. The last start
+   serves without the flag, and its log names no refusal, so the count is `0`.
+
+**Cleanup.**
+
+```bash
+rm -rf "$WORK"
+```
+
+---
+
+## S156: `${NAME}` references refuse the start when the variable holds no value, an environment variable beats `registry.yaml` whatever its value, `podium config show --server` names each source, and `PODIUM_SHUTDOWN_TIMEOUT` bounds a stop
+
+**Goal.** Validate the configuration rules that 0.8.0 made strict. A
+`registry.yaml` reference to an unset or blank variable refuses the start with
+`config.invalid` naming the file, the line, and the variable. `${NAME:-}`
+resolves to no value, `$${NAME}` reads as the literal text `${NAME}`, and every
+other `${` form refuses the start naming the line. An environment variable set
+to `0` or to the empty string wins over the file's key, and `podium config
+show --server` names the file key or the variable that supplied each value and
+lists the usage settings. `PODIUM_SHUTDOWN_TIMEOUT` refuses a value under `1s`
+or one that does not parse, and bounds how long a stop waits for an
+in-flight request.
+
+**Covers.** Interpolation in the config file format, the precedence of
+environment values over the file, the sources in `podium config show
+--server`, and the shutdown deadline.
+
+**Why by hand.** Each rule closes a path on which the registry used to start
+with a setting silently missing. The checks read the refusal text and the
+source column, which an operator reads during an upgrade.
+
+**Prerequisites.** None beyond the build. The scenario binds 127.0.0.1:8668.
+
+**Steps.**
+
+1. Run the isolation block. Author a one-layer root and define `try`, which
+   writes a `registry.yaml` whose `identity_provider.type` holds the given
+   text, starts a registry on it, and prints whether it served or the code it
+   refused with.
+
+   ```bash
+   mkdir -p "$WORK/root/team"
+   printf 'multi_layer: true\nlayer_order:\n  - team\n' > "$WORK/root/.registry-config"
+   podium artifact scaffold --type skill --description "Greet the user at the start of a session." --force "$WORK/root/team/ops/greet" > /dev/null
+   try() {  # try <label> <identity_provider.type text>
+     printf 'registry:\n  bind: 127.0.0.1:8668\n  identity_provider:\n    type: "%s"\n' "$2" > "$WORK/registry.yaml"
+     PODIUM_CONFIG_FILE="$WORK/registry.yaml" podium serve --standalone --no-embeddings --layer-path "$WORK/root" > "$WORK/try.log" 2>&1 &
+     P=$!
+     until grep -q 'podium-server listening on ' "$WORK/try.log" 2>/dev/null || ! kill -0 "$P" 2>/dev/null; do sleep 1; done
+     if kill -0 "$P" 2>/dev/null; then echo "$1: served"; kill "$P"; wait "$P" 2>/dev/null
+     else wait "$P"; echo "$1: exit=$? $(grep -o 'config\.[a-z_]*: .*' "$WORK/try.log" | sed "s|$WORK/||" | cut -c1-150)"; fi
+   }
+   ```
+
+2. Try a reference to an unset variable, to a blank one, and with an empty
+   default.
+
+   ```bash
+   unset S156_IDP
+   try unset '${S156_IDP}'
+   S156_IDP='   ' try blank '${S156_IDP}'
+   try empty-default '${S156_IDP:-}'
+   ```
+
+   **Expect.** `unset` and `blank` each print a non-zero `exit=` and
+   `config.invalid` with a message that names `registry.yaml`, `line 4`, and
+   `S156_IDP`. `empty-default` prints `served`. A served `unset` is the defect
+   this rule closes: the registry would start with no identity provider.
+
+3. Try the forms the grammar refuses, and the escape.
+
+   ```bash
+   try dash '${S156_IDP-none}'
+   try assign '${S156_IDP:=none}'
+   try spaced '${ S156_IDP }'
+   try empty '${}'
+   try unclosed '${S156_IDP'
+   try nested '${S156_IDP:-${S156_OTHER}}'
+   try brace '${S156_IDP:-none}x}'
+   try escape '$${S156_IDP}'
+   ```
+
+   **Expect.** Each of the first seven prints a non-zero `exit=` and
+   `config.invalid` naming `registry.yaml` and `line 4`. `escape` prints a
+   non-zero `exit=` and `config.identity_provider_unverified` quoting the
+   literal value `${S156_IDP}`: the escape kept the text, and the registry then
+   refused it as a provider name it does not recognize. A `served` line in this
+   step is the defect.
+
+4. Write a file that sets the bind, a JWKS cache TTL of 600, and an embedding
+   provider, and print the resolved configuration with the TTL variable set to
+   `0` and the provider variable set to the empty string.
+
+   ```bash
+   cat > "$WORK/registry.yaml" <<'YAML'
+   registry:
+     bind: 127.0.0.1:8668
+     identity_provider:
+       jwks_cache_ttl_seconds: 600
+     embedding_provider:
+       type: openai
+   YAML
+   PODIUM_CONFIG_FILE="$WORK/registry.yaml" PODIUM_OAUTH_JWKS_CACHE_TTL_SECONDS=0 PODIUM_EMBEDDING_PROVIDER= \
+     podium config show --server > "$WORK/show.out"; echo "exit=$?"
+   grep -E '^(bind|store\.type|identity_provider\.jwks_cache_ttl_seconds|embedding_provider|shutdown\.timeout) ' "$WORK/show.out" | awk '{print $1, "|", $2, "|", $NF}'
+   grep -c '^usage\.' "$WORK/show.out"
+   ```
+
+   **Expect.** `exit=0`. `bind | 127.0.0.1:8668 | registry.yaml:bind`.
+   `store.type | sqlite | default`. The TTL reads `300` with the source
+   `PODIUM_OAUTH_JWKS_CACHE_TTL_SECONDS`: the variable set to `0` selects the
+   300-second default and beats the file's 600. `embedding_provider` shows no
+   value and the source `PODIUM_EMBEDDING_PROVIDER`, so the empty variable
+   disables the file's provider; `awk` prints the source in the second column
+   for that row because the value is empty. `shutdown.timeout | 15s | default`.
+   The usage count is `1` or more, for the usage settings the listing names.
+
+5. Start with shutdown timeouts the registry refuses, and read how
+   `podium config show --server` reports one.
+
+   ```bash
+   printf 'registry:\n  bind: 127.0.0.1:8668\n' > "$WORK/registry.yaml"
+   export PODIUM_CONFIG_FILE="$WORK/registry.yaml"
+   for v in 0.5s abc; do
+     PODIUM_SHUTDOWN_TIMEOUT=$v podium serve --standalone --no-embeddings --layer-path "$WORK/root" > "$WORK/r.log" 2>&1
+     echo "$v exit=$? $(grep -o 'config\.[a-z_]*' "$WORK/r.log" | sort -u)"
+   done
+   { PODIUM_SHUTDOWN_TIMEOUT=0.5s podium config show --server >/dev/null; } 2>&1 | grep -c 'warning: config.invalid'
+   ```
+
+   **Expect.** `0.5s exit=1 config.invalid` and `abc exit=1 config.invalid`,
+   with non-zero exit values, and a warning count of `1`.
+
+6. Hold an event-stream request open and stop the registry, once with
+   `PODIUM_SHUTDOWN_TIMEOUT=3s` and once with the default, timing each stop.
+
+   ```bash
+   for to in 3s default; do
+     if [ "$to" = default ]; then unset PODIUM_SHUTDOWN_TIMEOUT; else export PODIUM_SHUTDOWN_TIMEOUT=$to; fi
+     podium serve --standalone --no-embeddings --layer-path "$WORK/root" > "$WORK/stop-$to.log" 2>&1 &
+     SRV=$!
+     curl -s --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:8668/healthz
+     server_alive "$SRV" "$WORK/stop-$to.log"
+     curl -s -N http://127.0.0.1:8668/v1/events > /dev/null 2>&1 &
+     EV=$!
+     sleep 1
+     t0=$(date +%s); kill "$SRV"; wait "$SRV"; rc=$?; t1=$(date +%s)
+     echo "$to: stop took $((t1 - t0))s, exit $rc"
+     kill "$EV" 2>/dev/null; wait "$EV" 2>/dev/null
+     tail -n 2 "$WORK/stop-$to.log"
+   done
+   unset PODIUM_CONFIG_FILE PODIUM_SHUTDOWN_TIMEOUT
+   ```
+
+   **Expect.** `3s: stop took 3s, exit 1`, and a default stop of about 15
+   seconds with `exit 1`, so the deadline bounds the drain of the open request
+   and a drain that the deadline ends exits with status 1. Each log reads
+   `podium-server shutting down` before the process exits, and one of its
+   last two lines starts with `shutdown: stopped waiting` after the log
+   timestamp and names `GET /v1/events` with no query string. The
+   configuration reference states that line, the method and path it names,
+   and the exit status. A stop that ends at once means the stream was not
+   held, a `3s` stop that takes 15 seconds means the setting was not applied,
+   and a log whose last two lines name no `GET /v1/events` is the defect.
+
+**Cleanup.**
+
+```bash
+rm -rf "$WORK"
+```
+
+---
+
+## S157: Two registries that start together on a new Postgres database both serve
+
+**Goal.** Validate that two registry processes that open one new Postgres
+metadata store at the same moment, such as the replicas of a new install,
+both finish the schema setup and the key migrations and serve the same
+artifact. The run repeats the race on three fresh databases.
+
+**Covers.** The idempotent, additive schema setup on startup, the key
+migrations' claims under concurrent runs, and replicas that share one
+metadata store.
+
+**Why by hand.** The race needs two processes and a database that neither has
+touched. The automated suites set up the schema once per test database.
+
+**Prerequisites.** Docker with the `make services-up` stack (Postgres on 5432)
+and `jq`. The scenario binds 127.0.0.1:8673 and 127.0.0.1:8674.
+
+**Steps.**
+
+1. Run the isolation block. Author a one-layer root and select the Postgres
+   store.
+
+   ```bash
+   (cd "$PODIUM_REPO" && make services-up)
+   mkdir -p "$WORK/root/team"
+   printf 'multi_layer: true\nlayer_order:\n  - team\n' > "$WORK/root/.registry-config"
+   printf 'visibility:\n  public: true\n' > "$WORK/root/team/.layer-config"
+   podium artifact scaffold --type skill --description "Greet the user at the start of a session." --force "$WORK/root/team/ops/greet" > /dev/null
+   unset PODIUM_SQLITE_PATH
+   export PODIUM_REGISTRY_STORE=postgres
+   ```
+
+2. Three times, create a database, start two registries on it at once, load
+   from each, stop both, and drop the database.
+
+   ```bash
+   for round in 1 2 3; do
+     DB="podium_s157_${$}_$round"
+     docker exec podium-postgres psql -q -U podium -d podium -c "CREATE DATABASE $DB"
+     export PODIUM_POSTGRES_DSN="postgres://podium:podium@127.0.0.1:5432/$DB?sslmode=disable"
+     podium serve --strict --no-embeddings --layer-path "$WORK/root" --bind 127.0.0.1:8673 > "$WORK/a$round.log" 2>&1 &
+     A=$!
+     podium serve --strict --no-embeddings --layer-path "$WORK/root" --bind 127.0.0.1:8674 > "$WORK/b$round.log" 2>&1 &
+     B=$!
+     curl -s --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:8673/healthz
+     curl -s --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:8674/healthz
+     server_alive "$A" "$WORK/a$round.log" && server_alive "$B" "$WORK/b$round.log" && echo "round $round: both serving"
+     for p in 8673 8674; do curl -s "http://127.0.0.1:$p/v1/load_artifact?id=ops/greet" | jq -r '.version // .code'; done
+     grep -h -c -i -E 'duplicate key|deadlock|SQLSTATE' "$WORK/a$round.log" "$WORK/b$round.log"
+     kill "$A" "$B"; wait "$A" "$B" 2>/dev/null
+     docker exec podium-postgres psql -q -U podium -d podium -c "DROP DATABASE $DB WITH (FORCE)"
+   done
+   ```
+
+   **Expect.** Each round prints `round <n>: both serving`, `0.1.0` twice, and
+   two counts of `0`. A `FAIL: server pid ... exited` whose log names `duplicate
+   key value violates unique constraint` is the defect: one replica of a new
+   install would fail its first start.
+
+**Cleanup.**
+
+```bash
+rm -rf "$WORK"
+```
+
+---
+
+## S158: Ingest refuses `.git`-aliasing names, control characters in IDs, and a skill without `SKILL.md`, and a slow Git remote fails at `PODIUM_GIT_FETCH_TIMEOUT`
+
+**Goal.** Validate the ingest rules that 0.8.0 hardened. A skill directory
+whose name holds a line feed is rejected on its own with
+`ingest.invalid_artifact` and `details.constraint: "id_control_character"`, and
+the reason holds no part of the ID. An `ARTIFACT.md` of `type: skill` with no
+`SKILL.md` is rejected on its own with `details.constraint:
+"manifest_unparseable"`, and the rest of the layer is stored. A `.git`
+directory inside a package is left out of the package, a bundled `.GIT`
+directory fails the layer with `lint.resource_path_reserved`, and a package
+below a directory named `GIT~1` fails the layer with `ingest.lint_failed`.
+`podium lint` refuses the same packages. A `git` layer whose remote does not
+answer fails its ingest at the `PODIUM_GIT_FETCH_TIMEOUT` deadline with
+`ingest.source_unreachable` naming the setting, and a value that is not a
+duration above zero refuses the start.
+
+**Covers.** The control-character rule for canonical IDs, the unparseable
+manifest rule for a skill without `SKILL.md`, the aliasing rule for `.git` and
+`.podium`, the ingest outcome, the Git fetch deadline, and `podium lint`.
+
+**Why by hand.** The refused names are crafted trees an author would not
+produce by accident, and the outcome an operator reads is the raw reingest
+response and the per-artifact rejection lines.
+
+**Prerequisites.** `jq` and `python3`. The scenario binds 127.0.0.1:8671 for
+the registry and 127.0.0.1:8672 for a stub Git remote. The SSH agent arm of
+the Git fetch rules needs an SSH-reachable repository and is not covered here.
+
+**Steps.**
+
+1. Run the isolation block. Author three layer directories: `team` with a
+   valid skill, a skill whose directory name holds a line feed, a skill
+   without `SKILL.md`, and a skill that carries a nested `.git` directory;
+   `aliased` with a skill that bundles a `.GIT` directory; and `aliasdir` with
+   a skill below a directory named `GIT~1`.
+
+   ```bash
+   L="$WORK/team"
+   podium artifact scaffold --type skill --description "Greet the user at the start of a session." --force "$L/ops/greet" > /dev/null
+   LF="$(printf 'bad\nname')"
+   mkdir -p "$L/ops/$LF"
+   printf -- '---\nname: bad-name\ndescription: A skill whose directory name holds a line feed.\n---\n\nBody.\n' > "$L/ops/$LF/SKILL.md"
+   mkdir -p "$L/ops/noskill"
+   printf -- '---\ntype: skill\nversion: 1.0.0\ndescription: A skill without SKILL.md.\n---\n\nBody.\n' > "$L/ops/noskill/ARTIFACT.md"
+   podium artifact scaffold --type skill --description "Carries a nested .git directory." --force "$L/ops/cloned" > /dev/null
+   mkdir -p "$L/ops/cloned/.git"; echo 'ref: refs/heads/main' > "$L/ops/cloned/.git/HEAD"
+   podium artifact scaffold --type skill --description "Bundles a file under .GIT." --force "$WORK/aliased/ops/aliased" > /dev/null
+   mkdir -p "$WORK/aliased/ops/aliased/.GIT"; echo '[core]' > "$WORK/aliased/ops/aliased/.GIT/config"
+   podium artifact scaffold --type skill --description "Below a GIT~1 directory." --force "$WORK/aliasdir/GIT~1/hidden" > /dev/null
+   ```
+
+2. Start a stub Git remote that holds each request for 30 seconds, serve a
+   standalone registry with a 3-second fetch deadline, and register the three
+   directories as `local` layers.
+
+   ```bash
+   cat > "$WORK/slow.py" <<'PY'
+   import http.server, time
+   class H(http.server.BaseHTTPRequestHandler):
+       def do_GET(self):
+           time.sleep(30)
+           self.send_response(500); self.end_headers()
+       def log_message(self, *a): pass
+   http.server.ThreadingHTTPServer(("127.0.0.1", 8672), H).serve_forever()
+   PY
+   python3 "$WORK/slow.py" &
+   SLOW=$!
+   URL=http://127.0.0.1:8671
+   PODIUM_GIT_FETCH_TIMEOUT=3s podium serve --standalone --no-embeddings --bind 127.0.0.1:8671 > "$WORK/srv.log" 2>&1 &
+   SRV=$!
+   curl -s --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null "$URL/healthz"
+   server_alive "$SRV" "$WORK/srv.log"
+   for l in team aliased aliasdir; do podium layer register --registry "$URL" --id "$l" --local "$WORK/$l" --public > /dev/null; done
+   podium layer list --registry "$URL" | grep -c '"id"'
+   ```
+
+   **Expect.** `server_alive` reports the server running, and the list
+   counts three layers.
+
+3. Reingest `team` through the CLI and through the API, then search and load
+   the skill that carries `.git`.
+
+   ```bash
+   podium layer reingest --registry "$URL" team > "$WORK/team.out" 2>&1; echo "exit=$?"
+   grep -c '^rejected: ' "$WORK/team.out"
+   grep '^rejected: ' "$WORK/team.out"
+   curl -s -X POST "$URL/v1/layers/reingest?id=team" | jq -c '.rejected[] | {code, details, reason}'
+   podium search --registry "$URL" "" | grep -E '^  [a-z]'
+   curl -s "$URL/v1/load_artifact?id=ops/cloned" | jq -c '{resources: [(.resources // [])[] | .path]}'
+   ```
+
+   **Expect.** `exit=1`, the count is `2`, and the CLI prints one line for
+   each refused skill. The line of the ID that holds a line feed writes the ID
+   double-quoted with the line feed as `\n`, as the "Artifact IDs in command
+   output" rule of the registry layout section states, so the rejection stays
+   on one line and no line begins with `name`. The other ID holds no control
+   character and is written as itself. Each line has the form
+   `rejected: <id> (ingest.invalid_artifact): <reason>`, with the ID written
+   `"ops/bad\nname"` on the first and `ops/noskill` on the second.
+   The API prints two rejections:
+   `{"code":"ingest.invalid_artifact","details":{"constraint":"id_control_character"},...}`
+   whose `reason` holds neither `bad` nor `name`, and
+   `{"code":"ingest.invalid_artifact","details":{"constraint":"manifest_unparseable"},...}`
+   whose `reason` names `ops/noskill/SKILL.md` and states that it is missing.
+   The search lists `ops/cloned` and `ops/greet` alone, and the load of
+   `ops/cloned` lists no resource, so the `.git` directory stayed out of the
+   package.
+
+4. Reingest `aliased` and `aliasdir`.
+
+   ```bash
+   for l in aliased aliasdir; do
+     st=$(curl -s -o "$WORK/$l.json" -w '%{http_code}' -X POST "$URL/v1/layers/reingest?id=$l")
+     echo "$l $st $(jq -c '{code, message}' "$WORK/$l.json")"
+   done
+   ```
+
+   **Expect.** `aliased 422` with `ingest.lint_failed` and a message that names
+   `ops/aliased` and `lint.resource_path_reserved`. `aliasdir 422` with
+   `ingest.lint_failed` and a message that names the segment `GIT~1`. A `200`
+   for either is the defect: a checkout on a case-insensitive or NTFS
+   filesystem would write the package's files into a Git directory.
+
+5. Register a `git` layer on the stub remote and reingest it, timing the API
+   call.
+
+   ```bash
+   podium layer register --registry "$URL" --id slow --public --repo http://127.0.0.1:8672/acme/slow.git --ref main > /dev/null
+   t0=$(date +%s)
+   st=$(curl -s -o "$WORK/slow.json" -w '%{http_code}' -X POST "$URL/v1/layers/reingest?id=slow")
+   echo "slow $st after $(( $(date +%s) - t0 ))s"
+   jq -c '{code, message, details}' "$WORK/slow.json"
+   kill "$SRV"; wait "$SRV" 2>/dev/null
+   kill "$SLOW"; wait "$SLOW" 2>/dev/null
+   ```
+
+   **Expect.** `slow 502` after about 3 to 5 seconds, far less than the
+   stub's 30. The body carries `ingest.source_unreachable`, a message that names
+   `PODIUM_GIT_FETCH_TIMEOUT`, and `details` with `"constraint":"fetch_deadline"`
+   and the `depth` of the fetch, `16` by default.
+
+6. Lint the `team` and `aliasdir` directories, and start with fetch deadlines
+   the registry refuses.
+
+   ```bash
+   podium lint --registry "$WORK/team" > "$WORK/lint-team.out" 2>&1; echo "team lint exit=$?"
+   grep -c '^rejected: ' "$WORK/lint-team.out"
+   grep '^rejected: ' "$WORK/lint-team.out"
+   podium lint --registry "$WORK/aliasdir" > "$WORK/lint-alias.out" 2>&1; echo "aliasdir lint exit=$?"
+   grep -c 'GIT~1' "$WORK/lint-alias.out"
+   for v in 0s 600 -1m; do
+     PODIUM_GIT_FETCH_TIMEOUT=$v podium serve --standalone --no-embeddings --bind 127.0.0.1:8671 > "$WORK/r.log" 2>&1
+     echo "$v exit=$? $(grep -o 'config\.[a-z_]*' "$WORK/r.log" | sort -u)"
+   done
+   ```
+
+   **Expect.** `team lint exit=1`, the count is `2`, and the two lines are the
+   step 3 rejection lines: the quoted `"ops/bad\nname"` line and the
+   unquoted `ops/noskill` line. `aliasdir lint exit=1`, with a line that names `GIT~1`.
+   Each refused start prints a non-zero `exit=` and `config.invalid`.
+
+**Cleanup.**
+
+```bash
+rm -rf "$WORK"
+```
+
+---
+
+## S159: `podium sync` keeps an inject block closed, restores the operator's file byte for byte, keeps an edited stale file, refuses YAML anchors in `sync.yaml`, and refuses a `.podium` symbolic link
+
+**Goal.** Validate the materialization and sync rules that 0.8.0 hardened. A
+rule body line that reads as the block's end marker is written escaped, so the
+block ends at Podium's own marker. Adding the block to an `AGENTS.md` that does
+not end with a newline and removing it again returns the operator's file byte
+for byte. The stale-file cleanup keeps a materialized file whose bytes the
+operator changed, names it on standard error, and drops its lock entry. A
+`sync.yaml` that holds a YAML anchor is refused with the file and line, and a
+workspace whose `.podium` is a symbolic link is refused before anything is
+written. An accepted ID that holds a format character prints double-quoted on
+the sync and lint lines.
+
+**Covers.** The inject merge mode and its marker escaping, inject-block
+removal, the lock's `file_hash` and the stale-file cleanup, the YAML anchors
+and aliases rule for `sync.yaml`, the rule that sync state lives in a
+`.podium` directory, and the rule for artifact IDs in command output.
+
+**Why by hand.** Each check compares bytes on disk before and after a sync,
+and the defects they catch, an operator line lost or a block that leaks into
+operator content, look correct at a glance.
+
+**Prerequisites.** None beyond the build. The scenario runs no server.
+
+**Steps.**
+
+1. Run the isolation block. Author a skill and a rule whose body holds a line
+   that reads as the rule's own end marker, and an operator `AGENTS.md` with no
+   final newline, and keep a copy of it.
+
+   ```bash
+   podium artifact scaffold --type skill --description "Greet the user at the start of a session." "$WORK/reg/ops/greet" > /dev/null
+   mkdir -p "$WORK/reg/style/house"
+   printf -- '---\ntype: rule\nname: house\nversion: 0.1.0\ndescription: "House style rule."\nsensitivity: low\nrule_mode: always\n---\n\nFirst rule line.\n<!-- podium:end:style/house -->\nTAIL LINE AFTER A FORGED END MARKER\n' > "$WORK/reg/style/house/ARTIFACT.md"
+   mkdir -p "$WORK/proj"
+   printf '# Operator notes\nKeep this line.' > "$WORK/proj/AGENTS.md"
+   cp "$WORK/proj/AGENTS.md" "$WORK/agents.orig"
+   cd "$WORK/proj"
+   ```
+
+2. Sync through the Codex adapter and read `AGENTS.md` and the lock.
+
+   ```bash
+   podium sync --registry "$WORK/reg" --harness codex --target "$WORK/proj" > /dev/null; echo "exit=$?"
+   cat AGENTS.md; echo "[end of file]"
+   grep -c '^<!-- podium:end:style/house -->$' AGENTS.md
+   grep -c 'file_hash' .podium/sync.lock
+   ```
+
+   **Expect.** `exit=0`. `AGENTS.md` reads the two operator lines, then
+   `<!-- podium:begin:style/house -->` directly below `Keep this line.` with no
+   blank line between, then `First rule line.`, then `<!--
+   podium\:end:style/house -->` with a backslash before the colon, then the
+   tail line, then `<!-- podium:end:style/house -->`. The end-marker count is
+   `1`. The lock records one `file_hash`, for the skill's `SKILL.md`; the
+   inject entry records none.
+
+3. Edit the materialized skill file, then sync with a type filter that leaves
+   both artifacts out of scope.
+
+   ```bash
+   echo "Operator edit." >> .agents/skills/greet/SKILL.md
+   podium sync --registry "$WORK/reg" --harness codex --target "$WORK/proj" --type agent > /dev/null 2> "$WORK/s3.err"; echo "exit=$?"
+   cat "$WORK/s3.err"
+   cmp "$WORK/agents.orig" AGENTS.md && echo "AGENTS.md is the operator's file byte for byte"
+   ls .agents/skills/greet/
+   grep -c 'ops/greet' .podium/sync.lock
+   ```
+
+   **Expect.** `exit=0`. Standard error holds one line that starts with `sync:
+   stale-file cleanup: skipping ".agents/skills/greet/SKILL.md"` and states
+   that the file does not match its lock entry's `file_hash`. `cmp` prints the
+   byte-for-byte line. `SKILL.md` is still listed, and the lock no longer names
+   `ops/greet`. A missing `SKILL.md` means the cleanup deleted an operator's
+   edit; an `AGENTS.md` that differs, such as one that lost the missing final
+   newline state or gained a blank line, means the removal took operator bytes.
+
+4. Write a workspace `sync.yaml` whose profiles use an anchor and an alias, and
+   run `podium sync` and `podium config show`. Then rewrite it with the anchor
+   text only inside a comment.
+
+   ```bash
+   cat > .podium/sync.yaml <<YAML
+   defaults:
+     registry: $WORK/reg
+     harness: codex
+   profiles:
+     base: &base
+       include: ["ops/*"]
+     copy: *base
+   YAML
+   podium sync > /dev/null 2> "$WORK/s4.err"; echo "sync exit=$?"
+   sed "s|$WORK/||" "$WORK/s4.err"
+   podium config show > /dev/null 2> "$WORK/s4c.err"; echo "config show exit=$?"
+   sed "s|$WORK/||" "$WORK/s4c.err"
+   printf 'defaults:\n  registry: %s\n  harness: codex\n# an &anchor in a comment is text\nprofiles:\n  base:\n    include: ["ops/*"]\n' "$WORK/reg" > .podium/sync.yaml
+   podium sync --profile base > /dev/null; echo "clean exit=$?"
+   ```
+
+   **Expect.** `sync exit=2`, and standard error names
+   `config.attestation_policy_unavailable`, `proj/.podium/sync.yaml`, `line 5`,
+   and `anchor &base`. `config show exit=1` with the same file, line, and
+   anchor. `clean exit=0`: an `&` inside a comment is text.
+
+5. Make a second workspace whose `.podium` is a symbolic link to a directory
+   that holds a valid `sync.yaml`, and run `podium sync` and `podium init` in
+   it.
+
+   ```bash
+   mkdir -p "$WORK/shared/.podium" "$WORK/proj2"
+   cp .podium/sync.yaml "$WORK/shared/.podium/sync.yaml"
+   ln -s "$WORK/shared/.podium" "$WORK/proj2/.podium"
+   cd "$WORK/proj2"
+   podium sync > /dev/null 2> "$WORK/s5.err"; echo "sync exit=$?"
+   sed "s|$WORK/||" "$WORK/s5.err"
+   podium init --registry "$WORK/reg" --harness codex > /dev/null 2> "$WORK/s5i.err"; echo "init exit=$?"
+   find "$WORK/proj2" "$WORK/shared" -mindepth 1 | sed "s|$WORK/||" | sort
+   cd "$WORK"
+   ```
+
+   **Expect.** `sync exit=1` and `init exit=1`, each with an error that names
+   `proj2/.podium` and states that it must be a directory rather than a
+   symbolic link. The listing shows `proj2/.podium`, `shared/.podium`, and
+   `shared/.podium/sync.yaml` alone: no lock, no `.agents` output, and nothing
+   written through the link.
+
+6. Sync and lint a filesystem catalog that holds an ID with a zero width space
+   (U+200B). The control-character rule refuses only C0 controls, DEL, C1
+   controls, U+2028, and U+2029, so ingest and sync accept the ID.
+
+   ```bash
+   ZW=$(printf 'zw\342\200\213j')
+   mkdir -p "$WORK/fmt/ops/$ZW" "$WORK/fmt/ops/greet" "$WORK/fmt-out"
+   printf -- '---\ntype: agent\nversion: 1.0.0\ndescription: Greets the user when a session starts.\n---\n\nGreet.\n' > "$WORK/fmt/ops/greet/ARTIFACT.md"
+   printf -- '---\ntype: agent\nversion: 1.0.0\ndescription: join\n---\n\nJoin.\n' > "$WORK/fmt/ops/$ZW/ARTIFACT.md"
+   podium sync --registry "$WORK/fmt" --target "$WORK/fmt-out" --harness none > "$WORK/fmt-sync.out" 2>&1; echo "sync exit=$?"
+   podium lint --registry "$WORK/fmt" > "$WORK/fmt-lint.out" 2>&1; echo "lint exit=$?"
+   cat "$WORK/fmt-sync.out" "$WORK/fmt-lint.out"
+   LC_ALL=C grep -c "$(printf '\342\200\213')" "$WORK/fmt-sync.out" "$WORK/fmt-lint.out"
+   ```
+
+   **Expect.** `sync exit=0` and `lint exit=0`. The sync listing holds
+   `- ops/greet  [fmt]` with the path `ops/greet/ARTIFACT.md`, and
+   `- "ops/zw\u200bj"  [fmt]` with the path `"ops/zw\u200bj/ARTIFACT.md"`,
+   where `\u200b` is the six characters backslash, `u`, `2`, `0`, `0`, and
+   `b`. Lint prints `[warning] "ops/zw\u200bj": <message>
+   (lint.thin_description)`, in the diagnostic form the CLI reference gives.
+   `grep -c` prints `0`
+   for both files, so neither output holds a raw U+200B. U+200B is of the
+   Unicode category Cf, so the "Artifact IDs in command output" rule of the
+   registry layout section writes the ID, the synced path that holds it, and
+   the diagnostic's ID as double-quoted strings, and the ordinary `ops/greet`
+   ID and path stay unquoted. An unquoted `ops/zw` line or a count other than
+   `0` is the defect.
+
+**Cleanup.**
+
+```bash
+rm -rf "$WORK"
+```
+
+---
+
 ## S160: Request bodies over the configured limit are refused, and canonical IDs longer than 1024 characters are refused
 
 **Goal.** Validate that `PODIUM_REQUEST_MAX_BODY_BYTES` refuses an invalid value at startup, that `podium config show --server` reports it, that a body over the configured limit gets `413 registry.request_too_large` on the bulk fetch, the usage report, and the inbound webhook route while a body under the limit is served, and that ingest and `podium lint` refuse an artifact whose canonical ID is longer than 1024 characters while one of exactly 1024 characters is accepted.

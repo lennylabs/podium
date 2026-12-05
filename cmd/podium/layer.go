@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lennylabs/podium/pkg/manifest"
+
 	"github.com/lennylabs/podium/pkg/audit"
 	"github.com/lennylabs/podium/pkg/layer"
 	"github.com/lennylabs/podium/pkg/registry/filesystem"
@@ -644,8 +646,9 @@ func writeRefusedRemovals(stdout io.Writer, body []byte) {
 	if json.Unmarshal(body, &envelope) != nil {
 		return
 	}
+	// §4.2: a row an earlier release stored can hold a control character.
 	for _, id := range envelope.Details.Removed {
-		_, _ = fmt.Fprintf(stdout, "removed: %s\n", id)
+		_, _ = fmt.Fprintf(stdout, "removed: %s\n", manifest.QuoteForLine(id))
 	}
 }
 
@@ -740,32 +743,36 @@ func writeIngestReport(stdout, stderr io.Writer, layerID string, body []byte) (d
 		layer = layerID
 	}
 	// §0 quickstart: one `artifact: <id>@<version>   layer: <layer>` line per
-	// accepted or unchanged artifact.
+	// accepted or unchanged artifact. §4.2: an accepted ID can hold a format
+	// character such as U+202E, so it is quoted when it needs to be.
 	for _, a := range report.Artifacts {
-		_, _ = fmt.Fprintf(stdout, "artifact: %s@%s   layer: %s\n", a.ID, a.Version, layer)
+		_, _ = fmt.Fprintf(stdout, "artifact: %s@%s   layer: %s\n", manifest.QuoteForLine(a.ID), a.Version, layer)
 	}
 	// §4.6 / §3.3: a non-blocking advisory (for example a cross-layer license
-	// change) is reported without changing the exit status.
+	// change) is reported without changing the exit status. §4.2: the ID and
+	// the message, which can name other IDs, are quoted when they need to be.
 	for _, a := range report.Advisories {
-		_, _ = fmt.Fprintf(stdout, "advisory: %s [%s] %s (%s)\n", a.ArtifactID, a.Severity, a.Message, a.Code)
+		_, _ = fmt.Fprintf(stdout, "advisory: %s [%s] %s (%s)\n", manifest.QuoteForLine(a.ArtifactID), a.Severity, manifest.QuoteForLine(a.Message), a.Code)
 	}
 	// §7.3.1 (Removed artifacts): a soft-deleted artifact is reported without
 	// changing the exit status; restoring its package recovers it.
+	// §4.2: the soft-deleted row can be one an earlier release stored with a
+	// control character in its ID.
 	for _, id := range report.Removed {
-		_, _ = fmt.Fprintf(stdout, "removed: %s\n", id)
+		_, _ = fmt.Fprintf(stdout, "removed: %s\n", manifest.QuoteForLine(id))
 	}
 	// §7.3.1: a same-version content conflict is rejected as
 	// ingest.immutable_violation even when sibling artifacts ingested. Name each
 	// so the author sees which artifact must have its version bumped. A snapshot
 	// with only conflicts surfaces as a 409 through the transport arm.
 	for _, c := range report.Conflicts {
-		_, _ = fmt.Fprintf(stderr, "conflict: %s@%s rejected (%s); bump the version\n", c.ArtifactID, c.Version, c.Code)
+		_, _ = fmt.Fprintf(stderr, "conflict: %s@%s rejected (%s); bump the version\n", manifest.QuoteForLine(c.ArtifactID), c.Version, c.Code)
 	}
 	// §13.10 / §4.6 / §4.7.8: an artifact dropped for a non-conflict reason
 	// (sensitivity floor, a declared extends:, quota, or a data-plane
 	// resource-store failure).
 	for _, rj := range report.Rejected {
-		printRejected(stderr, rj.ArtifactID, rj.Code, rj.Reason)
+		printRejected(stderr, rj.ArtifactID, rj.Code, rj.Reason, "")
 	}
 	if report.LintFailures > 0 {
 		_, _ = fmt.Fprintf(stderr, "lint failures: %d\n", report.LintFailures)
@@ -782,18 +789,25 @@ func writeIngestReport(stdout, stderr io.Writer, layerID string, body []byte) (d
 		_, _ = fmt.Fprintf(stderr, "superseded: a later ingest cycle of layer %s, an unregister of the layer, a change of its attestation record or trust policy, or a write that changed the layer and cleared the claim stopped this cycle before it finished; this cycle stopped there and recorded no reference\n", layer)
 	}
 	// §4.7: the artifact is stored and served, so a failed embedding call is
-	// reported without changing the exit status.
+	// reported without changing the exit status. §4.2: a row an earlier
+	// release stored can hold a control character in its ID, so the ID and
+	// the reason are escaped.
 	for _, ef := range report.EmbeddingFailures {
-		_, _ = fmt.Fprintf(stderr, "embedding failure: %s@%s: %s\n", ef.ArtifactID, ef.Version, ef.Reason)
+		_, _ = fmt.Fprintf(stderr, "embedding failure: %s@%s: %s\n", manifest.QuoteForLine(ef.ArtifactID), ef.Version, manifest.QuoteForLine(ef.Reason))
 	}
 	return len(report.Conflicts) + len(report.Rejected) + report.LintFailures, true
 }
 
 // printRejected writes one rejected-artifact line in the format `podium layer
 // reingest` and a filesystem-source `podium sync` share, so a reader matches the
-// same line from either command.
-func printRejected(w io.Writer, id, code, reason string) {
-	_, _ = fmt.Fprintf(w, "rejected: %s (%s): %s\n", id, code, reason)
+// same line from either command. The ID and the reason are quoted under §4.2,
+// because a refused ID can hold a control character and a reason can name a
+// path that holds the ID. note is the command's own text after the reason,
+// which needs no quoting, so it stays outside the quoted reason.
+//
+// Spec: §4.2 (Artifact IDs in command output), §7.3.1, §13.11.3
+func printRejected(w io.Writer, id, code, reason, note string) {
+	_, _ = fmt.Fprintf(w, "rejected: %s (%s): %s%s\n", manifest.QuoteForLine(id), code, manifest.QuoteForLine(reason), note)
 }
 
 // reportDropped prints a rejected line for each artifact a filesystem-source
@@ -813,13 +827,13 @@ func reportDropped(w io.Writer, dropped []layer.Drop, dryRun bool) bool {
 		note = keptOutputDryRunNote
 	}
 	for _, d := range dropped {
-		reason := d.Reason
 		// Spec: §13.11.3 — a sync that kept an unparseable artifact's previous
 		// output says so on the artifact's rejected line.
+		kept := ""
 		if d.PreviousOutputKept {
-			reason += note
+			kept = note
 		}
-		printRejected(w, d.ArtifactID, d.Code, reason)
+		printRejected(w, d.ArtifactID, d.Code, d.Reason, kept)
 	}
 	return len(dropped) > 0
 }
@@ -833,7 +847,7 @@ func reportDropped(w io.Writer, dropped []layer.Drop, dryRun bool) bool {
 // Spec: §4.6 (Same-ID copies), §13.11.3
 func reportShadowed(w io.Writer, shadows []filesystem.Shadow) {
 	for _, s := range shadows {
-		_, _ = fmt.Fprintf(w, "overridden: %s in layer %q; the copy of layer %q is kept\n", s.ArtifactID, s.Overridden, s.Layer)
+		_, _ = fmt.Fprintf(w, "overridden: %s in layer %q; the copy of layer %q is kept\n", manifest.QuoteForLine(s.ArtifactID), s.Overridden, s.Layer)
 	}
 }
 

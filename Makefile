@@ -193,6 +193,16 @@ test-live-external:
 # to use the legacy v1 CLI.
 DOCKER_COMPOSE ?= docker compose
 
+# docker-compose.yml pins container names such as podium-postgres, so only
+# one stack of them can exist on a host. Compose names its project after the
+# directory by default, and a git worktree or a clone in a directory not named
+# podium would then start a second project whose containers collide with the
+# first one's names. Fixing the project name makes every checkout's targets
+# manage the one stack, its containers and its volumes, which is the project a
+# checkout named podium already uses. An explicit COMPOSE_PROJECT_NAME wins.
+COMPOSE_PROJECT_NAME ?= podium
+export COMPOSE_PROJECT_NAME
+
 # Live tests only need Postgres + MinIO + the bucket bootstrap. Naming
 # them explicitly keeps `make services-up` from building the registry
 # image and starting Dex (the full evaluation stack `docker compose up -d`

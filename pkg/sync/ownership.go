@@ -7,6 +7,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lennylabs/podium/pkg/manifest"
+
 	"github.com/lennylabs/podium/pkg/adapter"
 	"github.com/lennylabs/podium/pkg/attest"
 	"github.com/lennylabs/podium/pkg/materialize"
@@ -75,7 +77,7 @@ func ownershipRun(a adapter.HarnessAdapter, target string, adapted []adaptedReco
 		res.Dropped = append(res.Dropped, refusalDrop(id, out.Skipped[id].Failure()))
 	}
 	for _, c := range out.Warnings {
-		res.Warnings = append(res.Warnings, c.Failure().WarningText(c.ID))
+		res.Warnings = append(res.Warnings, c.Failure().WarningText(manifest.QuoteForLine(c.ID)))
 	}
 	return out.Displaced
 }
@@ -216,7 +218,7 @@ func openTargetRecord(target string, att *Attestation, staleAfter time.Duration,
 	}
 	for _, u := range invalid {
 		res.Warnings = append(res.Warnings, attest.NewFailure(attest.CodeOutputConflict, attest.ConstraintRecordedPath,
-			"the output record lists "+attest.ReportString(u.Path)+" under "+attest.ReportString(u.ID)+", which breaks the rule for recorded paths").WarningText(u.ID))
+			"the output record lists "+attest.ReportString(u.Path)+" under "+attest.ReportString(u.ID)+", which breaks the rule for recorded paths").WarningText(manifest.QuoteForLine(u.ID)))
 	}
 	tr.rec = rec
 	return tr, nil
@@ -262,7 +264,7 @@ func (tr *targetRecord) removeDisplaced(target string, displaced map[string]mate
 			return err
 		}
 		for _, f := range failed {
-			res.Warnings = append(res.Warnings, attest.NewFailure(attest.CodeOutputConflict, attest.ConstraintRecordedPath, f.Error()).WarningText(id))
+			res.Warnings = append(res.Warnings, attest.NewFailure(attest.CodeOutputConflict, attest.ConstraintRecordedPath, f.Error()).WarningText(manifest.QuoteForLine(id)))
 		}
 	}
 	return nil

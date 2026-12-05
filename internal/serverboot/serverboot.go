@@ -1778,12 +1778,12 @@ func run(ctx context.Context, stop func()) error {
 			// §6.3.2: the verifier validates aud against this registry's
 			// endpoint on every call; refuse to start without it rather than
 			// accept tokens whose audience goes unchecked.
-			if err := injectedTokenAudienceGuard(cfg.identityProvider, cfg.oauthAudiences); err != nil {
+			if err := injectedTokenAudienceGuard(cfg.identityProvider, cfg.identityProviderSource(), cfg.oauthAudiences); err != nil {
 				return err
 			}
 			// §6.3.2: a verifying registry over an empty key set rejects every
 			// call and can accept no first key, so refuse to start.
-			if err := runtimeKeyBootstrapGuard(cfg.identityProvider, runtimeKeysPath, runtimeKeys); err != nil {
+			if err := runtimeKeyBootstrapGuard(cfg.identityProvider, cfg.identityProviderSource(), runtimeKeysPath, runtimeKeys); err != nil {
 				return err
 			}
 			issuers := make([]string, 0, len(runtimeKeys.All()))
@@ -1800,7 +1800,7 @@ func run(ctx context.Context, stop func()) error {
 			// §6.3.3: verify the caller's token against the issuer JWKS, in
 			// either accepted credential location.
 			// Refuse to start without an https issuer and a configured audience.
-			if err := oidcJWTConfigGuard(cfg.identityProvider, cfg.oauthIssuer, cfg.oauthAudiences); err != nil {
+			if err := oidcJWTConfigGuard(cfg.identityProvider, cfg.identityProviderSource(), cfg.settingName("identity_provider.issuer", "PODIUM_OAUTH_ISSUER"), cfg.oauthIssuer, cfg.oauthAudiences); err != nil {
 				return err
 			}
 			verifier := oidcVerifierFromConfig(cfg)
@@ -1871,7 +1871,7 @@ func run(ctx context.Context, stop func()) error {
 		log.Printf("multi-tenant mode: routing requests by organization")
 	}
 
-	if err := identityVisibilityGuard(cfg.identityProvider, providerSelected, cfg.publicMode, verifierInstalled); err != nil {
+	if err := identityVisibilityGuard(cfg.identityProvider, cfg.identityProviderSource(), providerSelected, cfg.publicMode, verifierInstalled); err != nil {
 		return err
 	}
 	// §13.10 Startup warning for unapplied visibility. It runs here, after
@@ -2342,10 +2342,20 @@ func run(ctx context.Context, stop func()) error {
 // connections and drains the in-flight requests. The background daemons share
 // ctx and stop with it. stop() restores the default signal handler so a second
 // SIGINT or SIGTERM aborts a stuck drain and terminates the process. It returns
-// nil on a clean drain, srv.Shutdown's error if the drain times out, or
-// srv.Serve's error when the accept loop stops on its own. The caller opens
-// the listener, so a bind failure is reported before this runs.
+// nil on a clean drain, an error wrapping srv.Shutdown's if the drain times
+// out, or srv.Serve's error when the accept loop stops on its own. The caller
+// opens the listener, so a bind failure is reported before this runs. It
+// wraps srv's handler to count the requests in flight, so a drain that stops
+// at the deadline logs the method and path of each request still running.
+//
+// Spec: §13.12 (PODIUM_SHUTDOWN_TIMEOUT)
 func serveUntilShutdown(ctx context.Context, stop func(), srv *http.Server, ln net.Listener, drain time.Duration) error {
+	inflight := &inflightRequests{}
+	handler := srv.Handler
+	if handler == nil {
+		handler = http.DefaultServeMux
+	}
+	srv.Handler = inflight.wrap(handler)
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- srv.Serve(ln) }()
 	select {
@@ -2356,8 +2366,30 @@ func serveUntilShutdown(ctx context.Context, stop func(), srv *http.Server, ln n
 		log.Printf("podium-server shutting down")
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), drain)
 		defer cancel()
-		return srv.Shutdown(shutdownCtx)
+		if err := srv.Shutdown(shutdownCtx); err != nil {
+			logStoppedDrain(err, inflight.still())
+			return fmt.Errorf("shutdown: drain the requests in flight: %w", err)
+		}
+		return nil
 	}
+}
+
+// logStoppedDrain logs the requests still running when the drain stopped at
+// the shutdown deadline. A drain can also stop on a connection that carries
+// no request a handler is serving, such as one still sending its request
+// headers, so the line says so when no request is running.
+//
+// Spec: §13.12 (PODIUM_SHUTDOWN_TIMEOUT)
+func logStoppedDrain(err error, running []string) {
+	if !errors.Is(err, context.DeadlineExceeded) {
+		return
+	}
+	if len(running) == 0 {
+		log.Printf("shutdown: stopped waiting at the %s deadline for connections still open with no request being handled", shutdownTimeoutEnv)
+		return
+	}
+	log.Printf("shutdown: stopped waiting at the %s deadline for requests still in flight: %s",
+		shutdownTimeoutEnv, strings.Join(running, ", "))
 }
 
 // emitStartupBanner writes the §13.2.2 / §13.10 public-mode warning to w
@@ -2887,6 +2919,18 @@ func (c *Config) Settings() []Setting {
 		{"ollama_url", c.ollamaURL, source("ollama_url", "PODIUM_OLLAMA_URL")},
 		{"pii_redaction.enabled", boolStr(c.piiRedaction.Active()), source("pii_redaction.enabled", "PODIUM_PII_REDACTION")},
 	}, append(c.usage.settings(), c.attestationSettings(source)...)...)
+}
+
+// settingName names the setting a value came from for a refusal message:
+// the source settingSource reports, or env when the value is a default, so
+// the message names the setting an operator would set.
+//
+// Spec: §13.12
+func (c *Config) settingName(name, env string) string {
+	if source := c.settingSource(name, env); source != "default" {
+		return source
+	}
+	return env
 }
 
 // settingSource is the source `podium config show --server` prints for the
@@ -3474,16 +3518,17 @@ func (c *Config) validate() error {
 	// §6.3 / §13.10: an unrecognized PODIUM_IDENTITY_PROVIDER refuses the
 	// start ahead of the identity and bind checks below, each of which would
 	// otherwise read the mistyped value as a configured provider.
-	if err := identityProviderLabelGuard(c.identityProvider); err != nil {
+	if err := identityProviderLabelGuard(c.identityProvider, c.identityProviderSource()); err != nil {
 		return err
 	}
 	startup := server.StartupConfig{
-		PublicMode:           c.publicMode,
-		IdentityProvider:     c.identityProvider,
-		Bind:                 c.bind,
-		AllowPublicBind:      c.allowPublicBind,
-		WebUI:                c.webUI,
-		WebUIAllowPublicBind: c.webUIAllowPublicBind,
+		PublicMode:             c.publicMode,
+		IdentityProvider:       c.identityProvider,
+		IdentityProviderSource: c.identityProviderSource(),
+		Bind:                   c.bind,
+		AllowPublicBind:        c.allowPublicBind,
+		WebUI:                  c.webUI,
+		WebUIAllowPublicBind:   c.webUIAllowPublicBind,
 		// §6.3.4: the browser flow's enablement key and the values C3's
 		// startup guard validates against it.
 		WebUIAuth:                       c.webUIAuth,
@@ -3505,7 +3550,7 @@ func (c *Config) validate() error {
 	// configuration with no verifier before any backend opens. The guard runs
 	// after StartupConfig.Validate, so every refusal Validate returns keeps
 	// precedence (§13.10).
-	if err := multiTenantVerifierGuard(c.multiTenant, c.publicMode, c.identityProvider); err != nil {
+	if err := multiTenantVerifierGuard(c.multiTenant, c.publicMode, c.identityProvider, c.identityProviderSource(), c.publicModeSource()); err != nil {
 		return err
 	}
 	if err := expectedOrganizationGuard(c.multiTenant, c.expectedOrganization); err != nil {

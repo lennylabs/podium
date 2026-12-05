@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"os"
 
+	"github.com/lennylabs/podium/pkg/manifest"
+
 	"github.com/lennylabs/podium/pkg/adapter"
 	"github.com/lennylabs/podium/pkg/materialize"
 )
@@ -27,7 +29,17 @@ func dropUnsafeLockPaths(lock *LockFile) *LockFile {
 	for _, a := range lock.Artifacts {
 		if a.MaterializedPath != "" {
 			if err := materialize.CheckRecordedPath(a.MaterializedPath); err != nil {
-				fmt.Fprintf(os.Stderr, "sync: stale-file cleanup: skipping lock entry %q (id %q): %v\n", a.MaterializedPath, a.ID, err)
+				// The path comes from the lock and is never written, so it
+				// is always quoted: written as itself, a hostile path such
+				// as `../x (id ops/trusted)` could fake the ID part. The ID
+				// follows §4.2.
+				// An entry that records no ID, such as one of a
+				// marketplace manifest, names no ID.
+				id := ""
+				if a.ID != "" {
+					id = " (id " + manifest.QuoteForLine(a.ID) + ")"
+				}
+				fmt.Fprintf(os.Stderr, "sync: stale-file cleanup: skipping lock entry %q%s: %v\n", a.MaterializedPath, id, err)
 				continue
 			}
 		}
@@ -60,7 +72,10 @@ func dropUnrecordablePaths(owner string, files []adapter.File) []adapter.File {
 // names the refused path and its owner on standard error when it does not.
 func recordable(owner, path string) bool {
 	if err := materialize.CheckRecordedPath(path); err != nil {
-		fmt.Fprintf(os.Stderr, "sync: refusing to write %q for %s: %v\n", path, owner, err)
+		// The refused path is never written, so it is always quoted, which
+		// keeps a path such as `x for ops/trusted` from faking the owner;
+		// the owner is an ID and follows §4.2.
+		fmt.Fprintf(os.Stderr, "sync: refusing to write %q for %s: %v\n", path, manifest.QuoteForLine(owner), err)
 		return false
 	}
 	return true
