@@ -111,7 +111,9 @@ func replaceSameRule(adapted []adaptedRecord, att *Attestation, refused map[stri
 		res.Warnings = append(res.Warnings, r.Failure().Error())
 	}
 	replaced := map[string]bool{}
-	for id, lost := range out.Lost {
+	// Sorted, so the whole-block warnings come in one order on every run.
+	for _, id := range slices.Sorted(maps.Keys(out.Lost)) {
+		lost := out.Lost[id]
 		ar := &adapted[at[id]]
 		var whole []string
 		ar.files, ar.units, whole = materialize.WithoutUnits(ar.files, ar.units, lost)

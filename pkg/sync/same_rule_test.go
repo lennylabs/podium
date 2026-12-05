@@ -472,3 +472,37 @@ func TestReplaceSameRule_WholeBlockLeftOut(t *testing.T) {
 		t.Fatalf("ops/x units = %+v", adapted[1].units)
 	}
 }
+
+// Spec: §6.6.1 (Contested units) — two replaced IDs whose TOML blocks are
+// left out whole warn in ascending order of the ID on every run.
+func TestReplaceSameRule_WholeBlockWarningsInIDOrder(t *testing.T) {
+	t.Parallel()
+	const path = ".codex/config.toml"
+	record := func(id, content string) adaptedRecord {
+		files := []adapter.File{{Path: path, Op: adapter.OpInject, Key: id, Content: []byte(content)}}
+		return adaptedRecord{rec: materialRecord{ID: id}, files: files,
+			units: materialize.OutputUnits(id, files, adapter.Units{Entries: adapter.NamedEntries(files)})}
+	}
+	var want []string
+	for _, id := range []string{"a/x", "b/x", "c/x", "d/x"} {
+		want = append(want, "materialize.output_conflict (entry): "+id+" loses its whole block in .codex/config.toml, because the tables another ID replaces could not be cut from it")
+	}
+	for range 20 {
+		var adapted []adaptedRecord
+		for _, id := range []string{"a/x", "b/x", "c/x", "d/x"} {
+			adapted = append(adapted, record(id, "[mcp_servers]\ndb.command = \"npx\"\n"+strings.ReplaceAll(id, "/", "")+".command = \"uvx\"\n"))
+		}
+		adapted = append(adapted, record("z/x", "[mcp_servers.db]\ncommand = \"npx\"\n"))
+		res := &Result{}
+		replaceSameRule(adapted, nil, map[string]bool{}, res)
+		var got []string
+		for _, w := range res.Warnings {
+			if strings.Contains(w, "loses its whole block") {
+				got = append(got, w)
+			}
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("whole-block warnings = %q", got)
+		}
+	}
+}
