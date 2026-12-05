@@ -189,6 +189,32 @@ type setMember struct {
 	foldedFrom string
 }
 
+// childNames returns the names of the immediate subdomains of path that the
+// caller's view establishes, in ascending byte-wise order: the listed domains
+// one segment below path. A child whose only content is a DOMAIN.md, such as
+// a domain whose artifacts all arrive through include:, is one of them, and a
+// folder whose artifacts lie only under an unlisted folder is not, so the
+// subdomains load_domain renders are the domains that exist (§4.5.5 Unknown
+// paths) and that the §7.3.6 subtree listing names.
+//
+// Spec: §4.5.3, §4.5.5 (Root domain, Unknown paths), §7.3.6 (Domain listing)
+func (t *domainTree) childNames(path string) []string {
+	prefix := path + "/"
+	if path == "" {
+		prefix = ""
+	}
+	var out []string
+	for _, d := range t.listed[sort.SearchStrings(t.listed, prefix):] {
+		if !strings.HasPrefix(d, prefix) {
+			break
+		}
+		if rest := d[len(prefix):]; rest != "" && !strings.Contains(rest, "/") {
+			out = append(out, rest)
+		}
+	}
+	return out
+}
+
 // foldedSubdomains returns the set of immediate subdomains of path that
 // §4.5.5 fold_below_artifacts collapses into its leaf set: each listed child
 // whose visibility-aware count is below foldBelow.
@@ -199,12 +225,9 @@ func (t *domainTree) foldedSubdomains(path string, foldBelow int) map[string]boo
 	if foldBelow <= 0 {
 		return out
 	}
-	for name, recs := range groupByImmediateChild(manifestsUnder(t.visible, path), path) {
+	for _, name := range t.childNames(path) {
 		child := joinPath(path, name)
-		if unlistedAt(child, t.merged) {
-			continue
-		}
-		if subtreeMemberCount(recs, child, t.merged, t.resolve) < foldBelow {
+		if subtreeMemberCount(manifestsUnder(t.visible, child), child, t.merged, t.resolve) < foldBelow {
 			out[child] = true
 		}
 	}

@@ -233,25 +233,17 @@ func childDescription(path string, merged map[string]*manifest.Domain) string {
 // requested domain's level (where the folded artifacts have a notable
 // list to surface in); deeper levels carry descriptions only per
 // §4.5.5.
-func (r *Registry) renderSubtree(under []store.ManifestRecord, merged map[string]*manifest.Domain, path string, depth int, foldPassthrough bool, curated map[string]bool) []DomainDescriptor {
+func (r *Registry) renderSubtree(tree *domainTree, under []store.ManifestRecord, path string, depth int, foldPassthrough bool, curated map[string]bool) []DomainDescriptor {
 	if depth <= 0 {
 		return nil
 	}
-	groups := groupByImmediateChild(under, path)
-	names := make([]string, 0, len(groups))
-	for name := range groups {
-		names = append(names, name)
-	}
-	sort.Strings(names)
+	merged := tree.merged
 	var out []DomainDescriptor
-	for _, name := range names {
+	for _, name := range tree.childNames(path) {
 		childPath := joinPath(path, name)
-		if unlistedAt(childPath, merged) {
-			continue
-		}
 		renderedPath := childPath
 		if foldPassthrough {
-			renderedPath = collapsePassthroughChain(under, childPath, curated)
+			renderedPath = collapsePassthroughChain(tree, under, childPath, curated)
 		}
 		if unlistedAt(renderedPath, merged) {
 			continue
@@ -260,7 +252,7 @@ func (r *Registry) renderSubtree(under []store.ManifestRecord, merged map[string
 			Path:        renderedPath,
 			Name:        lastSegment(renderedPath),
 			Description: childDescription(renderedPath, merged),
-			Subdomains:  r.renderSubtree(under, merged, renderedPath, depth-1, foldPassthrough, curated),
+			Subdomains:  r.renderSubtree(tree, under, renderedPath, depth-1, foldPassthrough, curated),
 		})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })

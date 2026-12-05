@@ -788,21 +788,13 @@ func (r *Registry) LoadDomain(ctx context.Context, id layer.Identity, path strin
 	// foldedSubdomains counts how many sparse subdomains fold_below_artifacts
 	// collapses here, for the §4.5.5 / §8 domain.loaded fold summary.
 	foldedSubdomains := 0
-	groups := groupByImmediateChild(under, path)
-	childNames := make([]string, 0, len(groups))
-	for name := range groups {
-		childNames = append(childNames, name)
-	}
-	sort.Strings(childNames)
 	// §4.5.5 visibility-aware count: a listed child whose canonical
 	// descendants plus the members a DOMAIN.md in its subtree pulls in via
 	// include: number fewer than fold_below_artifacts folds.
 	folded := tree.foldedSubdomains(path, knobs.foldBelow)
-	for _, name := range childNames {
+	// §4.5.3: the tree's child domains leave out every unlisted subtree.
+	for _, name := range tree.childNames(path) {
 		childPath := joinPath(path, name)
-		if unlistedAt(childPath, merged) {
-			continue // §4.5.3 unlisted subtree removed from enumeration
-		}
 		if folded[childPath] {
 			// §4.5.5 folding mechanics: the folded subdomain contributes
 			// the artifacts of its subtree set whose home lies under it,
@@ -817,7 +809,7 @@ func (r *Registry) LoadDomain(ctx context.Context, id layer.Identity, path strin
 		}
 		renderedPath := childPath
 		if knobs.foldPassthrough {
-			renderedPath = collapsePassthroughChain(under, childPath, curated)
+			renderedPath = collapsePassthroughChain(tree, under, childPath, curated)
 		}
 		if unlistedAt(renderedPath, merged) {
 			continue // collapsed through an unlisted intermediate
@@ -826,7 +818,7 @@ func (r *Registry) LoadDomain(ctx context.Context, id layer.Identity, path strin
 			Path:        renderedPath,
 			Name:        lastSegment(renderedPath),
 			Description: childDescription(renderedPath, merged),
-			Subdomains:  r.renderSubtree(under, merged, renderedPath, renderDepth-1, knobs.foldPassthrough, curated),
+			Subdomains:  r.renderSubtree(tree, under, renderedPath, renderDepth-1, knobs.foldPassthrough, curated),
 		})
 	}
 	sort.Slice(res.Subdomains, func(i, j int) bool {
@@ -1001,9 +993,9 @@ func directArtifactsOf(under []store.ManifestRecord, prefix string) []store.Mani
 // direct artifacts and no curated DOMAIN.md at the current level,
 // returning the deepest non-passthrough path. A level stops the collapse
 // when it has direct artifacts, is curated (a DOMAIN.md description,
-// body, keywords, or resolved include: members), or has more
-// than one immediate child. Used by §4.5.5 fold_passthrough_chains.
-func collapsePassthroughChain(under []store.ManifestRecord, path string, curated map[string]bool) string {
+// body, keywords, or resolved include: members), or has other than one
+// immediate child domain in tree. Used by §4.5.5 fold_passthrough_chains.
+func collapsePassthroughChain(tree *domainTree, under []store.ManifestRecord, path string, curated map[string]bool) string {
 	for {
 		if len(directArtifactsOf(under, path)) > 0 {
 			return path
@@ -1011,15 +1003,11 @@ func collapsePassthroughChain(under []store.ManifestRecord, path string, curated
 		if curated[path] {
 			return path
 		}
-		groups := groupByImmediateChild(under, path)
-		if len(groups) != 1 {
+		children := tree.childNames(path)
+		if len(children) != 1 {
 			return path
 		}
-		var only string
-		for k := range groups {
-			only = k
-		}
-		path = joinPath(path, only)
+		path = joinPath(path, children[0])
 	}
 }
 

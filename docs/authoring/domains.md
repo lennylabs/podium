@@ -201,6 +201,7 @@ Imports have these properties:
 - **Imports are dynamic.** When an artifact is added at a path a glob matches, the domain picks it up automatically, with no re-ingest of `DOMAIN.md`.
 - **Authoring rights.** Editing a domain's `include:` requires write access to the layer that contains the destination `DOMAIN.md`. Importing requires no rights in the source path. The artifact only has to resolve under some layer the registry has ingested.
 - **Visibility.** The registry enforces visibility per layer at read time. A caller who cannot see the source layer does not see the imported artifact under this domain either.
+- **A domain of imports alone.** A directory that holds a `DOMAIN.md` and no artifacts is a domain, so a domain whose artifacts all arrive through `include:` appears among its parent's subdomains in `load_domain`.
 
 ![DOMAIN.md include: a DOMAIN.md declares `include:` glob patterns; at request time, artifacts from elsewhere appear under the including domain while keeping their canonical IDs.](../assets/diagrams/domain-imports.svg)
 

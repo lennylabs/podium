@@ -133,6 +133,38 @@ func TestDomainModel_LoadDomainSubdomainsNoDomainMD(t *testing.T) {
 	}
 }
 
+// Spec: §4.5.5 (Unknown paths), §7.3.6 (Domain listing) — a domain whose
+// artifacts all arrive through its DOMAIN.md include: is listed among its
+// parent's subdomains, as the parent's subtree listing names it in the
+// domain column of the artifact it imports.
+func TestDomainModel_ImportOnlyDomainIsASubdomain(t *testing.T) {
+	t.Parallel()
+	srv := startServer(t, writeRegistry(t, map[string]string{
+		"ops/run/restart/ARTIFACT.md": agentArtifact("Restart the service"),
+		"finance/ap/pay/ARTIFACT.md":  agentArtifact("Pay an invoice"),
+		"finance/runbooks/DOMAIN.md":  "---\ndescription: Runbooks finance relies on\ninclude: [\"ops/run/*\"]\n---\n",
+	}))
+	var m map[string]any
+	getJSON(t, srv.BaseURL+"/v1/load_domain?path=finance", &m)
+	if !hasSubdomain(m, "finance/runbooks") {
+		t.Errorf("subdomains missing the import-only finance/runbooks: %v", m["subdomains"])
+	}
+	var listing struct {
+		Artifacts []struct {
+			ID     string `json:"id"`
+			Domain string `json:"domain"`
+		} `json:"artifacts"`
+	}
+	getJSON(t, srv.BaseURL+"/v1/domain_artifacts?path=finance&include_subdomains=true", &listing)
+	found := false
+	for _, a := range listing.Artifacts {
+		found = found || (a.ID == "ops/run/restart" && a.Domain == "finance/runbooks")
+	}
+	if !found {
+		t.Errorf("subtree listing does not name finance/runbooks for ops/run/restart: %+v", listing.Artifacts)
+	}
+}
+
 // load_domain("personal/hello") lists the greet artifact in its
 // notable list, with no DOMAIN.md required.
 func TestDomainModel_LoadDomainNotableNoDomainMD(t *testing.T) {
