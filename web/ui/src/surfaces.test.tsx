@@ -13350,6 +13350,30 @@ describe("the layer write flows", () => {
     });
   });
 
+  // Spec: §7.3.1 (Layer IDs). The registry refuses the restore of a
+  // soft-deleted layer whose ID breaks the layer ID rule, so its row offers no
+  // Restore and states why, while a valid row keeps its control.
+  it("offers no restore for a layer whose ID breaks the rule", async () => {
+    const deletedAt = new Date().toISOString();
+    stubRegistry({
+      "/v1/ui/session": { body: posture({ subject: "alice@acme.com", layer_capabilities: { manage_any_layer: true } }) },
+      "/v1/layers": {
+        body: {
+          layers: [
+            { ...adminLayer(), id: "Team Finance", deleted_at: deletedAt, invalid_id: true },
+            { ...userLayer(), deleted_at: deletedAt },
+          ],
+        },
+      },
+    });
+    goTo("#/layers/deleted");
+    render(<App />);
+    await screen.findByLabelText("Recently unregistered");
+    expect(screen.queryByRole("button", { name: "Restore Team Finance" })).toBeNull();
+    expect(screen.getByTestId("restore-invalid-id-Team Finance").textContent).toContain("breaks the layer ID rule");
+    expect(screen.getByRole("button", { name: "Restore alice-personal" })).toBeTruthy();
+  });
+
   // Every row carries the same visible word, so a reader who hears the
   // buttons out of their rows gets a run of identical names. Each one is
   // named after its layer the way the layer panel's per-row controls are.
