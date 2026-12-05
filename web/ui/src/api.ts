@@ -667,13 +667,26 @@ export function loadDomain(path: string, depth?: number): Promise<LoadDomainResp
   return body;
 }
 
+/** SearchPurpose is the `purpose` a search sends. `preview` marks a search
+ * run while the reader is still typing, which the registry answers as any
+ * search and counts no usage search hit for, so one typed query counts its
+ * hits once, on the search the reader submits. The empty value sends none.
+ *
+ * Spec: §8.7 */
+export type SearchPurpose = '' | 'preview';
+
 /** searchArtifacts runs a search. `attestationOutcome` is the §7.2 filter,
  * which the registry applies before ranking and the result cut, so
  * `total_matched` counts only the artifacts that pass it; an empty value
- * sends no filter.
+ * sends no filter. `purpose` is the §8.7 purpose the search carries.
  *
- * Spec: §7.2 (Attestation outcome filter), §13.10 */
-export function searchArtifacts(filters: SearchFilters, topK?: number, attestationOutcome = ''): Promise<SearchResponse> {
+ * Spec: §7.2 (Attestation outcome filter), §8.7, §13.10 */
+export function searchArtifacts(
+  filters: SearchFilters,
+  topK?: number,
+  attestationOutcome = '',
+  purpose: SearchPurpose = '',
+): Promise<SearchResponse> {
   return request<SearchResponse>(
     paths.searchArtifacts +
       query({
@@ -683,6 +696,7 @@ export function searchArtifacts(filters: SearchFilters, topK?: number, attestati
         tags: filters.tags.join(','),
         top_k: topK,
         attestation_outcome: attestationOutcome,
+        purpose,
       }),
   );
 }

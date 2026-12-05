@@ -249,7 +249,12 @@ filter set is therefore fixed by the spec, and the design decides only how many
 of them are visible at once and which are folded behind a control. Every argument is optional, so a request with no query text is a browse
 over the filters, and the design needs a state for that as well as for a text
 query. The endpoint also takes a result-count argument, which is what a "show
-more" control would drive.
+more" control would drive. A search issued while the reader is still typing
+sends `purpose=preview`, which the registry answers as any search and counts no
+usage search hit for, and the search the reader submits, by pressing Enter or
+opening a search address, sends no purpose (§8.7). The design therefore keeps
+the results on screen when a submission re-reads a line the preview already
+answered.
 
 The response envelope is `SearchResponse` in `pkg/registry/server/server.go`,
 with a worked example under `search_artifacts` in `docs/reference/http-api.md`.

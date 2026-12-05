@@ -137,7 +137,9 @@ export function useOfferedCorrection(line: string, ids: string[], live: boolean)
     if (candidate === null) {
       return null;
     }
-    const body = await searchArtifacts(parseQueryLine(candidate), 1);
+    // The probe is a search the reader neither typed nor submitted, so it
+    // previews: the candidate it checks counts no usage search hit (§8.7).
+    const body = await searchArtifacts(parseQueryLine(candidate), 1, '', 'preview');
     return (body.results ?? []).length > 0 ? candidate : null;
   }, [candidate]);
   return admitted.value;

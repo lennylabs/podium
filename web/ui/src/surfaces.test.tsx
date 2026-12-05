@@ -298,6 +298,16 @@ function queriedSearches(): string[] {
     .filter((query): query is string => query !== null);
 }
 
+/** searchPurposes pairs the query text of every search the page issued that
+ * carried one with its purpose, `-` for a search that sent none, in order. */
+function searchPurposes(): string[] {
+  return requests
+    .filter((r) => r.url.startsWith("/v1/search_artifacts"))
+    .map((r) => new URLSearchParams(r.url.split("?")[1] ?? ""))
+    .filter((params) => params.get("query") !== null)
+    .map((params) => `${params.get("query")}:${params.get("purpose") ?? "-"}`);
+}
+
 /** addToken drives the filter row's token entry, which is how a tag is
  * added. */
 function addToken(label: string, value: string): void {
@@ -2806,6 +2816,92 @@ describe("search", () => {
     expect(queriedSearches()).toEqual(["review"]);
   });
 
+  // Spec: §8.7 — a search the surface runs while the reader is still typing
+  // carries purpose=preview, which counts no usage search hit, and ⏎ issues
+  // the line once more with no purpose, so one typed query counts its hits
+  // once. The result set the preview drew stays on screen while that read is
+  // in flight, because it answers the same request.
+  it("previews the searches it runs while the reader types and submits the line on ⏎", async () => {
+    stubRegistry({
+      "/v1/ui/session": { body: posture({ public_mode: true }) },
+      "/v1/load_domain": { body: rootDomains },
+      "/v1/search_artifacts": {
+        body: {
+          total_matched: 1,
+          results: [{ id: "platform/review", type: "skill", version: "1.2.0" }],
+        },
+        deferred: true,
+      },
+      // The submitted read stays in flight, so the case reads what the
+      // surface shows while it waits.
+      "/v1/search_artifacts?query=review&top_k=10": { hangs: true },
+    });
+    goTo("#/search/");
+    render(<App />);
+    const field = await screen.findByLabelText("Search artifacts");
+    fireEvent.change(field, { target: { value: "rev" } });
+    await waitFor(() => {
+      expect(searchPurposes()).toEqual(["rev:preview"]);
+    });
+    fireEvent.change(field, { target: { value: "review" } });
+    await screen.findByRole("link", { name: "platform/review" });
+    expect(searchPurposes()).toEqual(["rev:preview", "review:preview"]);
+    fireEvent.keyDown(field, { key: "Enter" });
+    await waitFor(() => {
+      expect(searchPurposes()).toEqual([
+        "rev:preview",
+        "review:preview",
+        "review:-",
+      ]);
+    });
+    expect(screen.getByRole("link", { name: "platform/review" })).toBeTruthy();
+    expect(screen.queryByText("Searching.")).toBeNull();
+    // A second ⏎ on the submitted line issues nothing more.
+    fireEvent.keyDown(field, { key: "Enter" });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(searchPurposes()).toHaveLength(3);
+  });
+
+  // Spec: §8.7 — ⏎ pressed before the field has rested submits the line the
+  // reader typed, so the one read that goes out for it carries no purpose and
+  // no preview of the line is issued first.
+  it("submits a line pressed ⏎ on before the field rests with one search", async () => {
+    stubRegistry({
+      "/v1/ui/session": { body: posture({ public_mode: true }) },
+      "/v1/load_domain": { body: rootDomains },
+      "/v1/search_artifacts": { body: { total_matched: 0 } },
+    });
+    goTo("#/search/");
+    render(<App />);
+    const field = await screen.findByLabelText("Search artifacts");
+    fireEvent.change(field, { target: { value: "review" } });
+    fireEvent.keyDown(field, { key: "Enter" });
+    await waitFor(() => {
+      expect(lastSearch().get("query")).toBe("review");
+    });
+    expect(searchPurposes()).toEqual(["review:-"]);
+  });
+
+  // Spec: §8.7 — opening a search address submits its query, so the read
+  // carries no purpose; editing the line afterwards previews again.
+  it("submits the query a search address opens with and previews an edit of it", async () => {
+    stubRegistry({
+      "/v1/ui/session": { body: posture({ public_mode: true }) },
+      "/v1/load_domain": { body: rootDomains },
+      "/v1/search_artifacts": { body: { total_matched: 0 } },
+    });
+    goTo(searchHref("review"));
+    render(<App />);
+    const field = await screen.findByLabelText("Search artifacts");
+    await waitFor(() => {
+      expect(searchPurposes()).toEqual(["review:-"]);
+    });
+    fireEvent.change(field, { target: { value: "reviews" } });
+    await waitFor(() => {
+      expect(searchPurposes()).toEqual(["review:-", "reviews:preview"]);
+    });
+  });
+
   // The row states what it is and carries one control per filter. It offers
   // no chip per artifact type, because a row that spends its width on the
   // unapplied values of one filter states the filter set less clearly than
@@ -3698,7 +3794,7 @@ describe("search", () => {
       "/v1/search_artifacts": { body: { total_matched: 0, results: [] } },
       // The candidate is run under the applied filters before it is offered,
       // so the fixture answers the corrected query with the match it holds.
-      "/v1/search_artifacts?query=deploy&top_k=1": {
+      "/v1/search_artifacts?query=deploy&top_k=1&purpose=preview": {
         body: { total_matched: 1, results: [{ id: "eng/deploy" }] },
       },
       "/v1/catalog": { body: { ids: ["eng/deploy"] } },
@@ -3724,7 +3820,7 @@ describe("search", () => {
       "/v1/ui/session": { body: posture({ public_mode: true }) },
       "/v1/load_domain": { body: emptyDomain },
       "/v1/search_artifacts": { body: { total_matched: 0, results: [] } },
-      "/v1/search_artifacts?query=deploy&type=rule&top_k=1": {
+      "/v1/search_artifacts?query=deploy&type=rule&top_k=1&purpose=preview": {
         body: { total_matched: 1, results: [{ id: "eng/deploy" }] },
       },
       "/v1/catalog": { body: { ids: ["eng/deploy"] } },
@@ -14684,6 +14780,34 @@ describe("the command palette", () => {
     expect(queriedSearches()).toEqual(["review"]);
   });
 
+  // Spec: §8.7 — every read the panel issues follows the reader's typing, so
+  // each carries purpose=preview and counts no usage search hit. Handing the
+  // line to the search surface with ⌘⏎ opens a search address, and the
+  // surface issues that query once with no purpose.
+  it("previews every read it issues and leaves the submitted search to the search surface", async () => {
+    palettePage([{ id: "platform/review", type: "skill", version: "1.2.0" }]);
+    render(<App />);
+    fireEvent.click(await screen.findByTestId("search-trigger"));
+    const panel = screen.getByTestId("palette");
+    const field = within(panel).getByLabelText("Search artifacts");
+    fireEvent.change(field, { target: { value: "rev" } });
+    await waitFor(() => {
+      expect(searchPurposes()).toEqual(["rev:preview"]);
+    });
+    fireEvent.change(field, { target: { value: "review" } });
+    expect(await screen.findByTestId("palette-heading")).toBeTruthy();
+    expect(searchPurposes()).toEqual(["rev:preview", "review:preview"]);
+    fireEvent.keyDown(panel, { key: "Enter", metaKey: true });
+    expect(window.location.hash).toBe(searchHref("review"));
+    await waitFor(() => {
+      expect(searchPurposes()).toEqual([
+        "rev:preview",
+        "review:preview",
+        "review:-",
+      ]);
+    });
+  });
+
   // The type and the version hold the row's right edge rather than running on
   // as prose after the path, the field row states the count on that same edge,
   // and each keystroke in the footer is drawn as the key it names.
@@ -15278,7 +15402,7 @@ describe("the command palette", () => {
       "/v1/layers": { body: { layers: [] } },
       // The candidate is run before it is offered, so the fixture answers the
       // corrected query with the match it holds.
-      "/v1/search_artifacts?query=span+coverage&top_k=1": {
+      "/v1/search_artifacts?query=span+coverage&top_k=1&purpose=preview": {
         body: { total_matched: 1, results: [{ id: "platform/span-coverage" }] },
       },
       "/v1/catalog": { body: { ids: ["platform/span-coverage"] } },

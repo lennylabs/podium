@@ -14,7 +14,7 @@ import { useEffect, useRef, useState } from "react";
 import { ArtifactRow } from "../components/ArtifactRow";
 import { usePopupDismiss } from "../components/focus";
 import { Chevron, EmptyState, ErrorState, Loading, Magnifier } from "../components/primitives";
-import type { SearchFilters, SearchResponse } from "../api";
+import type { SearchFilters, SearchPurpose, SearchResponse } from "../api";
 import { catalogArtifactIDs, loadDomain, searchArtifacts } from "../api";
 import { useOfferedCorrection } from "./correction";
 import { scopePaths } from "../domain";
@@ -80,6 +80,12 @@ export function SearchSurface({
   // counts the verified artifacts alone, and the match count beside the
   // filters states how many verified artifacts matched (§13.10).
   const [verified, setVerified] = useState(verifiedSeed);
+  // Whether the reader submitted the line on screen: pressing ⏎ and opening a
+  // search address submit it, and a keystroke takes it back to a draft. A
+  // search for a draft is a preview, which the registry answers as any
+  // search and counts no usage search hit for, so one typed query counts its
+  // hits once, on the search the reader submits (§8.7).
+  const [submitted, setSubmitted] = useState(true);
 
   // The field takes the same line the palette and the route take, so the
   // inline syntax the palette teaches applies wherever it is typed. A
@@ -105,6 +111,7 @@ export function SearchSurface({
   };
 
   const onTyped = (typed: string) => {
+    setSubmitted(false);
     const lifted = parseTypedLine(typed);
     if (!hasFilters(lifted)) {
       // Nothing was lifted, so the line stands exactly as typed. Rewriting it
@@ -125,6 +132,7 @@ export function SearchSurface({
   // Submitting is the reader saying the word is finished, so the whole line is
   // parsed the way the route and the palette parse it (§13.10).
   const onSubmitted = () => {
+    setSubmitted(true);
     const settled = parseQueryLine(text);
     if (!hasFilters(settled)) {
       return;
@@ -151,6 +159,7 @@ export function SearchSurface({
       setTags(landed.tags);
       setText(landed.query);
       setVerified(entered.verified);
+      setSubmitted(true);
     };
     window.addEventListener("hashchange", onNavigate);
     return () => {
@@ -173,8 +182,15 @@ export function SearchSurface({
   // The request is keyed on the query once the reader has stopped typing it.
   // Keyed on every keystroke it issued a whole §5 retrieval per character of
   // the word, and left each superseded one in flight. A filter is applied by
-  // one press, so only the typed text rests (§13.10).
-  const settledText = useDebounced(text);
+  // one press, so only the typed text rests (§13.10). Whether the line was
+  // submitted rests with it: a keystroke after a submission would otherwise
+  // re-issue the submitted line as a preview before the new line rests, and
+  // ⏎ pressed before the line rests would issue a counted search for the
+  // word it rested on (§8.7). The pair travels as a string because the hook
+  // compares the value it holds by identity.
+  const [settledText, settledSubmitted] = JSON.parse(
+    useDebounced(JSON.stringify([text, submitted])),
+  ) as [string, boolean];
   const filters: SearchFilters = { query: settledText, type, scope, tags };
   const outcome = verified ? "verified" : "";
   const key = JSON.stringify({ ...filters, outcome });
@@ -189,14 +205,33 @@ export function SearchSurface({
     setCapKey(key);
     setCap(resultCap);
   }
-  const read = useAsync(() => searchArtifacts(filters, cap, outcome), [key, cap]);
+  // An empty query counts nothing whatever its purpose, so it sends none and
+  // ⏎ on an empty field issues no second read (§8.7).
+  const purpose: SearchPurpose = settledText === "" || settledSubmitted ? "" : "preview";
+  const read = useAsync(
+    () => searchArtifacts(filters, cap, outcome, purpose),
+    [key, cap, purpose],
+  );
+  // answered is the request whose result set the read holds. ⏎ on a line the
+  // preview already answered issues the same request again without the
+  // purpose, and that read returns the result set already on screen, so the
+  // surface keeps the list standing while it is in flight rather than
+  // swapping it for the loading line and announcing the same count twice.
+  const request = JSON.stringify({ key, cap });
+  const answered = useRef<string | null>(null);
+  useEffect(() => {
+    if (!read.loading) {
+      answered.current = read.error === null ? request : null;
+    }
+  }, [read.loading, read.error, request]);
+  const resubmitting = read.loading && read.value !== null && answered.current === request;
   // While the query is still resting, the read for what the field shows has
   // not gone out yet, so the surface holds the state it holds for a read in
   // flight. Settling the previous query's result set under the line on screen
   // would answer a half-typed word with "nothing matched" and send the
   // correction's catalog read out after it.
   const search: Async<SearchResponse> =
-    text === settledText ? read : { ...read, loading: true };
+    text !== settledText ? { ...read, loading: true } : resubmitting ? { ...read, loading: false } : read;
   // A continuation is the one read that must not replace the list it widens.
   // The reader pressed a control at the foot of the list, and swapping the
   // subtree for the loading line unmounts the control from under their focus,

@@ -126,11 +126,17 @@ function PalettePanel({
   const typed = line.trim();
   // The read is keyed on the line once the reader has stopped typing it. Keyed
   // on every keystroke it issued a whole §5 retrieval per character of the
-  // word, and left each superseded one in flight (§13.10).
+  // word, and left each superseded one in flight (§13.10). Every read the
+  // panel issues follows the reader's typing, and the panel never submits a
+  // search of its own: ⏎ opens a row, and handing the line to the search
+  // surface is the submission that surface counts. So each read is a preview,
+  // which counts no usage search hit (§8.7).
   const settled = useDebounced(typed);
   const read = useAsync<SearchResponse>(
     async () =>
-      settled === '' ? { total_matched: 0, results: [] } : searchArtifacts(parseQueryLine(settled), paletteCap),
+      settled === ''
+        ? { total_matched: 0, results: [] }
+        : searchArtifacts(parseQueryLine(settled), paletteCap, '', 'preview'),
     [settled],
   );
   // While the line is still resting, the read for what the field shows has not
