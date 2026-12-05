@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"net/http"
 	"strings"
@@ -192,9 +191,8 @@ func (s *Server) handleTenantCreate(w http.ResponseWriter, r *http.Request) {
 		Quota              *tenantQuotaIn `json:"quota"`
 		ExposeScopePreview *bool          `json:"expose_scope_preview"`
 	}
-	raw, err := io.ReadAll(r.Body)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "registry.invalid_argument", err.Error())
+	raw, ok := readBody(w, r, s.maxBody)
+	if !ok {
 		return
 	}
 	var members map[string]json.RawMessage
@@ -291,7 +289,11 @@ func (s *Server) handleTenantUpdate(w http.ResponseWriter, r *http.Request) {
 		s.writeTenantLookupError(w, r, id, err)
 		return
 	}
-	patch, err := decodeTenantPatch(r.Body)
+	raw, ok := readBody(w, r, s.maxBody)
+	if !ok {
+		return
+	}
+	patch, err := decodeTenantPatch(raw)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "registry.invalid_argument", err.Error())
 		return
@@ -382,11 +384,7 @@ type tenantPatch struct {
 // field is preserved while a present field (including
 // expose_scope_preview: null) is applied, and refuses a repeated floor
 // member.
-func decodeTenantPatch(body io.Reader) (tenantPatch, error) {
-	b, err := io.ReadAll(body)
-	if err != nil {
-		return tenantPatch{}, err
-	}
+func decodeTenantPatch(b []byte) (tenantPatch, error) {
 	var raw map[string]json.RawMessage
 	if err := json.Unmarshal(b, &raw); err != nil {
 		return tenantPatch{}, err
@@ -415,9 +413,11 @@ func decodeTenantPatch(body io.Reader) (tenantPatch, error) {
 	if err := repeatedFloorMember(b); err != nil {
 		return tenantPatch{}, err
 	}
-	if p.floor, err = decodeFloorPatch(raw); err != nil {
+	floor, err := decodeFloorPatch(raw)
+	if err != nil {
 		return tenantPatch{}, err
 	}
+	p.floor = floor
 	return p, nil
 }
 

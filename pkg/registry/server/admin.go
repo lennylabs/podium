@@ -1,7 +1,6 @@
 package server
 
 import (
-	"encoding/json"
 	"errors"
 	"log"
 	"net/http"
@@ -36,8 +35,7 @@ func (s *Server) handleAdminGrants(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			UserID string `json:"user_id"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			writeError(w, http.StatusBadRequest, "registry.invalid_argument", err.Error())
+		if !decodeBody(w, r, s.maxBody, &body) {
 			return
 		}
 		if body.UserID == "" {

@@ -14,10 +14,10 @@ import (
 
 // usageHarness is the overlap harness with a usage counter wired, two team
 // artifacts, and one artifact in the secret layer, which only the eng group
-// sees.
-func usageHarness(t *testing.T) (*overlapHarness, *core.UsageCounter) {
+// sees. opts configure the registry server.
+func usageHarness(t *testing.T, opts ...server.Option) (*overlapHarness, *core.UsageCounter) {
 	t.Helper()
-	h := newOverlapHarness(t)
+	h := newOverlapHarness(t, opts...)
 	counter := core.NewUsageCounter(nil)
 	h.reg.WithUsageCounts(counter)
 	h.write("team", "fin/close", "1.0.0", "Close the monthly books for the finance team.")
@@ -357,5 +357,36 @@ func TestWebUIUsage_HiddenArtifactReadsAsUnknown(t *testing.T) {
 	_, seen := usageCall(t, h, http.MethodPost, "/v1/usage", `{"days":30,"artifacts":["fin/payroll"],"limit":1}`, "alice", "eng", "")
 	if rep := decodeUsage(t, seen); len(rep.Artifacts) != 1 || rep.Artifacts[0].Loads != 1 {
 		t.Errorf("eng's read of fin/payroll: %s", seen)
+	}
+}
+
+// Spec: §7.2.1 (Request body limit), §8.7 — a batchLoad refused for a body
+// over PODIUM_REQUEST_MAX_BODY_BYTES has no effect: it loads nothing, so the
+// usage report counts no load for it, while the same batch within the limit
+// counts one.
+func TestUsageReport_OversizedBatchCountsNothing(t *testing.T) {
+	t.Parallel()
+	const limit = 512
+	h, counter := usageHarness(t, server.WithMaxRequestBodyBytes(limit))
+	ids := `{"ids":["fin/close"]`
+	oversized := ids + strings.Repeat(" ", limit) + "}"
+	if st, body := usageCall(t, h, http.MethodPost, "/v1/artifacts:batchLoad", oversized, "alice", "", ""); st != http.StatusRequestEntityTooLarge ||
+		!strings.Contains(body, "registry.request_too_large") {
+		t.Fatalf("oversized batch: %d %s, want 413", st, body)
+	}
+	if err := counter.Flush(context.Background(), h.st); err != nil {
+		t.Fatal(err)
+	}
+	if _, body := usageCall(t, h, http.MethodGet, "/v1/usage", "", "alice", "", ""); decodeUsage(t, body).Totals.Loads != 0 {
+		t.Fatalf("report after the refused batch counts loads: %s", body)
+	}
+	if st, body := usageCall(t, h, http.MethodPost, "/v1/artifacts:batchLoad", ids+"}", "alice", "", ""); st != http.StatusOK {
+		t.Fatalf("batch within the limit: %d %s", st, body)
+	}
+	if err := counter.Flush(context.Background(), h.st); err != nil {
+		t.Fatal(err)
+	}
+	if _, body := usageCall(t, h, http.MethodGet, "/v1/usage", "", "alice", "", ""); decodeUsage(t, body).Totals.Loads != 1 {
+		t.Errorf("report after the served batch: %s, want one load", body)
 	}
 }
