@@ -38,10 +38,12 @@ below assumes that.
 The fenced blocks run under bash and under zsh, which is the macOS login shell.
 Differences between the two shells have produced silent failures in these
 scenarios before, so a block that behaves differently under one of them is a
-defect in this document. zsh does not word-split an unquoted expansion, it
-reserves `GID` as a read-only parameter holding the process group ID, and it
-expands `${1:+-H "Authorization: Bearer $1"}` as a single word, which drops the
-header and sends an authenticated caller to the registry as anonymous. zsh
+defect in this document. zsh does not word-split an unquoted expansion, and it
+reserves `GID` and `status` as read-only parameters. It ties the lowercase
+`path` array to `PATH`, so a loop variable named `path` replaces the command
+search path. It expands `${1:+-H "Authorization: Bearer $1"}` as a single
+word, which drops the header and sends an authenticated caller to the registry
+as anonymous. zsh
 also sets `MULTIOS`, so in `cmd 2>&1 >/dev/null | filter` standard output
 reaches the pipe as well as `/dev/null`; a step that filters standard error
 alone writes `{ cmd >/dev/null; } 2>&1 | filter`. Each of those reads as a
@@ -58,7 +60,7 @@ export REAL_HOME="$HOME"
 export PODIUM_REPO="${PODIUM_REPO:-$HOME/projects/podium}"
 export PODIUM_BIN="$PODIUM_REPO/bin"
 export PATH="$PODIUM_BIN:$PATH"; hash -r
-export WORK="$(mktemp -d)"
+export WORK="$(d="${TMPDIR:-/tmp}"; mktemp -d "${d%/}/podium-mv.XXXXXX")"
 export PODIUM_SQLITE_PATH="$WORK/podium.db"
 export PODIUM_FILESYSTEM_ROOT="$WORK/objects"
 export PODIUM_AUDIT_LOG_PATH="$WORK/audit.log"
@@ -76,6 +78,10 @@ server_alive() {
 }
 which podium    # must print $PODIUM_BIN/podium
 ```
+
+`$WORK` is created under `TMPDIR` when it is set and under `/tmp`
+otherwise. The block names the parent directory because `mktemp -d` on macOS
+ignores `TMPDIR`.
 
 The registry signs at ingest by default and generates its signing key on first
 run, and a standalone start bootstraps `~/.podium/sync.yaml`, so the block moves
@@ -165,11 +171,14 @@ repeat.
   on S44's, and S52 to S54 run on S51's. The Postgres and MinIO ports that
   `make services-up` publishes are shared infrastructure rather than a
   scenario's own bind.
-- `make services-up` takes the Compose project name from the directory of
-  `$PODIUM_REPO`. When that directory is not named `podium`, as for a
-  worktree, run it as `COMPOSE_PROJECT_NAME=podium make services-up`, because
-  the fixed container names `podium-postgres` and `podium-minio` otherwise
-  conflict with the containers of the main checkout's stack.
+- `make services-up` runs Compose under the project name `podium`, which the
+  `Makefile` sets when `COMPOSE_PROJECT_NAME` is not exported, so a worktree
+  and the main checkout manage one stack with the fixed container names
+  `podium-postgres` and `podium-minio`. A bare `docker compose` takes the
+  project name from the current directory instead, so no scenario runs one. A
+  scenario that needs an empty store starts its own containers under names that
+  carry its ID, as S20, S86, and S153 do, and never runs `docker compose down
+  -v`, which deletes the volumes of the stack it addresses.
 - After a step's `/healthz` poll, run `server_alive "$SRV" <log>`, which the
   isolation block defines, with the PID variable and the log file the step
   recorded. The poll alone cannot tell the scenario's server from another
