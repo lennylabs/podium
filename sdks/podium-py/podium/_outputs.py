@@ -299,6 +299,14 @@ class Conflict:
     unit: Unit
 
     def failure(self) -> AttestationFailure:
+        # A client with no policy refuses an ID whose output the record lists
+        # under that same ID (§6.6.2), so that conflict names the ID once.
+        if self.id == self.other:
+            return fail(
+                CODE_OUTPUT_CONFLICT,
+                self.constraint,
+                f"{self.id} would write {self.unit.label()!r} over output that the output record lists under the same ID",
+            )
         return fail(CODE_OUTPUT_CONFLICT, self.constraint, f"{self.id} and {self.other} contest {self.unit.label()!r}")
 
 

@@ -40,6 +40,7 @@ from ._attest_failure import (
     CODE_ATTESTATION_MISSING,
     CODE_ATTESTATION_ROOT_STALE,
     CODE_ATTESTATION_UNTRUSTED,
+    CODE_POLICY_UNAVAILABLE,
     CODE_REGISTRY_UNREACHABLE,
     AttestationFailure,
     fail,
@@ -470,44 +471,123 @@ class Checker:
         return raw
 
     def _apply_rule(self, m: policy.RuleMatch, fetched: list[tuple[str, bytes]], res: Result) -> None:
-        """Apply step 10 to each requirement of one rule."""
+        """Apply step 10 to each requirement of one rule.
+
+        Every bundle that met a requirement is recorded, and the package digest
+        is the first candidate, in candidate order, that a bundle meeting the
+        first requirement lists, so neither depends on the order of the
+        references, as in the Go consumer.
+
+        Spec: §4.7.11 (Attestation check, step 10), §7.5.3 (Attestation members)
+        """
+        self._check_root_age(m)
         for req in m.rule.requirements:
-            digest, acc = self._meet_requirement(m.file, req, fetched, res.subject_name, res.candidates)
+            met = self._meet_requirement(m.file, req, fetched, res.subject_name, res.candidates)
             if not res.package_digest:
-                res.package_digest = digest
-            res.accepted.append(acc)
+                listed = {digest for digest, _ in met}
+                res.package_digest = next((c for c in res.candidates if c in listed), "")
+            res.accepted.extend(acc for _, acc in met)
+
+    def _check_root_age(self, m: policy.RuleMatch) -> None:
+        """Apply step 9 to one rule before its requirements.
+
+        When a signer of the rule names ``public-good`` and that root is past
+        its maximum age, the rule fails with
+        ``materialize.attestation_root_stale`` whatever the requirements'
+        bundles show, as the Go and TypeScript consumers check it before step
+        10. Another failure to obtain the root is left to step 10, where it
+        fails a requirement only when no bundle meets it.
+
+        Spec: §4.7.11 (Attestation check, step 9)
+        """
+        names_public_good = any(
+            not ps.signer.public_key and ps.instance == policy.PUBLIC_GOOD for req in m.rule.requirements for ps in req.signers
+        )
+        if not names_public_good:
+            return
+        try:
+            m.file.root(policy.PUBLIC_GOOD)
+        except AttestationFailure as exc:
+            if exc.code == CODE_ATTESTATION_ROOT_STALE:
+                raise
 
     def _meet_requirement(
         self, f: policy.PolicyFile, req: policy.Requirement, fetched: list[tuple[str, bytes]], name: str, candidates: list[str]
-    ) -> tuple[str, Accepted]:
+    ) -> list[tuple[str, Accepted]]:
+        """Apply step 10 to one requirement.
+
+        Each pair of a fetched bundle and a signer gives an observation. The
+        requirement is met when an observation meets it, and every bundle
+        that meets it is returned once, with the candidate it lists and the
+        first signer in policy order that accepts it, sorted by bundle digest.
+        A failure other than a refusal reason, such as a trusted root that
+        cannot be loaded, fails the requirement only when no bundle meets it,
+        so the outcome does not depend on the order of the references. A
+        missing verification dependency still stops the check, because no
+        bundle can be verified without it.
+
+        Spec: §4.7.11 (Attestation check, step 10), §7.5.3 (Attestation members)
+        """
         observations: list[Observation] = []
+        met: list[tuple[str, Accepted]] = []
+        hard: AttestationFailure | None = None
         for digest, raw in fetched:
             for ps in req.signers:
                 try:
-                    v = self._verify_for(f, ps, digest, raw)
-                except bundles.BundleRefusal as exc:
-                    observations.append(Observation(reason=exc.reason))
+                    o, acc = self._observe(f, req, ps, digest, raw, name, candidates)
+                except AttestationFailure as exc:
+                    if exc.code == CODE_POLICY_UNAVAILABLE:
+                        raise
+                    hard = hard or exc
                     continue
-                except (AttestationFailure, ImportError):
-                    raise
-                except Exception:  # noqa: BLE001 - a bundle no reader handles is a bundle that does not parse
-                    observations.append(Observation(reason="parse"))
-                    continue
-                o = Observation(verified=True)
-                try:
-                    v.accepts(ps.signer)
-                    o.accepted = True
-                except bundles.BundleRefusal:
-                    pass
-                o.predicate_type = o.accepted and (not req.predicate_type or v.statement.predicate_type == req.predicate_type)
-                listed = next((c for c in candidates if v.statement.lists(name, c[len("sha256:") :])), "")
-                o.subject = o.predicate_type and bool(listed)
-                if o.subject:
-                    return listed, Accepted(digest, v.statement.predicate_type, v.instance, v.signer_issuer, v.signer_identity)
+                if acc is not None:
+                    met.append(acc)
+                    break
                 observations.append(o)
+        if met:
+            return sorted(met, key=lambda m: m[1].digest)
+        if hard is not None:
+            raise hard
         failure = requirement_failure(observations)
         assert failure is not None  # no observation met the requirement
         raise failure
+
+    def _observe(
+        self,
+        f: policy.PolicyFile,
+        req: policy.Requirement,
+        ps: policy.PolicySigner,
+        digest: str,
+        raw: bytes,
+        name: str,
+        candidates: list[str],
+    ) -> tuple[Observation, tuple[str, Accepted] | None]:
+        """Verify one bundle for one signer of a requirement.
+
+        Returns the observation, with the listed candidate and the accepted
+        bundle when the observation meets the requirement. A failure other
+        than a refusal reason is raised.
+        """
+        try:
+            v = self._verify_for(f, ps, digest, raw)
+        except bundles.BundleRefusal as exc:
+            return Observation(reason=exc.reason), None
+        except (AttestationFailure, ImportError):
+            raise
+        except Exception:  # noqa: BLE001 - a bundle no reader handles is a bundle that does not parse
+            return Observation(reason="parse"), None
+        o = Observation(verified=True)
+        try:
+            v.accepts(ps.signer)
+            o.accepted = True
+        except bundles.BundleRefusal:
+            pass
+        o.predicate_type = o.accepted and (not req.predicate_type or v.statement.predicate_type == req.predicate_type)
+        listed = next((c for c in candidates if v.statement.lists(name, c[len("sha256:") :])), "")
+        o.subject = o.predicate_type and bool(listed)
+        if not o.subject:
+            return o, None
+        return o, (listed, Accepted(digest, v.statement.predicate_type, v.instance, v.signer_issuer, v.signer_identity))
 
     def _verify_for(self, f: policy.PolicyFile, ps: policy.PolicySigner, digest: str, raw: bytes) -> bundles.Verified:
         """Verify a bundle for one signer, under its key or its instance's root."""

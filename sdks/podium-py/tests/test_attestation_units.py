@@ -10,6 +10,8 @@ import base64
 import json
 import pathlib
 
+from types import SimpleNamespace
+
 import pytest
 from attest_helpers import SigningKey, key_bundle, key_policy_text, statement
 
@@ -17,6 +19,7 @@ from podium import RegistryError
 from podium import _attest_bundle as ab
 from podium import _attest_check as ac
 from podium import _attest_policy as ap
+from podium._attest_failure import fail, policy_unavailable
 
 VECTORS = pathlib.Path(__file__).parents[3] / "test" / "vectors"
 BUNDLES = json.loads((VECTORS / "attestation-bundles.json").read_text(encoding="utf-8"))
@@ -520,8 +523,123 @@ def test_malformed_log_entry_members_are_refusals():
     checker = ac.Checker(ap.no_policy(), store.__getitem__)
     st = ab.parse_statement(ab.parse_bundle(good).payload)
     name, hexd = st.subjects[1][0], st.subjects[1][1]["sha256"]
-    digest, _ = checker._meet_requirement(pf, req, list(store.items()), name, ["sha256:" + hexd])
-    assert digest == "sha256:" + hexd
+    met = checker._meet_requirement(pf, req, list(store.items()), name, ["sha256:" + hexd])
+    assert [d for d, _ in met] == ["sha256:" + hexd]
+
+
+def _broken_root() -> ab.Root:
+    raise policy_unavailable("test: the root cannot be loaded")
+
+
+def _key_signers(*keys: SigningKey) -> tuple[ap.PolicySigner, ...]:
+    return tuple(ap.PolicySigner(ab.Signer(public_key=k.pem), "") for k in keys)
+
+
+# Spec: §4.7.11 (Attestation check, step 10), §7.5.3 (Attestation members) —
+# every bundle that meets a requirement is returned once, sorted by digest,
+# whatever order the references come in, as the Go consumer returns them.
+def test_every_bundle_that_meets_a_requirement():
+    a, b = SigningKey(), SigningKey()
+    name, cand = "finance/pay@2.0.0", "sha256:" + "ab" * 32
+    raws = [key_bundle(k, statement([(name, cand)])) for k in (a, b)]
+    pf = ap.PolicyFile("p", ap.PolicyDocument(), {})
+    req = ap.Requirement(_key_signers(a, b))
+    want = sorted(ac.attestation_digest(r) for r in raws)
+    for order in (raws, raws[::-1]):
+        checker = ac.Checker(ap.no_policy(), None)
+        met = checker._meet_requirement(pf, req, [(ac.attestation_digest(r), r) for r in order], name, [cand])
+        assert [acc.digest for _, acc in met] == want
+        assert {acc.identity for _, acc in met} == {ab.parse_public_key(k.pem).key_id for k in (a, b)}
+
+
+# Spec: §4.7.11 (Attestation check, step 10) — a signer whose root cannot be
+# loaded does not fail a requirement that another signer's bundle meets, in
+# either order of the signers or the bundles, and fails it with
+# materialize.attestation_invalid when no bundle meets it.
+def test_unloadable_root_beside_a_met_requirement():
+    key = SigningKey()
+    name, cand = "finance/pay@2.0.0", "sha256:" + "cd" * 32
+    good = key_bundle(key, statement([(name, cand)]))
+    other = key_bundle(SigningKey(), statement([(name, cand)]))
+    pf = ap.PolicyFile("p", ap.PolicyDocument(), {}, ap.PublicGoodRoot(load=_broken_root))
+    pg = ap.PolicySigner(ab.Signer(issuer="i", identity="alice@acme.com"), "public-good")
+    fetched = [(ac.attestation_digest(r), r) for r in (other, good)]
+    for signers in ((pg, *_key_signers(key)), (*_key_signers(key), pg)):
+        for order in (fetched, fetched[::-1]):
+            met = ac.Checker(ap.no_policy(), None)._meet_requirement(pf, ap.Requirement(signers), order, name, [cand])
+            assert [acc.digest for _, acc in met] == [ac.attestation_digest(good)]
+    with pytest.raises(RegistryError) as exc:
+        ac.Checker(ap.no_policy(), None)._meet_requirement(pf, ap.Requirement((pg,)), fetched, name, [cand])
+    assert exc.value.code == "materialize.attestation_invalid"
+
+
+# Spec: §4.7.11 (Attestation check, step 9) — a rule whose signer names
+# public-good fails with materialize.attestation_root_stale while that root is
+# past its maximum age, even when a key signer's bundle meets the requirement,
+# in either order of the signers, as the Go and TypeScript consumers refuse it.
+def test_stale_root_refuses_a_rule_a_key_signer_meets():
+    def stale() -> ab.Root:
+        raise fail("materialize.attestation_root_stale")
+
+    key = SigningKey()
+    name, cand = "finance/pay@2.0.0", "sha256:" + "ef" * 32
+    good = key_bundle(key, statement([(name, cand)]))
+    pf = ap.PolicyFile("p", ap.PolicyDocument(), {}, ap.PublicGoodRoot(load=stale))
+    pg = ap.PolicySigner(ab.Signer(issuer="i", identity="alice@acme.com"), "public-good")
+    for signers in ((pg, *_key_signers(key)), (*_key_signers(key), pg)):
+        match = SimpleNamespace(file=pf, rule=SimpleNamespace(requirements=(ap.Requirement(signers),)))
+        res = ac.Result(resolution=None, candidates=[cand], subject_name=name)  # type: ignore[arg-type]
+        with pytest.raises(RegistryError) as exc:
+            ac.Checker(ap.no_policy(), None)._apply_rule(match, [(ac.attestation_digest(good), good)], res)  # type: ignore[arg-type]
+        assert exc.value.code == "materialize.attestation_root_stale"
+
+
+# Spec: §7.6.3, §4.7.11 (Attestation check, step 10) — a certificate signer
+# whose verification library is missing stops the check with
+# config.attestation_policy_unavailable, even beside a key signer whose bundle
+# meets the requirement, because no certificate bundle can be verified without
+# it. The client constructor refuses such a policy first, so only a check
+# built around that refusal reaches this.
+def test_missing_sigstore_extra_stops_the_check(monkeypatch):
+    def missing(*a, **k):
+        raise ImportError("certificate signers need the sigstore library")
+
+    monkeypatch.setattr(ab, "verify_certificate_bundle", missing)
+    key = SigningKey()
+    name, cand = "finance/pay@2.0.0", "sha256:" + "12" * 32
+    fetched = [(ac.attestation_digest(r), r) for r in (key_bundle(key, statement([(name, cand)])), key_bundle(SigningKey(), statement([(name, cand)])))]
+    pf = ap.PolicyFile("p", ap.PolicyDocument(), {"github": SimpleNamespace(digest="sha256:root")})  # type: ignore[dict-item]
+    cert = ap.PolicySigner(ab.Signer(issuer="i", identity="alice@acme.com"), "github")
+    # The second bundle is no bundle of the key, so the certificate signer is
+    # tried on it whichever signer comes first.
+    for signers in ((cert, *_key_signers(key)), (*_key_signers(key), cert)):
+        for order in (fetched, fetched[::-1]):
+            with pytest.raises(RegistryError) as exc:
+                ac.Checker(ap.no_policy(), None)._meet_requirement(pf, ap.Requirement(signers), order, name, [cand])
+            assert exc.value.code == "config.attestation_policy_unavailable"
+
+
+# Spec: §4.7.11 (Attestation check, steps 5 and 10), §7.5.3 (Attestation
+# members) — the package digest is the first candidate that a bundle meeting
+# the first requirement lists, in candidate order, whatever order the
+# references come in. The bundle with the lower digest lists the second
+# candidate, so taking the first bundle's candidate would give the wrong one.
+def test_package_digest_is_the_first_listed_candidate():
+    a, b = SigningKey(), SigningKey()
+    name, first, second = "finance/pay@2.0.0", "sha256:" + "01" * 32, "sha256:" + "02" * 32
+    while True:
+        lists_second = key_bundle(a, statement([(name, second)]))
+        lists_first = key_bundle(b, statement([(name, first)]))
+        if ac.attestation_digest(lists_second) < ac.attestation_digest(lists_first):
+            break
+    pf = ap.PolicyFile("p", ap.PolicyDocument(), {})
+    match = SimpleNamespace(file=pf, rule=SimpleNamespace(requirements=(ap.Requirement(_key_signers(a, b)),)))
+    fetched = [(ac.attestation_digest(r), r) for r in (lists_second, lists_first)]
+    for order in (fetched, fetched[::-1]):
+        res = ac.Result(resolution=None, candidates=[first, second], subject_name=name)  # type: ignore[arg-type]
+        ac.Checker(ap.no_policy(), None)._apply_rule(match, order, res)  # type: ignore[arg-type]
+        assert res.package_digest == first
+        assert [acc.digest for acc in res.accepted] == [d for d, _ in fetched]
 
 
 # Spec: §4.7.11 (Attestation check) — no error leaves the check without a code.

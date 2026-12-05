@@ -88,6 +88,13 @@ type Linter struct {
 	// IncludeAdvisories adds the §7.3.1 catalog advisories to the default
 	// rule set. Ignored when Rules is set explicitly.
 	IncludeAdvisories bool
+	// OverriddenCopies holds the copies of canonical IDs that a
+	// filesystem-source sync overrides, which `podium lint` collects with
+	// OverriddenCopies. Lint runs the §7.3.1 catalog advisories over them
+	// beside the records it receives, and every other rule over the records
+	// alone. Registry ingest leaves it nil, because one layer holds one copy
+	// of each ID.
+	OverriddenCopies []filesystem.ArtifactRecord
 }
 
 // Rule is one lint check. Receiving the registry plus parsed records
@@ -196,8 +203,15 @@ func (l *Linter) Lint(ctx context.Context, reg *filesystem.Registry, records []f
 			rules = append(rules, l.AdvisoryRules()...)
 		}
 	}
+	// Spec: §7.3.1 — `podium lint` runs the catalog advisories over every
+	// copy of every layer it walks, overridden copies included.
+	cat := newCatalog(records, l.OverriddenCopies)
 	var out []Diagnostic
 	for _, r := range rules {
+		if cr, ok := r.(catalogRule); ok {
+			out = append(out, cr.checkCatalog(ctx, cat)...)
+			continue
+		}
 		out = append(out, r.Check(ctx, reg, records)...)
 	}
 	// Spec: §7.3.1 — one artifact can draw several diagnostics of one code,

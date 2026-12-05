@@ -154,7 +154,7 @@ func sharedResourceRecords(n, words int) []filesystem.ArtifactRecord {
 func TestNearDuplicate_SharedResourceCluster(t *testing.T) {
 	t.Parallel()
 	records := sharedResourceRecords(500, 200)
-	units, sets, groups, pairs, err := nearDuplicateJoin(context.Background(), records, DefaultContentSimilarity)
+	units, sets, groups, pairs, err := nearDuplicateJoin(context.Background(), newCatalog(records, nil), DefaultContentSimilarity)
 	if err != nil {
 		t.Fatal(err)
 	}

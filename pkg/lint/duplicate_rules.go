@@ -56,15 +56,25 @@ func (ruleNearDuplicateContent) Code() string { return "lint.near_duplicate_cont
 // finishes. Rule.Check returns no error, so the caller checks ctx.Err()
 // itself rather than reading an empty result as a clean catalog.
 func (r ruleNearDuplicateContent) Check(ctx context.Context, _ *filesystem.Registry, records []filesystem.ArtifactRecord) []Diagnostic {
-	units, sets, groups, pairs, err := nearDuplicateJoin(ctx, records, r.t)
+	return r.checkCatalog(ctx, newCatalog(records, nil))
+}
+
+// checkCatalog runs the rule over the units of every record of c. The
+// copies of one canonical ID share an owner, so a unit is never compared
+// with a unit of another copy of its own ID; lint.shadowed_artifact reports
+// that pair.
+//
+// Spec: §7.3.1
+func (r ruleNearDuplicateContent) checkCatalog(ctx context.Context, c catalog) []Diagnostic {
+	units, sets, groups, pairs, err := nearDuplicateJoin(ctx, c, r.t)
 	if err != nil {
 		return nil
 	}
-	ident := func(s int) string { return records[units[s].record].ID + " " + units[s].name }
+	ident := func(s int) string { return c.name(units[s].record) + " " + units[s].name }
 	peers := newPeerIndex(sets, groups, pairs, ident)
 	var out []Diagnostic
 	for s, u := range units {
-		rec := records[u.record]
+		rec := c.records[u.record]
 		if rec.Artifact.Suppresses(r.Code()) {
 			continue
 		}
@@ -72,26 +82,27 @@ func (r ruleNearDuplicateContent) Check(ctx context.Context, _ *filesystem.Regis
 		if total == 0 {
 			continue
 		}
-		out = append(out, warn(rec.ID, r.Code(),
+		out = append(out, c.warn(u.record, r.Code(),
 			fmt.Sprintf("%s nearly duplicates %s; %s", u.name, formatPeers(first, total, ident), nearDuplicateRemedy)))
 	}
 	return out
 }
 
-// nearDuplicateJoin collects the units of records in record order and then
-// path order, builds their shingle sets, groups identical sets, and joins
-// the groups at threshold t. units and sets are parallel. A unit of fewer
-// than 50 words is skipped.
-func nearDuplicateJoin(ctx context.Context, records []filesystem.ArtifactRecord, t float64) (units []contentUnit, sets []tokenSet, groups []setGroup, pairs []scoredPair, err error) {
+// nearDuplicateJoin collects the units of the records of c in record order
+// and then path order, builds their shingle sets, groups identical sets, and
+// joins the groups at threshold t. units and sets are parallel, and each set
+// belongs to the owner of its record. A unit of fewer than 50 words is
+// skipped.
+func nearDuplicateJoin(ctx context.Context, c catalog, t float64) (units []contentUnit, sets []tokenSet, groups []setGroup, pairs []scoredPair, err error) {
 	in := newInterner()
-	for i, rec := range records {
+	for i, rec := range c.records {
 		for _, u := range recordUnits(i, rec) {
 			words := wordTokens(u.text)
 			if len(words) < minUnitWords {
 				continue
 			}
 			units = append(units, u.contentUnit)
-			sets = append(sets, tokenSet{owner: i, tokens: in.shingles(words)})
+			sets = append(sets, tokenSet{owner: c.owner(i), record: i, tokens: in.shingles(words)})
 		}
 	}
 	groups = groupIdentical(sets)
