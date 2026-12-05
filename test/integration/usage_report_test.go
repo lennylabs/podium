@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/lennylabs/podium/pkg/registry/core"
@@ -116,6 +117,84 @@ func TestUsageReport_HTTPCountsByClientAndVisibility(t *testing.T) {
 	for _, l := range team.Layers {
 		if l.Layer == "secret" {
 			t.Errorf("a caller outside eng sees the secret layer: %s", body)
+		}
+	}
+}
+
+// Spec: §8.7 — a search_artifacts call with purpose=preview, which the web UI
+// sends while the reader is still typing, is answered as any search and
+// counts no search hit; the submitted search, which carries no purpose,
+// counts its hits once, and a purpose other than preview counts as no
+// purpose does. Each preview call records its artifacts.searched event with
+// context.purpose "preview", and the other calls record no purpose.
+func TestUsageReport_PreviewSearchCountsNoHit(t *testing.T) {
+	t.Parallel()
+	h, counter := usageHarness(t)
+	var mu sync.Mutex
+	var searched []core.AuditEvent
+	h.reg.WithAudit(func(_ context.Context, e core.AuditEvent) {
+		if e.Type != "artifacts.searched" {
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		searched = append(searched, e)
+	})
+	web := "name=web"
+	var previewBody, submittedBody string
+	for _, c := range []struct{ path, client string }{
+		{"/v1/search_artifacts?query=f&top_k=8&purpose=preview", web},
+		{"/v1/search_artifacts?query=fin&top_k=8&purpose=preview", web},
+		{"/v1/search_artifacts?query=finance&top_k=8&purpose=preview", web},
+		{"/v1/search_artifacts?query=finance", web},
+		{"/v1/search_artifacts?query=finance&purpose=sync", "name=sdk"},
+		{"/v1/search_artifacts?query=finance&purpose=PREVIEW", "name=cli"},
+	} {
+		st, body := usageCall(t, h, http.MethodGet, c.path, "", "alice", "", c.client)
+		if st != http.StatusOK {
+			t.Fatalf("%s: %d %s", c.path, st, body)
+		}
+		switch c.path {
+		case "/v1/search_artifacts?query=finance&top_k=8&purpose=preview":
+			previewBody = body
+		case "/v1/search_artifacts?query=finance":
+			submittedBody = body
+		}
+	}
+	var preview, submitted struct {
+		TotalMatched int `json:"total_matched"`
+		Results      []struct {
+			ID string `json:"id"`
+		} `json:"results"`
+	}
+	if json.Unmarshal([]byte(previewBody), &preview) != nil || json.Unmarshal([]byte(submittedBody), &submitted) != nil ||
+		len(preview.Results) != 2 || preview.TotalMatched != submitted.TotalMatched || len(submitted.Results) != 2 {
+		t.Errorf("the preview search is not answered as the submitted one:\npreview   %s\nsubmitted %s", previewBody, submittedBody)
+	}
+	if err := counter.Flush(context.Background(), h.st); err != nil {
+		t.Fatal(err)
+	}
+	_, body := usageCall(t, h, http.MethodGet, "/v1/usage", "", "alice", "", "")
+	r := decodeUsage(t, body)
+	// alice sees the two team artifacts, so each counted search adds 2 hits:
+	// the submitted web search, the sdk search with purpose=sync, and the cli
+	// search whose PREVIEW is not the preview value.
+	if r.Totals.SearchHits != 6 || r.Totals.ByClient["web"].SearchHits != 2 ||
+		r.Totals.ByClient["sdk"].SearchHits != 2 || r.Totals.ByClient["cli"].SearchHits != 2 {
+		t.Errorf("search hits, want 2 each for web, sdk, and cli: %s", body)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(searched) != 6 {
+		t.Fatalf("artifacts.searched events = %d, want 6", len(searched))
+	}
+	for i, e := range searched {
+		purpose, ok := e.Context["purpose"]
+		if wantPreview := i < 3; wantPreview != ok || (ok && purpose != "preview") {
+			t.Errorf("event %d (query %q) context.purpose = %q (present %v), want preview only on the first three", i, e.Context["query"], purpose, ok)
+		}
+		if e.Context["results"] == "" && e.Context["query"] == "finance" {
+			t.Errorf("event %d carries no results", i)
 		}
 	}
 }

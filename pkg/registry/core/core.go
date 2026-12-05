@@ -1237,7 +1237,21 @@ type SearchArtifactsOptions struct {
 	//
 	// Spec: §7.2 (Attestation outcome filter)
 	AttestationOutcome string
+	// Purpose is the request's purpose parameter. SearchPurposePreview marks
+	// a search the web UI runs while the reader is still typing: it is
+	// answered as any search, counts no §8.7 search hit, and its audit event
+	// records context.purpose. Any other value, or none, counts as before.
+	//
+	// Spec: §8.7
+	Purpose string
 }
+
+// SearchPurposePreview is the purpose of a search_artifacts call that previews
+// results for a query the reader has not submitted. Counting it would add one
+// search hit per typing pause for a single typed query, so §8.7 counts none.
+//
+// Spec: §8.7
+const SearchPurposePreview = "preview"
 
 // SearchResult is the common envelope for both search functions.
 type SearchResult struct {
@@ -1267,6 +1281,12 @@ func (r *Registry) SearchArtifacts(ctx context.Context, id layer.Identity, opts 
 		Caller:         callerOf(id),
 		Context:        map[string]string{"query": opts.Query, "scope": opts.Scope, "type": opts.Type},
 		ResolvedLayers: r.effectiveLayerComposition(ctx, id),
+	}
+	// Spec: §8.7 — a preview search records its purpose, so the audit stream
+	// still sees the query and can tell it from a counted search.
+	preview := opts.Purpose == SearchPurposePreview
+	if preview {
+		ev.Context["purpose"] = SearchPurposePreview
 	}
 	defer func() { r.emit(ctx, ev) }()
 	// Spec: §4.7.6 — an over-long session_id is refused.
@@ -1448,7 +1468,7 @@ func (r *Registry) SearchArtifacts(ctx context.Context, id layer.Identity, opts 
 		res.Results = append(res.Results, d)
 	}
 	ev.ResultSize = len(res.Results)
-	r.recordSearchUsage(ctx, &ev, opts.Query, scored)
+	r.recordSearchUsage(ctx, &ev, opts.Query != "" && !preview, scored)
 	return res, nil
 }
 
@@ -1459,12 +1479,13 @@ type searchResultRef struct {
 }
 
 // recordSearchUsage records a search's returned artifacts in the audit
-// event's results member and counts a §8.7 search hit for each of the first
-// usageSearchHitDepth results of a search with a query. An empty query lists
-// the catalog rather than searching it, so it counts nothing.
+// event's results member and, when countHits is set, counts a §8.7 search hit
+// for each of the first usageSearchHitDepth results. The caller clears
+// countHits for an empty query, which lists the catalog rather than searching
+// it, and for a preview search.
 //
 // Spec: §8.1, §8.7
-func (r *Registry) recordSearchUsage(ctx context.Context, ev *AuditEvent, query string, returned []scoredRecord) {
+func (r *Registry) recordSearchUsage(ctx context.Context, ev *AuditEvent, countHits bool, returned []scoredRecord) {
 	if len(returned) == 0 {
 		return
 	}
@@ -1475,7 +1496,7 @@ func (r *Registry) recordSearchUsage(ctx context.Context, ev *AuditEvent, query 
 	if b, err := json.Marshal(refs); err == nil {
 		ev.Context["results"] = string(b)
 	}
-	if query == "" {
+	if !countHits {
 		return
 	}
 	tenant := r.TenantFor(ctx)
