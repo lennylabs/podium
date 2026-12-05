@@ -74,7 +74,7 @@ func TestKnownMatrices_ErrorCodes_CoverBrowserFlow(t *testing.T) {
 	if codes == nil {
 		t.Fatal("KnownMatrices carries no §6.10 matrix")
 	}
-	for _, want := range []string{"auth.csrf_invalid", "auth.exchange_failed", "registry.client_version_unsupported", "materialize.record_version_unsupported"} {
+	for _, want := range []string{"auth.csrf_invalid", "auth.exchange_failed", "registry.client_version_unsupported", "registry.request_too_large", "materialize.record_version_unsupported"} {
 		if !codes[want] {
 			t.Errorf("§6.10 axis missing error code %q", want)
 		}

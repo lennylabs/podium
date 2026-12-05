@@ -1925,7 +1925,9 @@ func run(ctx context.Context, stop func()) error {
 	// admin-defined operations on the real identity rather than a hardcoded
 	// anonymous caller.
 	layerIdentity := gate.identity
-	layers := server.NewLayerEndpoint(st, tenantID, mode)
+	// §7.2.1: the layer, erase, and webhook routes read their bodies under
+	// the same PODIUM_REQUEST_MAX_BODY_BYTES as the meta-tool routes.
+	layers := server.NewLayerEndpoint(st, tenantID, mode).WithMaxRequestBodyBytes(cfg.requestMaxBody.bytes)
 	// Spec: §8.4 — restore stops at the recovery window the retention sweep
 	// purges at.
 	layers = layers.WithRecoveryWindow(time.Duration(cfg.layerRecoveryDays)*24*time.Hour, nil)
@@ -2646,7 +2648,10 @@ type Config struct {
 	gitFetchDepth gitFetchDepthConfig
 	// scimMaxBody is the §13.12 PODIUM_SCIM_MAX_BODY_BYTES body limit of the
 	// §6.3.1 SCIM receiver.
-	scimMaxBody scimBodyLimit
+	scimMaxBody bodyLimit
+	// requestMaxBody is the §13.12 PODIUM_REQUEST_MAX_BODY_BYTES limit on
+	// every other request body the registry reads (§7.2.1).
+	requestMaxBody bodyLimit
 	// attestation is the §4.7.11 Sigstore instance configuration: the
 	// sigstore.instances key, PODIUM_ATTESTATION_TRUSTED_ROOT_FILE, and the
 	// refresh settings of the public-good root, with the root files read.
@@ -2867,6 +2872,7 @@ func (c *Config) Settings() []Setting {
 		{"layers.trust_floor", c.trustFloor.display(), c.trustFloor.origin()},
 		{gitFetchDepthKey, c.gitFetchDepth.display(), c.gitFetchDepth.source},
 		{"scim.max_body_bytes", c.scimMaxBody.display(), c.scimMaxBody.source},
+		{"request.max_body_bytes", c.requestMaxBody.display(), c.requestMaxBody.source},
 		{"shutdown.timeout", c.shutdown.display(), c.shutdown.source},
 		{"session_pins.limit", c.sessionPins.limitDisplay(), c.sessionPins.limitSource},
 		{"session_pins.idle_timeout", c.sessionPins.idleDisplay(), c.sessionPins.idleSource},
@@ -3220,6 +3226,7 @@ func LoadConfig() *Config {
 	c.layerTrust = resolveLayerTrustDefault(envValue(layerTrustDefaultEnv))
 	c.gitFetchDepth = resolveGitFetchDepth(envValue(source.FetchDepthSetting), fileGitFetchDepth)
 	c.scimMaxBody = resolveSCIMMaxBody(envValue(scimMaxBodyEnv))
+	c.requestMaxBody = resolveRequestMaxBody(envValue(requestMaxBodyEnv))
 	// §4.7.11: the Sigstore instances and their root files, read now so a
 	// root file that cannot be read refuses the start before any ingest. A
 	// relative trusted_root resolves beside registry.yaml.
@@ -3378,7 +3385,7 @@ func (c *Config) ConfigFileError() error { return c.configFileErr }
 // Spec: §13.12
 func (c *Config) SettingErrors() []error {
 	var errs []error
-	for _, err := range []error{c.gitFetch.err, c.gitFetchDepth.err, c.jwksStaleGrace.err, c.scimMaxBody.err, c.shutdown.err, c.sessionPins.limitErr, c.sessionPins.idleErr} {
+	for _, err := range []error{c.gitFetch.err, c.gitFetchDepth.err, c.jwksStaleGrace.err, c.scimMaxBody.err, c.requestMaxBody.err, c.shutdown.err, c.sessionPins.limitErr, c.sessionPins.idleErr} {
 		if err != nil {
 			errs = append(errs, err)
 		}
@@ -3570,6 +3577,11 @@ func (c *Config) validate() error {
 	}
 	if c.scimMaxBody.err != nil {
 		return c.scimMaxBody.err
+	}
+	// §13.12: a request body limit that is not a positive integer refuses
+	// the start, as the SCIM limit does.
+	if c.requestMaxBody.err != nil {
+		return c.requestMaxBody.err
 	}
 	// §13.12: an integer or duration variable that does not parse, or lies
 	// outside its range, refuses the start rather than taking the default.
@@ -3777,7 +3789,10 @@ func bootstrapOptions(c *Config, objStore objectstore.Provider) []server.Option 
 	if c.publicMode {
 		out = append(out, server.WithPublicMode(), server.WithOperatorToken(c.operatorToken))
 	}
-	out = append(out, server.WithUsageRetentionDays(c.usage.retentionDays))
+	out = append(out, server.WithUsageRetentionDays(c.usage.retentionDays),
+		// §7.2.1: every meta-tool and admin route reads its body under
+		// PODIUM_REQUEST_MAX_BODY_BYTES; the SCIM receiver keeps its own.
+		server.WithMaxRequestBodyBytes(c.requestMaxBody.bytes))
 	// §4.7: a registry that configures no identity provider, or one in
 	// §13.10 public mode, authenticates no caller, so no caller can hold
 	// the per-tenant admin role and the re-embed endpoint would be

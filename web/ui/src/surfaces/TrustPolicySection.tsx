@@ -536,11 +536,12 @@ function TrustAnswerLine({ answer }: { answer: TrustAnswer }) {
   }
 }
 
-/** maxUploadBytes bounds a chosen requirements file. The layer endpoints
- * read a request body whole and set no bound of their own, so the section
- * takes the bound the registry sets on the other JSON body it reads with one,
- * the usage report's 1 MiB. A requirements file of several requirements is a
- * few kilobytes, and a larger file would stall the dialog's parse. */
+/** maxUploadBytes bounds a chosen requirements file. A requirements file of
+ * several requirements is a few kilobytes, and a larger file would stall the
+ * dialog's parse. The bound sits well under the registry's request body
+ * limit, PODIUM_REQUEST_MAX_BODY_BYTES, whose default is 4 MiB, so a file
+ * the dialog accepts leaves room for the rest of the layer request at that
+ * default. */
 const maxUploadBytes = 1 << 20;
 
 /** readText reads a chosen file as UTF-8 text through FileReader, which

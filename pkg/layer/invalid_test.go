@@ -67,6 +67,9 @@ func TestDrop_Unparseable(t *testing.T) {
 		{"manifest unparseable", RemovedFeatureDrop("a/b", ManifestUnparseableConstraint, "r"), true},
 		{"extends", RemovedFeatureDrop("a/b", ExtendsRemovedConstraint, ExtendsRemovedReason), false},
 		{"type removed", RemovedFeatureDrop("a/b", TypeRemovedConstraint, TypeRemovedReason("command")), false},
+		{"mcp server name", RemovedFeatureDrop("a/b", MCPServerNameConstraint, MCPServerNameReason), false},
+		{"control character", RemovedFeatureDrop("a/b", IDControlCharacterConstraint, IDControlCharacterReason), false},
+		{"id length", RemovedFeatureDrop("a/b", IDLengthConstraint, IDLengthReason), false},
 		{"constraint under another code", Drop{ArtifactID: "a/b", Code: "ingest.lint_failed",
 			Details: map[string]any{"constraint": ManifestUnparseableConstraint}}, false},
 	}

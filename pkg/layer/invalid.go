@@ -111,6 +111,19 @@ const IDControlCharacterConstraint = "id_control_character"
 // Spec: §4.2 (Control characters in canonical IDs), §13.11.3
 const IDControlCharacterReason = "a canonical ID holds no control character (U+0000 to U+001F, U+007F to U+009F, U+2028, or U+2029)"
 
+// IDLengthConstraint is the details.constraint value of a §4.2 ID length
+// rejection, at ingest and in a §7.6.2 batch request.
+//
+// Spec: §4.2 (Length of canonical IDs), §7.6.2, §13.11.3
+const IDLengthConstraint = "id_length"
+
+// IDLengthReason is the reason both modes give an artifact whose canonical ID
+// is longer than manifest.MaxIDLength characters. It gives the limit, holds
+// no part of the ID, and names no layer.
+//
+// Spec: §4.2 (Length of canonical IDs), §13.11.3
+const IDLengthReason = "a canonical ID is at most 1024 characters"
+
 // RemovedFeatureDrop returns the drop a filesystem-source composition
 // reports for an artifact a pre-lint rule refuses: the §4.1
 // unparseable-manifest rule or a rule RemovedFeature applies. Its details
