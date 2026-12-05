@@ -62,7 +62,8 @@ func warnInvalidLayerIDs(ctx context.Context, st store.Store, tenantID string, l
 
 // shellQuote writes id as one POSIX shell word that a reader can paste into
 // the suggested command. An ID of printable ASCII characters is single-quoted,
-// with each ' written as '\''. Any other ID is written in the $'...' form that
+// and each single quote in it ends the quoted run, follows as an escaped
+// quote, and starts a new run. Any other ID is written in the $'...' form that
 // bash and zsh read, with every control, non-ASCII, backslash, and quote
 // character escaped, so the warning line carries none of them raw.
 func shellQuote(id string) string {

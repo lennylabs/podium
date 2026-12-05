@@ -74,7 +74,7 @@ func TestShellQuote(t *testing.T) {
 		"Bob's $HOME `x`":               `'Bob'\''s $HOME ` + "`x`'",
 		"Team Finance\nwarning: forged": `$'Team Finance\nwarning: forged'`,
 		"café's \"x\"":                  `$'caf\u00e9\'s "x"'`,
-		"\u202eevil":                         `$'\u202eevil'`,
+		"\u202eevil":                    `$'\u202eevil'`,
 	} {
 		if got := shellQuote(in); got != want {
 			t.Errorf("shellQuote(%q) = %s, want %s", in, got, want)
