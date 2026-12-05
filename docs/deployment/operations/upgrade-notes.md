@@ -51,7 +51,7 @@ On Helm, every `helm upgrade` below passes the release's values file with `-f` a
 
 A render that skips steps 1 to 3 starts no pod that serves 0.8.0: under the default `RollingUpdate` and under `Recreate`, a 0.8.0 pod over a store that 0.7.0 wrote exits at start with `config.layer_keys_migration_required`, and the rollout does not progress.
 
-0.8.0 needs only the `layer-keys` mode of the migrate Job. A release whose upgrade also needs `sign-stored-rows` runs the two modes as separate steps.
+0.8.0 needs only the `layer-keys` mode of the migrate Job. A release whose upgrade also needs `sign-stored-rows` runs the two modes as separate steps. A store that a v0.4.0 registry wrote needs both, and [Upgrading the chart from v0.4.0](#upgrading-the-chart-from-v040) runs them in its step 4.
 
 **GitOps controllers.** Argo CD runs the migrate Job as a PostSync hook. Run the upgrade as these value commits, and let each sync finish before the next commit:
 
@@ -1201,7 +1201,7 @@ Where the rewrite runs depends on the store:
 
 - **The SQLite store in the key file's directory,** which is the default single-node layout under `~/.podium/standalone/`, is rewritten by the first start of 0.5.0. Stop the registry, back up the directory, replace the binary, and start it.
 - **Every other store** is rewritten by `sign-stored-rows` before the first start, in either signing mode, as [Releases that migrate stored values](upgrading#releases-that-migrate-stored-values) describes. 0.4.0 stored every row unsigned by default, so with signing on, the dry run and the run pass `--include-unsigned` to attest the unsigned rows the dry run lists.
-- **A Helm chart deployment** runs `sign-stored-rows` through the chart's migrate Job, as [Upgrading the chart from v0.4.0](#upgrading-the-chart-from-v040) describes.
+- **A Helm chart deployment** runs `sign-stored-rows` through the chart's migrate Job, as [Upgrading the chart from v0.4.0](#upgrading-the-chart-from-v040) describes. On 0.8.0 or later, the same procedure also runs the Job's `layer-keys` mode.
 - **A Docker Compose evaluation stack** follows [Upgrade a Docker Compose evaluation stack](#upgrade-a-docker-compose-evaluation-stack).
 
 [Stores that need `sign-stored-rows` before a start](../../signing-and-attestation/registry/delivery-keys#stores-that-need-sign-stored-rows-before-a-start) states which stores a start refuses and what a refused start leaves behind. The 0.5.0 entry of `CHANGELOG.md` also states the order in which consumers roll.
@@ -1212,11 +1212,11 @@ This procedure applies to a clustered deployment whose store a v0.4.0 registry w
 
 #### How the upgrade works
 
-A registry pod over a store that a v0.4.0 registry wrote, with no record that the rewrite of stored content hashes has completed, exits at start in either signing mode and names `sign-stored-rows` in its log. [Stores that need `sign-stored-rows` before a start](../../signing-and-attestation/registry/delivery-keys#stores-that-need-sign-stored-rows-before-a-start) states what such a start leaves behind. A serving render over an unmigrated store therefore starts no pod that serves or rewrites, and its rollout does not progress. A store that holds no manifest row records the rewrite at its first start.
+A registry pod over a store that a v0.4.0 registry wrote, with no record that the rewrite of stored content hashes has completed, exits at start in either signing mode. On 0.8.0 or later, the pod first checks the per-layer key migration of the 0.8.0 [rollback floor](#rollback-floor-for-per-layer-keys): it exits with `config.layer_keys_migration_required`, and its log names `podium-server layer-keys migrate`. Once the key migration has run, a pod over a store without the rewrite's record exits and names `sign-stored-rows` in its log. [Stores that need `sign-stored-rows` before a start](../../signing-and-attestation/registry/delivery-keys#stores-that-need-sign-stored-rows-before-a-start) states what such a start leaves behind. A serving render over an unmigrated store therefore starts no pod that serves or rewrites, and its rollout does not progress. A store that holds no manifest row records the rewrite at its first start.
 
-The rewrite requires every registry process on the previous release to be stopped first. The chart runs it as a Kubernetes Job while the Deployment is held at zero replicas, so no probe restarts the pass and no v0.4.0 pod writes beside it. The procedure runs the Job before any pod of this release starts, with signing on and with signing off. The Job runs `podium-server sign-stored-rows`, which performs the whole rewrite when the store holds no record of it, and records its completion. Registry pods that start afterwards find the record and skip the pass.
+The rewrite requires every registry process on the previous release to be stopped first. The chart runs it as a Kubernetes Job while the Deployment is held at zero replicas, so no probe restarts the pass and no v0.4.0 pod writes beside it. The procedure runs the Job before any pod of this release starts, with signing on and with signing off. The Job runs `podium-server sign-stored-rows`, which performs the whole rewrite when the store holds no record of it, and records its completion. Registry pods that start afterwards find the record and skip the pass. On 0.8.0 or later, step 4 runs the Job a second time in the `layer-keys` mode, which runs `podium-server layer-keys migrate`, as a separate step after the rewrite.
 
-The chart renders the Job as a Helm `post-install` and `post-upgrade` hook when `migration.mode` is `dry-run` or `run`. Render-time checks, which read values only, refuse each step that would break the procedure:
+The chart renders the Job as a Helm `post-install` and `post-upgrade` hook when `migration.mode` is `dry-run`, `run`, or `layer-keys`. Render-time checks, which read values only, refuse each step that would break the procedure:
 
 - A `dry-run` or `run` render requires `replicaCount=0` and `migration.previousImage`.
 - It refuses an image equal to `migration.previousImage`, because the v0.4.0 `podium-server` ignores its arguments, and a Job on that image would start a full v0.4.0 registry that never exits.
@@ -1338,19 +1338,37 @@ diff <(sed -n 's/^dry-run: \(.* class=.*\)/\1/p' dry-run.log) <(sed -n 's/^plan:
 
 The second command prints both plan headers, and the `diff` lists the rows that changed since the dry run. The two digest lines differ by construction, because the refusal fires only when they do. Account for each change, then rerun step 3 and run this step with the new digest. When the command exits with status 1, read [Recovering from a failed run](#recovering-from-a-failed-run).
 
+On 0.8.0 or later, run the per-layer key migration once the run has exited 0, and capture its log:
+
+```bash
+kubectl delete job podium-podium-migrate --ignore-not-found --wait=true
+helm upgrade podium ./deploy/helm/podium -f podium-values.yaml --set replicaCount=0 \
+  --set migration.mode=layer-keys --timeout 2h &
+helm_pid=$!
+until kubectl get job podium-podium-migrate >/dev/null 2>&1 || ! kill -0 "$helm_pid" 2>/dev/null; do
+  sleep 2
+done
+if kubectl get job podium-podium-migrate >/dev/null 2>&1; then
+  kubectl logs -f job/podium-podium-migrate --pod-running-timeout=10m > layer-keys.log
+fi
+wait "$helm_pid"
+```
+
+The Job runs `podium-server layer-keys migrate`, which prints one line per part it commits and exits 0. A rerun skips the committed parts and prints that it committed no part. Pass a `--timeout` larger than the migration takes, as step 3 of the 0.8.0 [upgrade procedure](#upgrade-procedure) describes.
+
 **Step 5.** Serve.
 
 ```bash
 helm upgrade podium ./deploy/helm/podium -f podium-values.yaml
 ```
 
-The Deployment scales to `replicaCount`. The pods find the completion record and skip the pass, so the chart's startup budget covers their start. A pod over a store without the record exits at start and names `sign-stored-rows` in its log. In that case, return the release to zero replicas as step 2 shows, and rerun steps 3 and 4.
+The Deployment scales to `replicaCount`. The pods find the completion record and skip the pass, so the chart's startup budget covers their start. A pod over a store without the record exits at start and names `sign-stored-rows` in its log. In that case, return the release to zero replicas as step 2 shows, and rerun steps 3 and 4. A pod over a store without the key migration exits at start with `config.layer_keys_migration_required`. In that case, return the release to zero replicas as step 2 shows, and run the key migration of step 4.
 
 #### Upgrade with signing off
 
 A deployment with `signing.mode=none` follows [Upgrade with signing on](#upgrade-with-signing-on), with `signing.mode: none` and `migration.includeUnsigned: false` in the values file in place of the signing Secret. The chart renders `PODIUM_SIGN=none` into the migrate Job, so the command rewrites without signing. The command refuses `--include-unsigned` with signing off, which is why the value is false.
 
-The dry run reports every row with `sign=false`, a signed row with `signed_by=unchecked`, and a header with `signing_key=-`. A dry run that exits 1 naming `PODIUM_SIGN=none` means a signed row needs its hash rewritten. The deployment then supplies the key that signed it, by turning signing on with the signing Secret. As with signing on, a serving render that skips the migrate Job starts pods that exit at start and name `sign-stored-rows`.
+The dry run reports every row with `sign=false`, a signed row with `signed_by=unchecked`, and a header with `signing_key=-`. A dry run that exits 1 naming `PODIUM_SIGN=none` means a signed row needs its hash rewritten. The deployment then supplies the key that signed it, by turning signing on with the signing Secret. As with signing on, a serving render that skips the migrate Job starts pods that exit at start, with `config.layer_keys_migration_required` on 0.8.0 or later, and otherwise naming `sign-stored-rows`.
 
 #### Install over an existing v0.4.0 store
 
@@ -1375,7 +1393,7 @@ A run Job that fails leaves the completion record unset and the Deployment at ze
 | A run whose digest matched exits with status 1. | The run held a row back or failed a write. | With signing on, follow the log's `rehash: N unsigned left; run sign-stored-rows --include-unsigned --dry-run, review it, and pass its plan digest to sign them` line, which names steps 3 and 4. When rows point at the wrong object-store root, correct the object-store values or Secret. |
 | The Job runs out of memory or reaches `migration.activeDeadlineSeconds`. | The pass needs more memory or time. | Raise `migration.resources.limits.memory` or the deadline, and rerun steps 3 and 4. |
 | Helm stops waiting at `--timeout` while the Job still runs. | The pass takes longer than `--timeout`. | Wait for the Job, as described below. |
-| Registry pods exit at their next start after a backup restore that followed step 5. | The restored store lacks the completion record. | Hold the release at zero replicas, wait for its pods to be deleted as step 2 of [Upgrade with signing on](#upgrade-with-signing-on) shows, and rerun steps 3 to 5. A restore that keeps the v0.4.0 release instead follows [Rollback](#rollback). |
+| Registry pods exit at their next start after a backup restore that followed step 5. | The restored store lacks the completion record, or on 0.8.0 or later the key migration records. | Hold the release at zero replicas, wait for its pods to be deleted as step 2 of [Upgrade with signing on](#upgrade-with-signing-on) shows, and rerun steps 3 to 5. A restore that keeps the v0.4.0 release instead follows [Rollback](#rollback). |
 
 The command reads object storage only while it builds its plan. It logs the per-row `left at its stored content hash` lines, the `rehash:` summary line, and the unsigned-left line only while it writes. Neither the refused run's log nor the dry run's carries the per-row read error, so neither shows whether a read timed out. Each unavailable read still spends the object-store client's retry budget, so an outage lengthens the refused run by that budget for every object-held row. Each write is a compare-and-swap on the stored hash and signature, and a rerun plans every row again.
 
@@ -1409,9 +1427,10 @@ The chart reads nothing from the cluster, so a controller that renders it with `
 1. Commit `replicaCount: 0` with this release's image, the signing Secret, or `signing.mode: none` with `migration.includeUnsigned: false`, and `migration.previousImage`. After the sync, run the `kubectl wait` of step 2 and take the backup.
 2. Commit `migration.mode: dry-run`, and capture the Job's log to `dry-run.log` as step 3 does once the Job appears. Review it as step 3 states.
 3. Commit `migration.mode: run` and `migration.planDigest: <digest>`, and stream the Job's log to `run.log`.
-4. Commit the serving values, without `migration.mode` or `migration.planDigest`.
+4. On 0.8.0 or later, commit `migration.mode: layer-keys` without `migration.planDigest`, and stream the Job's log to `layer-keys.log`.
+5. Commit the serving values, without `migration.mode` or `migration.planDigest`.
 
-For the dry-run and run commits, run the first line below before pushing the commit, so the capture reads the new Job rather than the previous one. Run the other two lines after pushing it. The run commit writes the log to `run.log` in place of `dry-run.log`:
+For the dry-run, run, and `layer-keys` commits, run the first line below before pushing the commit, so the capture reads the new Job rather than the previous one. Run the other two lines after pushing it. The run commit writes the log to `run.log`, and the `layer-keys` commit to `layer-keys.log`, in place of `dry-run.log`:
 
 ```bash
 kubectl delete job podium-podium-migrate --ignore-not-found --wait=true
@@ -1421,7 +1440,7 @@ kubectl logs -f job/podium-podium-migrate --pod-running-timeout=10m > dry-run.lo
 
 A sync that repeats a hook reruns the committed step. A repeated dry run writes nothing, and a repeated run after a successful one exits with status 3 and writes nothing, because the recorded completion changes its plan.
 
-An upgrade from 0.7.0 to 0.8.0 runs the `layer-keys` mode of the Job as the value commits of the 0.8.0 [upgrade procedure](#upgrade-procedure) list, beside this sequence.
+An upgrade from 0.7.0 to 0.8.0 runs the `layer-keys` mode of the Job as the value commits of the 0.8.0 [upgrade procedure](#upgrade-procedure) list. An upgrade from v0.4.0 to 0.8.0 or later runs it as commit 4 above.
 
 #### Later upgrades
 
