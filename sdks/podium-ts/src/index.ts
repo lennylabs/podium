@@ -26,6 +26,7 @@ import {
 import {
   ClientVersionUnsupported,
   errorFromResponse,
+  RecordVersionUnsupported,
   RegistryError,
   RegistryReadOnly,
   registryErrorFromEnvelope,
@@ -93,7 +94,7 @@ import {
 import { loadSigstore } from "./attest/verify.js";
 
 export { DeviceCodeError, PendingLogin, type DeviceCodeErrorReason, type Tokens };
-export { ClientVersionUnsupported, RegistryError, RegistryReadOnly, registryErrorFromEnvelope };
+export { ClientVersionUnsupported, RecordVersionUnsupported, RegistryError, RegistryReadOnly, registryErrorFromEnvelope };
 export { AttestationFailure };
 
 // LoginOptions configures the device-authorization request that startLogin()

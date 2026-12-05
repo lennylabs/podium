@@ -462,7 +462,13 @@ function markScrollableRegions(root: DocumentFragment): void {
     const wrapper = document.createElement('div');
     wrapper.className = 'table-scroll';
     nameRegion(wrapper, tableLabel(table));
-    table.replaceWith(wrapper);
+    // The frame around the region draws its focus ring, as TableRegion's
+    // does for the tables the UI draws itself, so every table region marks
+    // focus the same way.
+    const frame = document.createElement('div');
+    frame.className = 'table-frame';
+    table.replaceWith(frame);
+    frame.append(wrapper);
     wrapper.append(table);
   }
   for (const pre of root.querySelectorAll('pre')) {

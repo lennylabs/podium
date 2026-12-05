@@ -45,16 +45,18 @@ type BatchLoadRequest struct {
 }
 
 // bodyRecordVersion returns the delivery record version a batch request
-// selects with its delivery_record member: version 3 for the number 3 and
-// version 2 for every other value, an absent member included.
+// selects with its delivery_record member, which names the highest version
+// the client implements: version 3 for a number whose value is an integer
+// from 3 to version.DeliveryRecordMax, and version 2 for every other value,
+// an absent member included.
 //
 // Spec: §7.2 (Delivery record version), §7.6.2
 func bodyRecordVersion(raw json.RawMessage) int {
 	var n float64
-	if json.Unmarshal(raw, &n) == nil && n == version.DeliveryRecordV3 {
-		return version.DeliveryRecordV3
+	if json.Unmarshal(raw, &n) != nil {
+		return version.DeliveryRecordV2
 	}
-	return version.DeliveryRecordV2
+	return version.RequestedRecordVersionNumber(n)
 }
 
 // batchItem is what one entry of a batch request asks for beyond its ID.

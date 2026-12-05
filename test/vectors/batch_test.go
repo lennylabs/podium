@@ -24,6 +24,7 @@ type entryVector struct {
 	ServedHash    string `json:"served_hash,omitempty"`
 	RecordVersion int    `json:"record_version,omitempty"`
 	Layer         string `json:"layer,omitempty"`
+	Served        int    `json:"served,omitempty"`
 }
 
 // entrySpec is the wire form of one ok batch entry. rec is the record the
@@ -34,6 +35,9 @@ type entrySpec struct {
 	refs   []object
 	edit   func(object) object
 	refuse bool
+	// unsupported is the served record version of an entry refused with
+	// codeRecordVersion rather than codeMismatch.
+	unsupported int
 }
 
 // batchCase is one batch body. raw, when set, replaces the encoded body.
@@ -197,5 +201,6 @@ func (e entrySpec) verify(t *testing.T, where string, got version.BatchEntry) en
 		return entryVector{Outcome: outcomeOK, ServedHash: got.Served.Hash,
 			RecordVersion: recordVersionOf(got.Served.Record), Layer: got.Served.Record.Layer}
 	}
-	return entryVector{Outcome: codeMismatch}
+	outcome, served := refusalOutcome(t, where, err, e.unsupported)
+	return entryVector{Outcome: outcome, Served: served}
 }

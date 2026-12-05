@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/lennylabs/podium/pkg/clientfloor"
+	"github.com/lennylabs/podium/pkg/version"
 )
 
 // spec: SS 6.10 — every error the bridge returns to the MCP client is a
@@ -126,6 +127,21 @@ func errorResultFrom(err error) map[string]any {
 			m["trace_id"] = re.TraceID
 		}
 		return m
+	}
+	return errorResult(err.Error())
+}
+
+// servedRecordFailure converts a refusal of a served load_artifact body to
+// the §6.10 result. A record of a version this build does not implement
+// carries the served and implemented versions in details and the upgrade
+// notice as its message; every other refusal keeps the code its message
+// leads with.
+//
+// Spec: §4.7.10 (Verification procedure step 2), §6.10
+func servedRecordFailure(err error) map[string]any {
+	var rv *version.RecordVersionUnsupportedError
+	if errors.As(err, &rv) {
+		return errorEnvelope(version.CodeRecordVersionUnsupported, rv.Message(), rv.Details(), rv.Retryable(), rv.SuggestedAction())
 	}
 	return errorResult(err.Error())
 }

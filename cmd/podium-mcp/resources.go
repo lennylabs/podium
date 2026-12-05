@@ -139,7 +139,7 @@ func (s *mcpServer) resourcesRead(raw json.RawMessage) any {
 	}
 	resp, err := parseLoadArtifact(body)
 	if err != nil {
-		return errorResult(err.Error())
+		return servedRecordFailure(err)
 	}
 	if resp.ID == "" {
 		return errorResult("registry.not_found: " + id)
