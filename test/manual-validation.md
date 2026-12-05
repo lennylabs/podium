@@ -8647,8 +8647,7 @@ what a CI step gates on.
    `[warning] shared/clash: layer "org-defaults" holds a copy of "shared/clash" that layer "team-finance" overrides; a filesystem-source sync keeps the copy of layer "team-finance" (lint.shadowed_artifact)`,
    and `lint exit=0`. Lint also prints `lint.thin_description` advisories for
    the short descriptions, which do not affect the exit status and which this
-   scenario does not count; their behavior for each copy belongs to another
-   scenario.
+   step does not count; step 9 checks their behavior for each copy.
 
 4. Start a standalone server over the same directory and sync through it.
 
