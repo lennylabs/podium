@@ -15312,8 +15312,10 @@ remote. A person controls the timing with a throttling proxy and reads what
    ```
 
    **Expect.** The unregister prints `{"unregistered": "slow"}` while the
-   reingest is still running. The reingest then prints one line that reports
-   the cycle as superseded by the unregister of layer `slow`, and exits 0. After the restore, the `slow` line shows `main`, `''`, and
+   reingest is still running. The reingest then prints one line that begins
+   `superseded: a later ingest cycle of layer slow, an unregister of the layer,`
+   as the upgrade notes give it, and exits 0. After the restore, the `slow`
+   line shows `main`, `''`, and
    `None`, and the load of `ops/s` answers `registry.not_found`: the overtaken
    cycle stored no version and recorded no reference. An `ops/s` served from
    `slow` here means the ingest stored versions after the unregister.
@@ -19071,7 +19073,7 @@ export GIT_COMMITTER_NAME="podium-bot" GIT_COMMITTER_EMAIL="bot@acme.com"
    **Expect.** `exit=1` and no listed artifact. Four `rejected:` lines follow,
    each `materialize.output_conflict (file)`. One names `finance/pay`,
    `team/pay`, and `.claude/skills/pay/SKILL.md`. Each of the other three, for
-   `finance/close-books`, `team/notes`, and `team/pay`, names its ID once,
+   `finance/close-books`, `team/notes`, and `team/pay`, names its ID,
    names the unit `.claude/skills/<name>/SKILL.md` that the output record
    lists under that same ID, and ends with `the previous sync output was
    kept`. The directory still holds the description of `team/pay`. A consumer
