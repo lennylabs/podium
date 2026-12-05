@@ -2,6 +2,9 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -131,4 +134,42 @@ func TestOverrideLines_QuoteIDs(t *testing.T) {
 		t.Errorf("formatToggles = %q", got)
 	}
 	assertNoRawFormat(t, got)
+}
+
+// Spec: §4.2 (Artifact IDs in command output), §7.3.1 (Catalog advisories),
+// §4.6 (Same-ID copies) — runLint prints the advisories of an overridden copy
+// and the lint.shadowed_artifact warning through the same quoting as every
+// other diagnostic, so an ID with U+200B held in two layers is quoted on each
+// of those lines and no raw U+200B reaches the output.
+func TestRunLint_QuotesOverriddenCopyDiagnostics(t *testing.T) {
+	root := t.TempDir()
+	files := map[string]string{
+		".registry-config":               "multi_layer: true\nlayer_order:\n  - org\n  - team\n",
+		"org/ops/zw\u200bj/ARTIFACT.md":  "---\ntype: agent\nversion: 1.0.0\ndescription: close books\n---\n\nOrg.\n",
+		"team/ops/zw\u200bj/ARTIFACT.md": "---\ntype: agent\nversion: 1.0.0\ndescription: close books\n---\n\nTeam.\n",
+	}
+	for rel, body := range files {
+		p := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Skipf("the file system refuses %q: %v", rel, err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Skipf("write %q: %v", rel, err)
+		}
+	}
+	var stdout, stderr bytes.Buffer
+	runLint(context.Background(), &stdout, &stderr, root, true, false, lint.SeverityError)
+	out := stdout.String()
+	for _, want := range []string{
+		"[warning] " + zwQuoted + ": description is thin",
+		"[warning] " + zwQuoted + `: overridden copy in layer "org": description is thin`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("stdout does not contain %q:\n%s", want, out)
+		}
+	}
+	if !strings.Contains(out, "lint.shadowed_artifact") {
+		t.Errorf("stdout carries no lint.shadowed_artifact line:\n%s", out)
+	}
+	assertNoRawFormat(t, out+stderr.String())
 }

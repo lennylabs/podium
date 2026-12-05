@@ -880,7 +880,7 @@ podium search <query> [--type <t>] [--tags <tag1,tag2>]
 | `--top-k <n>` | Maximum number of results. Default: `10`. |
 | `--json` | JSON output. See [JSON output](#json-output). |
 
-Without `--json`, the command prints `Showing <n> of <total> results` and then each result as `  <id>  [<type>]`, followed by its description on the next line when it has one. The ID is quoted as [`podium lint`](#podium-lint) describes, so a stored ID that holds a control character prints on one line.
+Without `--json`, the command prints `Showing <n> of <total> results` and then each result as `  <id>  [<type>]`, followed by its description on the next line when it has one. The ID is quoted as [`podium lint`](#podium-lint) describes, so a stored ID that holds a control character prints on one line. The description prints as the author wrote it.
 
 ### `podium overlap`
 
