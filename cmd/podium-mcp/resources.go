@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"errors"
 	"strings"
 
 	"github.com/lennylabs/podium/pkg/attest"
@@ -255,11 +254,7 @@ func artifactFromResourceURI(uri string) (id, layerID string, ok bool) {
 //
 // Spec: §6.1.1 (Resource requests), §6.9
 func resourceFetchFailure(err error) map[string]any {
-	var cred *credentialError
-	switch {
-	case errors.As(err, &cred):
-		return credentialFailure(cred)
-	case isRegistryUnreachable(err):
+	if isRegistryUnreachable(err) {
 		return errorResult("network.registry_unreachable: " + err.Error())
 	}
 	return errorResultFrom(err)
@@ -268,8 +263,9 @@ func resourceFetchFailure(err error) map[string]any {
 // credentialError is a failure to obtain the caller's credential before a
 // registry request is sent, such as a device-code flow the identity
 // provider refuses. The registry was never contacted, so the failure is no
-// unreachable registry. The meta-tools keep classifying it as before; the
-// resource methods report it through credentialFailure.
+// unreachable registry, and the §6.5 cache does not answer the call in its
+// place. The meta-tools and the resource methods report it through
+// credentialFailure.
 type credentialError struct {
 	err error
 }
@@ -277,13 +273,13 @@ type credentialError struct {
 func (e *credentialError) Error() string { return e.err.Error() }
 func (e *credentialError) Unwrap() error { return e.err }
 
-// credentialFailure is the error result of a resource request whose
-// credential could not be obtained. It carries auth.token_expired, the code
+// credentialFailure is the error result of a meta-tool call or a resource
+// request whose credential could not be obtained. It carries auth.token_expired, the code
 // of the §6.9 oauth-device-code row: the cached token could not be used or
 // refreshed and the interactive reauthentication did not complete, so the
 // remedy is a new sign-in, which the hint names.
 //
-// Spec: §6.1.1 (Resource requests), §6.9, §6.10
+// Spec: §6.1.1 (Resource requests), §6.9, §6.10 (auth.token_expired)
 func credentialFailure(err *credentialError) map[string]any {
 	return errorEnvelope("auth.token_expired", err.Error(), nil, false,
 		"Complete the device-code sign-in that the MCP server starts on the next request. If the identity provider keeps refusing it, check PODIUM_OAUTH_AUTHORIZATION_ENDPOINT, the OAuth client ID, and the audience.")

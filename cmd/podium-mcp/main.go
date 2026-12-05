@@ -3420,7 +3420,10 @@ func (s *mcpServer) proxyGet(path string, args, offline map[string]any) any {
 // isRegistryUnreachable reports whether err is a transport-level failure
 // reaching the registry (DNS, dial, timeout, connection reset) rather than a
 // structured >=400 response. A *registryError means the registry answered, so
-// it is reachable; anything else is treated as the registry being unreachable.
+// it is reachable. A *credentialError means no request was sent, because the
+// caller's credential could not be obtained, so it is no outage either
+// (§6.10 auth.token_expired). Anything else is treated as the registry being
+// unreachable.
 // spec: §12 — the offline status the discovery/search meta-tools surface
 // during a transient outage.
 func isRegistryUnreachable(err error) bool {
@@ -3428,7 +3431,8 @@ func isRegistryUnreachable(err error) bool {
 		return false
 	}
 	var re *registryError
-	return !errors.As(err, &re)
+	var cred *credentialError
+	return !errors.As(err, &re) && !errors.As(err, &cred)
 }
 
 // offlineResult builds the §12 offline status envelope, merging any
