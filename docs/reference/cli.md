@@ -620,12 +620,15 @@ Against a local catalog, `podium sync` drops the artifacts the table below lists
 | An `ARTIFACT.md` or `SKILL.md` frontmatter does not parse | The artifact that holds the file. | `rejected: <id> (ingest.invalid_artifact): <reason>` |
 | An `ARTIFACT.md` declares `extends:` | The declaring artifact. | `rejected: <id> (ingest.invalid_artifact): <reason>` |
 | An `ARTIFACT.md` declares a removed type (`command` or `context`) | The declaring artifact. | `rejected: <id> (ingest.invalid_artifact): <reason>` |
+| An `mcp-server` declares a `name` that is not 1 to 64 ASCII letters, digits, `_`, or `-` | The declaring artifact. | `rejected: <id> (ingest.invalid_artifact): <reason>` |
+| A canonical ID holds a control character | The artifact at that ID. | `rejected: <id> (ingest.invalid_artifact): <reason>` |
+| A canonical ID is longer than 1024 characters | The artifact at that ID. | `rejected: <id> (ingest.invalid_artifact): <reason>` |
 
 The rules below apply to every drop in the table:
 
 - The command materializes every other artifact, writes the lock file without the dropped artifact except as [Previous output of an unparseable artifact](#previous-output-of-an-unparseable-artifact) describes, and exits 1.
 - `--dry-run` reports the drop and exits 1 without writing.
-- An unparseable-manifest drop, an `extends:` drop, and a removed-type drop happen in that order, so an `ARTIFACT.md` that declares both `extends:` and a removed type reports the `extends:` reason. The drops happen before the command chooses among the copies of an ID, so a dropped artifact overrides no other copy: the other copy of its ID is materialized, and no `overridden:` line is printed for it.
+- The drops happen in the order of the table, so an `ARTIFACT.md` that declares both `extends:` and a removed type reports the `extends:` reason, and an ID that holds a control character and is longer than 1024 characters reports the control character. The drops happen before the command chooses among the copies of an ID, so a dropped artifact overrides no other copy: the other copy of its ID is materialized, and no `overridden:` line is printed for it.
 - Under `--config`, a target that dropped an artifact counts as a failed target, and the command exits 1. This includes a `kind: workspace` target under `--check`. A target's workflow still runs before the target is marked failed.
 - `--check` without `--config` validates `sync.yaml` only and reports no drop. A `kind: marketplace` target under `--check` renders nothing.
 - Under `--json`, the report stays on standard error.
@@ -652,7 +655,7 @@ An unparseable manifest is usually a file in the middle of an edit. `--on-unpars
 - When another copy of the ID parses, from a lower-precedence layer or the workspace overlay, the command materializes that copy.
 - Under `remove`, the command removes the previous output, as it does for the other drops.
 - Under either value, the artifact counts as a drop for the exit status, `--dry-run`, `--config` targets, and `podium sync override`.
-- An `extends:` drop and a removed-type drop always remove the previous output.
+- Every other drop in the table always removes the previous output.
 - The setting has no effect on a sync against a server. The registry never stores the unparseable version and keeps serving the earlier one, so the sync receives that version and drops nothing.
 
 #### Listing budget
