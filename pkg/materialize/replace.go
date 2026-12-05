@@ -55,11 +55,11 @@ type Replacements struct {
 // when they would contest it under different rules (Compare) and they
 // resolve to one rule or neither resolves to require; a party under require
 // that shares a unit with another written party contests it, and Compare
-// decides that contest. Units
-// that share a unit through a chain form one group, whose greatest ID keeps
-// its output and whose other IDs lose the units they bring to the group. A
-// file inside a directory its own ID owns belongs to that directory, so a
-// skill directory is one unit rather than one per file.
+// decides that contest. Parties that share a unit through a chain form one
+// group, whose greatest ID keeps its output and whose other IDs lose the
+// units they bring to the group. A file inside a directory its own ID owns
+// belongs to that directory, so a skill directory is one unit rather than
+// one per file.
 //
 // Spec: §6.6.1 (Contested units)
 func Replace(parties []Party) Replacements {
@@ -172,11 +172,11 @@ func underAny(p string, dirs []string) bool {
 }
 
 // WithoutUnits removes from the output of one ID the units it lost to the
-// greatest ID of its rule, and the files that write them: the file of a
-// lost file unit, every file inside a lost directory, and a merge or inject
-// fragment whose named entries are all lost. A fragment that also carries
-// an entry the ID keeps stays, and the merge of the greatest ID's later
-// fragment replaces the lost entry whole (§6.7 Config-merge). The unit list
+// greatest ID of its rule, and the output that writes them: the file of a
+// lost file unit, every file inside a lost directory, and each lost named
+// entry of a merge or inject fragment, which leaves out a fragment whose
+// named entries are all lost. The greatest ID's fragment then adds the
+// entry alone, never merged with the lost one. The unit list
 // loses the lost units and the file units inside a lost directory, so the
 // output record lists those units under the greatest ID alone.
 //
@@ -205,25 +205,13 @@ func WithoutUnits(files []adapter.File, units, lost []Unit) ([]adapter.File, []U
 		if f.Op == adapter.OpWrite && lostFile(f.Path) {
 			continue
 		}
-		if f.Op != adapter.OpWrite && allEntriesLost(f, gone) {
-			continue
+		if f.Op != adapter.OpWrite {
+			var keep bool
+			if f, keep = withoutEntries(f, gone); !keep {
+				continue
+			}
 		}
 		keptFiles = append(keptFiles, f)
 	}
 	return keptFiles, keptUnits
-}
-
-// allEntriesLost reports whether f is a fragment that adds named entries
-// and every one of them is in gone.
-func allEntriesLost(f adapter.File, gone map[string]bool) bool {
-	entries := adapter.NamedEntries([]adapter.File{f})
-	if len(entries) == 0 {
-		return false
-	}
-	for _, e := range entries {
-		if !gone[Unit{Kind: UnitEntry, Path: f.Path, Entry: strings.Join(e.Name, ".")}.key()] {
-			return false
-		}
-	}
-	return true
 }

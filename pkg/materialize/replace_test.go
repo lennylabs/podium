@@ -27,29 +27,11 @@ func codexFragment(id, pkg string) adapter.File {
 		Content: []byte("[mcp_servers.db]\ncommand = \"npx\"\nargs = [\"" + pkg + "\"]\n")}
 }
 
-// Spec: §6.6.1 (Contested units), §6.7 (Config-merge) — a fragment whose
-// named entry another ID's Podium-owned entry holds replaces that entry
-// whole: the args are not concatenated and the index keeps one member. The
-// operator's own entry beside it stays.
-func TestMergeJSON_NamedEntryReplacedWhole(t *testing.T) {
-	dest := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dest, ".mcp.json"), []byte(`{"mcpServers":{"mine":{"command":"x"}}}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := Write(dest, []adapter.File{mcpFragment("dev/db", "@acme/dev-db"), mcpFragment("ops/db", "@acme/ops-db")}); err != nil {
-		t.Fatal(err)
-	}
-	got := readString(t, filepath.Join(dest, ".mcp.json"))
-	if strings.Contains(got, "dev-db") || !strings.Contains(got, "ops-db") || strings.Contains(got, "dev/db") || !strings.Contains(got, `"mine"`) {
-		t.Fatalf(".mcp.json = %s", got)
-	}
-}
-
-// Spec: §6.6.1 (Contested units), §6.7 (Config-merge) — the single-artifact
-// write that podium-mcp uses keeps the entries of other IDs, and a load
-// whose entry another ID holds replaces that entry whole rather than
-// merging into it.
-func TestWriteKeeping_NamedEntryReplacedWhole(t *testing.T) {
+// Spec: §6.6 (Shared files) — the single-artifact write that podium-mcp
+// uses removes no entry other than the loaded artifact's own: another ID's
+// Podium-owned entry and its index member stay. The replacement of §6.6.1
+// runs on the fragments of a sync (WithoutUnits), never in this write.
+func TestWriteKeeping_KeepsAnotherIDsEntry(t *testing.T) {
 	dest := t.TempDir()
 	if err := Write(dest, []adapter.File{mcpFragment("dev/db", "@acme/dev-db")}); err != nil {
 		t.Fatal(err)
@@ -57,36 +39,45 @@ func TestWriteKeeping_NamedEntryReplacedWhole(t *testing.T) {
 	if err := WriteKeeping(dest, []adapter.File{mcpFragment("ops/db", "@acme/ops-db")}, func(id string) bool { return id != "ops/db" }); err != nil {
 		t.Fatal(err)
 	}
-	got := readString(t, filepath.Join(dest, ".mcp.json"))
-	if strings.Contains(got, "dev-db") || strings.Count(got, "ops-db") != 1 || strings.Contains(got, "dev/db") {
-		t.Fatalf(".mcp.json = %s", got)
+	if idx := IndexedEntries([]byte(readString(t, filepath.Join(dest, ".mcp.json")))); len(idx["dev/db"]) == 0 || len(idx["ops/db"]) == 0 {
+		t.Fatalf("index = %v", idx)
 	}
 }
 
-// Spec: §6.6.1 (Contested units), §6.7 (Conformance test suite) — an inject
-// block that defines a table another ID's block defines replaces that block,
-// so .codex/config.toml defines [mcp_servers.db] once and parses. A block of
-// another table and the operator's table stay.
-func TestInject_NamedTableReplacedWhole(t *testing.T) {
+// Spec: §6.6.1 (Contested units), §6.7 (Conformance test suite) — the
+// fragments a sync writes after WithoutUnits removed the replaced ID's entry
+// leave .mcp.json with the greatest ID's server alone and one index member,
+// beside the operator's entry, and .codex/config.toml with one
+// [mcp_servers.db] table that parses, beside another block and the
+// operator's key.
+func TestWithoutUnits_SyncFragmentsWriteOneEntry(t *testing.T) {
 	dest := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(dest, ".codex"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dest, ".codex/config.toml"), []byte("model = \"o3\"\n"), 0o644); err != nil {
+	for rel, body := range map[string]string{".mcp.json": `{"mcpServers":{"mine":{"command":"x"}}}`, ".codex/config.toml": "model = \"o3\"\n"} {
+		if err := os.WriteFile(filepath.Join(dest, rel), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lost := []Unit{{Kind: UnitEntry, Path: ".mcp.json", Entry: "mcpServers.db"}, {Kind: UnitEntry, Path: ".codex/config.toml", Entry: "mcp_servers.db"}}
+	devFiles := []adapter.File{mcpFragment("dev/db", "@acme/dev-db"), codexFragment("dev/db", "@acme/dev-db")}
+	devFiles, _ = WithoutUnits(devFiles, nil, lost)
+	other := adapter.File{Path: ".codex/config.toml", Op: adapter.OpInject, Key: "dev/cache", Content: []byte("[mcp_servers.cache]\ncommand = \"c\"\n")}
+	files := append(devFiles, other, mcpFragment("ops/db", "@acme/ops-db"), codexFragment("ops/db", "@acme/ops-db"))
+	if err := Write(dest, files); err != nil {
 		t.Fatal(err)
 	}
-	other := adapter.File{Path: ".codex/config.toml", Op: adapter.OpInject, Key: "dev/cache",
-		Content: []byte("[mcp_servers.cache]\ncommand = \"c\"\n")}
-	if err := Write(dest, []adapter.File{codexFragment("dev/db", "@acme/dev-db"), other, codexFragment("ops/db", "@acme/ops-db")}); err != nil {
-		t.Fatal(err)
+	got := readString(t, filepath.Join(dest, ".mcp.json"))
+	if strings.Contains(got, "dev-db") || !strings.Contains(got, "ops-db") || strings.Contains(got, "dev/db") || !strings.Contains(got, `"mine"`) {
+		t.Fatalf(".mcp.json = %s", got)
 	}
 	b := readString(t, filepath.Join(dest, ".codex/config.toml"))
 	var doc map[string]any
 	if _, err := toml.Decode(b, &doc); err != nil {
 		t.Fatalf("config.toml does not parse: %v\n%s", err, b)
 	}
-	if strings.Contains(b, "dev-db") || strings.Contains(b, "podium:begin:dev/db") || !strings.Contains(b, "ops-db") ||
-		!strings.Contains(b, "mcp_servers.cache") || !strings.Contains(b, `model = "o3"`) {
+	if strings.Contains(b, "dev-db") || !strings.Contains(b, "ops-db") || !strings.Contains(b, "mcp_servers.cache") || !strings.Contains(b, `model = "o3"`) {
 		t.Fatalf("config.toml = %s", b)
 	}
 }
@@ -164,19 +155,21 @@ func unitStrings(us []Unit) []string {
 
 // Spec: §6.6.1 (Contested units), §6.6.2 — WithoutUnits drops the file of a
 // lost file unit, every file inside a lost directory, and a fragment whose
-// named entries are all lost, and keeps a fragment that also carries an
-// entry the ID keeps, a fragment with no named entry, and the other files.
+// named entries are all lost. A JSON fragment and a TOML block that also
+// carry an entry the ID keeps lose only the lost entry, with its index
+// member, and a fragment with no named entry and the other files stay.
 func TestWithoutUnits(t *testing.T) {
 	two := adapter.File{Path: "x.json", Op: adapter.OpMergeJSON,
 		Content: []byte(`{"m":{"a":{},"b":{}},"x-podium":{"p/a":["m","a"],"p/b":["m","b"]}}`)}
 	hook := adapter.File{Path: "settings.json", Op: adapter.OpMergeJSON, Content: []byte(`{"hooks":{}}`)}
+	block := adapter.File{Path: "c.toml", Op: adapter.OpInject, Key: "p", Content: []byte("[t.a]\nx = 1\n[t.b]\ny = 2\n")}
 	files := []adapter.File{
 		{Path: "agents/x.md", Op: adapter.OpWrite},
 		{Path: "skills/s/SKILL.md", Op: adapter.OpWrite},
 		{Path: "skills/s/scripts/a.sh", Op: adapter.OpWrite},
 		{Path: "keep.md", Op: adapter.OpWrite},
 		mcpFragment("p/db", "x"),
-		two, hook,
+		two, hook, block,
 	}
 	units := OutputUnits("p", files, adapter.Units{Dirs: []string{"skills/s"}, Entries: adapter.NamedEntries(files)})
 	lost := []Unit{
@@ -184,16 +177,27 @@ func TestWithoutUnits(t *testing.T) {
 		{Kind: UnitDirectory, Path: "skills/s"},
 		{Kind: UnitEntry, Path: ".mcp.json", Entry: "mcpServers.db"},
 		{Kind: UnitEntry, Path: "x.json", Entry: "m.a"},
+		{Kind: UnitEntry, Path: "c.toml", Entry: "t.a"},
 	}
 	keptFiles, keptUnits := WithoutUnits(files, units, lost)
 	var paths []string
 	for _, f := range keptFiles {
 		paths = append(paths, f.Path)
 	}
-	if !slices.Equal(paths, []string{"keep.md", "x.json", "settings.json"}) {
+	if !slices.Equal(paths, []string{"keep.md", "x.json", "settings.json", "c.toml"}) {
 		t.Fatalf("files = %v", paths)
 	}
-	if got := unitStrings(keptUnits); !slices.Equal(got, []string{"keep.md", "m.b in x.json"}) {
+	if got := string(keptFiles[1].Content); got != `{"m":{"b":{}},"x-podium":{"p/b":["m","b"]}}` {
+		t.Fatalf("x.json fragment = %s", got)
+	}
+	if got := string(keptFiles[2].Content); got != `{"hooks":{}}` {
+		t.Fatalf("a fragment with no named entry changed: %s", got)
+	}
+	var doc map[string]map[string]any
+	if _, err := toml.Decode(string(keptFiles[3].Content), &doc); err != nil || len(doc["t"]) != 1 || doc["t"]["b"] == nil {
+		t.Fatalf("c.toml block = %s (%v)", keptFiles[3].Content, err)
+	}
+	if got := unitStrings(keptUnits); !slices.Equal(got, []string{"keep.md", "m.b in x.json", "t.b in c.toml"}) {
 		t.Fatalf("units = %v", got)
 	}
 }

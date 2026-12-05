@@ -90,10 +90,12 @@ func ownershipRun(a adapter.HarnessAdapter, target string, adapted []adaptedReco
 // replaces, so its output neither joins the unit nor is recorded there, in
 // the output record or the sync lock. Each such unit is one warning with
 // materialize.output_conflict, which changes no exit status. adapted is
-// updated in place; a refused record is not written and takes no part.
+// updated in place; a refused record is not written and takes no part. The
+// returned set names the replaced IDs, whose lock entries keep their
+// attestation members even when they lose every unit.
 //
 // Spec: §6.6.1 (Contested units), §6.6.2, §7.5
-func replaceSameRule(adapted []adaptedRecord, att *Attestation, refused map[string]bool, res *Result) {
+func replaceSameRule(adapted []adaptedRecord, att *Attestation, refused map[string]bool, res *Result) map[string]bool {
 	parties := make([]materialize.Party, 0, len(adapted))
 	at := map[string]int{}
 	for i, ar := range adapted {
@@ -108,10 +110,13 @@ func replaceSameRule(adapted []adaptedRecord, att *Attestation, refused map[stri
 	for _, r := range out.Units {
 		res.Warnings = append(res.Warnings, r.Failure().Error())
 	}
+	replaced := map[string]bool{}
 	for id, lost := range out.Lost {
 		ar := &adapted[at[id]]
 		ar.files, ar.units = materialize.WithoutUnits(ar.files, ar.units, lost)
+		replaced[id] = true
 	}
+	return replaced
 }
 
 // reservedRefusal is the materialize.output_conflict refusal of a record

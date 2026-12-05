@@ -355,3 +355,61 @@ func TestRun_CrossRuleWarnAndNoneReplacement(t *testing.T) {
 		})
 	}
 }
+
+// Spec: §6.6.1 (Contested units), §7.5.3 (Signer changes) — finance/a/pay
+// and finance/b/pay write one agent file under one require rule that
+// accepts keys A and B. After a run in which finance/b/pay replaces every
+// output of finance/a/pay, the lock keeps a finance/a/pay entry with no
+// materialized_path and with its attestation members, so a later run that
+// writes finance/a/pay with an added signer B is refused under pin_signers
+// with pinned_signer rather than accepted silently.
+func TestRun_ReplacedIDKeepsItsSignerPin(t *testing.T) {
+	t.Parallel()
+	h := sh.New(t)
+	reg := filepath.Join(t.TempDir(), "team")
+	testharness.WriteTree(t, reg,
+		testharness.WriteTreeOption{Path: "finance/a/pay/ARTIFACT.md", Content: agentArtifactSrc},
+		testharness.WriteTreeOption{Path: "finance/b/pay/ARTIFACT.md", Content: agentArtifactSrc},
+	)
+	keyA, keyB := sh.NewSigningKey(t), sh.NewSigningKey(t)
+	pemA, _ := json.Marshal(sh.PublicKeyPEM(t, &keyA.PublicKey))
+	pemB, _ := json.Marshal(sh.PublicKeyPEM(t, &keyB.PublicKey))
+	rule := `{"ids":["finance/**"],"mode":"require","requirements":[{"signers":[{"public_key":` + string(pemA) +
+		`},{"public_key":` + string(pemB) + `}]}]}`
+	att, f := testAttestation(t, h, "", rule)
+	bundleA, bundleB := keySignLayer(t, h, reg, keyA), keySignLayer(t, h, reg, keyB)
+	writeBundle(t, reg, bundleA)
+	target := t.TempDir()
+	run := func(include ...string) *Result {
+		t.Helper()
+		res, err := Run(Options{RegistryPath: reg, Target: target, AdapterID: "claude-code", Attestation: f, Scope: ScopeFilter{Include: include}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	run("finance/a/**")
+	att.PinSigners = true
+	res := run()
+	if len(res.Dropped) != 0 || !slices.Contains(outputConflictWarnings(res),
+		"materialize.output_conflict (file): finance/b/pay replaces the output of finance/a/pay at .claude/agents/pay.md") {
+		t.Fatalf("replacement run: dropped %+v warnings %q", res.Dropped, res.Warnings)
+	}
+	entries := lockEntriesOf(t, target, "finance/a/pay")
+	if len(entries) != 1 || entries[0].MaterializedPath != "" || entries[0].FileHash != "" || len(entries[0].Attestations) == 0 || entries[0].PackageDigest == "" {
+		t.Errorf("finance/a/pay lock entries = %+v", entries)
+	}
+	writeBundle(t, reg, bundleB)
+	res = run("finance/a/**")
+	if len(res.SignerChanges) != 1 || len(res.SignerChanges[0].Added) != 1 {
+		t.Fatalf("signer changes = %+v", res.SignerChanges)
+	}
+	if d := dropOf(t, res, "finance/a/pay"); d.Code != attest.CodeAttestationUntrusted || d.Details["constraint"] != attest.ConstraintPinnedSigner {
+		t.Fatalf("pinned = %+v", d)
+	}
+	// The refused record keeps its lock entries, so the pin still names A
+	// alone on the next run.
+	if got := lockEntriesOf(t, target, "finance/a/pay"); len(got) != 1 || len(signerSet(got[0].Attestations)) != 1 {
+		t.Fatalf("finance/a/pay lock entries after the refusal = %+v", got)
+	}
+}
