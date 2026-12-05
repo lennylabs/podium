@@ -1867,8 +1867,8 @@ func recordBytes(rec store.ManifestRecord) int64 {
 
 // refuseInvalidArtifacts partitions the walked records under the §4.1
 // unparseable-manifest rule, the §4.6 no-inheritance rule, the §4.1
-// removed-type rule, the §4.1 MCP server name rule, and the §4.2
-// control-character rule, in that order. Each
+// removed-type rule, the §4.1 MCP server name rule, the §4.2
+// control-character rule, and the §4.2 ID length rule, in that order. Each
 // record that filesystem.ArtifactRecord.Refusal refuses becomes an
 // ingest.invalid_artifact rejection whose details carry the refusing rule's
 // constraint, and the rest are returned in walk order. filesystem.Walk calls

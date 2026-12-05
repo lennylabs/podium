@@ -1,6 +1,9 @@
 package manifest
 
-import "strings"
+import (
+	"strings"
+	"unicode/utf8"
+)
 
 // IsIDControlCharacter reports whether r is a character the §4.2
 // control-character rule refuses in a canonical ID: a C0 control, DEL, a C1
@@ -19,4 +22,22 @@ func IsIDControlCharacter(r rune) bool {
 // Spec: §4.2 (Control characters in canonical IDs)
 func HasIDControlCharacter(id string) bool {
 	return strings.ContainsFunc(id, IsIDControlCharacter)
+}
+
+// MaxIDLength is the §4.2 limit on the length of a canonical ID, in
+// characters. It bounds the size of a request that names IDs, so a request
+// body at the default PODIUM_REQUEST_MAX_BODY_BYTES holds a full §7.6.2 batch
+// of IDs that meet it.
+//
+// Spec: §4.2 (Length of canonical IDs)
+const MaxIDLength = 1024
+
+// IDTooLong reports whether the canonical ID id is longer than MaxIDLength
+// characters. The length counts the Unicode code points of the ID's UTF-8
+// text, and utf8.RuneCountInString counts a byte that is not part of a valid
+// UTF-8 sequence as one character, as the rule does.
+//
+// Spec: §4.2 (Length of canonical IDs)
+func IDTooLong(id string) bool {
+	return utf8.RuneCountInString(id) > MaxIDLength
 }

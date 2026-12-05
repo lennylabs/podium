@@ -9,10 +9,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"sort"
 	"unicode/utf8"
 
 	"github.com/lennylabs/podium/pkg/layer"
+	"github.com/lennylabs/podium/pkg/manifest"
 	"github.com/lennylabs/podium/pkg/registry/core"
 	"github.com/lennylabs/podium/pkg/store"
 	"github.com/lennylabs/podium/pkg/version"
@@ -211,6 +213,12 @@ func (s *Server) handleBatchLoad(w http.ResponseWriter, r *http.Request) {
 			"ids exceeds the batch cap of 50")
 		return
 	}
+	if overLongID(req.IDs) {
+		writeErrorDetails(w, http.StatusBadRequest, "registry.invalid_argument",
+			"ids lists an ID longer than the canonical ID limit of 1024 characters",
+			map[string]any{"constraint": layer.IDLengthConstraint})
+		return
+	}
 	if msg := strayPinKey(req); msg != "" {
 		writeError(w, http.StatusBadRequest, "registry.invalid_argument", msg)
 		return
@@ -237,6 +245,15 @@ func (s *Server) handleBatchLoad(w http.ResponseWriter, r *http.Request) {
 		}))
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// overLongID reports whether ids lists an ID longer than the §4.2 length
+// limit. No artifact that ingest admits has such an ID, so the request is
+// refused as a whole, and the refusal holds no part of the ID.
+//
+// Spec: §4.2 (Length of canonical IDs), §7.6.2 (Wire format)
+func overLongID(ids []string) bool {
+	return slices.ContainsFunc(ids, manifest.IDTooLong)
 }
 
 // strayPinKey returns the refusal message of a request whose layer_pins or
