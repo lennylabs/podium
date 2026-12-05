@@ -320,7 +320,7 @@ func TestInjectedTokenAudienceGuard(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			err := injectedTokenAudienceGuard(tc.provider, tc.audiences)
+			err := injectedTokenAudienceGuard(tc.provider, identityProviderEnv, tc.audiences)
 			if tc.wantErr && err == nil {
 				t.Fatalf("provider=%q audiences=%q: want refusal, got nil", tc.provider, tc.audiences)
 			}
@@ -362,7 +362,7 @@ func TestRuntimeKeyBootstrapGuard(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			err := runtimeKeyBootstrapGuard(tc.provider, tc.path, tc.keys)
+			err := runtimeKeyBootstrapGuard(tc.provider, identityProviderEnv, tc.path, tc.keys)
 			if tc.wantErr && err == nil {
 				t.Fatalf("provider=%q path=%q: want refusal, got nil", tc.provider, tc.path)
 			}

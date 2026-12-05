@@ -164,7 +164,7 @@ func TestIdentityProviderRefusals_NameTheValueSource(t *testing.T) {
 
 	label := identityProviderLabelGuard("oidc-jwy", fromFile.identityProviderSource())
 	visibility := identityVisibilityGuard("oauth-device-code", fromFile.identityProviderSource(), true, false, false)
-	multiTenant := multiTenantVerifierGuard(true, false, "external", fromFile.identityProviderSource())
+	multiTenant := multiTenantVerifierGuard(true, false, "external", fromFile.identityProviderSource(), "PODIUM_PUBLIC_MODE")
 	for _, tc := range []struct {
 		err  error
 		want []string
@@ -184,5 +184,35 @@ func TestIdentityProviderRefusals_NameTheValueSource(t *testing.T) {
 		if strings.Contains(tc.err.Error(), identityProviderEnv) {
 			t.Errorf("message names %s for a value the file set:\n%s", identityProviderEnv, tc.err)
 		}
+	}
+}
+
+// Spec: §13.12, §6.3.2, §13.10 (Identity provider removed between starts) —
+// the runtime-key refusal and the removal posture name the registry.yaml key
+// that set the identity provider or public mode.
+func TestIdentityRefusals_NameTheFileKey(t *testing.T) {
+	t.Setenv(identityProviderEnv, "")
+	t.Setenv("PODIUM_PUBLIC_MODE", "")
+	err := runtimeKeyBootstrapGuard("injected-session-token", "registry.yaml:identity_provider.type", "/keys.json", nil)
+	if err == nil || !strings.Contains(err.Error(), "config.runtime_keys_unavailable: registry.yaml:identity_provider.type=injected-session-token") {
+		t.Errorf("runtimeKeyBootstrapGuard = %v, want it to name the file key", err)
+	}
+
+	external := &Config{identityProvider: "external"}
+	external.setFromFile("identity_provider", "identity_provider.type")
+	if got := identityRemovalPosture(external).cause; !strings.HasPrefix(got, `registry.yaml:identity_provider.type="external" leaves`) {
+		t.Errorf("posture cause = %q, want the file key", got)
+	}
+	public := &Config{publicMode: true}
+	public.setFromFile("public_mode", "public_mode")
+	if got := identityRemovalPosture(public).cause; got != "public mode (registry.yaml:public_mode) is on" {
+		t.Errorf("posture cause = %q, want the file key", got)
+	}
+	if got := identityRemovalPosture(&Config{publicMode: true}).cause; got != "public mode (PODIUM_PUBLIC_MODE) is on" {
+		t.Errorf("posture cause with no recorded source = %q, want PODIUM_PUBLIC_MODE", got)
+	}
+	err = multiTenantVerifierGuard(true, true, "", identityProviderEnv, public.publicModeSource())
+	if err == nil || !strings.Contains(err.Error(), "public mode (registry.yaml:public_mode) verifies no caller") || !strings.Contains(err.Error(), "unset registry.yaml:public_mode and") {
+		t.Errorf("multiTenantVerifierGuard = %v, want the public_mode file key", err)
 	}
 }

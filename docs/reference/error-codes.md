@@ -138,6 +138,8 @@ Notes on the layer arms:
 
 ### config.*
 
+A refusal whose cause is the identity provider or public mode names the setting that holds the value, in the form `podium config show --server` prints a source: `PODIUM_IDENTITY_PROVIDER` or `PODIUM_PUBLIC_MODE`, or `registry.yaml:identity_provider.type` or `registry.yaml:public_mode` when the file set it. The rows below name the variables, and each applies to the `registry.yaml` key the same way. This covers `config.identity_provider_unverified`, `config.multitenant_no_verifier`, `config.public_bind_refused` for `external`, `config.web_ui_auth_unconfigured`, `config.invalid_issuer_scheme`, `config.oidc_jwt_audience_unset`, `config.injected_token_audience_unset`, `config.runtime_keys_unavailable`, and the cause that `config.identity_provider_removed` states.
+
 | Code | When |
 |:--|:--|
 | `config.no_registry` | `defaults.registry` is unset across every config scope, and no `--registry` flag or `PODIUM_REGISTRY` env var is set. |

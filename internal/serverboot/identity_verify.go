@@ -146,10 +146,15 @@ const identityProviderEnv = "PODIUM_IDENTITY_PROVIDER"
 //
 // Spec: §13.12
 func (c *Config) identityProviderSource() string {
-	if source := c.settingSource("identity_provider", identityProviderEnv); source != "default" {
-		return source
-	}
-	return identityProviderEnv
+	return c.settingName("identity_provider", identityProviderEnv)
+}
+
+// publicModeSource names where the public mode setting came from:
+// PODIUM_PUBLIC_MODE, or registry.yaml:public_mode when the file set it.
+//
+// Spec: §13.12
+func (c *Config) publicModeSource() string {
+	return c.settingName("public_mode", "PODIUM_PUBLIC_MODE")
 }
 
 // identityProviderAssignment phrases setting the identity provider to value
@@ -173,19 +178,20 @@ func identityProviderAssignment(source, value string) string {
 // identityVisibilityGuard, which refuses it in either mode, so the predicate
 // matches selectIdentityProvider's nil case and cannot drift from it.
 //
-// source is where the value came from, as identityProviderSource reports it,
-// so a value registry.yaml set is not attributed to the variable.
+// source and publicSource are where the identity provider and the public
+// mode values came from, as identityProviderSource and publicModeSource
+// report them, so a value registry.yaml set is not attributed to a variable.
 //
 // Spec: §6.3.1 / §13.10 / §13.12
-func multiTenantVerifierGuard(multiTenant, publicMode bool, identityProvider, source string) error {
+func multiTenantVerifierGuard(multiTenant, publicMode bool, identityProvider, source, publicSource string) error {
 	if !multiTenant || identity.Default.Has(identityProvider) {
 		return nil
 	}
 	cause := fmt.Sprintf("%s=%q names no identity provider the registry verifies at request time", source, identityProvider)
 	remedy := "set " + source + " to one of " + strings.Join(verifiedProviders, ", ")
 	if publicMode {
-		cause = "public mode (PODIUM_PUBLIC_MODE) verifies no caller"
-		remedy = "unset PODIUM_PUBLIC_MODE and " + remedy
+		cause = "public mode (" + publicSource + ") verifies no caller"
+		remedy = "unset " + publicSource + " and " + remedy
 	}
 	return fmt.Errorf("config.multitenant_no_verifier: PODIUM_MULTI_TENANT=true selects each request's tenant from the verified caller identity, and %s; %s, or unset PODIUM_MULTI_TENANT", cause, remedy)
 }
@@ -241,9 +247,12 @@ func canonicalAudience(audiences []string) string {
 // token-confusion surface. Fail closed at boot with an actionable error
 // rather than reject every token at request time. Other providers (the
 // audience is optional for oauth-device-code) are exempt.
-func injectedTokenAudienceGuard(identityProvider string, audiences []string) error {
+//
+// source is where the provider value came from, as identityProviderSource
+// reports it.
+func injectedTokenAudienceGuard(identityProvider, source string, audiences []string) error {
 	if identityProvider == "injected-session-token" && len(identity.NormalizeAudiences(audiences)) == 0 {
-		return fmt.Errorf("config.injected_token_audience_unset: PODIUM_IDENTITY_PROVIDER=injected-session-token requires PODIUM_OAUTH_AUDIENCE to name at least one audience this registry answers to, so the required aud claim is verified on every token")
+		return fmt.Errorf("config.injected_token_audience_unset: %s=injected-session-token requires PODIUM_OAUTH_AUDIENCE to name at least one audience this registry answers to, so the required aud claim is verified on every token", source)
 	}
 	return nil
 }
@@ -259,14 +268,17 @@ func injectedTokenAudienceGuard(identityProvider string, audiences []string) err
 // through this arm, because an unset PODIUM_RUNTIME_KEYS_PATH leaves the
 // in-memory registry empty. Other providers never consult the store, so an
 // empty set is not a failure for them.
-func runtimeKeyBootstrapGuard(identityProvider, path string, keys identity.RuntimeKeyVerifierStore) error {
+//
+// source is where the provider value came from, as identityProviderSource
+// reports it.
+func runtimeKeyBootstrapGuard(identityProvider, source, path string, keys identity.RuntimeKeyVerifierStore) error {
 	if identityProvider != "injected-session-token" {
 		return nil
 	}
 	if keys != nil && len(keys.All()) > 0 {
 		return nil
 	}
-	return fmt.Errorf("config.runtime_keys_unavailable: PODIUM_IDENTITY_PROVIDER=injected-session-token requires PODIUM_RUNTIME_KEYS_PATH to name a file carrying at least one trusted runtime signing key, and the configured path %q carries none; write one with 'podium admin runtime register --keys-file', then restart the registry", path)
+	return fmt.Errorf("config.runtime_keys_unavailable: %s=injected-session-token requires PODIUM_RUNTIME_KEYS_PATH to name a file carrying at least one trusted runtime signing key, and the configured path %q carries none; write one with 'podium admin runtime register --keys-file', then restart the registry", source, path)
 }
 
 // selectIdentityProvider resolves the §9.1 IdentityProvider for
@@ -434,16 +446,19 @@ func trustedHeadersVerifier(proxySecret string) func(*http.Request) (layer.Ident
 // cannot substitute a signing key over an http endpoint). A loopback issuer
 // (https://127.0.0.1, https://localhost) is permitted for local IdP testing and
 // still requires https. Other providers are exempt.
-func oidcJWTConfigGuard(identityProvider, issuer string, audiences []string) error {
+//
+// source is where the provider value came from, as identityProviderSource
+// reports it.
+func oidcJWTConfigGuard(identityProvider, source, issuer string, audiences []string) error {
 	if identityProvider != "oidc-jwt" {
 		return nil
 	}
 	u, err := url.Parse(strings.TrimSpace(issuer))
 	if err != nil || u.Scheme != "https" || u.Host == "" {
-		return fmt.Errorf("config.invalid_issuer_scheme: PODIUM_IDENTITY_PROVIDER=oidc-jwt requires PODIUM_OAUTH_ISSUER to be an https URL (got %q); the registry fetches the OIDC discovery document and JWKS over this URL and an http endpoint lets a man-in-the-middle substitute a signing key", issuer)
+		return fmt.Errorf("config.invalid_issuer_scheme: %s=oidc-jwt requires PODIUM_OAUTH_ISSUER to be an https URL (got %q); the registry fetches the OIDC discovery document and JWKS over this URL and an http endpoint lets a man-in-the-middle substitute a signing key", source, issuer)
 	}
 	if len(identity.NormalizeAudiences(audiences)) == 0 {
-		return fmt.Errorf("config.oidc_jwt_audience_unset: PODIUM_IDENTITY_PROVIDER=oidc-jwt requires PODIUM_OAUTH_AUDIENCE set to this registry's endpoint so the required aud claim is verified on every forwarded token")
+		return fmt.Errorf("config.oidc_jwt_audience_unset: %s=oidc-jwt requires PODIUM_OAUTH_AUDIENCE set to this registry's endpoint so the required aud claim is verified on every forwarded token", source)
 	}
 	return nil
 }

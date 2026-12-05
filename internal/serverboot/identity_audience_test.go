@@ -46,7 +46,7 @@ func TestLoadConfig_OAuthAudiencesBlankResolvesToNone(t *testing.T) {
 	if len(c.oauthAudiences) != 0 {
 		t.Errorf("oauthAudiences = %q, want none", c.oauthAudiences)
 	}
-	if err := oidcJWTConfigGuard("oidc-jwt", "https://acme.okta.com", c.oauthAudiences); err == nil {
+	if err := oidcJWTConfigGuard("oidc-jwt", identityProviderEnv, "https://acme.okta.com", c.oauthAudiences); err == nil {
 		t.Error("a set with no entry must refuse startup under oidc-jwt")
 	}
 }

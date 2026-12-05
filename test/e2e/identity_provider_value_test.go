@@ -105,31 +105,48 @@ func TestIdentityProviderValue_UnknownValueRefusesStartup(t *testing.T) {
 	}
 }
 
-// Spec: §13.12, §6.3, §6.3.1 — identity_provider.type in registry.yaml is read
-// under the same rule as PODIUM_IDENTITY_PROVIDER, so an unrecognized type and
-// a provider the registry does not verify each refuse startup with
-// config.identity_provider_unverified naming the value, and external on a
-// multi-tenant registry refuses with config.multitenant_no_verifier. Each
-// refusal names the
-// key the value came from, as `podium config show --server` reports its
-// source, rather than the variable, which holds no value.
-func TestIdentityProviderValue_UnknownYAMLTypeRefusesStartup(t *testing.T) {
+// Spec: §13.12, §6.3, §6.3.1, §6.3.2, §6.3.3, §13.10 — identity_provider.type
+// and public_mode in registry.yaml are read under the same rules as
+// PODIUM_IDENTITY_PROVIDER and PODIUM_PUBLIC_MODE, and each startup refusal a
+// file value causes names the file key it came from, as `podium config show
+// --server` reports its source, rather than the variable, which holds no
+// value: an unrecognized type and an unverified provider
+// (config.identity_provider_unverified), external and public mode on a
+// multi-tenant registry (config.multitenant_no_verifier), oidc-jwt without an
+// https issuer (config.invalid_issuer_scheme), injected-session-token without
+// an audience (config.injected_token_audience_unset), and external on a
+// non-loopback bind (config.public_bind_refused).
+func TestIdentityProviderValue_FileValueRefusalsNameTheFileKey(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		value       string
+		name        string
+		yaml        string
 		code        string
 		multiTenant string
+		args        []string
 		want        []string
+		notWant     string
 	}{
-		{value: "trusted-header", code: "config.identity_provider_unverified", want: []string{"identity_provider.type to external"}},
-		{value: "oauth-device-code", code: "config.identity_provider_unverified", want: []string{"unset registry.yaml:identity_provider.type"}},
-		{value: "external", code: "config.multitenant_no_verifier", multiTenant: "true", want: []string{"set registry.yaml:identity_provider.type to one of"}},
+		{name: "unknown type", yaml: "  identity_provider:\n    type: trusted-header\n", code: "config.identity_provider_unverified",
+			want: []string{`registry.yaml:identity_provider.type="trusted-header"`, "identity_provider.type to external"}, notWant: "PODIUM_IDENTITY_PROVIDER"},
+		{name: "unverified provider", yaml: "  identity_provider:\n    type: oauth-device-code\n", code: "config.identity_provider_unverified",
+			want: []string{`registry.yaml:identity_provider.type="oauth-device-code"`, "unset registry.yaml:identity_provider.type"}, notWant: "PODIUM_IDENTITY_PROVIDER"},
+		{name: "external multi-tenant", yaml: "  identity_provider:\n    type: external\n", code: "config.multitenant_no_verifier", multiTenant: "true",
+			want: []string{`registry.yaml:identity_provider.type="external"`, "set registry.yaml:identity_provider.type to one of"}, notWant: "PODIUM_IDENTITY_PROVIDER"},
+		{name: "oidc-jwt without an issuer", yaml: "  identity_provider:\n    type: oidc-jwt\n", code: "config.invalid_issuer_scheme",
+			want: []string{"registry.yaml:identity_provider.type=oidc-jwt requires"}, notWant: "PODIUM_IDENTITY_PROVIDER"},
+		{name: "injected-session-token without an audience", yaml: "  identity_provider:\n    type: injected-session-token\n", code: "config.injected_token_audience_unset",
+			want: []string{"registry.yaml:identity_provider.type=injected-session-token requires"}, notWant: "PODIUM_IDENTITY_PROVIDER"},
+		{name: "external on a public bind", yaml: "  identity_provider:\n    type: external\n", code: "config.public_bind_refused", args: []string{"--bind", "0.0.0.0:0"},
+			want: []string{"registry.yaml:identity_provider.type=external verifies no caller"}, notWant: "PODIUM_IDENTITY_PROVIDER"},
+		{name: "public mode multi-tenant", yaml: "  public_mode: true\n", code: "config.multitenant_no_verifier", multiTenant: "true",
+			want: []string{"public mode (registry.yaml:public_mode) verifies no caller", "unset registry.yaml:public_mode"}, notWant: "PODIUM_PUBLIC_MODE"},
 	} {
-		t.Run(tc.value, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			home := t.TempDir()
 			cfgPath := filepath.Join(home, "registry.yaml")
-			if err := os.WriteFile(cfgPath, []byte("registry:\n  identity_provider:\n    type: "+tc.value+"\n"), 0o644); err != nil {
+			if err := os.WriteFile(cfgPath, []byte("registry:\n"+tc.yaml), 0o644); err != nil {
 				t.Fatalf("write registry.yaml: %v", err)
 			}
 			env := []string{
@@ -137,20 +154,22 @@ func TestIdentityProviderValue_UnknownYAMLTypeRefusesStartup(t *testing.T) {
 				"PODIUM_CONFIG_FILE=" + cfgPath,
 				"PODIUM_IDENTITY_PROVIDER=",
 				"PODIUM_PUBLIC_MODE=",
+				"PODIUM_OAUTH_ISSUER=",
+				"PODIUM_OAUTH_AUDIENCE=",
+				"PODIUM_ALLOW_PUBLIC_BIND=",
 				"PODIUM_MULTI_TENANT=" + tc.multiTenant,
 			}
-			out, code := ipvServe(t, env)
+			out, code := ipvServe(t, env, tc.args...)
 			if code != 1 {
 				t.Errorf("exit code = %d, want 1\noutput:\n%s", code, out)
 			}
-			want := append([]string{tc.code, `registry.yaml:identity_provider.type="` + tc.value + `"`}, tc.want...)
-			for _, w := range want {
+			for _, w := range append([]string{tc.code}, tc.want...) {
 				if !strings.Contains(out, w) {
 					t.Errorf("output missing %q:\n%s", w, out)
 				}
 			}
-			if strings.Contains(out, "PODIUM_IDENTITY_PROVIDER") {
-				t.Errorf("the refusal names PODIUM_IDENTITY_PROVIDER for a value registry.yaml set:\n%s", out)
+			if strings.Contains(out, tc.notWant) {
+				t.Errorf("the refusal names %s for a value registry.yaml set:\n%s", tc.notWant, out)
 			}
 		})
 	}

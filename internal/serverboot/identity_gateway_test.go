@@ -54,7 +54,7 @@ func TestOIDCJWTConfigGuard(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			err := oidcJWTConfigGuard(tc.provider, tc.issuer, tc.audiences)
+			err := oidcJWTConfigGuard(tc.provider, identityProviderEnv, tc.issuer, tc.audiences)
 			if tc.wantCode == "" {
 				if err != nil {
 					t.Fatalf("err = %v, want nil", err)

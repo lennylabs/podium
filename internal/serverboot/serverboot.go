@@ -1778,12 +1778,12 @@ func run(ctx context.Context, stop func()) error {
 			// §6.3.2: the verifier validates aud against this registry's
 			// endpoint on every call; refuse to start without it rather than
 			// accept tokens whose audience goes unchecked.
-			if err := injectedTokenAudienceGuard(cfg.identityProvider, cfg.oauthAudiences); err != nil {
+			if err := injectedTokenAudienceGuard(cfg.identityProvider, cfg.identityProviderSource(), cfg.oauthAudiences); err != nil {
 				return err
 			}
 			// §6.3.2: a verifying registry over an empty key set rejects every
 			// call and can accept no first key, so refuse to start.
-			if err := runtimeKeyBootstrapGuard(cfg.identityProvider, runtimeKeysPath, runtimeKeys); err != nil {
+			if err := runtimeKeyBootstrapGuard(cfg.identityProvider, cfg.identityProviderSource(), runtimeKeysPath, runtimeKeys); err != nil {
 				return err
 			}
 			issuers := make([]string, 0, len(runtimeKeys.All()))
@@ -1800,7 +1800,7 @@ func run(ctx context.Context, stop func()) error {
 			// §6.3.3: verify the caller's token against the issuer JWKS, in
 			// either accepted credential location.
 			// Refuse to start without an https issuer and a configured audience.
-			if err := oidcJWTConfigGuard(cfg.identityProvider, cfg.oauthIssuer, cfg.oauthAudiences); err != nil {
+			if err := oidcJWTConfigGuard(cfg.identityProvider, cfg.identityProviderSource(), cfg.oauthIssuer, cfg.oauthAudiences); err != nil {
 				return err
 			}
 			verifier := oidcVerifierFromConfig(cfg)
@@ -2923,6 +2923,18 @@ func (c *Config) Settings() []Setting {
 // and the value shown is then the file's.
 //
 // Spec: §13.12
+// settingName names the setting a value came from for a refusal message:
+// the source settingSource reports, or env when the value is a default, so
+// the message names the setting an operator would set.
+//
+// Spec: §13.12
+func (c *Config) settingName(name, env string) string {
+	if source := c.settingSource(name, env); source != "default" {
+		return source
+	}
+	return env
+}
+
 func (c *Config) settingSource(name string, envs ...string) string {
 	if key, ok := c.fileKeys[name]; ok {
 		return fileSource(key)
@@ -3503,12 +3515,13 @@ func (c *Config) validate() error {
 		return err
 	}
 	startup := server.StartupConfig{
-		PublicMode:           c.publicMode,
-		IdentityProvider:     c.identityProvider,
-		Bind:                 c.bind,
-		AllowPublicBind:      c.allowPublicBind,
-		WebUI:                c.webUI,
-		WebUIAllowPublicBind: c.webUIAllowPublicBind,
+		PublicMode:             c.publicMode,
+		IdentityProvider:       c.identityProvider,
+		IdentityProviderSource: c.identityProviderSource(),
+		Bind:                   c.bind,
+		AllowPublicBind:        c.allowPublicBind,
+		WebUI:                  c.webUI,
+		WebUIAllowPublicBind:   c.webUIAllowPublicBind,
 		// §6.3.4: the browser flow's enablement key and the values C3's
 		// startup guard validates against it.
 		WebUIAuth:                       c.webUIAuth,
@@ -3530,7 +3543,7 @@ func (c *Config) validate() error {
 	// configuration with no verifier before any backend opens. The guard runs
 	// after StartupConfig.Validate, so every refusal Validate returns keeps
 	// precedence (§13.10).
-	if err := multiTenantVerifierGuard(c.multiTenant, c.publicMode, c.identityProvider, c.identityProviderSource()); err != nil {
+	if err := multiTenantVerifierGuard(c.multiTenant, c.publicMode, c.identityProvider, c.identityProviderSource(), c.publicModeSource()); err != nil {
 		return err
 	}
 	if err := expectedOrganizationGuard(c.multiTenant, c.expectedOrganization); err != nil {

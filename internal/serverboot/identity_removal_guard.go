@@ -154,9 +154,9 @@ func identityRemovalPosture(cfg *Config) removalPosture {
 	const visible = "show every restricted layer to every caller"
 	switch {
 	case cfg.publicMode:
-		return removalPosture{cause: "public mode (PODIUM_PUBLIC_MODE) is on", effect: visible}
+		return removalPosture{cause: "public mode (" + cfg.publicModeSource() + ") is on", effect: visible}
 	case cfg.hasIdentityProvider():
-		return removalPosture{cause: fmt.Sprintf("PODIUM_IDENTITY_PROVIDER=%q leaves authentication to whatever is in front of the registry, which verifies no caller", cfg.identityProvider), effect: visible}
+		return removalPosture{cause: fmt.Sprintf("%s=%q leaves authentication to whatever is in front of the registry, which verifies no caller", cfg.identityProviderSource(), cfg.identityProvider), effect: visible}
 	default:
 		return removalPosture{cause: "no identity provider is configured", effect: visible + " and admit every caller as an admin"}
 	}
