@@ -585,6 +585,47 @@ func TestLoadDomain_OverlayIncludeKeepsLayer(t *testing.T) {
 	}
 }
 
+// Spec: §5, §4.5.4 — an overlay DOMAIN.md include: that adds a registry
+// artifact the notable list does not hold gives it the serving layer that the
+// /v1/catalog descriptor names.
+func TestLoadDomain_OverlayIncludeAddsLayer(t *testing.T) {
+	t.Parallel()
+	srv := fakeRegistry(t, map[string]any{
+		"path":       "finance",
+		"subdomains": []map[string]any{},
+		"notable":    []map[string]any{{"id": "finance/x", "type": "skill", "layer": "team-finance", "summary": "x", "source": "signal"}},
+	}, []catalogEntry{{ID: "finance/x", Type: "skill", Layer: "team-finance", Summary: "x"}, {ID: "finance/y", Type: "agent", Layer: "org-defaults", Summary: "y"}})
+	srv.overlayDomains = map[string]*manifest.Domain{"finance": {Include: []string{"finance/*"}}}
+	resp := decodeDomain(t, srv.loadDomain(map[string]any{"path": "finance"}))
+	if got := notableIDs(resp)["finance/y"]; got.Layer != "org-defaults" {
+		t.Errorf("included entry = %+v, want layer org-defaults", got)
+	}
+}
+
+// Spec: §6.4, §4.5.4 — an overlay record of an ID the registry lists as
+// notable shadows the registry's entry, so the notable entry describes the
+// overlay copy.
+func TestLoadDomain_OverlayRecordShadowsNotable(t *testing.T) {
+	t.Parallel()
+	srv := fakeRegistry(t, map[string]any{
+		"path":       "finance",
+		"subdomains": []map[string]any{},
+		"notable":    []map[string]any{{"id": "finance/x", "type": "skill", "layer": "team-finance", "summary": "registry copy", "source": "signal"}},
+	}, nil)
+	srv.overlay = []filesystem.ArtifactRecord{{
+		ID:       "finance/x",
+		Artifact: &manifest.Artifact{Type: manifest.TypeAgent, Version: "9.0.0", Description: "overlay copy"},
+	}}
+	resp := decodeDomain(t, srv.loadDomain(map[string]any{"path": "finance"}))
+	got := notableIDs(resp)["finance/x"]
+	if !got.Overlay || got.Summary != "overlay copy" || got.Layer != "" {
+		t.Errorf("notable entry = %+v, want the overlay copy", got)
+	}
+	if len(resp.Notable) != 1 {
+		t.Errorf("notable = %+v, want one entry", resp.Notable)
+	}
+}
+
 // Spec: §6.2, §4.7.10 (Layer verification setting) — the flag and the
 // configuration file take precedence over PODIUM_REQUIRE_LAYER_VERIFICATION,
 // which takes precedence over defaults.require_layer_verification; an empty

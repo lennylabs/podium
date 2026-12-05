@@ -293,7 +293,7 @@ func (s *mcpServer) fetchCatalogForIncludes(include []string) map[string]ldArtif
 			return
 		}
 		for _, e := range entries {
-			out[e.ID] = ldArtifact{ID: e.ID, Type: e.Type, Summary: e.Summary}
+			out[e.ID] = ldArtifact{ID: e.ID, Type: e.Type, Layer: e.Layer, Summary: e.Summary}
 		}
 	}
 	if full {
@@ -306,10 +306,13 @@ func (s *mcpServer) fetchCatalogForIncludes(include []string) map[string]ldArtif
 	return out
 }
 
-// catalogEntry mirrors one /v1/catalog artifact descriptor.
+// catalogEntry mirrors one /v1/catalog artifact descriptor. Layer is the
+// caller's serving layer of the artifact, which a notable entry carries (§5);
+// a registry that does not send it leaves it empty.
 type catalogEntry struct {
 	ID      string `json:"id"`
 	Type    string `json:"type"`
+	Layer   string `json:"layer,omitempty"`
 	Summary string `json:"summary"`
 }
 
@@ -453,8 +456,9 @@ func mergeNotable(reg, candidates []ldArtifact, featured map[string]bool, cap in
 	for _, c := range candidates {
 		if i, ok := idx[c.ID]; ok {
 			// An overlay record shadows the registry descriptor. A catalog
-			// descriptor that an overlay include: resolved to does not: it
-			// names the same registry copy without its §5 serving layer.
+			// descriptor that an overlay include: resolved to leaves it in
+			// place, because the registry entry already names that copy with
+			// its §5 serving layer and its notable source.
 			if c.Overlay {
 				out[i] = c
 			}

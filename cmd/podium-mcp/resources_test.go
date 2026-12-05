@@ -99,9 +99,12 @@ func TestResources_ReadReturnsManifestBody(t *testing.T) {
 	ts := resourcesFixture(t, map[string]map[string]any{
 		"docs/glossary": served(loadArtifactResponse{ID: "docs/glossary", Type: "agent", Frontmatter: doc, ManifestBody: "Term definitions.\n"}),
 		"ops/runbook":   served(loadArtifactResponse{ID: "ops/runbook", Type: "skill", Frontmatter: skillDoc, ManifestBody: "Run the book.\n", SkillRaw: skillMD}),
+		// A skill whose response carries no SKILL.md is read as its
+		// ARTIFACT.md.
+		"ops/legacy": served(loadArtifactResponse{ID: "ops/legacy", Type: "skill", Frontmatter: skillDoc, ManifestBody: "<!-- body -->\n"}),
 	})
 	s := &mcpServer{cfg: &config{registry: ts.URL, verifyPolicy: sign.PolicyNever}, http: &http.Client{}}
-	for id, want := range map[string]string{"docs/glossary": doc, "ops/runbook": skillMD} {
+	for id, want := range map[string]string{"docs/glossary": doc, "ops/runbook": skillMD, "ops/legacy": skillDoc} {
 		out := s.handleResourcesRead(json.RawMessage(`{"uri":"podium://artifact/` + id + `"}`))
 		m, ok := out.(map[string]any)
 		if !ok {
