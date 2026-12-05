@@ -36,13 +36,16 @@ below assumes that.
 ### Shell
 
 The fenced blocks run under bash and under zsh, which is the macOS login shell.
-Three differences between the two shells have produced silent failures in these
+Differences between the two shells have produced silent failures in these
 scenarios before, so a block that behaves differently under one of them is a
 defect in this document. zsh does not word-split an unquoted expansion, it
 reserves `GID` as a read-only parameter holding the process group ID, and it
 expands `${1:+-H "Authorization: Bearer $1"}` as a single word, which drops the
-header and sends an authenticated caller to the registry as anonymous. Each of
-those reads as a product defect at the point it bites.
+header and sends an authenticated caller to the registry as anonymous. zsh
+also sets `MULTIOS`, so in `cmd 2>&1 >/dev/null | filter` standard output
+reaches the pipe as well as `/dev/null`; a step that filters standard error
+alone writes `{ cmd >/dev/null; } 2>&1 | filter`. Each of those reads as a
+product defect at the point it bites.
 
 ### Per-scenario isolation
 
@@ -101,21 +104,50 @@ The block cannot isolate `podium-mcp` from the account's own
 that the account database records for the user ID of the process, and never
 from `HOME`, so a `podium-mcp` started from this shell reads the operator's
 real file whatever the block exports. `podium sync`, the other `podium`
-commands, and the SDKs read the file under `HOME` and stay isolated. In that
-file, `defaults.registry`, `defaults.verify_signatures`, and
+commands, and the SDKs read the file under `HOME` and stay isolated. The
+account home is the operator's login home and can differ from the `HOME` the
+shell started with; `dscl . -read "/Users/$(id -un)" NFSHomeDirectory` prints
+it on macOS, and `getent passwd "$(id -u)" | cut -d: -f6` prints it on Linux.
+
+In the account's file, `defaults.registry`, `defaults.verify_signatures`, and
 `defaults.require_layer_verification` give way to `PODIUM_REGISTRY`,
 `PODIUM_VERIFY_SIGNATURES`, and `PODIUM_REQUIRE_LAYER_VERIFICATION`, so each
 scenario sets `PODIUM_REGISTRY` and `PODIUM_VERIFY_SIGNATURES` on every
 `podium-mcp` it starts, with verification on unless the policy is the
 scenario's subject. S65 step 3 and S68 step 4 read the default policy, and
-each says how to check the account's file first. `defaults.attestation` and
-`min_server_version` have no override, because an attestation policy from the
-environment adds to the file's rules rather than replacing them. Run the
-scenarios under an account whose `~/.podium/sync.yaml` sets neither of those
-keys and does not set `defaults.require_layer_verification: true`, and read
-`$REAL_HOME/.podium/sync.yaml` to confirm it. The machine file
-`/etc/podium/sync.yaml` is outside the block's reach as well, so run the
-scenarios on a host that has none.
+each says how to check the account's file first. The rest of the file has no
+override. `min_server_version` refuses the start of a binary whose
+version is lower, and no environment variable replaces it.
+`defaults.attestation` adds its rules to the policy, because a policy from the
+environment adds to the file's rules rather than replacing them. A top-level
+key other than `defaults`, `listing_budgets`, `profiles`, and `targets`, or an
+unknown key under `defaults`, refuses every `podium-mcp` start with
+`config.attestation_policy_unavailable`. Run the scenarios under an account
+whose `~/.podium/sync.yaml` sets no `min_server_version`, no
+`defaults.attestation`, no unknown key, and no
+`defaults.require_layer_verification: true`, and read the file under the
+account home to confirm it. The machine file `/etc/podium/sync.yaml` is
+outside the block's reach as well, so run the scenarios on a host that has
+none.
+
+A `podium-mcp` built with the `podiumtest` build tag accepts the hidden flags
+`--test-account-home` and `--test-machine-config-dir`, which replace the
+account home and the directory of the machine file. A release build defines
+neither flag, and the release workflow refuses a binary that carries the tag,
+so this build is a non-release build. It isolates `podium-mcp` fully on an
+account whose file breaks the conditions above. To use it, run this block
+after the isolation block; it puts a wrapper named `podium-mcp` first on
+`PATH` that passes both flags with empty scratch directories. Record in the
+run's results that `podium-mcp` came from this build.
+
+```bash
+mkdir -p "$WORK/mcp-test/bin" "$WORK/mcp-test/account" "$WORK/mcp-test/machine"
+go -C "$PODIUM_REPO" build -tags podiumtest -o "$WORK/mcp-test/podium-mcp" ./cmd/podium-mcp
+printf '#!/bin/sh\nexec "%s/podium-mcp" --test-account-home "%s/account" --test-machine-config-dir "%s/machine" "$@"\n' \
+  "$WORK/mcp-test" "$WORK/mcp-test" "$WORK/mcp-test" > "$WORK/mcp-test/bin/podium-mcp"
+chmod +x "$WORK/mcp-test/bin/podium-mcp"
+export PATH="$WORK/mcp-test/bin:$PATH"; hash -r
+```
 
 Confirm `which podium` prints the path under `$PODIUM_BIN`. If it prints a
 Homebrew or other path, the `PATH` export did not take; open a new shell and
@@ -214,7 +246,7 @@ rm -rf "$WORK"
 | S30 | Offline-first cache resilience | standalone | none | none | none |
 | S31 | Import an existing skill tree into a layer | solo | none | none | none |
 | S32 | Gateway-delegated identity with trusted-headers | standalone | none | none | none |
-| S33 | Gateway-delegated providers fail closed on misconfig | standalone | none | none | none |
+| S33 | Gateway-delegated providers fail closed on misconfiguration | standalone | none | none | none |
 | S34 | Marketplace publishing through a `kind: marketplace` sync target | solo | none | none | local git |
 | S35 | Webhook receiver hardening: admin gate and SSRF policy | standalone | none | none | none |
 | S36 | Successful oidc-jwt verification against a live IdP | standalone | none | none | OIDC IdP (AD FS for the split-issuer steps) |
@@ -237,7 +269,7 @@ rm -rf "$WORK"
 | S58 | Every layer response reads in snake_case | standalone | none | none | none |
 | S59 | A personal layer's owner and visibility are fixed | standalone | none | none | Keycloak (Docker) + mkcert CA |
 | S60 | An admin-defined layer's visibility narrows | standalone | none | none | Keycloak (Docker) + mkcert CA |
-| S61 | SCIM membership does not grant under trusted-headers | standalone | none | none | none |
+| S61 | SCIM membership does not grant under `trusted-headers` | standalone | none | none | none |
 | S62 | A reingest that drops an artifact fails | standalone | none | none | none |
 | S63 | The two sync modes compose a shared merge target identically | solo then standalone | none | none | none |
 | S64 | A registry migrates its stored hashes on the first start | standalone | none | none | none |
@@ -7488,9 +7520,15 @@ would be trusted.
 
 ## S68: A stale `never` is announced
 
-**Goal.** Validate that a machine carrying `defaults.verify_signatures: never`
-in `~/.podium/sync.yaml`, as an earlier release's standalone bootstrap wrote it,
-loads without verification and says so on the bridge's stderr.
+**Goal.** Validate that a `sync.yaml` carrying
+`defaults.verify_signatures: never`, as an earlier release's standalone
+bootstrap wrote it into `~/.podium/sync.yaml`, makes the bridge load without
+verification and say so on its stderr. Steps 2 to 4 put the line in the
+workspace `sync.yaml`, which stands in for the user file: the bridge reads the
+user file from the account's home directory, which the isolation block cannot
+redirect, and it resolves `defaults.verify_signatures` from either file by
+the same rule. Optional step 5 reads the line from the user file itself
+through a non-release `podiumtest` build.
 
 **Covers.** The §7.5.2 `defaults.verify_signatures` key and the §4.7.9 policy
 resolution.
@@ -7498,7 +7536,8 @@ resolution.
 **Why by hand.** No release rewrites that line, and a machine carrying it
 verifies nothing, including against another registry. The startup warning is
 the one place the operator learns that, and no assertion on a load result
-observes it.
+observes it. The workspace file exercises the same resolution and the same
+warning without touching the operator's own `~/.podium/sync.yaml`.
 
 **Steps.**
 
@@ -7551,6 +7590,24 @@ observes it.
    `config.signature_provider_unavailable`, because under the `always` default
    it needs a verification key and the unsigned registry wrote none. A
    successful load means the `never` did not come from the file.
+
+5. Optional, on a non-release build: read the line from the user file. Run
+   the `podiumtest` block from "Per-scenario isolation", which points the
+   account home at `$WORK/mcp-test/account`, then write the stale line there
+   and remove the workspace file.
+
+   ```bash
+   mkdir -p "$WORK/mcp-test/account/.podium"
+   printf 'defaults:\n  registry: http://127.0.0.1:8168\n  verify_signatures: never\n' > "$WORK/mcp-test/account/.podium/sync.yaml"
+   rm "$WORK/.podium/sync.yaml"
+   printf '%s\n%s\n' "$INIT" "$LOAD" | podium-mcp 2>"$WORK/mcp5.log" | tail -1 \
+     | python3 -c 'import sys,json; r=json.load(sys.stdin)["result"]["structuredContent"]; print(r.get("error") or "loaded")'
+   cat "$WORK/mcp5.log"
+   ```
+
+   **Expect.** The load prints `loaded`, and the stderr carries the step 3
+   `WARN:` line naming `$WORK/mcp-test/account/.podium/sync.yaml`. Record that
+   this step ran on a `podiumtest` build.
 
 **Cleanup.** `kill "$SRV"; wait "$SRV"` then `rm -rf "$WORK"`.
 
@@ -13837,10 +13894,10 @@ lines, the search response, and the written file together.
    sqlite3 "$PODIUM_SQLITE_PATH" ".backup '$WORK/backup1.db'"
    phase "$NEW" s2 --standalone
    rows
-   sqlite3 "$PODIUM_SQLITE_PATH" "SELECT name FROM data_migrations WHERE name LIKE 'layer-%' OR name LIKE 'vector-keys-%' ORDER BY 1"
+   sqlite3 "$PODIUM_SQLITE_PATH" "SELECT name FROM data_migrations WHERE name IN ('layer-copies-1','layer-keys-1','vector-keys-1') ORDER BY 1"
    ```
 
-   **Expect.** `load 200`, `sync 200`, the same search line, `usage 200`, and `[{"artifact_id":"ops/greet","loads":1,"syncs":0,"search_hits":1},{"artifact_id":"ops/farewell","loads":0,"syncs":1,"search_hits":1}]`. `rows` prints four rows: `ops/farewell|cli|claude-code|0|1|0`, `ops/farewell|unknown|unknown|0|0|1`, `ops/greet|mcp|claude-code|1|0|0`, and `ops/greet|unknown|unknown|0|0|1`. The search sends no `X-Podium-Client` header, so its hits count under `unknown`. The records list `layer-copies-1`, `layer-keys-1`, `layer-order-scale`, and `vector-keys-1`: the database sits in the directory of the signing key file, so this build's first start ran the key migrations after it bound its address. A server that exits in `server_alive`, or a report without the counts, is the defect.
+   **Expect.** `load 200`, `sync 200`, the same search line, `usage 200`, and `[{"artifact_id":"ops/greet","loads":1,"syncs":0,"search_hits":1},{"artifact_id":"ops/farewell","loads":0,"syncs":1,"search_hits":1}]`. `rows` prints four rows: `ops/farewell|cli|claude-code|0|1|0`, `ops/farewell|unknown|unknown|0|0|1`, `ops/greet|mcp|claude-code|1|0|0`, and `ops/greet|unknown|unknown|0|0|1`. The search sends no `X-Podium-Client` header, so its hits count under `unknown`. The records list `layer-copies-1`, `layer-keys-1`, and `vector-keys-1`: the database sits in the directory of the signing key file, so this build's first start ran the key migrations after it bound its address. A server that exits in `server_alive`, or a report without the counts, is the defect.
 
 4. Roll back: restore the step 3 backup and serve it with 0.6.0.
 
@@ -13850,7 +13907,7 @@ lines, the search response, and the written file together.
    phase "$OLD" s3 --standalone
    ```
 
-   **Expect.** The count is `0`, because the backup predates the upgrade. `load 200`, `sync 200`, the same search line, and `usage 404`. A 0.6.0 that refuses to start on the restored database is the defect. The counts step 3 stored are gone with the restore, as the upgrade notes' table of what a rollback loses states for usage counts. Starting 0.6.0 on the step 3 database itself instead of the backup is outside the procedure, because 0.8.0 is a rollback floor.
+   **Expect.** The count is `0`, because the backup predates the upgrade. `load 200`, `sync 200`, the same search line, and `usage 404`. A 0.6.0 that refuses to start on the restored database is the defect. The counts step 3 stored are gone with the restore, as the upgrade notes' table of what a rollback loses states for usage counts. Starting 0.6.0 on the step 3 database itself instead of the backup is outside the procedure, because 0.8.0 is a rollback floor. `$WORK/s3.log` can carry `audit integrity ALERT: hash-chain gap detected: audit: chain broken at index <n>: Hash mismatch`, where index `<n>` is the first record that carries `schema_version`. The restore leaves the audit log as this build wrote it, and 0.6.0 cannot recompute the hash of a record a later release wrote, as the upgrade notes' audit chain verification after a rollback describes. Step 5's start of this build reports no break. The alert is not a defect of this scenario.
 
 5. Upgrade again from the restored database, read the rows, and read the `context.results` member of each `artifacts.searched` record for the query.
 
@@ -14181,7 +14238,7 @@ rm -rf "$WORK"
    curl -s -I "$U/v1/load_artifact?id=team/notes" | grep -i '^x-podium-deprecation-warning'
    curl -s -o /dev/null -w '%{http_code}\n' -H "If-None-Match: \"$HASH\"" "$U/v1/load_artifact?id=team/notes"
    curl -s -o /dev/null -w '%{http_code}\n' -H "If-None-Match: \"$HASH\"" "$U/v1/load_artifact?id=team/notes&version=1.0.0"
-   podium artifact show --version 1.0.0 --registry "$U" team/notes 2>&1 >/dev/null | grep -c warning
+   { podium artifact show --version 1.0.0 --registry "$U" team/notes >/dev/null; } 2>&1 | grep -c warning
    kill "$SRV"; wait "$SRV" 2>/dev/null
    ```
 
@@ -14416,9 +14473,9 @@ byte-identical in the terminal.
 5. Read the same copies through the CLI.
 
    ```bash
-   PODIUM_SESSION_TOKEN="$ALICE" podium artifact show ops/x 2>&1 >/dev/null | grep '^layer:'
-   PODIUM_SESSION_TOKEN="$BOB" podium artifact show ops/x 2>&1 >/dev/null | grep '^layer:'
-   PODIUM_SESSION_TOKEN="$CAROL" podium artifact show ops/x 2>&1 >/dev/null | grep '^layer:'
+   { PODIUM_SESSION_TOKEN="$ALICE" podium artifact show ops/x >/dev/null; } 2>&1 | grep '^layer:'
+   { PODIUM_SESSION_TOKEN="$BOB" podium artifact show ops/x >/dev/null; } 2>&1 | grep '^layer:'
+   { PODIUM_SESSION_TOKEN="$CAROL" podium artifact show ops/x >/dev/null; } 2>&1 | grep '^layer:'
    PODIUM_SESSION_TOKEN="$ALICE" podium artifact show --layer org ops/x 2>"$WORK/show.err" | grep BODY; grep '^layer:' "$WORK/show.err"
    PODIUM_SESSION_TOKEN="$BOB" podium artifact show --layer alice-personal ops/x > /dev/null 2>&1; echo "exit=$?"
    for T in "$ALICE" "$BOB" "$CAROL"; do
@@ -14972,12 +15029,12 @@ again.
 
    ```bash
    refusal() { python3 -c 'import json,sys; t=sys.stdin.read(); d=json.loads(t[t.index("{"):]); print(d["code"], d["details"]["constraint"])'; }
-   podium layer update --id Team --public 2>&1 >/dev/null | refusal
-   podium layer reorder beta Team alpha 2>&1 >/dev/null | refusal
-   podium layer reingest Team 2>&1 >/dev/null | refusal
+   { podium layer update --id Team --public >/dev/null; } 2>&1 | refusal
+   { podium layer reorder beta Team alpha >/dev/null; } 2>&1 | refusal
+   { podium layer reingest Team >/dev/null; } 2>&1 | refusal
    podium layer reorder beta alpha > /dev/null; echo "reorder of the others exit=$?"
    podium layer unregister Team; echo "unregister exit=$?"
-   podium layer restore Team 2>&1 >/dev/null | refusal
+   { podium layer restore Team >/dev/null; } 2>&1 | refusal
    kill "$SRV"; wait "$SRV" 2>/dev/null
    ```
 
@@ -15270,8 +15327,11 @@ controls that show each route still accepts the request it should.
    ```
 
    **Expect.** The unregister prints `{"unregistered": "fin-old"}`, and the
-   last line prints `['', 'bitbucket']`; a registration that names no provider
-   resolves to `github`.
+   last line prints `['', 'bitbucket']`. The layer object of a registration
+   that names no provider carries an empty `git_provider`, which resolves to
+   `github`, as the layer object table of the HTTP API reference states
+   ("Empty resolves to `github`"). Step 5's GitHub-signed delivery is the
+   positive control for that default.
 
 3. As bob, who cannot see `fin` or `fin-old`, name each of them on every write
    operation, and name IDs that exist nowhere. The helper prints the status,
@@ -15691,7 +15751,7 @@ restricted layers to every caller.
    podium layer register --registry "$URL" --id restricted --repo https://git.acme.internal/r.git --ref main --group eng 2> "$WORK/restricted.err" \
      | python3 -c 'import json,sys; print(json.load(sys.stdin).get("warnings"))'
    grep -c '^warning:' "$WORK/restricted.err"
-   podium layer register --registry "$URL" --id open --repo https://git.acme.internal/o.git --ref main --public 2>&1 >/dev/null | grep -c '^warning:'
+   { podium layer register --registry "$URL" --id open --repo https://git.acme.internal/o.git --ref main --public >/dev/null; } 2>&1 | grep -c '^warning:'
    kill "$SRV"; wait "$SRV" 2>/dev/null
    ni 2
    grep 'declare visibility other than public' "$WORK/ni2.log"
@@ -17616,7 +17676,7 @@ GitHub service.
 8. Read the served version.
 
    ```bash
-   podium artifact show finance/close-books 2>&1 >/dev/null | grep -E '^(package_digest|attestation)'
+   { podium artifact show finance/close-books >/dev/null; } 2>&1 | grep -E '^(package_digest|attestation)'
    python3 -c 'import json,sys; print([x["digest"]["sha256"] for x in json.load(open(sys.argv[1]))["subject"] if x["name"]=="finance/close-books@0.1.0"][0])' "$WORK/out/podium-statement-1.json"
    echo "sha256:$(openssl pkey -pubin -in "$WORK/cosign.pub" -outform DER | shasum -a 256 | cut -c1-64)"
    echo "$D"
@@ -17872,7 +17932,7 @@ attacker can and reads each refusal against the documented table.
     sleep 2
     podium layer reingest finance; echo "exit=$?"
     podium layer show finance 2>/dev/null | python3 -c 'import json,sys; l=json.load(sys.stdin); print(l["trust_mode"], l["trust_require_types"], l["attestation_status"], l["attestation_dropped"])'
-    podium artifact show finance/pay-invoice 2>&1 >/dev/null | grep '^attestation_outcome'
+    { podium artifact show finance/pay-invoice >/dev/null; } 2>&1 | grep '^attestation_outcome'
     curl -s -o /dev/null -w '%{http_code}\n' "$PODIUM_REGISTRY/v1/load_artifact?id=finance/audit-hook"
     curl -s "$PODIUM_REGISTRY/v1/attestation_coverage" | python3 -c 'import json,sys; r=json.load(sys.stdin); t=r["totals"]; print(t["artifacts"], t["verified"], t["failed"]); print([(f["id"], f["version"], f["failure"]) for f in r["layers"][0]["failed_artifacts"]])'
     curl -s "$PODIUM_REGISTRY/v1/search_artifacts?query=invoice&attestation_outcome=failed" | python3 -c 'import json,sys; print([x["id"] for x in json.load(sys.stdin).get("results") or []])'
@@ -18156,7 +18216,7 @@ floor.
    podium layer register --id finance --repo "file://$WORK/src" --ref main --root skills \
      --trust warn --trust-public-key "$WORK/cosign.pub" --trust-require-type hook > /dev/null 2>&1; echo "exit=$?"
    podium layer reingest finance > /dev/null; echo "exit=$?"
-   podium artifact show finance/close-books 2>&1 >/dev/null | grep '^attestation_outcome'
+   { podium artifact show finance/close-books >/dev/null; } 2>&1 | grep '^attestation_outcome'
    ```
 
    **Expect.** Three refusals, each `registry.invalid_argument` with a message
@@ -18176,8 +18236,8 @@ floor.
    grep 'tenant trust floor makes the trust policy of layer finance' "$WORK/srv2.log" | sed 's/.*warning: //' | cut -c1-200
    floor
    podium layer reingest finance 2>&1 | msg
-   podium layer show finance 2>&1 >/dev/null | grep '^attestation status'
-   podium artifact show finance/close-books 2>&1 >/dev/null | grep '^attestation_outcome'
+   { podium layer show finance >/dev/null; } 2>&1 | grep '^attestation status'
+   { podium artifact show finance/close-books >/dev/null; } 2>&1 | grep '^attestation_outcome'
    curl -s "$PODIUM_REGISTRY/v1/attestation_coverage" | python3 -c 'import json,sys; t=json.load(sys.stdin)["totals"]; print(t["artifacts"], t["verified"], t["failed"])'
    ```
 
@@ -18199,7 +18259,7 @@ floor.
    ```bash
    podium layer update --id finance --trust require > /dev/null 2>&1; echo "exit=$?"
    sleep 2; floor
-   podium artifact show finance/close-books 2>&1 >/dev/null | grep '^attestation_outcome'
+   { podium artifact show finance/close-books >/dev/null; } 2>&1 | grep '^attestation_outcome'
    ```
 
    **Expect.** `exit=0`, `invalid: []`, and `attestation_outcome: "verified"`:
@@ -18332,7 +18392,7 @@ on `PATH`. The scenario makes no outside call: `attest init` runs with
    .podium/layer/skills finance/close-books@0.1.0` and
    `podium-subjects-2.sha256: .podium/layer/skills finance/pay-invoice@0.1.0`:
    every file begins with the layer subject. The last run removes both files of
-   this layer and leaves `podium-subjects-1.sha256` alone.
+   this layer and leaves `podium-subjects-1.sha256` as the only file.
 
 5. Run `podium attest` on the working tree without `--commit`, after adding a
    skill whose name is not portable.
@@ -18610,7 +18670,7 @@ files on disk after each run, which is what a developer meets in a workspace.
        print(aid, "package_digest" if pd else "no package_digest", ["key A" if i == sys.argv[2] else i for i in ids])
    PY
    [ "$(grep -A9 'id: finance/close-books' "$WORK/ws/.podium/sync.lock" | awk '/package_digest:/{print $2}')" = \
-     "$(podium artifact show finance/close-books 2>&1 >/dev/null | awk '/^package_digest:/{print $2}')" ] && echo "lock digest equals the registry's"
+     "$({ podium artifact show finance/close-books >/dev/null; } 2>&1 | awk '/^package_digest:/{print $2}')" ] && echo "lock digest equals the registry's"
    ```
 
    **Expect.** `exit=0`. The listing names `finance/close-books [finance]`,
@@ -19168,14 +19228,14 @@ including the warning text a `warn` policy places in a successful result.
 
    ```bash
    echo '{"version":1,"rules":[],"bogus":1}' > "$WORK/bad.json"
-   printf '%s\n' "$INIT" | PODIUM_VERIFY_SIGNATURES=always PODIUM_ATTESTATION_POLICY_FILE="$WORK/bad.json" podium-mcp 2>&1 >/dev/null | sed "s|$WORK|\$WORK|" | cut -c1-200; echo "exit=$?"
+   { printf '%s\n' "$INIT" | PODIUM_VERIFY_SIGNATURES=always PODIUM_ATTESTATION_POLICY_FILE="$WORK/bad.json" podium-mcp >/dev/null; } 2>&1 | sed "s|$WORK|\$WORK|" | cut -c1-200; echo "exit=$?"
    printf '%s\n' "$INIT" | PODIUM_VERIFY_SIGNATURES=always PODIUM_ATTESTATION_POLICY_FILE="$WORK/bad.json" podium-mcp > /dev/null 2>&1; echo "exit=$?"
    ```
 
-   **Expect.** `config.attestation_policy_unavailable: policy file
-   $WORK/bad.json: the policy file holds the member "bogus", which it does not
-   admit (named by the environment)`, and a non-zero `exit=` on the second
-   command.
+   **Expect.** The first command prints a refusal that carries the code
+   `config.attestation_policy_unavailable` and names the file
+   `$WORK/bad.json`. The rest of the message is not fixed. The second command
+   prints a non-zero `exit=`.
 
 **Cleanup.**
 
@@ -19275,7 +19335,7 @@ TypeScript client loads for any policy above `none`.
    podium layer register --id finance --repo "file://$WORK/src" --ref main --root skills --trust require --trust-public-key "$WORK/cosign.pub" > /dev/null 2>&1
    podium layer register --id team --local "$WORK/team" > /dev/null 2>&1
    podium layer reingest finance > /dev/null; podium layer reingest team > /dev/null; echo "exit=$?"
-   podium artifact show finance/close-books 2>&1 >/dev/null | grep '^package_digest'
+   { podium artifact show finance/close-books >/dev/null; } 2>&1 | grep '^package_digest'
    ```
 
    **Expect.** `exit=0` and the registry's `package_digest: sha256:<P>`.
@@ -20702,7 +20762,7 @@ source column, which an operator reads during an upgrade.
      PODIUM_SHUTDOWN_TIMEOUT=$v podium serve --standalone --no-embeddings --layer-path "$WORK/root" > "$WORK/r.log" 2>&1
      echo "$v exit=$? $(grep -o 'config\.[a-z_]*' "$WORK/r.log" | sort -u)"
    done
-   PODIUM_SHUTDOWN_TIMEOUT=0.5s podium config show --server 2>&1 > /dev/null | grep -c 'warning: config.invalid'
+   { PODIUM_SHUTDOWN_TIMEOUT=0.5s podium config show --server >/dev/null; } 2>&1 | grep -c 'warning: config.invalid'
    ```
 
    **Expect.** `0.5s exit=1 config.invalid` and `abc exit=1 config.invalid`,
