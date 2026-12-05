@@ -277,6 +277,12 @@ From 0.8.0, `GET /v1/quota` and `podium quota` report the tenant's storage usage
 - A dashboard or script that reads `usage.storage_bytes` to track tenant storage runs as a tenant admin with an unscoped token after the upgrade, or reads `scope` and treats `visible` as a partial figure.
 - A quota read that cannot read the stored usage answers `503 registry.unavailable` with a fixed message. 0.7.0 answered `404 registry.not_found` and returned the store's error text.
 
+### Search hits of the web UI
+
+From 0.8.0, the web UI sends `purpose=preview` on each search it runs while the reader is still typing, and the registry counts no search hit for such a search. In 0.7.0 every search the web UI ran counted, so one query typed into the top-bar search panel counted one search hit per typing pause. The `web` client's search hits in the usage report therefore fall after the upgrade, and the days 0.7.0 recorded keep their counts.
+
+- An audit query that counts search hits from `artifacts.searched` records leaves out the records whose `context.purpose` is `preview`, as the examples in [Seeing how the catalog is used](../../managing/usage) do.
+
 ### Attestation bundles that name another layer's versions
 
 From 0.8.0, `GET /v1/attestations/{digest}` withholds a bundle whose statement lists an artifact subject that matches, by ID and package digest, a served version in a layer the caller cannot see, unless a version the caller sees carries the same ID and package digest. 0.7.0 served such a bundle to every caller who could see one version that links it, which disclosed the hidden version's ID and digest. A link admits a bundle only through the version of its own layer, ID, and version.

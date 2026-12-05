@@ -67,7 +67,7 @@ The registry stream records the following events. Each carries the trace ID of t
 |:--|:--|
 | `domain.loaded` | A caller invoked `load_domain`. |
 | `domains.searched` | A caller invoked `search_domains`. |
-| `artifacts.searched` | A caller invoked `search_artifacts`. When the call returned results, `context.results` holds them in result order as a JSON array of `{artifact_id, layer}` objects encoded in the string value. |
+| `artifacts.searched` | A caller invoked `search_artifacts`. When the call returned results, `context.results` holds them in result order as a JSON array of `{artifact_id, layer}` objects encoded in the string value. A call with `purpose=preview`, which the web UI sends while the reader is still typing, carries `context.purpose` `preview`, and the usage report counts no search hit for it. |
 | `artifact.loaded` | A caller invoked `load_artifact`. |
 | `artifact.published` | A new `(artifact_id, version)` was ingested. |
 | `artifact.deprecated` | An ingested manifest set `deprecated: true`, or, for a skill, the `deprecated` value that its `SKILL.md` `metadata` and `ARTIFACT.md` resolve to is `true`, while the ingesting layer held an earlier version of the ID that was not deprecated. A version of another layer is no earlier version, so the event is decided for each layer's copy alone. |
