@@ -348,9 +348,14 @@ func TestQuickstart_WatchInitialSyncThenSIGINT(t *testing.T) {
 	reg := greetRegistry(t)
 	tgt := t.TempDir()
 	w := startWatch(t, reg, tgt, "none")
-	if !pollFile(filepath.Join(tgt, "personal/hello/greet/SKILL.md"), 5*time.Second) {
-		t.Fatalf("initial sync did not materialize within 5s\nlog:\n%s", w.log())
+	// Spec: §13.11.4 — a cycle still running when the interrupt arrives can
+	// finish its writes without a report, so the materialized file appears
+	// before the initial cycle's report does. Waiting for the file alone and
+	// then interrupting races the report; wait for the report itself.
+	if !pollLog(w, "artifacts:", 5*time.Second) {
+		t.Fatalf("initial sync did not report within 5s\nlog:\n%s", w.log())
 	}
+	mustExist(t, filepath.Join(tgt, "personal/hello/greet/SKILL.md"))
 	if code := w.stop(t); code != 0 {
 		t.Errorf("watch exit after SIGINT = %d, want 0\nlog:\n%s", code, w.log())
 	}
