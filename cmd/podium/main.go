@@ -912,7 +912,7 @@ func printMarketplaceHuman(r *sync.RunResult, dryRun bool) {
 	if len(r.Render.ChangedArtifacts) > 0 {
 		_, _ = fmt.Fprintln(os.Stdout, "artifacts:")
 		for _, id := range r.Render.ChangedArtifacts {
-			_, _ = fmt.Fprintf(os.Stdout, "  - %s\n", id)
+			_, _ = fmt.Fprintf(os.Stdout, "  - %s\n", manifest.QuoteForLine(id))
 		}
 	}
 	_, _ = fmt.Fprintf(os.Stdout, "published: %t\n", r.Published)
@@ -1274,7 +1274,9 @@ func formatToggles(toggles []sync.LockToggle) string {
 	for _, t := range toggles {
 		// Spec: §7.5.5 — a toggle that records a layer prints its
 		// qualified reference.
-		out = append(out, version.Reference{ID: t.ID, Layer: t.Layer}.String())
+		// §4.2: the reference begins with the ID, so quoting the whole
+		// reference quotes an ID that needs it.
+		out = append(out, manifest.QuoteForLine(version.Reference{ID: t.ID, Layer: t.Layer}.String()))
 	}
 	return strings.Join(out, ", ")
 }
@@ -1294,9 +1296,11 @@ func printHuman(res *sync.Result, dryRun bool) {
 	_, _ = fmt.Fprintf(os.Stdout, "target:  %s\n", res.Target)
 	_, _ = fmt.Fprintf(os.Stdout, "artifacts:\n")
 	for _, a := range res.Artifacts {
-		_, _ = fmt.Fprintf(os.Stdout, "  - %s  [%s]\n", a.ID, a.Layer)
+		_, _ = fmt.Fprintf(os.Stdout, "  - %s  [%s]\n", manifest.QuoteForLine(a.ID), a.Layer)
+		// §4.2: a written path holds the ID, so it is quoted under the same
+		// rule as the ID it lists.
 		for _, f := range a.Files {
-			_, _ = fmt.Fprintf(os.Stdout, "      %s\n", f)
+			_, _ = fmt.Fprintf(os.Stdout, "      %s\n", manifest.QuoteForLine(f))
 		}
 	}
 }
@@ -1398,7 +1402,7 @@ func runLint(ctx context.Context, stdout, stderr io.Writer, registry string, off
 		return exit
 	}
 	for _, d := range diags {
-		_, _ = fmt.Fprintln(stdout, d.String())
+		_, _ = fmt.Fprintln(stdout, diagnosticLine(d))
 	}
 	return exit
 }
@@ -1449,7 +1453,7 @@ func searchCmd(args []string) int {
 		emitSearchJSON(body)
 		return 0
 	}
-	printSearchHuman(body)
+	printSearchHuman(os.Stdout, body)
 	return 0
 }
 
@@ -1971,8 +1975,12 @@ func mustGetJSON(base, path string, params map[string]string) []byte {
 	return body
 }
 
-// printSearchHuman renders the search response in a human-friendly format.
-func printSearchHuman(body []byte) {
+// printSearchHuman renders the search response in a human-friendly format on
+// w. Each result's ID is quoted under §4.2, because a row an earlier release
+// stored can hold a control character in its ID.
+//
+// Spec: §4.2 (Artifact IDs in command output)
+func printSearchHuman(w io.Writer, body []byte) {
 	var resp struct {
 		TotalMatched int `json:"total_matched"`
 		Results      []struct {
@@ -1983,14 +1991,14 @@ func printSearchHuman(body []byte) {
 		} `json:"results"`
 	}
 	if err := json.Unmarshal(body, &resp); err != nil {
-		fmt.Println(string(body))
+		_, _ = fmt.Fprintln(w, string(body))
 		return
 	}
-	fmt.Printf("Showing %d of %d results\n\n", len(resp.Results), resp.TotalMatched)
+	_, _ = fmt.Fprintf(w, "Showing %d of %d results\n\n", len(resp.Results), resp.TotalMatched)
 	for _, r := range resp.Results {
-		fmt.Printf("  %s  [%s]\n", r.ID, r.Type)
+		_, _ = fmt.Fprintf(w, "  %s  [%s]\n", manifest.QuoteForLine(r.ID), r.Type)
 		if r.Description != "" {
-			fmt.Printf("      %s\n", r.Description)
+			_, _ = fmt.Fprintf(w, "      %s\n", r.Description)
 		}
 	}
 }

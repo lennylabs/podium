@@ -121,7 +121,7 @@ func renderOverlap(stdout, stderr io.Writer, body []byte, status int, asJSON boo
 		return exit
 	}
 	for _, d := range diags {
-		_, _ = fmt.Fprintln(stdout, d.String())
+		_, _ = fmt.Fprintln(stdout, diagnosticLine(d))
 	}
 	return exit
 }

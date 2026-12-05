@@ -45,7 +45,9 @@ make test-auth-dex        # also runs the bundled-Dex device-code login path
 `make test` runs the whole Go suite. The live paths self-skip when their backend
 environment is unset, so the command works with or without the services. Run
 `make services-up` to start a local Postgres and MinIO through Docker, and
-`make dex-up` to start the bundled Dex IdP.
+`make dex-up` to start the bundled Dex IdP. These targets run Compose under the
+project name `podium` from any checkout directory, a git worktree included, so
+they manage the one stack whose container names the compose file pins.
 
 ### Live-backend configuration
 

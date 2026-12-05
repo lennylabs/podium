@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/lennylabs/podium/pkg/manifest"
+
 	"github.com/lennylabs/podium/pkg/sync"
 )
 
@@ -96,7 +98,7 @@ func runOverrideTUI(in io.Reader, out io.Writer, view []sync.EffectiveArtifact, 
 					if selected[n-1] {
 						state = "on"
 					}
-					_, _ = fmt.Fprintf(out, "toggled %d: %s [%s]\n", n, view[n-1].ID, state)
+					_, _ = fmt.Fprintf(out, "toggled %d: %s [%s]\n", n, manifest.QuoteForLine(view[n-1].ID), state)
 				} else {
 					_, _ = fmt.Fprintf(out, "unrecognized command %q (try: <number>, all, none, expand <domain>, collapse <domain>, list, save, quit)\n", line)
 				}
@@ -147,10 +149,10 @@ func renderOverrideTree(out io.Writer, view []sync.EffectiveArtifact, selected [
 	for _, d := range domains {
 		idxs := byDomain[d]
 		if collapsed[d] {
-			_, _ = fmt.Fprintf(out, "%s/  (collapsed, %d items)\n", d, len(idxs))
+			_, _ = fmt.Fprintf(out, "%s/  (collapsed, %d items)\n", manifest.QuoteForLine(d), len(idxs))
 			continue
 		}
-		_, _ = fmt.Fprintf(out, "%s/\n", d)
+		_, _ = fmt.Fprintf(out, "%s/\n", manifest.QuoteForLine(d))
 		for _, i := range idxs {
 			a := view[i]
 			box := " "
@@ -165,7 +167,7 @@ func renderOverrideTree(out io.Writer, view []sync.EffectiveArtifact, selected [
 			if typ == "" {
 				typ = "-"
 			}
-			_, _ = fmt.Fprintf(out, "  [%s] %3d  %-40s %-9s %-14s (%s)\n", box, i+1, a.ID, typ, state, a.Layer)
+			_, _ = fmt.Fprintf(out, "  [%s] %3d  %-40s %-9s %-14s (%s)\n", box, i+1, manifest.QuoteForLine(a.ID), typ, state, a.Layer)
 		}
 	}
 }
