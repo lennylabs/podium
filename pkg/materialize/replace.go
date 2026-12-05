@@ -8,6 +8,7 @@ import (
 
 	"github.com/lennylabs/podium/pkg/adapter"
 	"github.com/lennylabs/podium/pkg/attest"
+	"github.com/lennylabs/podium/pkg/manifest"
 )
 
 // This file holds the replacement of spec §6.6.1 between IDs that resolve
@@ -32,12 +33,19 @@ type Replacement struct {
 }
 
 // Failure returns the materialize.output_conflict warning of the
-// replacement, which names the unit and the replaced IDs.
+// replacement, which names the unit and the replaced IDs. Each ID is
+// written under the §4.2 rule for IDs in command output, so an ID that
+// holds a line feed or a control character cannot split or forge the
+// warning line.
 //
-// Spec: §6.6.1 (Contested units)
+// Spec: §6.6.1 (Contested units), §4.2 (Artifact IDs in command output)
 func (r Replacement) Failure() *attest.Failure {
+	replaced := make([]string, len(r.Replaced))
+	for i, id := range r.Replaced {
+		replaced[i] = manifest.QuoteForLine(id)
+	}
 	return attest.NewFailure(attest.CodeOutputConflict, constraintOf(r.Unit.Kind),
-		fmt.Sprintf("%s replaces the output of %s at %s", r.ID, strings.Join(r.Replaced, ", "), attest.ReportString(r.Unit.String())))
+		fmt.Sprintf("%s replaces the output of %s at %s", manifest.QuoteForLine(r.ID), strings.Join(replaced, ", "), attest.ReportString(r.Unit.String())))
 }
 
 // Replacements is the result of Replace.
@@ -234,8 +242,8 @@ func WithoutUnits(files []adapter.File, units, lost []Unit) (keptFiles []adapter
 // tables the greatest ID takes could not be cut from its text, so the
 // tables the ID kept are not written either.
 //
-// Spec: §6.6.1 (Contested units)
+// Spec: §6.6.1 (Contested units), §4.2 (Artifact IDs in command output)
 func WholeBlockFailure(id, path string) *attest.Failure {
 	return attest.NewFailure(attest.CodeOutputConflict, attest.ConstraintEntry,
-		fmt.Sprintf("%s loses its whole block in %s, because the tables another ID replaces could not be cut from it", id, attest.ReportString(path)))
+		fmt.Sprintf("%s loses its whole block in %s, because the tables another ID replaces could not be cut from it", manifest.QuoteForLine(id), attest.ReportString(path)))
 }

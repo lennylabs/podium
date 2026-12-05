@@ -279,3 +279,20 @@ func TestWithoutUnits_WholeBlockDropsKeptEntries(t *testing.T) {
 		t.Fatalf("files %+v units %+v whole %v", keptFiles, keptUnits, whole)
 	}
 }
+
+// Spec: §4.2 (Artifact IDs in command output) — the replacement warning and
+// the whole-block warning write each ID under the §4.2 rule, so an ID that
+// holds a line feed or a Cf character is a double-quoted string and the
+// warning stays on one line, and an ordinary ID is written as itself.
+func TestReplacementWarningsQuoteIDs(t *testing.T) {
+	r := Replacement{ID: "ops/\u200bx", Replaced: []string{"dev/a\nb", "dev/c"}, Unit: Unit{Kind: UnitFile, Path: "agents/x.md"}}
+	got := r.Failure().Error()
+	want := `materialize.output_conflict (file): "ops/\u200bx" replaces the output of "dev/a\nb", dev/c at agents/x.md`
+	if got != want {
+		t.Fatalf("replacement = %q\nwant %q", got, want)
+	}
+	got = WholeBlockFailure("dev/a\nb", ".codex/config.toml").Error()
+	if strings.Contains(got, "\n") || !strings.Contains(got, `"dev/a\nb" loses its whole block`) {
+		t.Fatalf("whole block = %q", got)
+	}
+}

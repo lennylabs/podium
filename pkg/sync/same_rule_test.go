@@ -506,3 +506,21 @@ func TestReplaceSameRule_WholeBlockWarningsInIDOrder(t *testing.T) {
 		}
 	}
 }
+
+// Spec: §6.6.1 (Contested units), §4.2 (Artifact IDs in command output) —
+// the replacement warning writes each ID under the §4.2 rule: an ID that
+// holds a Cf character, here U+200B, is written as a double-quoted string,
+// so the warning line shows it, and an ordinary ID is written as itself.
+func TestRun_SameRuleWarningQuotesIDs(t *testing.T) {
+	t.Parallel()
+	registry := sameLeafRegistry(t, "a\u200bx", "ops")
+	target := t.TempDir()
+	res, err := Run(Options{RegistryPath: registry, Target: target, AdapterID: "claude-code", Scope: ScopeFilter{Types: []string{"agent"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{`materialize.output_conflict (file): ops/plain replaces the output of "a\u200bx/plain" at .claude/agents/plain.md`}
+	if got := outputConflictWarnings(res); !slices.Equal(got, want) {
+		t.Fatalf("warnings = %q, dropped %+v", got, res.Dropped)
+	}
+}
