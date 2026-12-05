@@ -1218,9 +1218,9 @@ The rewrite requires every registry process on the previous release to be stoppe
 
 The chart renders the Job as a Helm `post-install` and `post-upgrade` hook when `migration.mode` is `dry-run`, `run`, or `layer-keys`. Render-time checks, which read values only, refuse each step that would break the procedure:
 
-- A `dry-run` or `run` render requires `replicaCount=0` and `migration.previousImage`.
-- It refuses an image equal to `migration.previousImage`, because the v0.4.0 `podium-server` ignores its arguments, and a Job on that image would start a full v0.4.0 registry that never exits.
-- With `signing.mode=none` it requires `migration.includeUnsigned=false`.
+- A `dry-run`, `run`, or `layer-keys` render requires `replicaCount=0` and `migration.previousImage`.
+- Each of them refuses an image equal to `migration.previousImage`. The v0.4.0 `podium-server` ignores its arguments, and the 0.7.0 `podium-server` treats only `sign-stored-rows` as a command, so a Job on the previous image would start a full registry of that release that never exits.
+- With `signing.mode=none`, a `dry-run` or `run` render requires `migration.includeUnsigned=false`.
 - A `run` render requires `migration.planDigest`, the value on the reviewed dry run's last line.
 
 The chart reads nothing from the cluster, so the binding between the reviewed dry run and the run lives in the command. Given the plan digest, the run refuses with exit status 3 and writes nothing when any value the digest covers differs from the dry run's. The digest covers the completion-record mode, the `--include-unsigned` setting, the signing and verification `key_id`s, and each covered row's tenant, layer, ID, version, stored hash, outcome, target, sign decision, and signature state. It covers every row except a row the dry run reports as `class=migrated`: one whose stored bytes reproduce its stored hash, whose signature is absent or verifies under the signing key (with signing off, whose signature is not checked), and that the run neither writes nor signs. The digest does not detect a store, DSN, bucket, or Secret change that leaves those values identical.
