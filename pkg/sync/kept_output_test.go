@@ -440,3 +440,41 @@ func TestOverride_UnparseableManifestKeepsPreviousOutput(t *testing.T) {
 		t.Errorf("override did not add tools/c; tree keys:\n%s", sortedTreeKeys(tree))
 	}
 }
+
+// Spec: §13.11.3, §4.2 (Length of canonical IDs)
+// A drop under the ID length rule removes the artifact's previous output
+// under both on_unparseable settings. The earlier run writes the output from
+// the workspace overlay, which applies no ingest rule, so the lock records an
+// artifact whose ID is longer than 1024 characters, as the lock of a release
+// before the rule would.
+func TestRun_IDLengthDropRemovesPreviousOutput(t *testing.T) {
+	t.Parallel()
+	long := testharness.LongID("a", 1025)
+	agent := "---\ntype: agent\nversion: 1.0.0\ndescription: Agent at a long ID.\n---\n\nagent body\n"
+	for _, policy := range []OnUnparseable{OnUnparseableKeep, OnUnparseableRemove} {
+		t.Run(string(policy), func(t *testing.T) {
+			t.Parallel()
+			reg, overlay, target := t.TempDir(), t.TempDir(), t.TempDir()
+			testharness.SkipWithoutLongPath(t, reg, long)
+			testharness.WriteTree(t, reg, testharness.WriteTreeOption{Path: keptOther + "/SKILL.md", Content: plainSkill("b", "b-v1")})
+			testharness.WriteTree(t, overlay, testharness.WriteTreeOption{Path: long + "/ARTIFACT.md", Content: agent})
+			mustRun(t, Options{RegistryPath: reg, OverlayPath: overlay, Target: target, OnUnparseable: policy})
+			if len(lockEntries(t, target, long)) == 0 {
+				t.Fatalf("the overlay run recorded no lock entry for the long ID")
+			}
+
+			testharness.WriteTree(t, reg, testharness.WriteTreeOption{Path: long + "/ARTIFACT.md", Content: agent})
+			res := mustRun(t, Options{RegistryPath: reg, Target: target, OnUnparseable: policy})
+			d := onlyDrop(t, res.Dropped, long)
+			if d.PreviousOutputKept || d.Details["constraint"] != layer.IDLengthConstraint {
+				t.Errorf("drop = %+v, want an id_length drop not marked kept", d)
+			}
+			if got := subtree(testharness.ReadTree(t, target), "aaaa"); len(got) != 0 {
+				t.Errorf("previous output survived: %d files", len(got))
+			}
+			if got := lockIDs(t, target); !equalStrings(got, []string{keptOther}) {
+				t.Errorf("lock IDs = %v, want only %s", got, keptOther)
+			}
+		})
+	}
+}
