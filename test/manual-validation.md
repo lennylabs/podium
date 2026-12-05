@@ -255,7 +255,7 @@ rm -rf "$WORK"
 | S112 | The web UI's Similarity page, tab, and rail section render the overlap report in both themes | standalone | none | none | none |
 | S113 | Claude Code's top-level `when_to_use` in `SKILL.md` lints as a warning, reaches search on a SQLite registry, and stays in the materialized `SKILL.md` | solo then standalone | none | none | none |
 | S114 | The usage report counts loads, syncs, and search hits per layer, client, and harness, and reports them over time | standalone | none | none | none |
-| S115 | The usage report survives an upgrade from 0.6.0, a rollback to 0.6.0, and a second upgrade on SQLite and on Postgres | standalone then standard | none | none | Postgres (Docker) |
+| S115 | The usage report survives an upgrade from 0.6.0, a rollback to 0.6.0 by backup restore, and a second upgrade on SQLite and on Postgres | standalone then standard | none | none | Postgres (Docker) |
 | S116 | Search ranks tied artifacts by stored loads, ignores syncs, and keeps the order across a restart | standalone | none | none | none |
 | S117 | The web UI's Usage page, list lines, and rail section render the usage report in both themes | standalone | none | none | none |
 
@@ -4748,8 +4748,9 @@ The refusal band on a row it was attempted from is validated by S57, which
 presses a control the caller was offered and then lost.
 
 **Covers.** The §7.3.1 layer read visibility rule, the §7.3.1 layer-write
-authorization rule, `auth.forbidden`, and the §13.10 rule that the panel offers
-a layer operation only where the caller may take it.
+authorization rule, `auth.forbidden`, the write refusals for a layer the caller
+cannot see, and the §13.10 rule that the panel offers a layer operation only
+where the caller may take it.
 
 **Why by hand.** The assertion is that a second person, signed in through the
 same UI, is offered no write control on a row that person can see, is refused
@@ -4862,12 +4863,16 @@ profile S47 signed in from cannot hold a second session.
    reads it. A request without it answers `400 registry.invalid_argument`
    before any authorization runs, and the handler reads no request body.
 
-   **Expect.** `auth.forbidden` at HTTP 403. A `200` means the server let a
-   non-owner delete another caller's layer, which is the failure this scenario
-   exists to catch. The refusal names neither the owner nor the state of the
-   session, because it carries neither, and it is the same refusal a caller who
-   can see the layer receives, so the narrowed list discloses nothing further
-   about it.
+   **Expect.** `registry.not_found` at HTTP 404 with the message
+   `no such layer: own-release`, which is the answer for an ID that names no
+   layer. Repeat the request with `id=no-such-layer` and compare: the two
+   bodies differ only in the ID. A `200` means the server let a non-owner
+   delete another caller's layer, which is the failure this scenario exists to
+   catch. A `403 auth.forbidden` means the refusal still tells bob that a layer
+   he cannot list exists, because `403` is the answer for a layer the caller
+   sees and may not write, as step 4 shows. The refusal names neither the owner
+   nor the state of the session, so the narrowed list discloses nothing further
+   about the layer.
 
 6. Read the list with a credential the registry cannot verify, then with none at
    all.
@@ -5720,7 +5725,11 @@ print("carries a secret value:", "webhook_secret" in doc)
    'webhook_url']`, and `response.layer` carries `['created_at', 'deleted_at',
    'git_provider', 'groups', 'id', 'last_ingested_ref', 'local_path', 'order',
    'organization', 'owner', 'public', 'ref', 'repo', 'repo_credential', 'root',
-   'source_type', 'user_defined', 'users']`. `records: [('own-release', None)]`,
+   'source_type', 'trust_layer_root', 'trust_mode', 'trust_require_types',
+   'trust_requirements', 'user_defined', 'users']`. The four `trust_` members
+   are the layer's trust policy, which every layer carries, with
+   `trust_requirements` and `trust_require_types` as `null` on a layer that
+   sets none. `records: [('own-release', None)]`,
    `go-cased keys: []`, `tenant mentions: 0`, and
    `carries a secret value: True`. A member spelled `ID`, `Order`, or
    `UserDefined` here is the §7.2.1 violation this scenario exists to catch,
@@ -5749,10 +5758,12 @@ print("carries a secret value:", "webhook_secret" in doc)
    ```
 
    **Expect.** `response ['layers']` and `response.layers[]` carrying the
-   step 1 members other than `repo_credential`, plus `last_ingested_at`. The
-   walk reports the first element, `reg`, which `--layer-path` serves as a
-   `local` layer, so it omits `repo_credential` (§7.3.1) and carries
-   `last_ingested_at` because it ingested at boot. `records: [('reg', None), ('own-release',
+   step 1 members other than `repo_credential`, plus `last_ingested_at` and
+   `visibility_source`. The walk reports the first element, `reg`, which
+   `--layer-path` serves as a `local` layer, so it omits `repo_credential`
+   (§7.3.1), carries `last_ingested_at` because it ingested at boot, and
+   carries `visibility_source` because it is a layer that `--layer-path`
+   bootstraps. `records: [('reg', None), ('own-release',
    None)]`, `go-cased keys: []`, `tenant mentions: 0`, and
    `carries a secret value: False`.
 
@@ -5824,7 +5835,12 @@ print("carries a secret value:", "webhook_secret" in doc)
    ```bash
    podium layer register --id mine --user-defined --owner alice@acme.com \
      --repo https://git.acme.internal/alice/mine.git --ref main > /dev/null
+   podium layer list | python3 -c 'import json,sys; print([(l["id"], l["order"]) for l in json.load(sys.stdin)["layers"]])'
    ```
+
+   The register prints a warning on standard error that `mine` declares
+   `users: ["alice@acme.com"]` on a registry that applies no layer
+   visibility. The list prints each layer's stored order.
 
    Open `http://127.0.0.1:8464/app/#/layers` and read the three rows, which
    stand in the precedence order the list reports: `reg`, `gl`, then `mine`.
@@ -5833,7 +5849,8 @@ print("carries a secret value:", "webhook_secret" in doc)
    `Last ingest`. The `reg` row's Source cell carries a `local` chip with its
    path, and the `gl` and `mine` rows carry a `git` chip with `main` beside it
    and the repository beneath. The `mine` row states
-   `order 3 · owner alice@acme.com` under its name, which is the class the
+   `order <n> · owner alice@acme.com` under its name, where `<n>` is the order
+   the list printed for `mine`, which is the class the
    panel reads from `user_defined` and `owner`, and its Visibility cell carries
    a `user: alice@acme.com` marker, which the panel reads from `users`. The
    `reg` and `gl` rows are public, so each carries the `public` marker. The
@@ -7878,13 +7895,17 @@ reach `~/.podium/standalone/registry-signing.key`.
 `docs/deployment/operations/upgrade-notes.md` moves a clustered v0.4.0 install onto this
 release with no registry pod serving an unmigrated store, that the run Job
 refuses a plan other than the reviewed one, and that a registry pod refuses to
-start over an unmigrated store in either signing mode.
+start over an unmigrated store in either signing mode. This release is also a
+rollback floor for the per-layer keys, so the upgrade runs the migrate Job a
+second time, in the `layer-keys` mode, before the first pod serves.
 
 **Covers.** The §13.4 stop precondition and rewrite as the chart's migrate Job
 runs them, the chart's values-only migration guards, the §13.4 plan digest the
 run Job passes, the §13.4 boot refusal as a serving rollout meets it, the
 `post-install` hook on a reinstall over a restored store, the signing-off
-migrate Job, and a fresh install with no acknowledgement.
+migrate Job, the `layer-keys` mode of the migrate Job and the §13.4
+`config.layer_keys_migration_required` start refusal, and a fresh install with
+no acknowledgement.
 
 **Why by hand.** `test/chart/migrate_render_test.go` covers what `helm template`
 renders and every refusal that needs no cluster. The hook Job's lifecycle, the
@@ -8169,9 +8190,13 @@ The isolation block's `HOME` also keeps the kind cluster's kubeconfig under
 
    **Expect.** The upgrade fails once `--timeout` passes. `current_pod` prints
    the name of the pod on `podium-live:current`, which restarts, and its
-   `kubectl logs --previous` names `sign-stored-rows`. Both v0.4.0 pods still
-   report Ready, and `record` prints `0`. A pod on `podium-live:current` that
-   reports Ready means a registry served the unmigrated store.
+   `kubectl logs --previous` carries `config.layer_keys_migration_required`
+   and names `podium-server layer-keys migrate`, because the store holds its
+   tables in the form v0.4.0 wrote. This build checks the keys before the
+   content-hash rewrite; a log that names `sign-stored-rows` instead also
+   refuses as §13.4 requires. Both v0.4.0 pods still report Ready, and
+   `record` prints `0`. A pod on `podium-live:current` that reports Ready
+   means a registry served the unmigrated store.
 
 5. Create a pod that carries the registry's labels and fails, wait until it
    has failed, then run step 2 of the procedure with the v0.4.0 tag kept.
@@ -8308,8 +8333,9 @@ The isolation block's `HOME` also keeps the kind cluster's kubeconfig under
 
    **Expect.** The serving upgrade fails once `--timeout` passes, its pods
    restart, the previous log of the pod `current_pod` names carries
-   `sign-stored-rows`, and `record` prints `0`. The wait returns once the pods
-   are deleted.
+   `config.layer_keys_migration_required`, because no step has run the key
+   migration yet, and `record` prints `0`. The wait returns once the pods are
+   deleted.
 
 10. Stop MinIO and run step 4 with the digest from step 8's closing rerun.
 
@@ -8352,6 +8378,43 @@ The isolation block's `HOME` also keeps the kind cluster's kubeconfig under
     `class=body_unavailable` row. The run prints `exit=0`, `exit_code` prints
     `0`, `grep` prints the `rehash: 0 unsigned left` line, `record` prints
     `1`, and `rows` reports `2|0`.
+
+    Then run step 3 of the upgrade procedure of the rollback floor for
+    per-layer keys in `docs/deployment/operations/upgrade-notes.md`: the
+    migrate Job in the `layer-keys` mode, as a separate step from the
+    `sign-stored-rows` run. The function streams the Job's log to
+    `$WORK/layer-keys.log`. `keys` counts the key migration records.
+
+    ```bash
+    run_layer_keys() {
+      kubectl delete job podium-podium-migrate --ignore-not-found --wait=true
+      helm upgrade podium "$CHART" -f "$WORK/podium-values.yaml" --set replicaCount=0 \
+        --set migration.mode=layer-keys --timeout 30m &
+      helm_pid=$!
+      until kubectl get job podium-podium-migrate >/dev/null 2>&1 || ! kill -0 "$helm_pid" 2>/dev/null; do
+        sleep 2
+      done
+      if kubectl get job podium-podium-migrate >/dev/null 2>&1; then
+        kubectl logs -f job/podium-podium-migrate --pod-running-timeout=10m > "$WORK/layer-keys.log"
+      fi
+      wait "$helm_pid"
+    }
+    keys() { kubectl exec deploy/pg -- psql -U podium -d podium -At -c \
+      "SELECT count(*) FROM public.data_migrations WHERE name LIKE 'layer-keys-1/%'"; }
+    run_layer_keys; echo "exit=$?"
+    grep -c '^layer-keys: layer-keys-1/' "$WORK/layer-keys.log"
+    tail -n 1 "$WORK/layer-keys.log"
+    keys
+    run_layer_keys; echo "exit=$?"
+    tail -n 1 "$WORK/layer-keys.log"
+    ```
+
+    **Expect.** The first run prints `exit=0`. Its log carries one
+    `layer-keys: layer-keys-1/<tenant-id>` line per tenant schema and a
+    `layer-keys: layer-keys-1/public` line, followed by the `vector-keys-1` and
+    `layer-copies-1` parts, and its last line counts the committed parts. `keys`
+    prints the number of tenant schemas plus one. The second run prints
+    `exit=0` and a last line that counts no committed part.
 
 12. Run step 5 as documented, and verify a seeded artifact.
 
@@ -8432,9 +8495,10 @@ The isolation block's `HOME` also keeps the kind cluster's kubeconfig under
     ```
 
     **Expect.** The upgrade fails once `--timeout` passes, a pod on
-    `podium-live:current` restarts and its previous log names
-    `sign-stored-rows`, both v0.4.0 pods still report Ready, and `record`
-    prints `0`.
+    `podium-live:current` restarts and its previous log carries
+    `config.layer_keys_migration_required`, because the restored store
+    predates step 11's key migration, both v0.4.0 pods still report Ready, and
+    `record` prints `0`.
 
     Then reinstall over the restored store with the dry run as a
     `post-install` hook, capturing the Job's log as step 3 of the procedure
@@ -8485,7 +8549,8 @@ The isolation block's `HOME` also keeps the kind cluster's kubeconfig under
     `migration.previousImage: podium-live:v0.4.0` in place of the signing
     Secret. Repeat step 5. Then run step 3 of the procedure from `$WORK` as
     step 7 does, a serving upgrade, step 2's zero-replica command and its
-    wait, and the run and serve steps of the procedure with the digest.
+    wait, the run step of the procedure with the digest, `run_layer_keys` from
+    step 11, and the serve step of the procedure.
 
     ```bash
     helm upgrade podium "$CHART" -f "$WORK/podium-values.yaml" --wait --timeout 5m
@@ -8497,8 +8562,8 @@ The isolation block's `HOME` also keeps the kind cluster's kubeconfig under
       --field-selector=status.phase!=Succeeded,status.phase!=Failed
     ```
 
-    Run step 4 of the procedure with the digest, read `record`, run step 5,
-    and read the probes:
+    Run step 4 of the procedure with the digest, read `record`, run
+    `run_layer_keys` and read `keys`, run step 5, and read the probes:
 
     ```bash
     kubectl rollout status deployment/podium-podium --timeout=5m
@@ -8512,9 +8577,10 @@ The isolation block's `HOME` also keeps the kind cluster's kubeconfig under
     **Expect.** `rows` reports `2|2` after the seed. The dry-run log's header
     carries `signing_key=-`, and no row carries `sign=true`. The serving
     upgrade before the run fails, a pod on `podium-live:current` restarts, its
-    `kubectl logs --previous` names `sign-stored-rows` and not
-    `--plan-digest`, and `record` prints `0`. The run Job succeeds and
-    `record` prints `1`. Both serving pods become Ready with `0` restarts,
+    `kubectl logs --previous` carries `config.layer_keys_migration_required`,
+    and `record` prints `0`. The run Job succeeds and `record` prints `1`. The
+    `layer-keys` Job succeeds and `keys` prints `2` or more. Both serving pods
+    become Ready with `0` restarts,
     because the values file carries `replicaCount: 2` from this step's `helm
     get values`, and the probe path prints `/healthz`. The last command is
     refused naming `migration.includeUnsigned=false`.
@@ -9418,12 +9484,13 @@ Each `load_mcp` is a separate `podium-mcp` process, so step 4 already shows the 
 
 ## S85: Sigstore-keyless sign and verify against the staging instance
 
-**Goal.** Validate that `podium sign --provider sigstore-keyless` records a
-Rekor v2 inclusion proof and a timestamp-authority timestamp, that
-`podium verify` accepts the envelope only for the configured signer and
-issuer, that it makes no network call, that the envelope still verifies after
-the Fulcio certificate expires, and that `podium-mcp` refuses to start under
-`sigstore-keyless`.
+**Goal.** Validate that `podium sign --provider sigstore-keyless` prints a
+Sigstore bundle of version 0.3 that carries the leaf certificate, the message
+signature, one Rekor v2 entry with its inclusion proof and checkpoint, and one
+RFC 3161 timestamp, that `podium verify` accepts the bundle only for the
+configured signer and issuer, that it makes no network call, that the bundle
+still verifies after the Fulcio certificate expires, and that `podium-mcp`
+refuses to start under `sigstore-keyless`.
 
 **Covers.** The §4.7.9 Sigstore-keyless acceptance conditions, the §6.2
 `PODIUM_SIGSTORE_CERT_IDENTITY`, `PODIUM_SIGSTORE_CERT_OIDC_ISSUER`,
@@ -9472,18 +9539,35 @@ credentialed lane mints, and it writes every signature into a public log.
    **Expect.** `which podium` prints `$PODIUM_BIN/podium`, and `$H` is
    `sha256:` followed by 64 hex characters.
 
-2. Sign and inspect the envelope.
+2. Sign and inspect the bundle.
 
    ```bash
    podium sign --provider sigstore-keyless --content-hash "$H" > "$WORK/env.json"; echo "exit=$?"
-   python3 -c 'import json,sys; e=json.load(open(sys.argv[1])); print(sorted(e)); print(sorted(e["tlog"]))' "$WORK/env.json"
+   python3 - "$WORK/env.json" "${H#sha256:}" <<'PY'
+   import base64, json, sys
+   b = json.load(open(sys.argv[1])); vm = b["verificationMaterial"]
+   print(b["mediaType"])
+   print(sorted(b))
+   print(sorted(vm))
+   e = vm["tlogEntries"]
+   print(len(e), e[0]["kindVersion"], sorted(e[0]["inclusionProof"]))
+   print(len(vm["timestampVerificationData"]["rfc3161Timestamps"]))
+   md = b["messageSignature"]["messageDigest"]
+   print(md["algorithm"], base64.b64decode(md["digest"]).hex() == sys.argv[2])
+   PY
    ```
 
-   **Expect.** `exit=0`. The first list is
-   `['cert', 'signature', 'timestamp', 'tlog']`, and the second is
-   `['body', 'checkpoint', 'hashes', 'log_index']`. A `log_index` key at the
-   top level, or a missing `timestamp` or `checkpoint`, is the defect this
-   step catches.
+   **Expect.** `exit=0`. The lines are
+   `application/vnd.dev.sigstore.bundle.v0.3+json`,
+   `['mediaType', 'messageSignature', 'verificationMaterial']`,
+   `['certificate', 'timestampVerificationData', 'tlogEntries']`,
+   `1 {'kind': 'hashedrekord', 'version': '0.0.2'} ['checkpoint', 'hashes', 'logIndex', 'rootHash', 'treeSize']`,
+   `1`, and `SHA2_256 True`: the bundle carries the leaf certificate alone, one
+   Rekor v2 entry with its inclusion proof and checkpoint, one timestamp, and a
+   message signature over the digest that `$H` encodes. A `dsseEnvelope`
+   member, a missing timestamp or checkpoint, or the 0.7.0 keys `cert`, `tlog`,
+   and `timestamp` at the top level are the defects this step catches. S149
+   step 8 shows offline that 0.8.0 refuses the 0.7.0 envelope.
 
 3. Verify with the matching policy and with the network blocked for Rekor and
    the timestamp authority.
@@ -9531,7 +9615,7 @@ credentialed lane mints, and it writes every signature into a public log.
    ```
 
    **Expect.** `sign failed:` with `sigstore-keyless not configured`, then
-   `exit=1`, and no envelope on stdout.
+   `exit=1`, and no bundle on stdout.
 
 7. Start `podium-mcp` under `sigstore-keyless`, under the default policy and
    under `never`.
@@ -10203,7 +10287,7 @@ reading `none` where a credential is set means the credential was lost, and a
     unset PODIUM_S89_UNSET
     PODIUM_SQLITE_PATH="$WORK/declared3.db" podium serve --standalone --no-embeddings \
       --config "$WORK/declared3.yaml" --bind 127.0.0.1:8196 > "$WORK/declared3.log" 2>&1; echo "exit=$?"
-    grep -c "source.git.token" "$WORK/declared3.log"
+    grep 'config.invalid' "$WORK/declared3.log" | sed "s|$WORK/||"
     kill "$REMOTE"; wait "$REMOTE" 2>/dev/null
     ```
 
@@ -10213,7 +10297,10 @@ reading `none` where a credential is set means the credential was lost, and a
     `remote.log` is `Basic ` followed by the printed value, which shows that the
     declared credential reached the remote. The second and third starts print a
     non-zero `exit=`. The second log's first count is `1` or more, and its
-    `s89-token` count is `0`. The third log names `source.git.token`. A refused
+    `s89-token` count is `0`. The third log carries one `config.invalid` line
+    that names `declared3.yaml`, line `4`, and the variable
+    `PODIUM_S89_UNSET`: a `${NAME}` reference whose variable holds no value
+    refuses the start before the layer's keys are read. A refused
     first start, or a second or third registry that listens on 8196, is a
     defect.
 
@@ -11032,9 +11119,10 @@ with `details.constraint: "extends_removed"`, that a child an earlier release
 stored stops serving after the upgrade while its earlier version and the
 lower layer's copy of a same-ID overlay serve, and that a `podium-mcp` in
 `offline-first` that cached the merged child from the earlier registry keeps
-serving it until `podium cache prune` clears the cache, after which its
-revision mark refuses the older version until `podium cache reset-revisions`
-clears the mark.
+serving it until `podium cache prune` clears the cache, after which the
+registry's version 3 answer for the older version is accepted, because the
+mark that the earlier registry's version 2 answer set does not apply to a
+version 3 answer, and `podium cache reset-revisions` deletes both marks.
 
 **Covers.** The §4.6 no-inheritance rule and same-ID copies, §7.3.1 ingest
 outcome, §13.11.3 removed inheritance, §7.2 entity tag, and the §6.5 content
@@ -11205,7 +11293,8 @@ still serves `extends:`.
    mcp_load "$WORK/out-warm"
    podium cache prune --dir "$WORK/mcp" --days 0
    mcp_load "$WORK/out-pruned"
-   grep -o 'materialize.stale_resolution' "$WORK/out-pruned.out"
+   grep -c 'materialize.stale_resolution' "$WORK/out-pruned.out"
+   grep -o '"layer":"team"' "$WORK/out-pruned.out" | sort -u
    podium cache reset-revisions --dir "$WORK/mcp" ops/c; echo "exit=$?"
    mcp_load "$WORK/out-reset"
    ```
@@ -11216,16 +11305,22 @@ still serves `extends:`.
    CHANGELOG states.
    After the prune the bridge finds no cached content and calls the
    registry, which serves `ops/c` 1.0.0 at an ingest time below the mark
-   step 3 recorded. The bridge refuses the load and writes no file, so the
-   pruned load's `grep` reports a missing `ARTIFACT.md`, and
-   `out-pruned.out` holds `materialize.stale_resolution`. The reset prints
-   `cache: reset 1 revision mark(s)` and `exit=0`, and the third load
-   prints `version: 1.0.0` with no `tags:` line and no `- base` entry.
-   `version: 2.0.0` after the prune means the prune left the merged record
-   in place. `version: 1.0.0` before the reset means the bridge did not
-   compare the answer with its revision mark. A cache filled by a `v0.5.2`
-   bridge is a miss under the 0.6.0 cache layout and does not reproduce the
-   warm load.
+   step 3 recorded. The `v0.5.2` registry of step 3 answered with a version
+   2 delivery record, which attests no layer, so the bridge recorded that
+   mark under the reserved layer key. The upgraded registry answers with a
+   version 3 record that frames the layer `team`, and the bridge compares a
+   version 3 answer only with the mark of its own credential scope and
+   layer, which holds none. The pruned load therefore prints
+   `version: 1.0.0` with no `tags:` line and no `- base` entry, the first
+   `grep` prints `0`, and the second prints `"layer":"team"`. The reset
+   prints `cache: reset 2 revision mark(s)`, the reserved-key mark of step
+   3 and the `team` mark of the pruned load, and `exit=0`, and the third
+   load prints `version: 1.0.0`. `version: 2.0.0` after the prune means the
+   prune left the merged record in place. A `materialize.stale_resolution`
+   after the prune means the bridge compared a version 3 answer with the
+   mark of a version 2 answer, which the per-layer marks exclude. A cache
+   filled by a `v0.5.2` bridge is a miss under the current cache layout and
+   does not reproduce the warm load.
 
 8. Clean up.
 
@@ -12745,9 +12840,11 @@ scenario catches.
 ## S109: `command` and `context` are refused, stored rows of either type stop serving after an upgrade, hand-converted skills lint clean and serve, and user-invoked skills carry each harness's control
 
 **Goal.** Validate that lint, a filesystem-source sync, and ingest refuse an
-`ARTIFACT.md` of a removed type with `type_removed`, that a 0.7.0 registry
-serves no row of a removed type that 0.6.0 stored and that a cached newer
-`latest` is refused until its revision mark is reset, that
+`ARTIFACT.md` of a removed type with `type_removed`, that the current
+registry serves no row of a removed type that 0.6.0 stored, that a cached
+newer `latest` is served until the cache is pruned and the older version 3
+answer is then accepted over the mark of the 0.6.0 registry's version 2
+answer, that
 a layer converted by hand as the upgrade notes describe lints clean and
 serves, and that each harness receives the user-only control or the command-file
 fallback for a user-invoked skill.
@@ -12911,7 +13008,7 @@ address for both, because a revision mark is keyed by the registry URL.
    mcp_load "$WORK/out-warm"
    podium cache prune --dir "$WORK/mcp-cache" --days 0
    mcp_load "$WORK/out-pruned"
-   grep -o 'materialize.stale_resolution' "$WORK/out-pruned.out" | sort -u
+   grep -c 'materialize.stale_resolution' "$WORK/out-pruned.out"
    podium cache reset-revisions --dir "$WORK/mcp-cache" ops/mixed; echo "exit=$?"
    mcp_load "$WORK/out-reset"
    ```
@@ -12920,13 +13017,18 @@ address for both, because a revision mark is keyed by the registry URL.
    the cached command body, because `offline-first` serves a cached record
    without calling the registry, as the upgrade notes state. After the prune
    the bridge calls the registry, which serves `ops/mixed` 1.0.0 at an ingest
-   time below the mark step 2 recorded. The bridge refuses the load and
-   writes no file, so the pruned load's `grep` reports a missing
-   `ARTIFACT.md`, and the next line prints `materialize.stale_resolution`.
-   The reset prints `cache: reset 1 revision mark(s)` and `exit=0`, and the
-   third load prints `type: skill` and `version: 1.0.0`. `version: 1.0.0`
-   before the reset means the bridge did not compare the answer with its
-   revision mark.
+   time below the mark step 2 recorded. That mark came from the 0.6.0
+   registry's version 2 delivery record, which attests no layer, so the
+   bridge keeps it under the reserved layer key, and it compares the current
+   registry's version 3 answer, which frames the layer `reg`, only with the
+   mark of that layer, which holds none. The pruned load prints
+   `type: skill` and `version: 1.0.0`, and the `grep` prints `0`. The reset
+   prints `cache: reset 2 revision mark(s)`, the reserved-key mark of step 2
+   and the `reg` mark of the pruned load, and `exit=0`, and the third load
+   prints `type: skill` and `version: 1.0.0`. `type: command` after the
+   prune means the prune left the cached record in place, and a
+   `materialize.stale_resolution` means the bridge compared a version 3
+   answer with the mark of a version 2 answer.
 
 6. Convert `ops/cmd`, `ops/ref`, and `ops/mixed` by hand as the upgrade-notes
    procedure describes. Each `SKILL.md` takes the directory name as `name`,
@@ -13589,19 +13691,19 @@ lines, the search response, and the written file together.
 
 ---
 
-## S115: The usage report survives an upgrade from 0.6.0, a rollback to 0.6.0, and a second upgrade on SQLite and on Postgres
+## S115: The usage report survives an upgrade from 0.6.0, a rollback to 0.6.0 by backup restore, and a second upgrade on SQLite and on Postgres
 
-**Goal.** Validate that this build starts on a database 0.6.0 created and adds the `usage_daily` table, that 0.6.0 starts on a database this build has written to and serves it while leaving the usage rows untouched, and that a second upgrade adds to the rows the first one wrote. The scenario runs the round trip on SQLite and on a Postgres org schema.
+**Goal.** Validate that this build starts on a database 0.6.0 created and adds the `usage_daily` table, that a rollback to 0.6.0 restores the backup taken before the upgrade and serves it, and that a second upgrade from the restored database counts again from that backup. This build is a rollback floor for the per-layer keys, so no earlier release runs on a database it has written: the rollback restores the backup, and the counts this build stored after the upgrade are lost with it. The scenario runs the round trip on SQLite and on a Postgres org schema, where each upgrade runs `layer-keys migrate` before the first start.
 
-**Covers.** The §8.7 usage storage and retention pass across releases, the §13.4 additive migration of the `usage_daily` table, and the rollback behavior that the 0.7.0 upgrade notes state for the usage report.
+**Covers.** The §8.7 usage storage and retention pass across releases, the §13.4 additive migration of the `usage_daily` table, the §13.4 key migrations and rollback floor, and the backup restore that the 0.8.0 upgrade notes state for a rollback.
 
-**Why by hand.** The automated suites run one build against a database that build created. A table that an earlier release refuses, a startup retention pass that fails on an org schema an earlier release created, and counts lost across a rollback appear only when two releases take turns on the same database.
+**Why by hand.** The automated suites run one build against a database that build created. A table that an earlier release refuses, a startup retention pass that fails on an org schema an earlier release created, a key migration that a Postgres start refuses to run, and a restore that leaves state behind appear only when two releases take turns on the same database.
 
 **Prerequisites.** `sqlite3`, `jq`, Docker with the `make services-up` stack for step 6, and the `v0.6.0` tag in the checkout. The scenario binds 127.0.0.1:8179.
 
 **Steps.**
 
-1. Run the isolation block from "Per-scenario isolation" above. Build 0.6.0 from its tag into `$WORK/old`, author a one-layer root, and define `phase`, which serves the root with one binary, sends a load, a sync, and a search, reads `GET /v1/usage` after the flush, and stops the server.
+1. Run the isolation block. Build 0.6.0 from its tag into `$WORK/old`, author a one-layer root, and define `phase`, which serves the root with one binary, sends a load, a sync, and a search, reads `GET /v1/usage` after the flush, and stops the server.
 
    ```bash
    git -C "$PODIUM_REPO" worktree add --detach "$WORK/v060" v0.6.0
@@ -13645,35 +13747,39 @@ lines, the search response, and the written file together.
 
    **Expect.** `load 200`, `sync 200`, `["ops/greet","ops/farewell"]`, and `usage 404`, because 0.6.0 has no usage report. The `sqlite3` query prints nothing.
 
-3. Upgrade: serve the same database with this build and read the stored rows.
+3. Upgrade: back up the stopped database, serve it with this build, and read the stored rows and the key migration records.
 
    ```bash
+   sqlite3 "$PODIUM_SQLITE_PATH" ".backup '$WORK/backup1.db'"
    phase "$NEW" s2 --standalone
    rows
+   sqlite3 "$PODIUM_SQLITE_PATH" "SELECT name FROM data_migrations WHERE name LIKE 'layer-%' OR name LIKE 'vector-keys-%' ORDER BY 1"
    ```
 
-   **Expect.** `load 200`, `sync 200`, the same search line, `usage 200`, and `[{"artifact_id":"ops/greet","loads":1,"syncs":0,"search_hits":1},{"artifact_id":"ops/farewell","loads":0,"syncs":1,"search_hits":1}]`. `rows` prints four rows: `ops/farewell|cli|claude-code|0|1|0`, `ops/farewell|unknown|unknown|0|0|1`, `ops/greet|mcp|claude-code|1|0|0`, and `ops/greet|unknown|unknown|0|0|1`. The search sends no `X-Podium-Client` header, so its hits count under `unknown`. A server that exits in `server_alive`, or a report without the counts, is the defect.
+   **Expect.** `load 200`, `sync 200`, the same search line, `usage 200`, and `[{"artifact_id":"ops/greet","loads":1,"syncs":0,"search_hits":1},{"artifact_id":"ops/farewell","loads":0,"syncs":1,"search_hits":1}]`. `rows` prints four rows: `ops/farewell|cli|claude-code|0|1|0`, `ops/farewell|unknown|unknown|0|0|1`, `ops/greet|mcp|claude-code|1|0|0`, and `ops/greet|unknown|unknown|0|0|1`. The search sends no `X-Podium-Client` header, so its hits count under `unknown`. The records list `layer-copies-1`, `layer-keys-1`, `layer-order-scale`, and `vector-keys-1`: the database sits in the directory of the signing key file, so this build's first start ran the key migrations after it bound its address. A server that exits in `server_alive`, or a report without the counts, is the defect.
 
-4. Roll back: serve the same database with 0.6.0 and read the rows again.
+4. Roll back: restore the step 3 backup and serve it with 0.6.0.
 
    ```bash
+   sqlite3 "$PODIUM_SQLITE_PATH" ".restore '$WORK/backup1.db'"
+   sqlite3 "$PODIUM_SQLITE_PATH" "SELECT count(*) FROM sqlite_master WHERE name = 'usage_daily'"
    phase "$OLD" s3 --standalone
-   rows
    ```
 
-   **Expect.** `load 200`, `sync 200`, the same search line, and `usage 404`. `rows` prints the same four rows as step 3, because 0.6.0 neither counts nor removes usage. A 0.6.0 that refuses to start on the newer database is the defect. `$WORK/s3.log` can carry `audit integrity ALERT: hash-chain gap detected: audit: chain broken at index <n>: Hash mismatch`, where index `<n>` is the first record that carries `schema_version`. 0.6.0 cannot recompute the hash of a record 0.7.0 wrote, as the upgrade notes' audit chain verification after a rollback describes, and step 5's 0.7.0 start reports no break. The alert is not a defect of this scenario.
+   **Expect.** The count is `0`, because the backup predates the upgrade. `load 200`, `sync 200`, the same search line, and `usage 404`. A 0.6.0 that refuses to start on the restored database is the defect. The counts step 3 stored are gone with the restore, as the upgrade notes' table of what a rollback loses states for usage counts. Starting 0.6.0 on the step 3 database itself instead of the backup is outside the procedure, because 0.8.0 is a rollback floor.
 
-5. Upgrade again, read the rows, and read the `context.results` member of each `artifacts.searched` record for the query.
+5. Upgrade again from the restored database, read the rows, and read the `context.results` member of each `artifacts.searched` record for the query.
 
    ```bash
+   sqlite3 "$PODIUM_SQLITE_PATH" ".backup '$WORK/backup2.db'"
    phase "$NEW" s4 --standalone
    rows
    grep '"artifacts.searched"' "$PODIUM_AUDIT_LOG_PATH" | jq -r 'select(.context.query == "session") | .context.results // "none"'
    ```
 
-   **Expect.** `usage 200` and a report in which every count from step 3 is doubled. `rows` prints the four rows of step 3 with each count doubled, so the request served by 0.6.0 in step 4 is absent and the counts from step 3 survived it. The audit query prints four lines in order: `none`, a JSON array of two `{"artifact_id":...,"layer":"team"}` objects, `none`, and the same array. The `none` lines are the searches 0.6.0 served.
+   **Expect.** `usage 200` and the step 3 report with the same single counts, because the second upgrade starts from the restored backup, which holds no usage, and 0.6.0 counted nothing in step 4. `rows` prints the four rows of step 3. The audit log is a file that the restore does not touch, so the query prints four lines in order: `none`, a JSON array of two `{"artifact_id":...,"layer":"team"}` objects, `none`, and the same array. The `none` lines are the searches 0.6.0 served.
 
-6. Repeat the round trip on a throwaway Postgres database. A fresh `HOME` keeps the standalone files the SQLite steps bootstrapped out of the Postgres runs.
+6. Repeat the round trip on a throwaway Postgres database. A fresh `HOME` keeps the standalone files the SQLite steps bootstrapped out of the Postgres runs. On Postgres no start runs the key migrations, so each upgrade first checks that this build refuses the 0.6.0 database, then backs it up with `pg_dump` and runs `podium-server layer-keys migrate`.
 
    ```bash
    (cd "$PODIUM_REPO" && make services-up)
@@ -13682,21 +13788,34 @@ lines, the search response, and the written file together.
    export HOME="$WORK/home-pg"; mkdir -p "$HOME"
    export PODIUM_REGISTRY_STORE=postgres PODIUM_POSTGRES_DSN="postgres://podium:podium@127.0.0.1:5432/$DB?sslmode=disable"
    unset PODIUM_SQLITE_PATH
+   upgrade() {   # upgrade <dump file>: refused start, backup, migration
+     "$NEW/podium" serve --strict --no-embeddings --layer-path "$WORK/root" --bind 127.0.0.1:8179 > "$WORK/refused.log" 2>&1
+     echo "refused exit=$? $(grep -o 'config\.[a-z_]*' "$WORK/refused.log" | sort -u)"
+     docker exec podium-postgres pg_dump -U podium -d "$DB" > "$1"
+     "$NEW/podium-server" layer-keys migrate | tail -n 1
+   }
+   restore() {   # restore <dump file>
+     docker exec podium-postgres psql -q -U podium -d podium -c "DROP DATABASE $DB WITH (FORCE)" -c "CREATE DATABASE $DB"
+     docker exec -i podium-postgres psql -q -U podium -d "$DB" < "$1" > /dev/null
+   }
    phase "$OLD" pg1 --strict
+   upgrade "$WORK/pg-backup1.sql"
    phase "$NEW" pg2 --strict
+   restore "$WORK/pg-backup1.sql"
    phase "$OLD" pg3 --strict
+   upgrade "$WORK/pg-backup2.sql"
    phase "$NEW" pg4 --strict
    SCHEMA=$(docker exec podium-postgres psql -U podium -d "$DB" -At -c "SELECT table_schema FROM information_schema.tables WHERE table_name = 'usage_daily'")
    echo "$SCHEMA"
    docker exec podium-postgres psql -U podium -d "$DB" -At -c "SELECT artifact_id, client_kind, harness, loads, syncs, search_hits FROM \"$SCHEMA\".usage_daily ORDER BY 1, 2, 3"
    ```
 
-   **Expect.** The four phases print what steps 2 through 5 printed, in the same order: `usage 404`, the single counts, `usage 404`, and the doubled counts. `pg2` is this build's first start on an org schema that 0.6.0 created, so its startup retention pass meets the schema before `usage_daily` exists, and a `pg2` that exits in `server_alive` is the defect. `$SCHEMA` is a single `org_` schema, and the last query prints the four doubled rows of step 5.
+   **Expect.** The four phases print what steps 2 through 5 printed, in the same order: `usage 404`, the single counts, `usage 404`, and the single counts again. Each `upgrade` prints `refused exit=1 config.layer_keys_migration_required` and a `layer-keys:` summary line that counts the parts it committed, six for a database with one tenant. `pg2` is this build's first start on an org schema that 0.6.0 created, so its startup retention pass meets the schema before `usage_daily` exists, and a `pg2` that exits in `server_alive` is the defect. `$SCHEMA` is a single `org_` schema, and the last query prints the four single rows of step 5.
 
 **Cleanup.**
 
 ```bash
-docker exec podium-postgres psql -U podium -d podium -c "DROP DATABASE IF EXISTS $DB"
+docker exec podium-postgres psql -U podium -d podium -c "DROP DATABASE IF EXISTS $DB WITH (FORCE)"
 git -C "$PODIUM_REPO" worktree remove --force "$WORK/v060"
 rm -rf "$WORK"
 ```
