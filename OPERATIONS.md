@@ -247,6 +247,8 @@ make test-live          # full Go suite with env vars pointing at the local serv
 make services-down      # stop the services (keeps volumes)
 ```
 
+The `make` targets run Compose under the project name `podium`, whatever the checkout's directory is called, because the compose file pins container names such as `podium-postgres`. A git worktree or a clone in another directory therefore manages the same containers and volumes as a checkout named `podium`, and `make services-up` from it reuses that stack rather than failing on a container-name conflict. Set `COMPOSE_PROJECT_NAME` to use another project name.
+
 `make test-live` sets the Postgres + S3 variables inline; you don't need to source anything. For ad-hoc commands (`go test ./pkg/objectstore/...`), copy `.env.example` to `.env.local` and source it from your shell or direnv.
 
 Need a different backend (managed Postgres, real S3, etc.)? Override the `LIVE_*` make variables on the command line:
