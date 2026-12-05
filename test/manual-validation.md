@@ -399,8 +399,9 @@ skill and a reference skill, and the Claude Code adapter across all of them.
 adapter into that harness's layout, and that `--harness none` writes raw
 artifacts.
 
-**Covers.** The claude-code, cursor, gemini, and codex adapters, and the `none`
-adapter.
+**Covers.** The claude-code, cursor, gemini, and codex adapters, the `none`
+adapter, and two artifacts whose IDs share a last segment, which write one
+agent file and one MCP server entry.
 
 **Steps.**
 
@@ -422,6 +423,26 @@ adapter.
    done
    ```
 
+4. Create a registry in which `dev/` and `ops/` each hold an agent `plain` and
+   an mcp-server `db` with no `name`, and materialize it through claude-code
+   and codex.
+
+   ```bash
+   for NS in dev ops; do
+     podium artifact scaffold --type agent --description "Plain agent from $NS" "$WORK/reg-leaf/$NS/plain"
+     podium artifact scaffold --type mcp-server --server-identifier "npx:@acme/$NS-db" --description "Database tools from $NS" "$WORK/reg-leaf/$NS/db"
+   done
+   for H in claude-code codex; do
+     mkdir -p "$WORK/leaf-$H"
+     podium sync --registry "$WORK/reg-leaf" --harness "$H" --target "$WORK/leaf-$H" 2>"$WORK/leaf-$H.err"
+     echo "=== $H exit $? ==="; grep materialize.output_conflict "$WORK/leaf-$H.err"
+   done
+   grep -c "Plain agent from ops" "$WORK/leaf-claude-code/.claude/agents/plain.md"
+   cat "$WORK/leaf-claude-code/.mcp.json"
+   grep -c '^\[mcp_servers.db\]' "$WORK/leaf-codex/.codex/config.toml"
+   grep -c "dev-db" "$WORK/leaf-codex/.codex/config.toml"
+   ```
+
 **Expected.**
 
 - Each harness run succeeds and writes into its own target directory.
@@ -432,6 +453,20 @@ adapter.
   harness-specific wrapper directory. This is the documented behavior of the
   `none` adapter, so the absence of a `.claude`-style directory under
   `out-none` is correct.
+- In step 4, `dev/plain` and `ops/plain` write one agent file and `dev/db` and
+  `ops/db` write one server entry named `db`. Both syncs exit 0, and the ID
+  that sorts last byte for byte, `ops/*`, replaces the output of `dev/*`. The
+  claude-code run prints
+  `materialize.output_conflict (file): ops/plain replaces the output of dev/plain at .claude/agents/plain.md`
+  and
+  `materialize.output_conflict (entry): ops/db replaces the output of dev/db at mcpServers.db in .mcp.json`,
+  and the codex run prints the lines for `.codex/agents/plain.toml` and for
+  `mcp_servers.db in .codex/config.toml`.
+- The first `grep -c` prints `1`. `.mcp.json` holds one `db` server whose
+  `args` is `["@acme/ops-db"]` alone, and its `x-podium` object lists `ops/db`
+  alone. `.codex/config.toml` defines `[mcp_servers.db]` once, so the next
+  `grep -c` prints `1`, and the last prints `0`, because the `dev/db` block is
+  not written.
 
 **Cleanup.** `rm -rf "$WORK"`.
 
