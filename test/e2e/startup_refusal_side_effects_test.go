@@ -62,8 +62,11 @@ func refusalCases() []refusalCase {
 		{name: "provider without a verifier", code: "config.identity_provider_unverified", env: identity(
 			"PODIUM_IDENTITY_PROVIDER=oauth-device-code")},
 		{name: "strict with no configuration", code: "--strict (or PODIUM_NO_AUTOSTANDALONE) requires explicit setup",
-			// A --bind flag counts as explicit configuration, so the case binds
-			// the default address, which the refusal comes before.
+			// A --bind flag counts as explicit configuration, so the case leaves
+			// the default address 127.0.0.1:8080 in effect. The refusal comes
+			// before the bind; a regression would serve on that address until
+			// the run's deadline, and the in-process test in serverboot aborts
+			// such a run at the bind instead.
 			env: identity(), args: []string{"serve", "--strict"}},
 		{name: "signing key outside the store directory", code: "PODIUM_SIGN_KEY_PATH is unset",
 			env: func(_ *testing.T, _, scratch string) []string {
@@ -96,6 +99,21 @@ func refusalCases() []refusalCase {
 			"PODIUM_WEBHOOK_ALLOWED_TARGETS=10.0.0.0/99")},
 		{name: "tracing exporter", code: "unknown PODIUM_TRACING value", env: identity(
 			"PODIUM_TRACING=jaeger")},
+		{name: "anchor key path is the signing key path", code: "config.audit_anchor_key_shared",
+			env: func(_ *testing.T, _, scratch string) []string {
+				key := filepath.Join(scratch, "keys", "registry.key")
+				return []string{"PODIUM_SIGN_KEY_PATH=" + key, "PODIUM_AUDIT_SIGNING_KEY_PATH=" + key,
+					"PODIUM_AUDIT_ANCHOR_INTERVAL_SECONDS=60"}
+			}, outside: []string{"keys"}},
+		{name: "missing layer path", code: "open layer path",
+			env:  identity(),
+			args: []string{"serve", "--standalone", "--layer-path", "/nonexistent/podium-registry", "--bind", "127.0.0.1:0"}},
+		{name: "missing declared local path", code: "ingest declared layer absent from",
+			env: func(t *testing.T, _, scratch string) []string {
+				return []string{"PODIUM_CONFIG_FILE=" + writeScratch(t, scratch, "registry.yaml",
+					"registry:\n  layers:\n    - id: absent\n      source:\n        local:\n          path: "+
+						filepath.Join(scratch, "absent-layer")+"\n")}
+			}},
 	}
 }
 
@@ -127,6 +145,9 @@ func TestStartupRefusal_WritesNothing(t *testing.T) {
 				"PODIUM_RUNTIME_KEYS_PATH=",
 				"PODIUM_TRACING=",
 				"PODIUM_NO_AUTOSTANDALONE=",
+				"PODIUM_SIGN_KEY_PATH=",
+				"PODIUM_AUDIT_SIGNING_KEY_PATH=",
+				"PODIUM_AUDIT_ANCHOR_INTERVAL_SECONDS=",
 			}, tc.env(t, home, scratch)...)
 			args := tc.args
 			if args == nil {

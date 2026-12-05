@@ -1073,7 +1073,9 @@ func run(ctx context.Context, stop func()) error {
 	// later start.
 	configuredBind := cfg.bind
 	if bootListenHook != nil {
-		bootListenHook(configuredBind)
+		if err := bootListenHook(configuredBind); err != nil {
+			return err
+		}
 	}
 	ln, bindErr := net.Listen("tcp", configuredBind)
 	if bindErr == nil {

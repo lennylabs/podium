@@ -1,10 +1,14 @@
 package serverboot
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 
 	"github.com/lennylabs/podium/pkg/audit"
 	"github.com/lennylabs/podium/pkg/identity"
+	"github.com/lennylabs/podium/pkg/layer/source"
+	"github.com/lennylabs/podium/pkg/registry/filesystem"
 	"github.com/lennylabs/podium/pkg/store"
 	"github.com/lennylabs/podium/pkg/tracing"
 	"github.com/lennylabs/podium/pkg/webhook"
@@ -40,9 +44,10 @@ type startPreflight struct {
 // and install no identity provider, webhook worker, or tracer.
 //
 // A refusal that needs the store, the network, or a write stays in run: the
-// §13.4 and §13.10 store refusals, the signing and anchor key loads, the
-// audit file destination's open, the bootstrap ingest, and the oidc-jwt
-// discovery fetch.
+// §13.4 and §13.10 store refusals, the signing and anchor key loads and the
+// comparison of two key files that hold one key, the audit file
+// destination's open, the bootstrap ingest of a layer path that exists, and
+// the oidc-jwt discovery fetch.
 //
 // Spec: §13.12 (Values the registry refuses)
 func preflightStart(cfg *Config) (startPreflight, error) {
@@ -54,7 +59,11 @@ func preflightStart(cfg *Config) (startPreflight, error) {
 	if err := refuseUnpersistedSigningKey(cfg); err != nil {
 		return startPreflight{}, err
 	}
-	if err := auditConfigError(cfg); err != nil {
+	fileDest, err := auditConfigError(cfg)
+	if err != nil {
+		return startPreflight{}, err
+	}
+	if err := sharedAnchorKeyPathError(cfg, fileDest); err != nil {
 		return startPreflight{}, err
 	}
 	scrubber, err := cfg.piiRedaction.BuildScrubber()
@@ -62,6 +71,9 @@ func preflightStart(cfg *Config) (startPreflight, error) {
 		return startPreflight{}, fmt.Errorf("pii redaction config: %w", err)
 	}
 	if err := cfg.declaredLayerEntriesErr(); err != nil {
+		return startPreflight{}, err
+	}
+	if err := cfg.layerPathsErr(); err != nil {
 		return startPreflight{}, err
 	}
 	// The tenant a single-tenant token binds to is known only once the store
@@ -158,7 +170,34 @@ func (c *Config) declaredLayerEntriesErr() error {
 }
 
 // bootListenHook, when set, receives the address each run is about to bind,
-// just before the bind. It is a test seam: the refusal tests assert that a
-// start the configuration refuses never reaches the bind (§13.12).
-// Production leaves it nil.
-var bootListenHook func(addr string)
+// just before the bind, and a non-nil error it returns ends the run before
+// the bind. It is a test seam: the refusal tests assert that a start the
+// configuration refuses never reaches the bind (§13.12), and abort a run
+// that does, so a regression starts no registry. Production leaves it nil.
+var bootListenHook func(addr string) error
+
+// layerPathsErr refuses a PODIUM_LAYER_PATH, and a declared local layer's
+// source.local.path, that does not exist. Each is a path the configuration
+// names, and a stat reads and writes nothing, so the refusal comes before the
+// store opens rather than at the layer's startup ingest. Each refusal carries
+// the message its ingest would have: bootstrapLayerPath's for the layer path,
+// and the ingest's ingest.source_unreachable for a declared layer.
+//
+// Spec: §7.3.1 (Declared layers), §13.10 (--layer-path modes), §13.12
+func (c *Config) layerPathsErr() error {
+	if c.layerPath != "" {
+		if err := filesystem.CheckRoot(c.layerPath); err != nil {
+			return fmt.Errorf("open layer path %s: %w", c.layerPath, err)
+		}
+	}
+	for _, entry := range c.declaredLayers {
+		if entry.Source.Local == nil {
+			continue
+		}
+		path := entry.Source.Local.Path
+		if _, err := fs.Stat(source.ConfinedFS(path), "."); errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("ingest declared layer %s from %s: %w: %v", entry.ID, path, source.ErrSourceUnreachable, err)
+		}
+	}
+	return nil
+}

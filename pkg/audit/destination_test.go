@@ -127,7 +127,7 @@ func TestOpen_RefusesUnusableConfiguration(t *testing.T) {
 				t.Fatalf("Open returned a stream with its error")
 			}
 			// CheckConfig makes the same refusal without opening anything.
-			if cerr := CheckConfig(tc.value, tc.opts); cerr == nil || cerr.Error() != err.Error() {
+			if _, cerr := CheckConfig(tc.value, tc.opts); cerr == nil || cerr.Error() != err.Error() {
 				t.Errorf("CheckConfig(%q) = %v, want Open's error %q", tc.value, cerr, err)
 			}
 			msg := err.Error()
@@ -336,14 +336,21 @@ func TestOpenOptions_NonPositiveQueueBoundTakesDefault(t *testing.T) {
 	}
 }
 
-// Spec: §8.3, §13.12 — CheckConfig accepts a usable list and creates none of
+// Spec: §8.3, §13.12 — CheckConfig accepts a usable list, creates none of
 // the files it names, so a start that a later configuration check refuses
-// leaves no audit file behind.
+// leaves no audit file behind, and reports whether the list names a file
+// destination.
 func TestCheckConfig_AcceptsUsableListAndWritesNothing(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "sub", "audit.log")
-	if err := CheckConfig(path+",https://h.acme.com/x,stdout", OpenOptions{}); err != nil {
-		t.Fatalf("CheckConfig = %v, want nil", err)
+	fileDest, err := CheckConfig(path+",https://h.acme.com/x,stdout", OpenOptions{})
+	if err != nil || !fileDest {
+		t.Fatalf("CheckConfig = %v, %v; want a file destination and nil", fileDest, err)
+	}
+	for value, want := range map[string]bool{"": true, "stdout": false, "https://h.acme.com/x,stdout": false} {
+		if got, err := CheckConfig(value, OpenOptions{}); err != nil || got != want {
+			t.Errorf("CheckConfig(%q) = %v, %v; want %v, nil", value, got, err, want)
+		}
 	}
 	if _, err := os.Stat(filepath.Dir(path)); !os.IsNotExist(err) {
 		t.Errorf("CheckConfig created %s: %v", filepath.Dir(path), err)

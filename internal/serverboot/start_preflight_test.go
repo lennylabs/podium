@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -28,6 +29,7 @@ func preflightEnv(t *testing.T) string {
 		"PODIUM_AUDIT_LOG_PATH", "PODIUM_AUDIT_QUEUE_MAX_BYTES", "PODIUM_AUDIT_HEADERS_FILE",
 		"PODIUM_SCIM_TOKENS", "PODIUM_WEBHOOK_ALLOWED_TARGETS", "PODIUM_TRACING",
 		"PODIUM_SIGN", "PODIUM_SIGN_KEY_PATH", "PODIUM_TRUSTED_PROXY_SECRET",
+		"PODIUM_AUDIT_SIGNING_KEY_PATH", "PODIUM_AUDIT_ANCHOR_INTERVAL_SECONDS",
 		"OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
 	} {
 		t.Setenv(k, "")
@@ -118,7 +120,33 @@ func preflightRefusals() []preflightRefusal {
 		{"oidc-jwt audience", "config.oidc_jwt_audience_unset", setenv(
 			"PODIUM_IDENTITY_PROVIDER=oidc-jwt", "PODIUM_OAUTH_ISSUER=https://idp.acme.com")},
 		{"provider without a verifier", "config.identity_provider_unverified", setenv("PODIUM_IDENTITY_PROVIDER=oauth-device-code")},
+		{"anchor key path is the signing key path", "config.audit_anchor_key_shared: PODIUM_AUDIT_SIGNING_KEY_PATH and PODIUM_SIGN_KEY_PATH both resolve to", func(t *testing.T, scratch string) {
+			sharedKeyPathEnv(t, filepath.Join(scratch, "keys", "registry.key"))
+		}},
+		{"anchor key file is the signing key file", "which the registry signing key file at", func(t *testing.T, scratch string) {
+			path := filepath.Join(scratch, "existing-keys", "registry.key")
+			if _, err := generateKeyFile(path); err != nil {
+				t.Fatal(err)
+			}
+			sharedKeyPathEnv(t, path)
+		}},
+		{"missing layer path", "open layer path", func(t *testing.T, scratch string) {
+			t.Setenv("PODIUM_LAYER_PATH", filepath.Join(scratch, "absent-registry"))
+		}},
+		{"missing declared local path", "source: unreachable: open ", func(t *testing.T, scratch string) {
+			preflightConfigFile("registry:\n  layers:\n    - id: a\n      source:\n        local:\n          path: "+
+				filepath.Join(scratch, "absent-layer")+"\n")(t, scratch)
+		}},
 	}
+}
+
+// sharedKeyPathEnv names path as both the registry signing key and the audit
+// anchor key, with anchoring on and the default file destination.
+func sharedKeyPathEnv(t *testing.T, path string) {
+	t.Helper()
+	t.Setenv("PODIUM_SIGN_KEY_PATH", path)
+	t.Setenv("PODIUM_AUDIT_SIGNING_KEY_PATH", path)
+	t.Setenv("PODIUM_AUDIT_ANCHOR_INTERVAL_SECONDS", "60")
 }
 
 // Spec: §13.12 (Values the registry refuses), §6.3.2, §6.3.3, §13.10 — each
@@ -195,8 +223,14 @@ func TestRun_ConfigRefusalPrecedesEverySideEffect(t *testing.T) {
 			}
 			scratch := t.TempDir()
 			tc.set(t, scratch)
+			// The hook aborts the run, so a regression that reaches the bind
+			// fails here rather than starting a registry on the default
+			// address, which the strict case leaves in effect.
 			var bound []string
-			bootListenHook = func(addr string) { bound = append(bound, addr) }
+			bootListenHook = func(addr string) error {
+				bound = append(bound, addr)
+				return errors.New("test: run reached the bind")
+			}
 			t.Cleanup(func() { bootListenHook = nil })
 
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -208,7 +242,7 @@ func TestRun_ConfigRefusalPrecedesEverySideEffect(t *testing.T) {
 			if len(bound) > 0 {
 				t.Errorf("run reached the bind of %v before the refusal", bound)
 			}
-			for _, dir := range []string{filepath.Join(home, ".podium"), filepath.Join(home, "podium-artifacts"), filepath.Join(scratch, "db")} {
+			for _, dir := range []string{filepath.Join(home, ".podium"), filepath.Join(home, "podium-artifacts"), filepath.Join(scratch, "db"), filepath.Join(scratch, "keys")} {
 				if _, err := os.Stat(dir); !os.IsNotExist(err) {
 					t.Errorf("the refused start created %s", dir)
 				}
@@ -238,4 +272,50 @@ func TestLoadRuntimeKeys(t *testing.T) {
 	if _, err := loadRuntimeKeys(bad); err == nil || !strings.HasPrefix(err.Error(), "config.runtime_keys_unavailable") || !strings.Contains(err.Error(), bad) {
 		t.Errorf("unparseable file = %v, want config.runtime_keys_unavailable naming %s", err, bad)
 	}
+}
+
+// Spec: §8.6, §13.12 (PODIUM_AUDIT_SIGNING_KEY_PATH) — the shared-path check
+// refuses only while anchoring runs on a file destination with signing on and
+// the two paths name one file; it leaves a file that does not parse to the
+// loaders, which refuse it with their own codes.
+func TestSharedAnchorKeyPathError_Conditions(t *testing.T) {
+	dir := t.TempDir()
+	shared := filepath.Join(dir, "k")
+	t.Setenv("PODIUM_SIGN_KEY_PATH", shared)
+	on := &Config{auditAnchorInterval: 60, auditSigningKeyPath: shared}
+	if err := sharedAnchorKeyPathError(on, true); err == nil {
+		t.Error("shared absent path = nil, want config.audit_anchor_key_shared")
+	}
+	for name, c := range map[string]struct {
+		cfg      *Config
+		fileDest bool
+	}{
+		"anchoring off":       {&Config{auditSigningKeyPath: shared}, true},
+		"no file destination": {on, false},
+		"signing off":         {&Config{auditAnchorInterval: 60, auditSigningKeyPath: shared, signMode: "none"}, true},
+		"separate paths":      {&Config{auditAnchorInterval: 60, auditSigningKeyPath: filepath.Join(dir, "audit.key")}, true},
+	} {
+		if err := sharedAnchorKeyPathError(c.cfg, c.fileDest); err != nil {
+			t.Errorf("%s: %v, want nil", name, err)
+		}
+	}
+	if err := os.WriteFile(shared, []byte("not a key file"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := sharedAnchorKeyPathError(on, true); err != nil {
+		t.Errorf("unparseable shared file = %v, want nil for the loaders to refuse", err)
+	}
+	rel, err := filepath.Rel(mustGetwd(t), shared)
+	if err == nil && !samePath(rel, shared) {
+		t.Errorf("samePath(%q, %q) = false, want true", rel, shared)
+	}
+}
+
+func mustGetwd(t *testing.T) string {
+	t.Helper()
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return wd
 }

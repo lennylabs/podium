@@ -159,20 +159,41 @@ const (
 	deriveNone
 )
 
-func open(path string, mode deriveMode) (*Registry, error) {
+// CheckRoot makes the refusals of Open that the path alone decides: a path
+// that does not exist, and one that is not a directory. It reads nothing
+// beneath the path, so the registry makes them before any side effect of its
+// start (§13.12). An error is the one Open returns for the same path.
+//
+// Spec: §13.10 (--layer-path modes), §13.12
+func CheckRoot(path string) error {
+	_, err := checkedRoot(path)
+	return err
+}
+
+// checkedRoot returns the absolute form of path once CheckRoot's checks pass.
+func checkedRoot(path string) (string, error) {
+	// filepath.Abs fails only when the working directory cannot be read.
 	abs, err := filepath.Abs(path)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	st, err := os.Stat(abs)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil, fmt.Errorf("%w: %s", ErrConfigMissing, abs)
+			return "", fmt.Errorf("%w: %s", ErrConfigMissing, abs)
 		}
-		return nil, err
+		return "", err
 	}
 	if !st.IsDir() {
-		return nil, fmt.Errorf("%w: not a directory: %s", ErrConfigMissing, abs)
+		return "", fmt.Errorf("%w: not a directory: %s", ErrConfigMissing, abs)
+	}
+	return abs, nil
+}
+
+func open(path string, mode deriveMode) (*Registry, error) {
+	abs, err := checkedRoot(path)
+	if err != nil {
+		return nil, err
 	}
 
 	cfg, hasCfg, err := readConfig(abs)

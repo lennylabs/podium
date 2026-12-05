@@ -170,16 +170,25 @@ func newStream(opts OpenOptions) *Stream {
 // writes no file, so a caller refuses an unusable configuration before any
 // side effect of its start. An error is the one Open returns for the same
 // value and opts, and wraps ErrConfig. Open still refuses a file destination
-// that cannot be opened for appending.
+// that cannot be opened for appending. fileDest reports whether the list
+// names a file destination, the default file of an empty value included.
 //
 // Spec: §8.3, §13.12
-func CheckConfig(value string, opts OpenOptions) error {
+func CheckConfig(value string, opts OpenOptions) (fileDest bool, err error) {
 	opts = opts.withDefaults()
-	if _, err := parseDestinations(value, opts); err != nil {
-		return err
+	specs, err := parseDestinations(value, opts)
+	if err != nil {
+		return false, err
 	}
-	_, err := loadTransport(opts)
-	return err
+	if _, err := loadTransport(opts); err != nil {
+		return false, err
+	}
+	for _, spec := range specs {
+		if spec.kind == kindFile {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // Open parses the destination list value and opens a stream over it. Every

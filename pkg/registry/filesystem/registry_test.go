@@ -2,6 +2,7 @@ package filesystem
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -226,5 +227,40 @@ func TestOpen_MultiLayer_SkipsDotDirs(t *testing.T) {
 	}
 	if len(reg.Layers) != 1 || reg.Layers[0].ID != "team-shared" {
 		t.Errorf("got layers %+v, want one (team-shared)", reg.Layers)
+	}
+}
+
+// Spec: §13.10 (--layer-path modes), §13.12 — CheckRoot refuses a path that
+// does not exist and one that is not a directory with Open's error, and
+// accepts a directory.
+func TestCheckRoot_MatchesOpen(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	file := filepath.Join(dir, "file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{filepath.Join(dir, "absent"), file} {
+		_, openErr := Open(path)
+		err := CheckRoot(path)
+		if !errors.Is(err, ErrConfigMissing) || openErr == nil || err.Error() != openErr.Error() {
+			t.Errorf("CheckRoot(%q) = %v, want Open's error %v", path, err, openErr)
+		}
+	}
+	if err := CheckRoot(dir); err != nil {
+		t.Errorf("CheckRoot(directory) = %v, want nil", err)
+	}
+	// A stat that fails for another reason than absence is returned as the
+	// stat reported it, not as ErrConfigMissing.
+	locked := filepath.Join(dir, "locked")
+	if err := os.Mkdir(locked, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
+	if _, err := os.Stat(filepath.Join(locked, "x")); err == nil || os.IsNotExist(err) {
+		t.Skip("the process can traverse a mode-000 directory, as root can")
+	}
+	if err := CheckRoot(filepath.Join(locked, "x")); err == nil || errors.Is(err, ErrConfigMissing) {
+		t.Errorf("CheckRoot(path under an untraversable directory) = %v, want the stat error", err)
 	}
 }
