@@ -209,18 +209,26 @@ func TestDeviceCodeFlow_AnswerClassification(t *testing.T) {
 }
 
 // pollIdP answers the token endpoint with the answers in turn, repeating the
-// last one, and returns the number of polls it served.
-func pollIdP(t *testing.T, answers ...[2]string) (string, *atomic.Int32) {
+// last one, and returns the number of polls it served. served, when not nil,
+// runs after each answer with the number served so far.
+func pollIdP(t *testing.T, served func(int32), answers ...[2]string) (string, *atomic.Int32) {
 	t.Helper()
 	var n atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		i := int(n.Add(1)) - 1
+		count := n.Add(1)
+		i := int(count) - 1
 		if i >= len(answers) {
 			i = len(answers) - 1
 		}
 		status, _ := strconv.Atoi(answers[i][0])
 		w.WriteHeader(status)
 		_, _ = w.Write([]byte(answers[i][1]))
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		if served != nil {
+			served(count)
+		}
 	}))
 	t.Cleanup(srv.Close)
 	return srv.URL, &n
@@ -237,18 +245,24 @@ func TestPoll_RetriesUnavailableAndNamesTheLastOutcome(t *testing.T) {
 	token := [2]string{"200", `{"access_token":"AT"}`}
 	auth := &identity.DeviceAuth{DeviceCode: "DC", Interval: 10 * time.Millisecond}
 
-	url, n := pollIdP(t, pending, down, [2]string{"500", ""}, token)
+	url, n := pollIdP(t, nil, pending, down, [2]string{"500", ""}, token)
 	tokens, err := identity.DeviceCodeFlow{TokenURL: url}.Poll(context.Background(), auth)
 	if err != nil || tokens.AccessToken != "AT" || n.Load() != 4 {
 		t.Fatalf("Poll = %v, %v after %d polls; want the token after 4", tokens, err, n.Load())
 	}
 	for name, last := range map[string][2]string{"pending": pending, "down": down} {
-		url, _ := pollIdP(t, last)
-		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+		// The context ends once the identity provider has answered two polls,
+		// so the outcome of the last one is known however slow the machine.
+		ctx, cancel := context.WithCancel(context.Background())
+		url, _ := pollIdP(t, func(n int32) {
+			if n == 2 {
+				cancel()
+			}
+		}, last)
 		_, err := identity.DeviceCodeFlow{TokenURL: url}.Poll(ctx, auth)
 		cancel()
 		var deadline *identity.PollDeadlineError
-		if !errors.As(err, &deadline) || !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "last poll") {
+		if !errors.As(err, &deadline) || !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "last poll") {
 			t.Fatalf("%s: Poll = %v, want a PollDeadlineError", name, err)
 		}
 		var unavailable *identity.UnavailableError
