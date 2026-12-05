@@ -95,6 +95,20 @@ func RequestedRecordVersion(header string) int {
 	return DeliveryRecordV3
 }
 
+// RequestedRecordVersionLines returns the record version a load_artifact
+// request selects with the field lines of its X-Podium-Delivery-Record
+// header, as http.Header.Values returns them. Exactly one line is read by
+// RequestedRecordVersion. Repeated lines combine into a list under HTTP,
+// which is a reserved form, so they select version 2, as no line does.
+//
+// Spec: §7.2 (Delivery record version), §4.7.10 (Record version changes)
+func RequestedRecordVersionLines(lines []string) int {
+	if len(lines) != 1 {
+		return DeliveryRecordV2
+	}
+	return RequestedRecordVersion(lines[0])
+}
+
 // RequestedRecordVersionNumber returns the record version a batch request
 // selects with its delivery_record member, already decoded as a JSON number:
 // version 3 for an integer value from 3 to DeliveryRecordMax, so 4.0 names 4,

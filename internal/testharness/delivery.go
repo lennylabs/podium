@@ -45,7 +45,7 @@ func SealDelivery(fields map[string]any) map[string]any {
 // the response a version 2 record, as a registry before 0.8.0 serves every
 // request.
 func NegotiateDelivery(header http.Header, fields map[string]any, layer string) map[string]any {
-	if version.RequestedRecordVersion(header.Get("X-Podium-Delivery-Record")) == version.DeliveryRecordV3 {
+	if version.RequestedRecordVersionLines(header.Values("X-Podium-Delivery-Record")) == version.DeliveryRecordV3 {
 		fields["delivery_record"] = version.DeliveryRecordV3
 		if layer != "" {
 			fields["layer"] = layer

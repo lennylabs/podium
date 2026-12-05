@@ -1277,7 +1277,7 @@ func (s *Server) handleLoadArtifact(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	recordVersion := version.RequestedRecordVersion(r.Header.Get(DeliveryRecordHeader))
+	recordVersion := version.RequestedRecordVersionLines(r.Header.Values(DeliveryRecordHeader))
 	ifNoneMatch := r.Header.Get("If-None-Match")
 	res, err := s.core.LoadArtifact(r.Context(), s.identity(r), id, core.LoadArtifactOptions{
 		Version: q.Get("version"),

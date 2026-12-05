@@ -82,4 +82,10 @@ func TestNegotiateDelivery_FollowsTheRegistryRule(t *testing.T) {
 			t.Errorf("header %q: layer present = %v, want %v", value, ok, v3)
 		}
 	}
+	repeated := http.Header{}
+	repeated.Add("X-Podium-Delivery-Record", "3")
+	repeated.Add("X-Podium-Delivery-Record", "4")
+	if got := NegotiateDelivery(repeated, map[string]any{"id": "team/x"}, "team"); got["delivery_record"] != nil {
+		t.Errorf("repeated lines: delivery_record %v, want a version 2 record", got["delivery_record"])
+	}
 }

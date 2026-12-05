@@ -69,6 +69,14 @@ func TestRequestedRecordVersion(t *testing.T) {
 			t.Errorf("RequestedRecordVersion(%q) = %d, want %d", v, got, want)
 		}
 	}
+	for _, c := range []struct {
+		lines []string
+		want  int
+	}{{nil, 2}, {[]string{"3"}, 3}, {[]string{" 4 "}, 3}, {[]string{"3", "4"}, 2}, {[]string{"2", "3"}, 2}, {[]string{"3", "3"}, 2}} {
+		if got := RequestedRecordVersionLines(c.lines); got != c.want {
+			t.Errorf("RequestedRecordVersionLines(%q) = %d, want %d", c.lines, got, c.want)
+		}
+	}
 	for n, want := range map[float64]int{3: 3, 4: 3, 2147483647: 3, 2: 2, 3.5: 2, -4: 2, 2147483648: 2, 1e300: 2} {
 		if got := RequestedRecordVersionNumber(n); got != want {
 			t.Errorf("RequestedRecordVersionNumber(%v) = %d, want %d", n, got, want)
