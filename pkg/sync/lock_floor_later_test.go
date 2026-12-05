@@ -59,7 +59,8 @@ func wantLaterFloorRefusal(t *testing.T, err error, served int) {
 // Spec: §7.5.3 (Record version floor), §7.5, §6.10 — a lock whose
 // delivery_record names a version above the one this client implements is a
 // floor a later release recorded: a server-source sync, a watch cycle, a
-// filesystem-source sync, an override, and a render refuse the target with
+// filesystem-source sync, an override, the checklist view of the
+// interactive override, and a render refuse the target with
 // materialize.record_version_unsupported before any request, and leave the
 // lock and the target as they were.
 // Matrix: §6.10 (materialize.record_version_unsupported)
@@ -95,6 +96,12 @@ func TestLockFloorAboveImplemented_Refused(t *testing.T) {
 			_, err := Override(OverrideOptions{Target: target, Add: []string{"finance/ap/pay-invoice"}, RegistryPath: url, AdapterID: "none", Delivery: neverDelivery})
 			check("override", target, before, err)
 
+			// The interactive override resolves its checklist view first.
+			viewTarget := t.TempDir()
+			before = writeLaterFloor(t, viewTarget, floor)
+			_, err = ResolveEffectiveView(Options{RegistryPath: url, Target: viewTarget, AdapterID: "none", Delivery: neverDelivery})
+			check("interactive override view", viewTarget, before, err)
+
 			workdir := t.TempDir()
 			before = writeLaterFloor(t, workdir, floor)
 			_, err = Render(t.Context(), RenderOptions{OutputID: "acme", Registry: url, Workdir: workdir,
@@ -125,6 +132,35 @@ func TestLockFloorBelowThree_RecordsNoFloor(t *testing.T) {
 		}
 		if got := mustLock(t, target).DeliveryRecord; got != 0 {
 			t.Errorf("floor %d: lock records %d, want none", floor, got)
+		}
+	}
+}
+
+// Spec: §7.5.3 (Record version floor) — every write of the lock replaces a
+// value below 3, so a toggle-only override and save-as record no floor for 2
+// or -1, and save-as keeps 3 and a floor above 3 that it cannot honor.
+func TestWriteLock_ReplacesValuesBelowThree(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		floor, want int
+	}{{2, 0}, {-1, 0}, {3, 3}, {4, 4}} {
+		if c.floor <= 3 {
+			target := t.TempDir()
+			writeLaterFloor(t, target, c.floor)
+			if _, err := Override(OverrideOptions{Target: target, Add: []string{"team/x"}}); err != nil {
+				t.Fatalf("floor %d: Override = %v", c.floor, err)
+			}
+			if got := mustLock(t, target).DeliveryRecord; got != c.want {
+				t.Errorf("floor %d: toggle-only override wrote %d, want %d", c.floor, got, c.want)
+			}
+		}
+		target := t.TempDir()
+		writeLaterFloor(t, target, c.floor)
+		if _, err := SaveAs(SaveAsOptions{Target: target, Profile: "p"}); err != nil {
+			t.Fatalf("floor %d: SaveAs = %v", c.floor, err)
+		}
+		if got := mustLock(t, target).DeliveryRecord; got != c.want {
+			t.Errorf("floor %d: save-as wrote %d, want %d", c.floor, got, c.want)
 		}
 	}
 }

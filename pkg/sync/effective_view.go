@@ -24,6 +24,12 @@ type EffectiveArtifact struct {
 // spec: §7.5.5.
 func ResolveEffectiveView(opts Options) ([]EffectiveArtifact, error) {
 	lock, _ := ReadLock(opts.Target)
+	// Spec: §7.5.3 (Record version floor) — the interactive override reads
+	// this view before its apply step, so a floor above the implemented
+	// version is refused here, before any request.
+	if err := checkLockFloor(lock); err != nil {
+		return nil, err
+	}
 	materialized := map[string]bool{}
 	if lock != nil {
 		for _, a := range lock.Artifacts {

@@ -12,6 +12,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/lennylabs/podium/pkg/materialize"
+	"github.com/lennylabs/podium/pkg/version"
 )
 
 // nullProfile serializes the empty profile name as the YAML null literal
@@ -205,6 +206,14 @@ func WriteLock(target string, lf *LockFile) error {
 	// so a lock of version 1 that a run or an override rewrites becomes
 	// version 2.
 	out.Version = LockVersion
+	// Spec: §7.5.3 (Record version floor) — a value below 3 records no floor,
+	// and every write replaces it as for a lock that records none, a
+	// toggle-only override and save-as included. A value of 3 or more is
+	// kept: a floor above 3 reaches a write only through a path that runs no
+	// materialization, such as save-as, and the write must not lower it.
+	if out.DeliveryRecord < version.DeliveryRecordV3 {
+		out.DeliveryRecord = 0
+	}
 	out.Artifacts = slices.Clone(lf.Artifacts)
 	slices.SortStableFunc(out.Artifacts, func(a, b LockArtifact) int {
 		if c := strings.Compare(a.ID, b.ID); c != 0 {
