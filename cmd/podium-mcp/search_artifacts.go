@@ -47,8 +47,13 @@ func (s *mcpServer) searchArtifacts(args map[string]any) any {
 	// artifact frontmatter on the wire for the §7.6.1 read-CLI/SDK schema, so
 	// the bridge drops it before handing results to the agent (and keeps
 	// registry hits uniform with overlay descriptors, which carry none).
-	overlayRecords := bridgeRecords(s.overlaySnapshot())
-	if len(overlayRecords) == 0 {
+	snapshot := s.overlaySnapshot()
+	overlayRecords := bridgeRecords(snapshot)
+	// The pass-through keys on the whole overlay rather than on the records
+	// the bridge lists: an overlay that holds only hidden types still
+	// replaces, and so removes, the registry copy of each ID it holds
+	// (serveOverlayCopies below).
+	if len(snapshot) == 0 {
 		// No overlay: pass the registry response through (frontmatter stripped
 		// and §5 mcp-server descriptors dropped) so single-deployment behavior
 		// is otherwise unchanged. The registry leaves the mcp-server artifacts
@@ -78,7 +83,7 @@ func (s *mcpServer) searchArtifacts(args map[string]any) any {
 	tags := tagsArg(args)
 	topK := topKArg(args)
 	var dropped int
-	registry.Results, dropped = serveOverlayCopies(registry.Results, s.overlaySnapshot(), typeFilter, scope, tags)
+	registry.Results, dropped = serveOverlayCopies(registry.Results, snapshot, typeFilter, scope, tags)
 	registry.TotalMatched = max(registry.TotalMatched-dropped, 0)
 	local := localSearch(overlayRecords, query, typeFilter, scope, tags, topK)
 

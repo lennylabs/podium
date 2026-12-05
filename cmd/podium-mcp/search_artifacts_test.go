@@ -262,6 +262,39 @@ func TestSearchArtifacts_OverlayCopyReplacesTheRegistryResult(t *testing.T) {
 	}
 }
 
+// Spec: §5, §6.4 (Collisions with registry-side artifacts) — an overlay that
+// holds only types the bridge hides still replaces the registry copy of each
+// ID it holds, so a registry result sharing such an ID is dropped and
+// total_matched counts it no more.
+func TestSearchArtifacts_HiddenOverlayCopyDropsTheRegistryResult(t *testing.T) {
+	t.Parallel()
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"query":         "budget",
+			"total_matched": 2,
+			"results": []map[string]any{
+				{"id": "shared/variance", "type": "skill", "version": "1.0.0", "description": "budget helper", "layer": "team"},
+				{"id": "shared/other", "type": "skill", "version": "1.0.0", "description": "budget other", "layer": "team"},
+			},
+		})
+	}))
+	t.Cleanup(ts.Close)
+	srv := &mcpServer{
+		cfg:  &config{registry: ts.URL},
+		http: &http.Client{},
+		overlay: []filesystem.ArtifactRecord{{ID: "shared/variance", Artifact: &manifest.Artifact{
+			Type: manifest.TypeMCPServer, Version: "9.0.0", Description: "budget server"}}},
+	}
+	body := srv.searchArtifacts(map[string]any{"query": "budget", "top_k": float64(10)}).(map[string]any)
+	results, _ := body["results"].([]map[string]any)
+	if len(results) != 1 || results[0]["id"] != "shared/other" {
+		t.Errorf("results = %v, want shared/other alone", body["results"])
+	}
+	if got := body["total_matched"]; got != 1 {
+		t.Errorf("total_matched = %v, want 1", got)
+	}
+}
+
 // Spec: §6.4.1 — an overlay-only draft (absent from the registry's
 // returned results) adds exactly one to the registry's pre-truncation total.
 func TestSearchArtifacts_OverlayOnlyAddsOne(t *testing.T) {
