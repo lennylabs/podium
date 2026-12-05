@@ -131,11 +131,17 @@ is not named as removed:
 ```text
 signer change: finance/close-books: signers added [key sha256:3c1d…], removed []
 ```
- With `pin_signers: true` in the
-`defaults.attestation` block, such a change refuses the record with
-`materialize.attestation_untrusted` and the constraint `pinned_signer`. To
-accept a new signer, remove the artifact's entries from the lock, or run one
-sync without `pin_signers`.
+
+With `pin_signers: true` in the `defaults.attestation` block, such a change
+refuses the record with `materialize.attestation_untrusted` and the constraint
+`pinned_signer`. To accept a new signer, remove the artifact's entries from the
+lock, or run one sync without `pin_signers`.
+
+The comparison reads the bundles that the run fetched. A bundle that the
+registry answers with a `5xx` status is unusable for that run, so its signer is
+named as removed even when the bundle still meets the requirement. With
+`pin_signers: true`, the record is then refused and its earlier output is kept
+until a run fetches the bundle again.
 
 The lock lies in the target, which a workspace can commit, so every party who
 can push to the repository can edit it. Pinning therefore constrains a change
