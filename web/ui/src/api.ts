@@ -487,6 +487,11 @@ export interface LayerRecord {
    * it on every other layer, and a 0.6.0 replica's response omits it on every
    * layer. It is true while a credential is stored (§7.3.1). */
   repo_credential?: boolean;
+  /** invalid_id is true on a layer an earlier release stored under an ID the
+   * §4.6 layer ID rule refuses, and omitted on every other layer. The
+   * registry serves nothing from such a layer and admits its unregister
+   * alone (§7.3.1). */
+  invalid_id?: boolean;
   /** trust_mode, trust_requirements, trust_require_types, and
    * trust_layer_root are the §4.7.11 trust policy, carried on every layer.
    * An empty trust_mode resolves to the stricter of the tenant trust floor

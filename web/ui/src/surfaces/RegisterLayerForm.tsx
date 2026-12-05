@@ -29,6 +29,7 @@ import { DialogBoundary } from '../components/DialogBoundary';
 import { ErrorState, Modal } from '../components/primitives';
 import type { LayerRegistration, LayerSecretResult } from '../api';
 import { ApiError, registerLayer } from '../api';
+import { layerIDRule, validLayerID } from '../layerref';
 
 /** RegisterLayerForm is the register dialog inside an error boundary, so a
  * render error closes into a statement of it rather than unmounting the
@@ -240,7 +241,9 @@ function RegisterLayerFormBody({
     // no longer draws therefore never reaches the registry.
     const credential = sourceType === 'git' && repoSecret !== '';
     const body: LayerRegistration = {
-      id,
+      // The held checks read the trimmed ID, so the request carries the
+      // value they admitted rather than one with the white space around it.
+      id: id.trim(),
       source_type: sourceType,
       repo: sourceType === 'git' ? repo : undefined,
       ref: sourceType === 'git' ? ref : undefined,
@@ -628,6 +631,12 @@ function registrationHold({
   // than sending a request it knows will be refused.
   if (id.trim() === '') {
     return { field: 'id', message: 'Name the layer ID before registering.' };
+  }
+  // §4.6 (Layer IDs): the registry refuses an ID outside the rule with
+  // details.constraint "layer_id", so the form holds the write and states the
+  // rule beside the field rather than sending a request it knows is refused.
+  if (!validLayerID(id.trim())) {
+    return { field: 'id', message: layerIDRule };
   }
   // §4.6 keys a layer on its ID, and the registration writes that key rather
   // than refusing a reused one: the stored layer is rewritten, its place in

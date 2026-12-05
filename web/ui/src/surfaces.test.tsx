@@ -6808,6 +6808,32 @@ describe("the layer panel", () => {
     expect(screen.queryByText("yours")).toBeNull();
   });
 
+  // Spec: §7.3.1 (Layer IDs, The layer object), §4.6 (Stored layers whose ID
+  // breaks the rule). A layer an earlier release stored under an ID the rule
+  // refuses is listed with invalid_id. The registry serves nothing from it
+  // and admits its unregister alone, so the row is marked, states why, and
+  // offers Unregister as its one action, and Reingest all skips it.
+  it("marks a stored layer whose ID breaks the rule and offers it only Unregister", async () => {
+    stubRegistry({
+      "/v1/ui/session": {
+        body: posture({ identity_provider_configured: false }),
+      },
+      "/v1/layers": {
+        body: { layers: [adminLayer(), { ...adminLayer(), id: "Team Finance", order: 2, invalid_id: true }] },
+      },
+    });
+    goTo("#/layers");
+    render(<App />);
+    await screen.findByLabelText("Layer panel");
+    expect(screen.getAllByTestId("layer-invalid-id")).toHaveLength(1);
+    expect(screen.getByText("invalid ID")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Reingest Team Finance" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Reingest company" })).toBeTruthy();
+    openRowActions("Team Finance");
+    expect(screen.getByRole("menuitem", { name: "Unregister" })).toBeTruthy();
+    expect(screen.queryByRole("menuitem", { name: "Edit" })).toBeNull();
+  });
+
   // A registry answering the pre-§7.3.1 Go-cased member names is the
   // correspondence failure the served-bundle pin exists to catch. The panel
   // reads every member as absent there and renders the empty row rather than
@@ -9871,6 +9897,41 @@ describe("the layer write flows", () => {
     expect(screen.getByTestId("register-foot-note").textContent).toContain(
       "Name the layer ID before registering.",
     );
+  });
+
+  // Spec: §4.6 (Layer IDs), §7.3.1 (Layer IDs). The registry refuses an ID
+  // outside the layer ID rule, so the form holds the write and states the
+  // rule, and it sends the trimmed ID it admitted.
+  it("holds an ID that breaks the layer ID rule and sends the trimmed ID", async () => {
+    stubRegistry({
+      "/v1/ui/session": { body: posture({ subject: "alice@acme.com", layer_capabilities: { manage_any_layer: true } }) },
+      "/v1/layers": {
+        body: { layer: { id: "team-finance", source_type: "local", order: 1 } },
+      },
+    });
+    goTo("#/layers");
+    render(<App />);
+    await screen.findByLabelText("Layer panel");
+    fireEvent.click(screen.getByRole("button", { name: "Register layer" }));
+    const dialog = screen.getByRole("dialog", { name: "Register a layer" });
+    const register = within(dialog).getByRole("button", { name: "Register" });
+    fireEvent.click(screen.getByRole("radio", { name: "Local folder" }));
+    fireEvent.change(screen.getByLabelText("Local path"), {
+      target: { value: "/Users/alice/reg" },
+    });
+    for (const id of ["Team Finance", "team/finance", "overlay", "-x", "a".repeat(65)]) {
+      fireEvent.change(screen.getByLabelText("Layer ID"), { target: { value: id } });
+      expect(register.hasAttribute("disabled")).toBe(true);
+      expect(screen.getByTestId("register-foot-note").textContent).toContain("A layer ID is 1 to 64 characters");
+    }
+    fireEvent.change(screen.getByLabelText("Layer ID"), { target: { value: "  team-finance " } });
+    expect(register.hasAttribute("disabled")).toBe(false);
+    fireEvent.submit(screen.getByTestId("register-form"));
+    await waitFor(() => {
+      expect(requests.some((r) => r.url === "/v1/layers" && r.method === "POST")).toBe(true);
+    });
+    const sent = JSON.parse(bodies.at(-1) ?? "{}") as Record<string, unknown>;
+    expect(sent.id).toBe("team-finance");
   });
 
   // §4.6: the git source resolves its tree at the ref and has no default, so

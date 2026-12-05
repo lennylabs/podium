@@ -395,8 +395,8 @@ export function LayerPanel({
   // The rows the fan-out may reingest. The control is present where the rule
   // admits the caller on at least one visible row, and its run acts on that
   // subset alone, so the report names no row it did not attempt.
-  const reingestable = rows.filter((row) =>
-    mayTake("reingest", row, caps, subject),
+  const reingestable = rows.filter(
+    (row) => !row.invalid_id && mayTake("reingest", row, caps, subject),
   );
   /** movableBlock reports whether a move started from this row would be
    * admitted. The request names the moved row's own class block and the
@@ -405,6 +405,7 @@ export function LayerPanel({
    * condition on the block's length: a block holding one row is a block with
    * nothing to move, which blockEdgeNote already reports. */
   const movableBlock = (layer: LayerRecord): boolean =>
+    !layer.invalid_id &&
     blockOf(rows, layer.id).every((row) =>
       mayTake("reorder", row, caps, subject),
     );
@@ -1018,11 +1019,14 @@ function inMovedOrder(
  * what the request names. */
 function blockOf(rows: LayerRecord[], id: string): LayerRecord[] {
   const moving = rows.find((row) => row.id === id);
-  if (moving === undefined) {
+  if (moving === undefined || moving.invalid_id) {
     return [];
   }
+  // §7.3.1 (Layer IDs): a reorder that names a layer whose ID breaks the
+  // rule is refused, so the block leaves such a layer out. It serves
+  // nothing, so its stored order decides no precedence.
   return rows.filter(
-    (row) => (row.user_defined === true) === (moving.user_defined === true),
+    (row) => !row.invalid_id && (row.user_defined === true) === (moving.user_defined === true),
   );
 }
 
@@ -1245,8 +1249,12 @@ function LayerRow({
   // owner with the patch's own fields for the rest, so it stays present on a
   // local layer the caller owns while the form withholds the Local path
   // field inside it.
-  const mayReingest = mayTake("reingest", layer, caps, subject);
-  const mayEdit = mayTake("update", updateTarget(layer), caps, subject);
+  // Spec: §7.3.1 (Layer IDs). A layer an earlier release stored under an ID
+  // the rule refuses takes no update, reorder, reingest, or restore; the
+  // registry admits its unregister alone, so Unregister is its one action.
+  const invalidID = layer.invalid_id === true;
+  const mayReingest = !invalidID && mayTake("reingest", layer, caps, subject);
+  const mayEdit = !invalidID && mayTake("update", updateTarget(layer), caps, subject);
   const mayUnregister = mayTake("unregister", layer, caps, subject);
   // Spec: §13.10. The mark reset is a reingest that carries the reset, so it
   // is admitted where the reingest is, and it is offered on a layer that
@@ -1457,7 +1465,14 @@ function LayerRow({
         <div className="layer-id-cell">
           <span className="layer-name">{layer.id}</span>
           {ownedByCaller(layer, subject) && <Badge tone="accent">yours</Badge>}
+          {invalidID && <Badge tone="danger">invalid ID</Badge>}
         </div>
+        {invalidID && (
+          <p className="layer-order quiet" data-testid="layer-invalid-id">
+            This ID breaks the layer ID rule, so the registry serves nothing from this layer. Unregister it, then register its
+            source again under an ID of lowercase letters, digits, &quot;-&quot;, &quot;_&quot;, and &quot;.&quot;.
+          </p>
+        )}
         <div className="layer-order quiet" data-testid="layer-order">
           {orderNote(position, layer)}
         </div>
