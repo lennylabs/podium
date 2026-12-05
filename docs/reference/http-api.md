@@ -723,8 +723,6 @@ POST /v1/artifacts:batchLoad
 | `layer_pins` | A map of artifact ID to the ID of the layer whose copy to load, as the `layer` parameter of [`load_artifact`](#layer-qualified-loads) names it. An ID the map does not name, or maps to an empty string, loads the copy of the caller's serving layer. Each key is an ID that `ids` lists. An ID appears once in `ids`, so one batch loads one copy of an ID. |
 | `delivery_record` | The highest [delivery record](#delivery-record-version) version the client implements. A number whose value is an integer from 3 to 2147483647 selects version 3 for every item. Every other value, and an absent member, selects version 2 without refusing the request. |
 
-The registry reads at most 1 MiB of the body. A body whose JSON value does not end within that limit is refused with `400 registry.invalid_argument`.
-
 **Response.** An array of per-item envelopes. Each item has its own `status` (`ok` or `error`) and either the manifest payload or an error envelope.
 
 ```json
