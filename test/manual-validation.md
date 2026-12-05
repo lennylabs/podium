@@ -6064,17 +6064,18 @@ print("carries a secret value:", "webhook_secret" in doc)
    it and the repository beneath. The `mine` row states `order 3 · owner
    alice@acme.com` under its name. The number is the row's place in the
    precedence order the table draws, counted from the top, rather than the
-   stored order the list printed, because stored orders set precedence within a
-   class alone and are neither contiguous nor comparable across the classes;
-   the `reg` and `gl` rows read `order 1` and `order 2`. The owner marker is
-   the class the panel reads from `user_defined` and `owner`. The `mine` row's
-   Visibility cell carries a `user: alice@acme.com` marker, which the panel
-   reads from `users`. The `reg` and `gl` rows are public, so each carries the
-   `public` marker. The `Last ingest` cell reads a relative age for `reg` and
-   `never` for the two git rows, neither of which has ingested. A column that
-   renders empty on every row, or a `mine` row that states no owner, means the
-   panel is reading a member name the server no longer emits: the cell then
-   draws permanently empty and nothing in the page or the response reports it.
+   stored order the list printed, as "Changing the order" in
+   `docs/deployment/content/layers.md` states; the `reg` and `gl` rows read
+   `order 1` and `order 2`. A row that reads its stored order, such as `order
+   40`, is the defect. The owner marker is the class the panel reads from
+   `user_defined` and `owner`. The `mine` row's Visibility cell carries a
+   `user: alice@acme.com` marker, which the panel reads from `users`. The `reg`
+   and `gl` rows are public, so each carries the `public` marker. The `Last
+   ingest` cell reads a relative age for `reg` and `never` for the two git
+   rows, neither of which has ingested. A column that renders empty on every
+   row, or a `mine` row that states no owner, means the panel is reading a
+   member name the server no longer emits: the cell then draws permanently
+   empty and nothing in the page or the response reports it.
 
 **Cleanup.**
 
