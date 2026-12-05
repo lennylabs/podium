@@ -80,6 +80,37 @@ func ownershipRun(a adapter.HarnessAdapter, target string, adapted []adaptedReco
 	return out.Displaced
 }
 
+// replaceSameRule applies the replacement of §6.6.1 to the records a run
+// writes: IDs that resolve to one rule and write one unit are written in
+// ascending byte order of the ID, so the greatest ID's output takes the
+// unit. Each other ID loses the units and the files that the greatest ID
+// replaces, so its output neither joins the unit nor is recorded there, in
+// the output record or the sync lock. Each such unit is one warning with
+// materialize.output_conflict, which changes no exit status. adapted is
+// updated in place; a refused record is not written and takes no part.
+//
+// Spec: §6.6.1 (Contested units), §6.6.2, §7.5
+func replaceSameRule(adapted []adaptedRecord, att *Attestation, refused map[string]bool, res *Result) {
+	parties := make([]materialize.Party, 0, len(adapted))
+	at := map[string]int{}
+	for i, ar := range adapted {
+		if refused[ar.rec.ID] {
+			continue
+		}
+		mode, rule := att.resolveRule(ar.rec.ID)
+		parties = append(parties, materialize.Party{ID: ar.rec.ID, Mode: mode, Rule: rule, Units: ar.units})
+		at[ar.rec.ID] = i
+	}
+	out := materialize.Replace(parties)
+	for _, r := range out.Units {
+		res.Warnings = append(res.Warnings, r.Failure().Error())
+	}
+	for id, lost := range out.Lost {
+		ar := &adapted[at[id]]
+		ar.files, ar.units = materialize.WithoutUnits(ar.files, ar.units, lost)
+	}
+}
+
 // reservedRefusal is the materialize.output_conflict refusal of a record
 // whose output would write a unit at a reserved path (§6.6 Reserved paths):
 // none of the files of that record is written.

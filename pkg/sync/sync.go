@@ -460,6 +460,9 @@ func Run(opts Options) (*Result, error) {
 	// compared before anything is written, and a record the attestation
 	// check refused still blocks the units its output would write.
 	displaced := ownershipRun(a, opts.Target, adapted, blocked, view.att, tr, refused, res)
+	// Spec: §6.6.1 — IDs of one rule that write one unit are written in
+	// ascending byte order, so the greatest ID's output takes the unit.
+	replaceSameRule(adapted, view.att, refused, res)
 	all := withoutIDs(view.records, refused)
 
 	allFiles := []adapter.File{}

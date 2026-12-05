@@ -206,6 +206,7 @@ func applyOp(base []byte, f adapter.File) ([]byte, error) {
 			if err := checkTOMLOperatorEntries(base, f); err != nil {
 				return nil, err
 			}
+			base = replaceNamedBlocks(base, f, commentStyleFor(f.Path))
 		}
 		return injectBlock(base, f.Key, f.Content, commentStyleFor(f.Path)), nil
 	case adapter.OpMergeJSON:
@@ -228,7 +229,9 @@ func StripPodiumOwnedBytes(base []byte, keep func(id string) bool) []byte {
 // preserving keys the operator set that the fragment does not touch. The
 // fragment's leaf values win on conflict. Output is indented with a trailing
 // newline so a re-merge is stable. A fragment whose indexed entry the
-// operator already holds is refused (checkJSONOperatorEntries).
+// operator already holds is refused (checkJSONOperatorEntries), and one
+// whose indexed entry another ID's Podium-owned entry holds replaces that
+// entry whole (replaceIndexedEntries).
 func mergeJSON(base, fragment []byte) ([]byte, error) {
 	return mergeJSONInto(base, fragment, "the JSON configuration")
 }
@@ -249,6 +252,7 @@ func mergeJSONInto(base, fragment []byte, file string) ([]byte, error) {
 	if err := checkJSONOperatorEntries(dst, src, file); err != nil {
 		return nil, err
 	}
+	replaceIndexedEntries(dst, src)
 	deepMerge(dst, src)
 	out, err := json.MarshalIndent(dst, "", "  ")
 	if err != nil {

@@ -1,0 +1,214 @@
+package materialize
+
+import (
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+
+	"github.com/lennylabs/podium/pkg/adapter"
+	"github.com/lennylabs/podium/pkg/attest"
+)
+
+// This file holds the replacement of spec §6.6.1 between IDs that resolve
+// to one consumer trust policy rule. Such IDs contest nothing outside a
+// §7.8 render, and a sync writes them at a unit in ascending byte order of
+// the ID, so the greatest ID's output replaces the others: a file or an
+// owned directory holds only its output, and a named entry of a shared file
+// holds only its entry, never a merge of two.
+
+// Replacement is one unit that IDs of one rule write, which the output of
+// the greatest of them takes.
+type Replacement struct {
+	// ID is the greatest ID, whose output the unit holds.
+	ID string
+	// Replaced are the IDs whose output ID replaced at the unit, sorted.
+	Replaced []string
+	// Unit is the unit of ID.
+	Unit Unit
+}
+
+// Failure returns the materialize.output_conflict warning of the
+// replacement, which names the unit and the replaced IDs.
+//
+// Spec: §6.6.1 (Contested units)
+func (r Replacement) Failure() *attest.Failure {
+	return attest.NewFailure(attest.CodeOutputConflict, constraintOf(r.Unit.Kind),
+		fmt.Sprintf("%s replaces the output of %s at %s", r.ID, strings.Join(r.Replaced, ", "), attest.ReportString(r.Unit.String())))
+}
+
+// Replacements is the result of Replace.
+type Replacements struct {
+	// Units are the replaced units in a deterministic order, one per unit.
+	Units []Replacement
+	// Lost maps each replaced ID to the units of its output that the
+	// greatest ID takes.
+	Lost map[string][]Unit
+}
+
+// Replace decides the units that parties of one rule write together. The
+// parties are the records a sync writes: a record that a check refused, a
+// skipped record, and a blocked record are not among them. Two parties share
+// a unit when they would contest it under different rules (Compare). Units
+// that share a unit through a chain form one group, whose greatest ID keeps
+// its output and whose other IDs lose the units they bring to the group. A
+// file inside a directory its own ID owns belongs to that directory, so a
+// skill directory is one unit rather than one per file.
+//
+// Spec: §6.6.1 (Contested units)
+func Replace(parties []Party) Replacements {
+	rule := map[string]string{}
+	var sides []side
+	for _, p := range parties {
+		rule[p.ID] = p.Rule
+		for _, u := range ownUnits(p.Units) {
+			u.ID = p.ID
+			sides = append(sides, side{id: p.ID, unit: u})
+		}
+	}
+	node := func(s side) string { return s.id + "\x00" + s.unit.key() }
+	parent := map[string]string{}
+	var find func(string) string
+	find = func(n string) string {
+		if p, ok := parent[n]; ok && p != n {
+			r := find(p)
+			parent[n] = r
+			return r
+		}
+		return n
+	}
+	units := map[string]side{}
+	for _, ct := range contests(sides) {
+		if rule[ct.a.id] != rule[ct.b.id] {
+			continue
+		}
+		na, nb := node(ct.a), node(ct.b)
+		units[na], units[nb] = ct.a, ct.b
+		if ra, rb := find(na), find(nb); ra != rb {
+			parent[ra] = rb
+		}
+	}
+	groups := map[string][]side{}
+	for _, n := range slices.Sorted(maps.Keys(units)) {
+		r := find(n)
+		groups[r] = append(groups[r], units[n])
+	}
+	out := Replacements{Lost: map[string][]Unit{}}
+	for _, r := range slices.Sorted(maps.Keys(groups)) {
+		out.Units = append(out.Units, replaceGroup(groups[r], out.Lost))
+	}
+	slices.SortFunc(out.Units, func(a, b Replacement) int { return strings.Compare(a.Unit.key()+a.ID, b.Unit.key()+b.ID) })
+	return out
+}
+
+// replaceGroup returns the replacement of one group of sides and adds the
+// units each replaced ID loses to lost. The unit the warning names is the
+// greatest ID's directory when it owns one in the group, so the warning of a
+// skill names its directory.
+func replaceGroup(group []side, lost map[string][]Unit) Replacement {
+	winner := ""
+	for _, s := range group {
+		winner = max(winner, s.id)
+	}
+	rep := Replacement{ID: winner}
+	replaced := map[string]bool{}
+	for _, s := range group {
+		if s.id != winner {
+			replaced[s.id] = true
+			lost[s.id] = append(lost[s.id], s.unit)
+			continue
+		}
+		if rep.Unit.Path == "" || (s.unit.Kind == UnitDirectory && rep.Unit.Kind != UnitDirectory) {
+			rep.Unit = s.unit
+		}
+	}
+	rep.Replaced = slices.Sorted(maps.Keys(replaced))
+	return rep
+}
+
+// ownUnits returns units without the file units that lie inside a
+// directory of the same list, which the directory unit covers.
+func ownUnits(units []Unit) []Unit {
+	var dirs []string
+	for _, u := range units {
+		if u.Kind == UnitDirectory {
+			dirs = append(dirs, FoldPath(u.Path)+"/")
+		}
+	}
+	out := make([]Unit, 0, len(units))
+	for _, u := range units {
+		if u.Kind == UnitFile && underAny(FoldPath(u.Path), dirs) {
+			continue
+		}
+		out = append(out, u)
+	}
+	return out
+}
+
+// underAny reports whether the folded path p lies inside one of the folded
+// directory prefixes dirs, each of which ends in "/".
+func underAny(p string, dirs []string) bool {
+	for _, d := range dirs {
+		if strings.HasPrefix(p, d) {
+			return true
+		}
+	}
+	return false
+}
+
+// WithoutUnits removes from the output of one ID the units it lost to the
+// greatest ID of its rule, and the files that write them: the file of a
+// lost file unit, every file inside a lost directory, and a merge or inject
+// fragment whose named entries are all lost. A fragment that also carries
+// an entry the ID keeps stays, and the merge of the greatest ID's later
+// fragment replaces the lost entry whole (§6.7 Config-merge). The unit list
+// loses the lost units and the file units inside a lost directory, so the
+// output record lists those units under the greatest ID alone.
+//
+// Spec: §6.6.1 (Contested units), §6.6.2
+func WithoutUnits(files []adapter.File, units, lost []Unit) ([]adapter.File, []Unit) {
+	gone := map[string]bool{}
+	var dirs []string
+	for _, u := range lost {
+		gone[u.key()] = true
+		if u.Kind == UnitDirectory {
+			dirs = append(dirs, FoldPath(u.Path)+"/")
+		}
+	}
+	lostFile := func(p string) bool {
+		return gone[Unit{Kind: UnitFile, Path: p}.key()] || underAny(FoldPath(p), dirs)
+	}
+	keptUnits := make([]Unit, 0, len(units))
+	for _, u := range units {
+		if gone[u.key()] || (u.Kind == UnitFile && underAny(FoldPath(u.Path), dirs)) {
+			continue
+		}
+		keptUnits = append(keptUnits, u)
+	}
+	keptFiles := make([]adapter.File, 0, len(files))
+	for _, f := range files {
+		if f.Op == adapter.OpWrite && lostFile(f.Path) {
+			continue
+		}
+		if f.Op != adapter.OpWrite && allEntriesLost(f, gone) {
+			continue
+		}
+		keptFiles = append(keptFiles, f)
+	}
+	return keptFiles, keptUnits
+}
+
+// allEntriesLost reports whether f is a fragment that adds named entries
+// and every one of them is in gone.
+func allEntriesLost(f adapter.File, gone map[string]bool) bool {
+	entries := adapter.NamedEntries([]adapter.File{f})
+	if len(entries) == 0 {
+		return false
+	}
+	for _, e := range entries {
+		if !gone[Unit{Kind: UnitEntry, Path: f.Path, Entry: strings.Join(e.Name, ".")}.key()] {
+			return false
+		}
+	}
+	return true
+}
