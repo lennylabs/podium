@@ -714,14 +714,15 @@ func TestArtifactResponse_PyRegistryError(t *testing.T) {
 	csWantStdout(t, res, "CODE registry.not_found RETRY False")
 }
 
-// TypeScript Client.fromEnv raises when registry absent.
+// TypeScript Client.fromEnv rejects with config.no_registry when no registry
+// is configured.
 func TestArtifactResponse_TSFromEnvRaises(t *testing.T) {
 	t.Parallel()
 	node := csNode(t)
 	res := csRunTS(t, node, "",
-		"import { Client } from "+csTSImport(t)+";\ntry { Client.fromEnv(); console.log('NO_ERROR'); } catch (e) { console.log('OK', String((e as Error).message).includes('PODIUM_REGISTRY environment variable is required')); }\n",
+		"import { Client } from "+csTSImport(t)+";\ntry { await Client.fromEnv(); console.log('NO_ERROR'); } catch (e) { console.log('OK', (e as { code?: string }).code, String((e as Error).message).includes('PODIUM_REGISTRY')); }\n",
 		"PODIUM_REGISTRY=")
-	csWantStdout(t, res, "OK true")
+	csWantStdout(t, res, "OK config.no_registry true")
 }
 
 // TypeScript loadArtifact returns deprecated fields.

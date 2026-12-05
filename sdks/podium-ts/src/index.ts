@@ -1316,6 +1316,13 @@ async function readBody(resp: Response, limit: number): Promise<{ body: Uint8Arr
 const BUNDLE_CACHE_MAX_ENTRIES = 256;
 const BUNDLE_CACHE_MAX_BYTES = 64 << 20;
 
+// refusedStatus reports whether a bundle fetch answered with status is a 4xx
+// answer other than 404, which §4.7.11 step 8 makes
+// materialize.attestation_invalid with the constraint fetch.
+function refusedStatus(status: number): boolean {
+  return status >= 400 && status < 500 && status !== 404;
+}
+
 // bundleCacheKey is the bundle-cache key of a digest fetched under a
 // credential: the SHA-256 digest of the exact Authorization value the fetch
 // sent, "" for none, followed by the bundle's digest. The exact value keeps
@@ -1524,15 +1531,23 @@ export class Client {
         // PODIUM_ATTESTATION_FETCH_TIMEOUT is one wall-clock deadline over the
         // request and the read of its body together.
         const controller = new AbortController();
+        const answered = { status: 0 };
         let timer: ReturnType<typeof setTimeout> | undefined;
         const deadline = new Promise<never>((_, reject) => {
           timer = setTimeout(() => {
             controller.abort();
+            // Spec: §4.7.11 step 8 — the status of a 4xx answer other than
+            // 404 decides the outcome, so a 400 whose body is still being
+            // read for a §7.2.3 refusal at the deadline is invalid (fetch).
+            if (refusedStatus(answered.status)) {
+              reject(fail(CODE_ATTESTATION_INVALID, C.fetch, `the registry answered the bundle fetch with ${answered.status}`));
+              return;
+            }
             reject(fail(CODE_REGISTRY_UNREACHABLE, "", "the bundle fetch reached its deadline"));
           }, this.fetchTimeoutMs);
         });
         try {
-          const { bundle, credential } = await Promise.race([this.fetchBundle(digest, controller.signal), deadline]);
+          const { bundle, credential } = await Promise.race([this.fetchBundle(digest, controller.signal, answered), deadline]);
           await this.keepBundle(credential, digest, bundle);
           return bundle;
         } finally {
@@ -1545,10 +1560,15 @@ export class Client {
   // fetchBundle sends GET /v1/attestations/{digest} and reads the bundle of
   // its answer, at most the base64 length of a bundle at the size limit
   // and 1 KiB more. It returns the bundle with the credential the request
-  // sent, "" for none, which the bundle is kept under.
+  // sent, "" for none, which the bundle is kept under. It records the status
+  // of the answer in answered once the headers arrive.
   //
   // Spec: §4.7.11 (Attestation check, step 8), §7.3.5
-  private async fetchBundle(digest: string, signal: AbortSignal): Promise<{ bundle: Uint8Array; credential: string }> {
+  private async fetchBundle(
+    digest: string,
+    signal: AbortSignal,
+    answered: { status: number },
+  ): Promise<{ bundle: Uint8Array; credential: string }> {
     const headers = await this.apiHeaders();
     const credential = headers.Authorization ?? "";
     let resp: Response;
@@ -1560,6 +1580,7 @@ export class Client {
     } catch {
       throw fail(CODE_REGISTRY_UNREACHABLE, "", "the bundle fetch did not reach the registry");
     }
+    answered.status = resp.status;
     // spec: §7.2.3 — a bundle fetch the client version floor refuses raises
     // ClientVersionUnsupported, which the attestation check passes on.
     if (resp.status === 400) {

@@ -253,6 +253,9 @@ func TestDeliveryDigest_SDKsLoadAndMaterialize(t *testing.T) {
 		py, verify := ddPython(t)
 		policy := []string{"PODIUM_SIGNATURE_VERIFY_KEY=" + pub, "PODIUM_VERIFY_SIGNATURES=always"}
 		if !verify {
+			if csRequireSDKs() {
+				t.Fatal("PODIUM_E2E_REQUIRE_SDKS is set and no interpreter carries the cryptography package")
+			}
 			t.Logf("no interpreter carries the cryptography package; the Python SDK checks the digests under never")
 			policy = []string{"PODIUM_VERIFY_SIGNATURES=never"}
 		}

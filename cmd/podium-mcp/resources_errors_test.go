@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"unicode/utf8"
 )
@@ -257,5 +258,56 @@ func TestResourceErrors_MessagesAreRendered(t *testing.T) {
 		if n := utf8.RuneCountInString(r.Error.Message); n != 1024 || strings.ContainsRune(r.Error.Message, 0x1b) || !strings.HasPrefix(r.Error.Message, "HTTP 500: <html>") {
 			t.Errorf("%s: message has %d code points: %q", call.method, n, r.Error.Message[:40])
 		}
+	}
+}
+
+// Spec: §6.10 (auth.token_expired), §6.9 (oauth-device-code), §7.4 — a
+// meta-tool call whose device-code credential the identity provider refuses
+// to issue reports auth.token_expired with the reauthentication hint, as a
+// resource request does, under every cache mode that contacts the registry.
+// The registry receives no request, so the call reports neither
+// network.registry_unreachable nor an offline status.
+// Matrix: §6.10 (auth.token_expired)
+func TestToolCall_IdentityProviderRefusal(t *testing.T) {
+	t.Parallel()
+	idp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(w, `{"error":"access_denied"}`)
+	}))
+	t.Cleanup(idp.Close)
+	var hits atomic.Int32
+	reg := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		_, _ = io.WriteString(w, `{}`)
+	}))
+	t.Cleanup(reg.Close)
+	for _, mode := range []string{"always-revalidate", "offline-first"} {
+		s := newTestServer(t, &config{registry: reg.URL, harness: "none", cacheMode: mode, verifyPolicy: "never",
+			identityProvider: "oauth-device-code", oauthAuthEndpoint: idp.URL})
+		for _, tool := range []struct {
+			name string
+			args map[string]any
+		}{
+			{"load_artifact", map[string]any{"id": "team/x"}},
+			{"load_domain", map[string]any{"path": "team"}},
+			{"search_domains", map[string]any{"query": "x"}},
+			{"search_artifacts", map[string]any{"query": "x"}},
+		} {
+			out, ok := s.dispatchTool(toolCallParams{Name: tool.name, Arguments: tool.args}).(map[string]any)
+			if !ok || out["code"] != "auth.token_expired" || out["retryable"] != false {
+				t.Errorf("%s %s = %v, want auth.token_expired", mode, tool.name, out)
+				continue
+			}
+			if hint, _ := out["suggested_action"].(string); !strings.Contains(hint, "sign-in") {
+				t.Errorf("%s %s: suggested_action = %q", mode, tool.name, hint)
+			}
+			if _, offline := out["status"]; offline {
+				t.Errorf("%s %s carries an offline status: %v", mode, tool.name, out)
+			}
+		}
+	}
+	if n := hits.Load(); n != 0 {
+		t.Errorf("the registry received %d requests", n)
 	}
 }

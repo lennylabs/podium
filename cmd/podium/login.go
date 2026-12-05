@@ -125,7 +125,7 @@ func loginCmd(args []string) int {
 	tokens, err := flow.Poll(ctx, auth)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
-			fmt.Fprintf(os.Stderr, "login timed out after %s\n", loginTimeout)
+			fmt.Fprintf(os.Stderr, "login timed out after %s%s\n", loginTimeout, lastPollNote(err))
 		} else {
 			fmt.Fprintf(os.Stderr, "token polling: %v\n", err)
 		}
@@ -540,4 +540,17 @@ func envDefault(key, def string) string {
 		return v
 	}
 	return def
+}
+
+// lastPollNote names the last answer of the identity provider when the login
+// deadline passed while it answered that it was unavailable, such as with a
+// 5xx, which Poll polls through. A deadline reached while the identity
+// provider waited for the user needs no note.
+func lastPollNote(err error) string {
+	var deadline *identity.PollDeadlineError
+	if !errors.As(err, &deadline) || deadline.Last == nil ||
+		errors.Is(deadline.Last, identity.ErrAuthorizationPending) || errors.Is(deadline.Last, identity.ErrSlowDown) {
+		return ""
+	}
+	return fmt.Sprintf("; the identity provider last answered: %v", deadline.Last)
 }

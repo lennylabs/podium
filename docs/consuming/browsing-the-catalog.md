@@ -394,10 +394,13 @@ a registration discovered mid-session would only add planning noise.
 The MCP server also exposes artifact bodies through the MCP resource methods,
 as a read-only mirror of `load_artifact`. `resources/list` lists
 `podium://artifact/<id>` for the serving copy of each artifact in the caller's
-view and lists no overridden copy. `resources/read` returns the manifest of one
-copy:
+view and lists no overridden copy. `resources/read` returns the file of one
+copy, which is the `SKILL.md` of a skill and the `ARTIFACT.md` of every other
+type:
 
-- `podium://artifact/<id>` reads the serving copy.
+- `podium://artifact/<id>` reads the serving copy. When the workspace overlay
+  holds the ID, the overlay answers the read, as it answers a `load_artifact`
+  call that names no layer.
 - `podium://artifact/<id>@layer:<layer-ref>` reads one layer's copy, where
   `<layer-ref>` is the layer ID in the canonical encoding that
   [layer-qualified includes](../reference/cli#layer-qualified-includes)

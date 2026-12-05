@@ -162,7 +162,7 @@ func (s *mcpServer) getLargeResource(rawURL string) ([]byte, int, error) {
 		return nil, 0, err
 	}
 	if !objectstore.PresignedSigV4(rawURL) {
-		tok, terr := s.bearerToken()
+		tok, terr := s.callBearerToken()
 		if terr != nil {
 			return nil, 0, terr
 		}

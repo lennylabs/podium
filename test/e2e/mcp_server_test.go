@@ -14,11 +14,12 @@ import (
 )
 
 // spec: §5.0 — resources/list mirrors the effective view and
-// resources/read returns the artifact manifest body.
+// resources/read returns the artifact's ARTIFACT.md once.
 func TestMCPResources_MirrorListAndRead(t *testing.T) {
 	t.Parallel()
+	doc := agentArtifact("glossary")
 	srv := startServer(t, writeRegistry(t, map[string]string{
-		"reference/glossary/ARTIFACT.md": agentArtifact("glossary"),
+		"reference/glossary/ARTIFACT.md": doc,
 	}))
 	env := mcpServerEnv(t, srv.BaseURL)
 
@@ -35,8 +36,8 @@ func TestMCPResources_MirrorListAndRead(t *testing.T) {
 		t.Fatalf("resources/read returned no contents: %v", result)
 	}
 	first, _ := contents[0].(map[string]any)
-	if text, _ := first["text"].(string); !strings.Contains(text, "type: agent") {
-		t.Errorf("resources/read content missing manifest frontmatter: %q", text)
+	if text, _ := first["text"].(string); text != doc {
+		t.Errorf("resources/read text = %q, want the ARTIFACT.md once: %q", text, doc)
 	}
 	if mt, _ := first["mimeType"].(string); mt != "text/markdown" {
 		t.Errorf("mimeType = %q, want text/markdown", mt)

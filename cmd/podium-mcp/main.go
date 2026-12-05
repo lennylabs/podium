@@ -659,6 +659,13 @@ type mcpServer struct {
 	// dispatchTool and is nil otherwise. reqCtx reads it with a Background
 	// fallback for the off-call paths (resource reads).
 	activeCtx context.Context
+	// deviceFlowWait replaces deviceFlowMaxWait when it is positive, so a
+	// test reaches the poll deadline without waiting ten minutes.
+	deviceFlowWait time.Duration
+	// callCred memoizes the credential failure of the request handle serves,
+	// so the request reaches the identity provider at most once for a
+	// failure. It is nil outside a request.
+	callCred atomic.Pointer[credentialMemo]
 	// callTraceID is the §8.1 trace ID callTool generated for the in-flight
 	// call when its span has no span context, and "" otherwise. It is set and
 	// restored with activeCtx under the same single-call invariant.
@@ -1329,6 +1336,11 @@ func workspaceFromURI(uri string) string {
 
 func (s *mcpServer) handle(req rpcRequest) rpcResponse {
 	resp := rpcResponse{JSONRPC: "2.0", ID: req.ID}
+	// One request obtains its credential at most once (callBearerToken), so
+	// a load that sends a HEAD and then a GET does not run a refused or
+	// unreachable device flow twice.
+	prevCred := s.callCred.Swap(&credentialMemo{})
+	defer s.callCred.Store(prevCred)
 	switch req.Method {
 	case "initialize":
 		// §6.9 "MCP protocol version mismatch": negotiate down to the lower
@@ -3220,9 +3232,15 @@ func (s *mcpServer) newRegistryRequest(method, path string, args map[string]any)
 	// §6.3: attach the caller credential per the selected identity
 	// provider — the injected session token, or an oauth-device-code token
 	// (cached in the keychain, acquired via the device flow on first use).
-	tok, err := s.bearerToken()
+	// §6.10: an identity provider that refuses to issue the credential is a
+	// credentialError; one the bridge cannot reach is returned as is, which
+	// isRegistryUnreachable reads as the §7.4 degraded network.
+	tok, err := s.callBearerToken()
 	if err != nil {
-		return nil, &credentialError{err: err}
+		if idpRefused(err) {
+			return nil, &credentialError{err: err}
+		}
+		return nil, err
 	}
 	if tok != "" {
 		req.Header.Set("Authorization", "Bearer "+tok)
@@ -3426,7 +3444,10 @@ func (s *mcpServer) proxyGet(path string, args, offline map[string]any) any {
 // isRegistryUnreachable reports whether err is a transport-level failure
 // reaching the registry (DNS, dial, timeout, connection reset) rather than a
 // structured >=400 response. A *registryError means the registry answered, so
-// it is reachable; anything else is treated as the registry being unreachable.
+// it is reachable. A *credentialError means no request was sent, because the
+// caller's credential could not be obtained, so it is no outage either
+// (§6.10 auth.token_expired). Anything else is treated as the registry being
+// unreachable.
 // spec: §12 — the offline status the discovery/search meta-tools surface
 // during a transient outage.
 func isRegistryUnreachable(err error) bool {
@@ -3434,7 +3455,8 @@ func isRegistryUnreachable(err error) bool {
 		return false
 	}
 	var re *registryError
-	return !errors.As(err, &re)
+	var cred *credentialError
+	return !errors.As(err, &re) && !errors.As(err, &cred)
 }
 
 // offlineResult builds the §12 offline status envelope, merging any

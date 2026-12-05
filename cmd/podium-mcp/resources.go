@@ -2,11 +2,12 @@ package main
 
 import (
 	"encoding/json"
-	"errors"
 	"strings"
 
 	"github.com/lennylabs/podium/pkg/attest"
 	"github.com/lennylabs/podium/pkg/clientfloor"
+	"github.com/lennylabs/podium/pkg/manifest"
+	"github.com/lennylabs/podium/pkg/registry/filesystem"
 	"github.com/lennylabs/podium/pkg/version"
 )
 
@@ -70,20 +71,35 @@ func (s *mcpServer) handleResourcesList() any {
 // handleResourcesRead answers MCP `resources/read`. It resolves the
 // requested URI back to an artifact ID, loads the artifact body from the
 // same /v1/load_artifact path the canonical `load_artifact` tool uses,
-// and returns the manifest (frontmatter + body) as the resource content.
+// and returns the artifact's file as the resource content.
 // This is the read-only half of the §5.0 mirror. It decodes the body by the
 // same §4.7.10 steps load_artifact applies, through parseLoadArtifact, and
 // runs the same §6.6 reconstitution and verification, through
 // verifyServedArtifact, and the §6.5 freshness check, and performs none of
 // load_artifact's other effects: it emits no read event, caches nothing,
 // advances no revision mark, runs neither §4.4.1 gate, and materializes
-// nothing.
+// nothing. A bare read of an ID the §6.4 workspace overlay holds is answered
+// by the overlay, as a load_artifact that names no layer is.
 //
-// Spec: §5.0, §6.6 step 2, §4.7.9, §4.7.10, §6.5
+// Spec: §5.0, §6.6 step 2, §4.7.9, §4.7.10, §6.5, §6.4
 func (s *mcpServer) handleResourcesRead(raw json.RawMessage) any {
-	// §4.7.11: every read result carries the notices of the process, as
-	// every load result does.
-	return s.withLoadNotices(s.resourcesRead(raw), "")
+	// §4.7.11: every read result carries the notices of the process, and the
+	// warning of an overlay package of the requested ID that the policy did
+	// not apply, as every load result does.
+	return s.withLoadNotices(s.resourcesRead(raw), resourceReadID(raw))
+}
+
+// resourceReadID returns the artifact ID that a resources/read request names,
+// or "" when its URI names none.
+func resourceReadID(raw json.RawMessage) string {
+	var args struct {
+		URI string `json:"uri"`
+	}
+	if json.Unmarshal(raw, &args) != nil {
+		return ""
+	}
+	id, _, _ := artifactFromResourceURI(args.URI)
+	return id
 }
 
 // resourcesRead serves one resources/read request.
@@ -102,6 +118,14 @@ func (s *mcpServer) resourcesRead(raw json.RawMessage) any {
 	// An ID that breaks the well-formed rule is refused before the request.
 	if err := attest.CheckRequestedID(id); err != nil {
 		return verifyFailureResult(err, id)
+	}
+	// §6.4: the workspace overlay replaces the serving copy of its IDs, so it
+	// answers a bare read as it answers a load_artifact that names no layer.
+	// A read that names a layer is answered by that layer's copy.
+	if layerID == "" {
+		if rec := s.overlayMatch(id); rec != nil {
+			return overlayResource(rec, args.URI)
+		}
 	}
 	loadArgs := map[string]any{"id": id}
 	if layerID != "" {
@@ -145,21 +169,61 @@ func (s *mcpServer) resourcesRead(raw json.RawMessage) any {
 		return env
 	}
 	s.resolutions.NoteSession(s.markKey(scope.mark, copyRefOf(resp), resp.ID), session, rev)
-	result := map[string]any{
-		"contents": []map[string]any{
-			{
-				"uri":      args.URI,
-				"mimeType": resourceMimeType,
-				"text":     resp.Frontmatter + resp.ManifestBody,
-			},
-		},
-	}
+	// §5.0: the frontmatter member is the whole ARTIFACT.md, body included,
+	// so the text is that document, or the SKILL.md of a skill, once.
+	result := resourceContents(args.URI, resourceDocument(resp.Type, resp.Frontmatter, resp.SkillRaw))
 	// §4.7.11: a read delivered under warn carries its warnings, and every
 	// read carries the notices of the process.
 	if len(resp.attestationWarnings) > 0 {
 		result["attestation_warning"] = strings.Join(resp.attestationWarnings, "; ")
 	}
 	return result
+}
+
+// resourceContents is the result of a resources/read request that returns
+// text for uri.
+func resourceContents(uri, text string) map[string]any {
+	return map[string]any{
+		"contents": []map[string]any{
+			{
+				"uri":      uri,
+				"mimeType": resourceMimeType,
+				"text":     text,
+			},
+		},
+	}
+}
+
+// overlayResource answers a bare resources/read from the workspace overlay
+// record of the ID. It performs none of load_artifact's effects, as a
+// registry-served read performs none: it writes no audit event and
+// materializes nothing. An overlay mcp-server artifact is refused as
+// load_artifact refuses it, with the error a missing ID returns.
+//
+// Spec: §5.0, §5, §6.4 (Collisions with registry-side artifacts)
+func overlayResource(rec *filesystem.ArtifactRecord, uri string) map[string]any {
+	if rec.Artifact != nil && hiddenFromBridge(string(rec.Artifact.Type)) {
+		return bridgeNotFound(rec.ID)
+	}
+	typ := ""
+	if rec.Artifact != nil {
+		typ = string(rec.Artifact.Type)
+	}
+	return resourceContents(uri, resourceDocument(typ, string(rec.ArtifactBytes), string(rec.SkillBytes)))
+}
+
+// resourceDocument is the text of a resources/read result: the artifact's
+// file, which is the SKILL.md of a skill and the ARTIFACT.md of every other
+// type. A skill's ARTIFACT.md carries only Podium frontmatter and is absent
+// from a skill package that has none, so the SKILL.md is the file that holds
+// the skill. A skill with no SKILL.md bytes falls back to its ARTIFACT.md.
+//
+// Spec: §5.0, §4.3.4
+func resourceDocument(typ, artifactDoc, skillDoc string) string {
+	if typ == string(manifest.TypeSkill) && skillDoc != "" {
+		return skillDoc
+	}
+	return artifactDoc
 }
 
 // artifactFromResourceURI strips the podium artifact-resource scheme and
@@ -192,11 +256,7 @@ func artifactFromResourceURI(uri string) (id, layerID string, ok bool) {
 //
 // Spec: §6.1.1 (Resource requests), §6.9
 func resourceFetchFailure(err error) map[string]any {
-	var cred *credentialError
-	switch {
-	case errors.As(err, &cred):
-		return credentialFailure(cred)
-	case isRegistryUnreachable(err):
+	if isRegistryUnreachable(err) {
 		return errorResult("network.registry_unreachable: " + err.Error())
 	}
 	return errorResultFrom(err)
@@ -205,8 +265,9 @@ func resourceFetchFailure(err error) map[string]any {
 // credentialError is a failure to obtain the caller's credential before a
 // registry request is sent, such as a device-code flow the identity
 // provider refuses. The registry was never contacted, so the failure is no
-// unreachable registry. The meta-tools keep classifying it as before; the
-// resource methods report it through credentialFailure.
+// unreachable registry, and the §6.5 cache does not answer the call in its
+// place. The meta-tools and the resource methods report it through
+// credentialFailure.
 type credentialError struct {
 	err error
 }
@@ -214,13 +275,13 @@ type credentialError struct {
 func (e *credentialError) Error() string { return e.err.Error() }
 func (e *credentialError) Unwrap() error { return e.err }
 
-// credentialFailure is the error result of a resource request whose
-// credential could not be obtained. It carries auth.token_expired, the code
+// credentialFailure is the error result of a meta-tool call or a resource
+// request whose credential could not be obtained. It carries auth.token_expired, the code
 // of the §6.9 oauth-device-code row: the cached token could not be used or
 // refreshed and the interactive reauthentication did not complete, so the
 // remedy is a new sign-in, which the hint names.
 //
-// Spec: §6.1.1 (Resource requests), §6.9, §6.10
+// Spec: §6.1.1 (Resource requests), §6.9, §6.10 (auth.token_expired)
 func credentialFailure(err *credentialError) map[string]any {
 	return errorEnvelope("auth.token_expired", err.Error(), nil, false,
 		"Complete the device-code sign-in that the MCP server starts on the next request. If the identity provider keeps refusing it, check PODIUM_OAUTH_AUTHORIZATION_ENDPOINT, the OAuth client ID, and the audience.")

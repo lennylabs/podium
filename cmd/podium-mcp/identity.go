@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/lennylabs/podium/pkg/identity"
@@ -44,6 +46,35 @@ func (s *mcpServer) bearerToken() (string, error) {
 	}
 }
 
+// credentialMemo holds the failure of the first credential lookup of one
+// request. mu guards err and serializes the lookups of the request, so the
+// large-resource fetches a load runs concurrently share one device flow.
+type credentialMemo struct {
+	mu  sync.Mutex
+	err error
+}
+
+// callBearerToken is bearerToken for a registry request of the request in
+// flight: after one failure it returns that failure without contacting the
+// identity provider again. A success is not memoized, because the token cache
+// already answers the next lookup. Outside a request it is bearerToken.
+func (s *mcpServer) callBearerToken() (string, error) {
+	m := s.callCred.Load()
+	if m == nil {
+		return s.bearerToken()
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.err != nil {
+		return "", m.err
+	}
+	tok, err := s.bearerToken()
+	if err != nil {
+		m.err = err
+	}
+	return tok, err
+}
+
 // deviceCodeToken returns a usable oauth-device-code access token. It
 // satisfies the §6.9 "Auth token expired (oauth-device-code)" row:
 //
@@ -59,6 +90,10 @@ func (s *mcpServer) bearerToken() (string, error) {
 //
 // A freshly acquired token is saved to the keychain for reuse by later bridge
 // processes (§14: "Token caches in the OS keychain").
+//
+// A failure is an IdP refusal when idpRefused reports it, and otherwise a
+// failure to reach the identity provider, which newRegistryRequest passes on
+// as an unreachable registry (§6.10, §7.4).
 func (s *mcpServer) deviceCodeToken() (string, error) {
 	label := s.cfg.registry
 	if s.tokens != nil {
@@ -68,7 +103,11 @@ func (s *mcpServer) deviceCodeToken() (string, error) {
 			}
 			// §6.9: the cached access token is past its exp. Trigger a
 			// transparent refresh before falling back to interactive reauth.
-			if refreshed, ok := s.refreshAccessToken(label); ok {
+			refreshed, err := s.refreshAccessToken(label)
+			if err != nil {
+				return "", err
+			}
+			if refreshed != "" {
 				return refreshed, nil
 			}
 		}
@@ -78,36 +117,53 @@ func (s *mcpServer) deviceCodeToken() (string, error) {
 
 // refreshAccessToken attempts the §6.9 "Trigger refresh" step: exchange the
 // stored refresh token for a fresh access token (RFC 6749 §6) and persist the
-// result. It returns ok=false when no refresh token is cached, or the IdP
-// rejects the refresh (revoked / expired), so the caller drives the
-// interactive device flow instead.
-func (s *mcpServer) refreshAccessToken(label string) (string, bool) {
+// result. It returns "" and no error when no refresh token is cached or the
+// IdP refuses the refresh (revoked / expired), so the caller drives the
+// interactive device flow instead. Any other failure, such as an IdP the
+// bridge cannot reach, is returned: a device flow against the same IdP would
+// fail the same way, and the call falls back as for an unreachable registry
+// (§6.10).
+func (s *mcpServer) refreshAccessToken(label string) (string, error) {
 	if s.tokens == nil {
-		return "", false
+		return "", nil
 	}
 	refresh, err := s.tokens.Load(identity.RefreshLabel(label))
 	if err != nil || refresh == "" {
-		return "", false
+		return "", nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
+	// Refresh returns an error for an answer without an access token, so a
+	// returned token is never empty.
 	tokens, err := s.deviceFlow().Refresh(ctx, refresh)
-	if err != nil || tokens.AccessToken == "" {
-		return "", false
+	if err != nil {
+		if idpRefused(err) {
+			return "", nil
+		}
+		return "", fmt.Errorf("token refresh: %w", err)
 	}
 	_ = s.tokens.Save(label, tokens.AccessToken)
 	if tokens.RefreshToken != "" {
 		_ = s.tokens.Save(identity.RefreshLabel(label), tokens.RefreshToken)
 	}
-	return tokens.AccessToken, true
+	return tokens.AccessToken, nil
 }
+
+// errDeviceCodeExpired is the device flow's failure when the user does not
+// approve the sign-in before the poll's deadline, which ends the device code
+// the bridge waits on.
+var errDeviceCodeExpired = errors.New("device-code: the sign-in was not completed before the device code expired")
 
 // runDeviceFlow runs the RFC 8628 device-code flow end to end, surfacing the
 // verification URL + user code via MCP elicitation and persisting both the
 // access and refresh tokens on success (§6.3 / §6.9).
 func (s *mcpServer) runDeviceFlow(label string) (string, error) {
 	flow := s.deviceFlow()
-	ctx, cancel := context.WithTimeout(context.Background(), deviceFlowMaxWait)
+	wait := deviceFlowMaxWait
+	if s.deviceFlowWait > 0 {
+		wait = s.deviceFlowWait
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), wait)
 	defer cancel()
 	auth, err := flow.Initiate(ctx)
 	if err != nil {
@@ -116,6 +172,15 @@ func (s *mcpServer) runDeviceFlow(label string) (string, error) {
 	s.elicitDeviceCode(auth)
 	tokens, err := flow.Poll(ctx, auth)
 	if err != nil {
+		// The poll reached its deadline. When the last poll found the IdP
+		// waiting for the user, the user did not approve in time, which is
+		// the expiry of the device code. A last poll that failed to reach
+		// the IdP, or that it answered as unavailable, leaves the failure
+		// an unavailable IdP.
+		var deadline *identity.PollDeadlineError
+		if errors.As(err, &deadline) && (errors.Is(deadline.Last, identity.ErrAuthorizationPending) || errors.Is(deadline.Last, identity.ErrSlowDown)) {
+			return "", fmt.Errorf("device-code poll: %w", errDeviceCodeExpired)
+		}
 		return "", fmt.Errorf("device-code poll: %w", err)
 	}
 	if s.tokens != nil {
@@ -125,6 +190,23 @@ func (s *mcpServer) runDeviceFlow(label string) (string, error) {
 		}
 	}
 	return tokens.AccessToken, nil
+}
+
+// idpRefused reports whether a failure to obtain a device-code credential is
+// an answer of the identity provider that it will not issue one: an OAuth
+// error code that refuses the device authorization, the poll, or the refresh
+// (identity.RefusalError), a denied sign-in, or a device code that expired
+// before the user approved it. Every other failure, such as a transport
+// error, a timeout, a 5xx, 408, or 429 answer, temporarily_unavailable, or a
+// proxy's page, means the bridge did not reach a working identity provider.
+//
+// Spec: §6.10 (auth.token_expired), §7.4
+func idpRefused(err error) bool {
+	var refusal *identity.RefusalError
+	return errors.As(err, &refusal) ||
+		errors.Is(err, identity.ErrAccessDenied) ||
+		errors.Is(err, identity.ErrExpiredToken) ||
+		errors.Is(err, errDeviceCodeExpired)
 }
 
 // deviceFlow builds the configured RFC 8628 flow client, shared by the

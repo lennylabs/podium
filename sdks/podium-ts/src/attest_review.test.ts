@@ -204,6 +204,42 @@ describe("F3: the bundle cache keeps only a checked bundle", () => {
     expect(await codeOf(c.loadArtifact("team/rule"))).toBe("network.registry_unreachable");
     expect(Date.now() - started).toBeLessThan(3_000);
   });
+
+  // Spec: §4.7.11 (Attestation check, step 8) — the status of a 4xx answer
+  // other than 404 decides the outcome. A 400 whose body stalls past the
+  // fetch deadline, or whose body ends early, carries no readable refusal and
+  // is materialize.attestation_invalid, as in the Go and Python consumers.
+  it("reads a 400 whose body stalls or ends early as invalid", async () => {
+    vi.stubEnv("PODIUM_ATTESTATION_FETCH_TIMEOUT", "200ms");
+    const key = newTestKey();
+    const file = join(iso.home, "p.json");
+    await writeFile(file, JSON.stringify({ version: 1, rules: [{ ids: ["**"], mode: "require", requirements: [{ signers: [{ public_key: key.pem }] }] }] }));
+    const d = "sha256:" + "a".repeat(64);
+    const stub = stubRegistry({ "/v1/load_artifact": await served({ ...ruleBody("team/rule"), attestations: [{ digest: d }] }) });
+    const bodies: Record<string, () => ReadableStream<Uint8Array>> = {
+      stalled: () => new ReadableStream({ start: (ctl) => ctl.enqueue(enc('{"code":')) }),
+      truncated: () =>
+        new ReadableStream({
+          start: (ctl) => {
+            ctl.enqueue(enc('{"code":'));
+            ctl.error(new TypeError("terminated"));
+          },
+        }),
+    };
+    for (const [name, body] of Object.entries(bodies)) {
+      const fetcher: typeof fetch = async (input, init) => {
+        if (!String(input).includes("/v1/attestations/")) return stub.fetcher(input, init);
+        return new Response(body(), { status: 400 });
+      };
+      const c = new Client({ registry: REGISTRY, fetcher, attestationPolicyFile: file });
+      const err = await c.loadArtifact("team/rule").then(
+        () => undefined,
+        (e: unknown) => e,
+      );
+      expect((err as RegistryError).code, name).toBe("materialize.attestation_invalid");
+      expect((err as RegistryError).details?.constraint, name).toBe("fetch");
+    }
+  });
 });
 
 describe("the bundle cache is kept per credential", () => {

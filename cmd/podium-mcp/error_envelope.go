@@ -114,6 +114,12 @@ func materializeFailure(err error) map[string]any {
 //
 // Spec: §6.10 (Internal failures)
 func errorResultFrom(err error) map[string]any {
+	// Spec: §6.10 (auth.token_expired) — a credential the MCP server cannot
+	// obtain fails a meta-tool call and a resource request alike.
+	var cred *credentialError
+	if errors.As(err, &cred) {
+		return credentialFailure(cred)
+	}
 	var re *registryError
 	if errors.As(err, &re) && re.Code != "" {
 		m := errorEnvelope(re.Code, re.Message, re.Details, re.Retryable, re.SuggestedAction)
