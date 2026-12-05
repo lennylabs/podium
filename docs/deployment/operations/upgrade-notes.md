@@ -279,9 +279,10 @@ From 0.8.0, `GET /v1/quota` and `podium quota` report the tenant's storage usage
 
 ### Search hits of the web UI
 
-From 0.8.0, the web UI sends `purpose=preview` on each search it runs while the reader is still typing, and the registry counts no search hit for such a search. In 0.7.0 every search the web UI ran counted, so one query typed into the top-bar search panel counted one search hit per typing pause. The `web` client's search hits in the usage report therefore fall after the upgrade, and the days 0.7.0 recorded keep their counts.
+From 0.8.0, the web UI sends `purpose=preview` in the `X-Podium-Client` header of each search it runs before the reader submits a query, and the registry counts no search hit for such a search. In 0.7.0 every search the web UI ran counted, so one query typed into the top-bar search panel counted one search hit per typing pause, and each "show more" read counted the submitted search again. The `web` client's search hits in the usage report therefore fall after the upgrade, and the days 0.7.0 recorded keep their counts.
 
-- An audit query that counts search hits from `artifacts.searched` records leaves out the records whose `context.purpose` is `preview`, as the examples in [Seeing how the catalog is used](../../managing/usage) do.
+- The registry keeps `preview` in `caller.client.purpose`, where 0.7.0 dropped every purpose other than `sync`.
+- An audit query that counts search hits from `artifacts.searched` records leaves out the records whose `caller.client.purpose` is `preview`, as the examples in [Seeing how the catalog is used](../../managing/usage) do.
 
 ### Attestation bundles that name another layer's versions
 

@@ -171,7 +171,7 @@ X-Podium-Client: name=acme-evals&version=1.2.0&harness=cursor
 | `host` | The `clientInfo.name` of the MCP `initialize` request. Only the MCP server sends it. |
 | `host_version` | The `clientInfo.version` of the MCP `initialize` request. Only the MCP server sends it. |
 | `harness` | The harness adapter value of the sending process. |
-| `purpose` | `sync` on a request that installs artifacts into a harness's configuration rather than using them. |
+| `purpose` | `sync` on a request that installs artifacts into a harness's configuration rather than using them. `preview` on a `search_artifacts` request that a client runs before the reader submits the query, which the [usage report](#usage-report) counts no search hit for. |
 
 The registry parses and sanitizes the value as follows:
 
@@ -179,7 +179,7 @@ The registry parses and sanitizes the value as follows:
 - When a member repeats, it uses the first occurrence. It ignores unknown members.
 - In each member, it replaces every byte other than an ASCII letter, a digit, a space, `.`, `_`, `-`, `+`, `/`, `(`, or `)` with `_`, and then truncates the member to 64 bytes.
 - A value that leaves no non-empty member after sanitization is treated as absent and records no `caller.client`.
-- It drops a `purpose` other than `sync`.
+- It drops a `purpose` other than `sync` and `preview`.
 - A member the value does not carry, and every member of an absent or ignored value, is not provided. The [usage report](#usage-report) counts a client or harness that is not provided under `unknown`.
 
 An absent or ignored value never causes a request to fail. The value is never an input to authentication, authorization, visibility, quotas, audit sampling, or tenant selection. The name and version also feed the [client version floor](#client-version-floor), a compatibility check that refuses an old release of a Podium client and decides nothing about who the caller is or what the caller may see. The client name `mcp` makes `search_artifacts`, `load_domain`, and `load_artifact` leave out `mcp-server` artifacts, because the MCP server's hosts cannot connect to a server discovered mid-session. That filter is not access control: a caller that sends `mcp` only narrows its own results. Those three endpoints send `Vary: X-Podium-Client`.
@@ -387,7 +387,7 @@ GET /v1/search_domains?query={q}&scope={path}&top_k={n}
 Runs hybrid retrieval over artifact frontmatter.
 
 ```
-GET /v1/search_artifacts?query={q}&type={type}&tags={tag1},{tag2}&scope={path}&top_k={n}&session_id={uuid}&as_admin={bool}&attestation_outcome={outcome}&purpose={purpose}
+GET /v1/search_artifacts?query={q}&type={type}&tags={tag1},{tag2}&scope={path}&top_k={n}&session_id={uuid}&as_admin={bool}&attestation_outcome={outcome}
 ```
 
 **Authorization.** Any caller. `as_admin` requires the admin role.
@@ -404,7 +404,6 @@ GET /v1/search_artifacts?query={q}&type={type}&tags={tag1},{tag2}&scope={path}&t
 | `session_id` | The session identifier, at most 256 bytes. A longer one is refused with `400 registry.invalid_argument`. |
 | `as_admin` | `1` or `true` requests the admin diagnostic visibility override, which searches across every layer regardless of the caller's visibility. |
 | `attestation_outcome` | `verified`, `failed`, or `not_evaluated`. The search matches only artifacts whose latest version the registry serves with that outcome. The filter applies before ranking and before `top_k` cuts the page, so `total_matched` counts only the matching artifacts. |
-| `purpose` | `preview` marks a search that previews results for a query the user has not submitted. The registry answers it as any other search, counts no search hit for it in the [usage report](#usage-report), and records `context.purpose` `preview` on its `artifacts.searched` audit event. The web UI sends it on each search it runs while the reader is still typing and sends no `purpose` on the search the reader submits. Another value, or none, counts as usual. |
 
 **Response.**
 
@@ -1250,7 +1249,7 @@ With none of `from`, `to`, and `days`, the window is the last 30 days. The windo
 
 - `loads`: resolved `load_artifact` calls, including each item of `artifacts:batchLoad`, a `HEAD`, and a `GET` answered `304`, from a request that does not carry `purpose=sync`. A revalidation followed by a refetch counts two loads.
 - `syncs`: the same calls from a request that carries `purpose=sync`, which is how a server-source `podium sync` fetches every artifact on each run.
-- `search_hits`: `search_artifacts` calls with a non-empty query that returned the artifact among their first 10 results. A call with a `top_k` below 10 counts each result it returns. A call with `purpose=preview` counts nothing.
+- `search_hits`: `search_artifacts` calls with a non-empty query that returned the artifact among their first 10 results. A call with a `top_k` below 10 counts each result it returns. A call whose `X-Podium-Client` header carries `purpose=preview` counts nothing.
 
 The client is the `name` member of the `X-Podium-Client` header, and the harness is its `harness` member. A client or harness that the request does not provide counts under `unknown`, and a provided value counts as it is. A tenant records at most `PODIUM_USAGE_MAX_CLIENT_KEYS` distinct clients, and at most as many distinct harnesses, per UTC day, not counting `unknown` and `other`. A further client or harness counts under `other`, and replicas that flush at the same time can together exceed the limit. Each replica adds its counts to the metadata store every `PODIUM_USAGE_FLUSH_INTERVAL`, so the report trails live traffic by up to that interval.
 

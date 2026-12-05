@@ -30,7 +30,7 @@ The registry counts three things for each artifact, per UTC day, per layer, per 
 
 - **Loads**: resolved `load_artifact` calls, including each item of a batch load, from a request that does not carry the `sync` purpose. An agent's load through `podium-mcp` is a load. The registry counts each call it resolves, so one agent load can count twice: under the default `always-revalidate` cache mode, `podium-mcp` revalidates a cached artifact with a `HEAD` request and, when the content changed, fetches it with a `GET`, and a load repeated to replace an expired download URL counts again.
 - **Syncs**: the same calls from a request that carries the `sync` purpose, which `podium sync` sends. A server-source sync fetches every artifact the caller can see on each run, so syncs measure what workspaces fetch rather than what agents use.
-- **Search hits**: searches with a query that returned the artifact among their first 10 results. A search that asks for fewer than 10 results counts each result it returns. A search with an empty query lists the catalog and counts nothing. A search that carries the `preview` purpose counts nothing either. The web UI sends that purpose on each search it runs while the reader is still typing, in the top-bar search panel and on the search page, and sends none on the search the reader submits by pressing Enter or by opening a search address, so one typed query counts its hits once. A search a reader types into the top-bar panel and leaves without submitting counts no hit.
+- **Search hits**: searches with a query that returned the artifact among their first 10 results. A search that asks for fewer than 10 results counts each result it returns. A search with an empty query lists the catalog and counts nothing. A search that carries the `preview` purpose counts nothing either. The web UI sends that purpose on each search it runs before the reader submits a query: while the reader is still typing, in the top-bar search panel and on the search page, on each check of a suggested spelling, and on a read that lists more results of a submitted search. It sends none on the search the reader submits by pressing Enter, by handing the line from the top-bar panel to the search page, or by opening a search address, which includes reloading the search page and moving back or forward to it. One submitted query therefore counts its hits once. A search a reader types into the top-bar panel and leaves without submitting counts no hit.
 
 The layer is the layer that serves the artifact. The client, the harness, and the purpose come from the `X-Podium-Client` header. `podium-mcp` sends the client name `mcp` and reports its harness, or the harness a load names. Every `podium` CLI command sends `cli`, and `podium sync` adds the purpose `sync` and reports the harness of its run. The SDKs send `sdk`, or the client name and harness the program configures. The web UI sends `web`, so opening an artifact in its viewer counts as a load under that client. Any other caller sends a name of its own choosing. A client or harness that the request does not provide counts under `unknown`, and a provided value counts as it is. The header is self-reported, so the split between loads and syncs and the harness breakdown are as reliable as the clients that call the registry.
 
@@ -131,14 +131,14 @@ The registry records one event for each meta-tool call it serves, whether an age
 | Event | Recorded when | Members that describe the call |
 |:--|:--|:--|
 | `artifact.loaded` | A caller loaded an artifact through `load_artifact`. A server-source `podium sync` loads every artifact of the caller's effective view this way on each run and applies the workspace's scope after the loads. | `target` holds the artifact ID. On a load that resolves, `context` holds `version`, `content_hash`, and `layer`, and `result_size` is `1`. |
-| `artifacts.searched` | A caller invoked `search_artifacts`. | `context` holds `query`, `scope`, and `type`, and `result_size` holds the number of results returned. When the call returned results, `context.results` holds them in result order as a JSON array of `{artifact_id, layer}` objects, encoded in the string value. |
+| `artifacts.searched` | A caller invoked `search_artifacts`. | `context` holds `query`, `scope`, and `type`, and `result_size` holds the number of results returned. When the call returned results, `context.results` holds them in result order as a JSON array of `{artifact_id, layer}` objects, encoded in the string value. `caller.client.purpose` is `preview` on a search the web UI ran before the reader submitted the query. |
 | `domain.loaded` | A caller invoked `load_domain`. | `target` holds the domain path, and `result_size` holds the number of subdomains and notable entries returned. |
 | `domains.searched` | A caller invoked `search_domains`. | `context` holds `query` and `scope`, and `result_size` holds the number of domains returned. |
 
 Every record also carries `timestamp`, `tenant`, `resolved_layers` (the caller's effective layer composition), and a `caller` object:
 
 - `caller.identity`, `caller.email`, and `caller.groups` identify the caller.
-- `caller.client` names the client software, with the members `name`, `version`, `host`, `host_version`, `harness`, and `purpose`. `name` is `mcp` for `podium-mcp`, `cli` for the `podium` CLI, `sdk` for the SDKs, or a name the caller chose. `podium sync` sends `purpose=sync`, so a load by an agent and a load by `podium sync` are told apart by `caller.client.name` and `caller.client.purpose`.
+- `caller.client` names the client software, with the members `name`, `version`, `host`, `host_version`, `harness`, and `purpose`. `name` is `mcp` for `podium-mcp`, `cli` for the `podium` CLI, `sdk` for the SDKs, or a name the caller chose. `podium sync` sends `purpose=sync`, so a load by an agent and a load by `podium sync` are told apart by `caller.client.name` and `caller.client.purpose`. The web UI sends `purpose=preview` on a search it runs before the reader submits the query, which the usage report counts no search hit for.
 
 A member whose value is empty or zero is omitted. A load that does not resolve, because the artifact does not exist or the caller cannot see it, therefore carries no `result_size`, and neither does a search that returned nothing or failed.
 
@@ -204,10 +204,10 @@ The result covers the period the records span. Retention drops records older tha
 
 ### Which artifacts searches return
 
-Count the appearances of each artifact in the first 10 results of searches with a query, as the usage report counts search hits. The filter leaves out the preview searches the web UI runs while the reader is still typing, which carry `context.purpose` `preview`:
+Count the appearances of each artifact in the first 10 results of searches with a query, as the usage report counts search hits. The filter leaves out the preview searches the web UI runs before the reader submits a query, whose `caller.client.purpose` is `preview`:
 
 ```text
-jq -r 'select(.type == "artifacts.searched" and (.context.query // "") != "" and .context.purpose != "preview" and .context.results != null) | .context.results | fromjson | .[:10][] | .artifact_id' audit.log | sort | uniq -c | sort -rn
+jq -r 'select(.type == "artifacts.searched" and (.context.query // "") != "" and .caller.client.purpose != "preview" and .context.results != null) | .context.results | fromjson | .[:10][] | .artifact_id' audit.log | sort | uniq -c | sort -rn
 ```
 
 Replace `.artifact_id` with `.layer` to count by layer.
@@ -227,10 +227,10 @@ A `-` marks a member the client did not report, and a row of `-` values counts t
 List the queries of artifact searches that returned no result:
 
 ```text
-jq -r 'select(.type == "artifacts.searched" and .result_size == null and (.context.query // "") != "" and .context.query != "[redacted]" and .context.purpose != "preview") | .context.query' audit.log | sort | uniq -c | sort -rn
+jq -r 'select(.type == "artifacts.searched" and .result_size == null and (.context.query // "") != "" and .context.query != "[redacted]" and .caller.client.purpose != "preview") | .context.query' audit.log | sort | uniq -c | sort -rn
 ```
 
-Replace `artifacts.searched` with `domains.searched` for domain searches. A search with an empty query lists the catalog, and the filter leaves it out. The filter also leaves out the preview searches the web UI runs while the reader is still typing, because a partly typed word that matches nothing does not name a query the reader ran. The filter also leaves out a query that retention replaced with `[redacted]` or removed, because its text no longer names what the caller searched for. A search that failed, such as one with an invalid `top_k`, also carries no `result_size` and appears in the list. Query text is scrubbed of common PII patterns before it is recorded, and on the file destination retention replaces it with a placeholder after 7 days and removes it after 30 days, so the list holds recent queries only. A query that returns nothing points at a missing artifact, a description that does not use the words callers search with, or a domain whose `keywords` miss them.
+Replace `artifacts.searched` with `domains.searched` for domain searches. A search with an empty query lists the catalog, and the filter leaves it out. The filter also leaves out the preview searches the web UI runs before the reader submits a query, because a partly typed word that matches nothing does not name a query the reader ran. The filter also leaves out a query that retention replaced with `[redacted]` or removed, because its text no longer names what the caller searched for. A search that failed, such as one with an invalid `top_k`, also carries no `result_size` and appears in the list. Query text is scrubbed of common PII patterns before it is recorded, and on the file destination retention replaces it with a placeholder after 7 days and removes it after 30 days, so the list holds recent queries only. A query that returns nothing points at a missing artifact, a description that does not use the words callers search with, or a domain whose `keywords` miss them.
 
 ---
 
