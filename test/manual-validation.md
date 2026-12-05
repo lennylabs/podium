@@ -96,6 +96,27 @@ for `go run`, and a subshell `(cd "$PODIUM_REPO" && ...)` for
 `PODIUM_SIGN=none` in its own steps, and S19, S64, S66, and S68 are the
 scenarios that do.
 
+The block cannot isolate `podium-mcp` from the account's own
+`~/.podium/sync.yaml`. `podium-mcp` reads that file from the home directory
+that the account database records for the user ID of the process, and never
+from `HOME`, so a `podium-mcp` started from this shell reads the operator's
+real file whatever the block exports. `podium sync`, the other `podium`
+commands, and the SDKs read the file under `HOME` and stay isolated. In that
+file, `defaults.registry`, `defaults.verify_signatures`, and
+`defaults.require_layer_verification` give way to `PODIUM_REGISTRY`,
+`PODIUM_VERIFY_SIGNATURES`, and `PODIUM_REQUIRE_LAYER_VERIFICATION`, so each
+scenario sets `PODIUM_REGISTRY` and `PODIUM_VERIFY_SIGNATURES` on every
+`podium-mcp` it starts, with verification on unless the policy is the
+scenario's subject. S65 step 3 and S68 step 4 read the default policy, and
+each says how to check the account's file first. `defaults.attestation` and
+`min_server_version` have no override, because an attestation policy from the
+environment adds to the file's rules rather than replacing them. Run the
+scenarios under an account whose `~/.podium/sync.yaml` sets neither of those
+keys and does not set `defaults.require_layer_verification: true`, and read
+`$REAL_HOME/.podium/sync.yaml` to confirm it. The machine file
+`/etc/podium/sync.yaml` is outside the block's reach as well, so run the
+scenarios on a host that has none.
+
 Confirm `which podium` prints the path under `$PODIUM_BIN`. If it prints a
 Homebrew or other path, the `PATH` export did not take; open a new shell and
 repeat.
@@ -112,6 +133,11 @@ repeat.
   on S44's, and S52 to S54 run on S51's. The Postgres and MinIO ports that
   `make services-up` publishes are shared infrastructure rather than a
   scenario's own bind.
+- `make services-up` takes the Compose project name from the directory of
+  `$PODIUM_REPO`. When that directory is not named `podium`, as for a
+  worktree, run it as `COMPOSE_PROJECT_NAME=podium make services-up`, because
+  the fixed container names `podium-postgres` and `podium-minio` otherwise
+  conflict with the containers of the main checkout's stack.
 - After a step's `/healthz` poll, run `server_alive "$SRV" <log>`, which the
   isolation block defines, with the PID variable and the log file the step
   recorded. The poll alone cannot tell the scenario's server from another
@@ -258,6 +284,9 @@ rm -rf "$WORK"
 | S115 | The usage report survives an upgrade from 0.6.0, a rollback to 0.6.0 by backup restore, and a second upgrade on SQLite and on Postgres | standalone then standard | none | none | Postgres (Docker) |
 | S116 | Search ranks tied artifacts by stored loads, ignores syncs, and keeps the order across a restart | standalone | none | none | none |
 | S117 | The web UI's Usage page, list lines, and rail section render the usage report in both themes | standalone | none | none | none |
+| S118 | Public mode gates layer writes and erasure behind the operator token, and a registry with no identity provider refuses a non-loopback bind | standalone | none | none | none |
+| S119 | A latest load warns when the newest version is deprecated | standalone | none | none | none |
+| S120 | Deleting an artifact's folder soft-deletes it, and restoring the folder brings it back | standalone | none | none | none |
 | S121 | Each caller is served the copy of its serving layer, and a layer-qualified load reads one layer's copy | standalone | none | none | none |
 | S122 | `podium-mcp` and `podium sync` load one layer's copy by name and report a move of the serving layer | standalone | none | none | none |
 | S123 | Layer IDs follow the layer ID rule, and declared layers keep the order and fields `registry.yaml` gives them | standalone, solo | none | none | none |
@@ -909,12 +938,12 @@ reaches a running registry and the meta-tools return live results.
    printf '%s\n%s\n' \
      '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"manual","version":"0"}}}' \
      '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' \
-     | PODIUM_REGISTRY="$PODIUM_REGISTRY" podium-mcp 2>"$WORK/mcp.log" | head -40
+     | PODIUM_REGISTRY="$PODIUM_REGISTRY" PODIUM_VERIFY_SIGNATURES=always podium-mcp 2>"$WORK/mcp.log" | head -40
    ```
 
 4. Optionally, wire the bridge into Claude Code (`claude mcp add podium --
    env PODIUM_REGISTRY=$PODIUM_REGISTRY PODIUM_SIGN_KEY_PATH=$PODIUM_SIGN_KEY_PATH
-   -- $PODIUM_BIN/podium-mcp`), open the harness, and ask it to search the
+   PODIUM_VERIFY_SIGNATURES=always -- $PODIUM_BIN/podium-mcp`), open the harness, and ask it to search the
    catalog. The harness spawns the bridge outside this shell, so the entry
    names the key file the server wrote; without it the bridge resolves the key
    under the operator's real home and refuses to start with
@@ -2209,13 +2238,13 @@ registry.
    printf '%s\n%s\n' \
      '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"m","version":"0"}}}' \
      '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"search_artifacts","arguments":{"query":"skill"}}}' \
-     | PODIUM_REGISTRY="$PODIUM_REGISTRY" podium-mcp 2>/dev/null | grep -o '"id":"[^"]*"' | sort -u
+     | PODIUM_REGISTRY="$PODIUM_REGISTRY" PODIUM_VERIFY_SIGNATURES=always podium-mcp 2>/dev/null | grep -o '"id":"[^"]*"' | sort -u
 
    echo "--- with overlay: registry + local-draft ---"
    printf '%s\n%s\n' \
      '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"m","version":"0"}}}' \
      '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"search_artifacts","arguments":{"query":"skill"}}}' \
-     | PODIUM_REGISTRY="$PODIUM_REGISTRY" PODIUM_OVERLAY_PATH="$WORK/overlay" podium-mcp 2>/dev/null | grep -o '"id":"[^"]*"' | sort -u
+     | PODIUM_REGISTRY="$PODIUM_REGISTRY" PODIUM_OVERLAY_PATH="$WORK/overlay" PODIUM_VERIFY_SIGNATURES=always podium-mcp 2>/dev/null | grep -o '"id":"[^"]*"' | sort -u
    ```
 
 **Expected.**
@@ -2257,7 +2286,7 @@ cache mode.
    export PODIUM_REGISTRY=http://127.0.0.1:8124
    LOAD='{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"load_artifact","arguments":{"id":"runbook"}}}'
    INIT='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"m","version":"0"}}}'
-   printf '%s\n%s\n' "$INIT" "$LOAD" | PODIUM_REGISTRY="$PODIUM_REGISTRY" PODIUM_CACHE_DIR="$WORK/cache" podium-mcp 2>/dev/null | grep -c '"runbook"'
+   printf '%s\n%s\n' "$INIT" "$LOAD" | PODIUM_REGISTRY="$PODIUM_REGISTRY" PODIUM_CACHE_DIR="$WORK/cache" PODIUM_VERIFY_SIGNATURES=always podium-mcp 2>/dev/null | grep -c '"runbook"'
    find "$WORK/cache" -type f | head
    ```
 
@@ -2266,7 +2295,7 @@ cache mode.
    ```bash
    kill "$SRV" 2>/dev/null; wait "$SRV" 2>/dev/null
    printf '%s\n%s\n' "$INIT" "$LOAD" \
-     | PODIUM_REGISTRY="$PODIUM_REGISTRY" PODIUM_CACHE_DIR="$WORK/cache" PODIUM_CACHE_MODE=offline-first podium-mcp 2>"$WORK/offline.log" | grep -c '"runbook"'
+     | PODIUM_REGISTRY="$PODIUM_REGISTRY" PODIUM_CACHE_DIR="$WORK/cache" PODIUM_CACHE_MODE=offline-first PODIUM_VERIFY_SIGNATURES=always podium-mcp 2>"$WORK/offline.log" | grep -c '"runbook"'
    ```
 
 4. Inspect prunable cache buckets.
@@ -7176,13 +7205,20 @@ in Python, for example because the batch entry omits `sensitivity`.
    no `verify_signatures` key, and carries no `public:` or `private:` line. `ls
    -l` reads `-rw-------`.
 
-3. Load the artifact through the bridge with no registry, policy, provider, or
-   key in its environment.
+3. Load the artifact through the bridge with no policy, provider, or key in
+   its environment. The bridge reads `~/.podium/sync.yaml` from the account's
+   home directory rather than from `HOME`, so it cannot read the file that
+   step 2 bootstrapped, and the step names the registry with
+   `PODIUM_REGISTRY`. The step reads the bridge's default policy, so it needs
+   an account whose own `~/.podium/sync.yaml` sets no
+   `defaults.verify_signatures`. When
+   `grep verify_signatures "$REAL_HOME/.podium/sync.yaml"` prints a line,
+   record the step as not run.
 
    ```bash
    INIT='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"m","version":"0"}}}'
    LOAD='{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"load_artifact","arguments":{"id":"first-run"}}}'
-   printf '%s\n%s\n' "$INIT" "$LOAD" | podium-mcp 2>"$WORK/mcp.log" | tail -1 \
+   printf '%s\n%s\n' "$INIT" "$LOAD" | PODIUM_REGISTRY=http://127.0.0.1:8165 podium-mcp 2>"$WORK/mcp.log" | tail -1 \
      | python3 -c 'import sys,json; r=json.load(sys.stdin)["result"]["structuredContent"]; print(r.get("error") or "loaded " + r["content_hash"])'
    cat "$WORK/mcp.log"
    ```
@@ -7314,7 +7350,7 @@ column confirms what the registry holds rather than what a load reports.
      | python3 -c 'import sys,json; d=json.load(sys.stdin); print(d.get("code") or "loaded delivery_signature=" + repr(d.get("delivery_signature")))'; }
    load_mcp() { printf '%s\n%s\n' "$INIT" \
      "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"load_artifact\",\"arguments\":{\"id\":\"early\",\"version\":\"$1\"}}}" \
-     | PODIUM_CACHE_DIR="$(mktemp -d "$WORK/cache.XXXXXX")" podium-mcp 2>/dev/null | tail -1 \
+     | PODIUM_CACHE_DIR="$(mktemp -d "$WORK/cache.XXXXXX")" PODIUM_VERIFY_SIGNATURES=always podium-mcp 2>/dev/null | tail -1 \
      | python3 -c 'import sys,json; r=json.load(sys.stdin)["result"]["structuredContent"]; print(r.get("error") or "loaded")'; }
    load_http 0.1.0
    load_mcp 0.1.0
@@ -7468,8 +7504,12 @@ observes it.
 
 1. Run the isolation block.
 
-2. Serve an unsigned registry and write the stale line into the user-global
-   `sync.yaml`, replacing the file the bootstrap wrote.
+2. Serve an unsigned registry and write the stale line into a `sync.yaml`.
+   The bridge reads `~/.podium/sync.yaml` from the account's home directory,
+   which the isolation block cannot redirect, so the step writes the line into
+   the workspace file `$WORK/.podium/sync.yaml`. The bridge discovers that
+   file from `$WORK` and resolves `defaults.verify_signatures` from it by the
+   same rule.
 
    ```bash
    podium artifact scaffold --type skill --description "Stale skill" "$WORK/reg/stale" > /dev/null
@@ -7478,7 +7518,8 @@ observes it.
    SRV=$!
    curl -s --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:8168/healthz
    server_alive "$SRV" "$WORK/srv.log"
-   printf 'defaults:\n  registry: http://127.0.0.1:8168\n  verify_signatures: never\n' > "$HOME/.podium/sync.yaml"
+   mkdir -p "$WORK/.podium"
+   printf 'defaults:\n  registry: http://127.0.0.1:8168\n  verify_signatures: never\n' > "$WORK/.podium/sync.yaml"
    ```
 
 3. Load through the bridge and read its stderr.
@@ -7493,12 +7534,16 @@ observes it.
 
    **Expect.** The load prints `loaded`. The stderr carries one line beginning
    `WARN: signature verification is off because defaults.verify_signatures is
-   never in` and naming `$HOME/.podium/sync.yaml`.
+   never in` and naming `$WORK/.podium/sync.yaml`.
 
-4. Negative control: remove the line and load again.
+4. Negative control: remove the line and load again. The control reads the
+   bridge's default policy, so it needs an account whose own
+   `~/.podium/sync.yaml` sets no `defaults.verify_signatures`. When
+   `grep verify_signatures "$REAL_HOME/.podium/sync.yaml"` prints a line,
+   record the control as not run.
 
    ```bash
-   printf 'defaults:\n  registry: http://127.0.0.1:8168\n' > "$HOME/.podium/sync.yaml"
+   printf 'defaults:\n  registry: http://127.0.0.1:8168\n' > "$WORK/.podium/sync.yaml"
    printf '%s\n%s\n' "$INIT" "$LOAD" | podium-mcp; echo "exit=$?"
    ```
 
@@ -7551,7 +7596,7 @@ the edits run against the SQLite file a deployment holds.
    LOAD='{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"load_artifact","arguments":{"id":"admit"}}}'
    load_http() { curl -s "$PODIUM_REGISTRY/v1/load_artifact?id=admit" \
      | python3 -c 'import sys,json; d=json.load(sys.stdin); print(d.get("code") or "loaded", d.get("message", ""))'; }
-   load_mcp() { printf '%s\n%s\n' "$INIT" "$LOAD" | PODIUM_CACHE_DIR="$1" podium-mcp 2>/dev/null | tail -1 \
+   load_mcp() { printf '%s\n%s\n' "$INIT" "$LOAD" | PODIUM_CACHE_DIR="$1" PODIUM_VERIFY_SIGNATURES=always podium-mcp 2>/dev/null | tail -1 \
      | python3 -c 'import sys,json; r=json.load(sys.stdin)["result"]["structuredContent"]; print(r.get("error") or "loaded")'; }
    serve
    load_http
@@ -7686,7 +7731,7 @@ rather than on the text an operator reads.
    INIT='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"m","version":"0"}}}'
    LOAD='{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"load_artifact","arguments":{"id":"rotated"}}}'
    load_mcp() { printf '%s\n%s\n' "$INIT" "$LOAD" \
-     | PODIUM_SIGNATURE_VERIFY_KEY="$1" PODIUM_CACHE_DIR="$(mktemp -d "$WORK/cache.XXXXXX")" podium-mcp 2>/dev/null | tail -1 \
+     | PODIUM_SIGNATURE_VERIFY_KEY="$1" PODIUM_CACHE_DIR="$(mktemp -d "$WORK/cache.XXXXXX")" PODIUM_VERIFY_SIGNATURES=always podium-mcp 2>/dev/null | tail -1 \
      | python3 -c 'import sys,json; r=json.load(sys.stdin)["result"]["structuredContent"]; print(r.get("error") or "loaded")'; }
    load_mcp "$OLD_KEY"
    ```
@@ -7785,7 +7830,7 @@ by that count.
    INIT='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"m","version":"0"}}}'
    LOAD='{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"load_artifact","arguments":{"id":"cached"}}}'
    load_mcp() { printf '%s\n%s\n' "$INIT" "$LOAD" \
-     | PODIUM_SIGNATURE_VERIFY_KEY="$1" PODIUM_CACHE_DIR="$2" podium-mcp 2>/dev/null | tail -1 \
+     | PODIUM_SIGNATURE_VERIFY_KEY="$1" PODIUM_CACHE_DIR="$2" PODIUM_VERIFY_SIGNATURES=always podium-mcp 2>/dev/null | tail -1 \
      | python3 -c 'import sys,json; r=json.load(sys.stdin)["result"]["structuredContent"]; print(r.get("error") or "loaded")'; }
    loads() { grep -c 'access op=load_artifact status=200' "$WORK/srv2.log"; }
    load_mcp "$OLD_KEY" "$WORK/cache"
@@ -9315,7 +9360,8 @@ after the withdrawal, is the defect this scenario catches.
    with `public: true` and `eng-internal` with `groups: [engineering]`), the
    runtime key, and the SCIM provisioning exactly as S12 steps 2 and 3 do, with
    `PODIUM_BOOTSTRAP_ADMINS=carol@acme.com` exported before `podium serve`.
-   Mint three tokens.
+   Replace every `8108` in those steps with `8139`, so this scenario binds
+   127.0.0.1:8139 rather than S12's port. Mint three tokens.
 
    ```bash
    ALICE=$(go -C "$PODIUM_REPO" run ./tools/minttoken --keys "$WORK/keys" --sub alice@acme.com --email alice@acme.com --groups engineering)
@@ -9440,7 +9486,7 @@ after the withdrawal, is the defect this scenario catches.
    INIT='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"m","version":"0"}}}'
    load_mcp() { ARGS="{\"id\":\"fresh\"${2:+,\"version\":\"$2\"}}"
      printf '%s\n%s\n' "$INIT" "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"load_artifact\",\"arguments\":$ARGS}}" \
-     | PODIUM_REGISTRY="$1" PODIUM_SIGNATURE_VERIFY_KEY="$KEY" PODIUM_CACHE_DIR="$WORK/cache" podium-mcp 2>/dev/null | tail -1 \
+     | PODIUM_REGISTRY="$1" PODIUM_SIGNATURE_VERIFY_KEY="$KEY" PODIUM_CACHE_DIR="$WORK/cache" PODIUM_VERIFY_SIGNATURES=always podium-mcp 2>/dev/null | tail -1 \
      | python3 -c 'import sys,json; r=json.load(sys.stdin)["result"]["structuredContent"]; print(json.dumps({k:r[k] for k in ("code","details") if k in r}) if r.get("code") else "loaded")'; }
    load_mcp "$REG"
    ```
@@ -9653,11 +9699,11 @@ credentialed lane mints, and it writes every signature into a public log.
    **Expect.** `sign failed:` with `sigstore-keyless not configured`, then
    `exit=1`, and no bundle on stdout.
 
-7. Start `podium-mcp` under `sigstore-keyless`, under the default policy and
-   under `never`.
+7. Start `podium-mcp` under `sigstore-keyless`, under the default policy,
+   `always`, and under `never`.
 
    ```bash
-   PODIUM_SIGNATURE_PROVIDER=sigstore-keyless PODIUM_REGISTRY=http://127.0.0.1:1 podium-mcp </dev/null; echo "exit=$?"
+   PODIUM_SIGNATURE_PROVIDER=sigstore-keyless PODIUM_REGISTRY=http://127.0.0.1:1 PODIUM_VERIFY_SIGNATURES=always podium-mcp </dev/null; echo "exit=$?"
    PODIUM_SIGNATURE_PROVIDER=sigstore-keyless PODIUM_VERIFY_SIGNATURES=never PODIUM_REGISTRY=http://127.0.0.1:1 podium-mcp </dev/null; echo "exit=$?"
    ```
 
@@ -9962,7 +10008,9 @@ The standard-stack end-to-end test skips silently on macOS.
 
 **Steps.**
 
-1. Run S87 step 1 with these additions before `podium serve`. Leave
+1. Run S87 step 1 with these additions before `podium serve`, and replace
+   every `8188` in that step with `8197`, so this scenario binds
+   127.0.0.1:8197 rather than S87's port. Leave
    `PODIUM_AUDIT_VERIFY_INTERVAL_SECONDS` unset, so the verify scheduler runs
    at its default interval and verifies once at start.
 
@@ -10003,7 +10051,7 @@ The standard-stack end-to-end test skips silently on macOS.
    }
    EOF
    go -C "$PODIUM_REPO" run "$WORK/seed.go" "$PODIUM_AUDIT_LOG_PATH"
-   podium serve --no-embeddings --bind 127.0.0.1:8188 >> "$WORK/srv.log" 2>&1 &
+   podium serve --no-embeddings --bind 127.0.0.1:8197 >> "$WORK/srv.log" 2>&1 &
    SRV=$!
    curl -s --retry 60 --retry-delay 1 --retry-all-errors -o /dev/null "$URL/healthz"
    jq -c 'select(.target=="legacy") | {caller: .caller.identity, tenant}' "$PODIUM_AUDIT_LOG_PATH"
@@ -10064,7 +10112,7 @@ The standard-stack end-to-end test skips silently on macOS.
 8. Restart the registry and check the chain.
 
    ```bash
-   podium serve --no-embeddings --bind 127.0.0.1:8188 >> "$WORK/srv.log" 2>&1 &
+   podium serve --no-embeddings --bind 127.0.0.1:8197 >> "$WORK/srv.log" 2>&1 &
    SRV=$!
    curl -s --retry 60 --retry-delay 1 --retry-all-errors -o /dev/null "$URL/healthz"
    jq -r 'select(.type=="audit.gap_detected") | .type' "$PODIUM_AUDIT_LOG_PATH" | wc -l
@@ -11236,7 +11284,7 @@ still serves `extends:`.
    mcp_load() {
      printf '%s\n%s\n' "$INIT" "$LOAD" | PODIUM_REGISTRY="$URL" PODIUM_CACHE_DIR="$WORK/mcp" \
        PODIUM_CACHE_MODE=offline-first PODIUM_HARNESS=none PODIUM_MATERIALIZE_ROOT="$1" \
-       podium-mcp > "$1.out" 2> "$1.err"
+       PODIUM_VERIFY_SIGNATURES=always podium-mcp > "$1.out" 2> "$1.err"
      grep -e '^version:' -e '^tags:' -e '- base$' "$1/ops/c/ARTIFACT.md"
    }
    mcp_load "$WORK/out-old"
@@ -11580,7 +11628,7 @@ this scenario catches.
      '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"search_artifacts","arguments":{"query":"alice@acme.com budget"}}}' \
      | PODIUM_HARNESS=claude-code PODIUM_AUDIT_SINK="$WORK/local.log" \
        OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:8905 \
-       podium-mcp 2>"$WORK/mcp.log" > "$WORK/mcp.out"
+       PODIUM_VERIFY_SIGNATURES=always podium-mcp 2>"$WORK/mcp.log" > "$WORK/mcp.out"
    sleep 2
    wc -c < "$WORK/otlp.bin"
    grep -c search_artifacts "$WORK/otlp.bin"
@@ -11592,7 +11640,7 @@ this scenario catches.
      '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"search_artifacts","arguments":{"query":"bob@acme.com budget"}}}' \
      | PODIUM_REGISTRY=http://127.0.0.1:8907 \
        OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:8905 \
-       podium-mcp 2>>"$WORK/mcp.log" > /dev/null
+       PODIUM_VERIFY_SIGNATURES=always podium-mcp 2>>"$WORK/mcp.log" > /dev/null
    sleep 2
    grep -c bob "$WORK/otlp.bin" || true
    grep -c 'connection refused' "$WORK/otlp.bin"
@@ -11930,7 +11978,7 @@ start), 8904 (receiver R1), and 8909 (receiver R2).
      mkfifo "$WORK/mcp.in"
      PODIUM_REGISTRY=http://127.0.0.1:8143 \
      PODIUM_AUDIT_SINK="$WORK/mcp$1.log,http://127.0.0.1:8909/ingest" \
-       podium-mcp < "$WORK/mcp.in" > "$WORK/mcp$1.out" 2> "$WORK/mcp$1.err" &
+       PODIUM_VERIFY_SIGNATURES=always podium-mcp < "$WORK/mcp.in" > "$WORK/mcp$1.out" 2> "$WORK/mcp$1.err" &
      MCP=$!
      exec 3> "$WORK/mcp.in"
      sleep 1
@@ -12966,7 +13014,7 @@ address for both, because a revision mark is keyed by the registry URL.
    mcp_load() {
      printf '%s\n%s\n' "$INIT" "$LOAD" | PODIUM_REGISTRY="$URL" PODIUM_CACHE_DIR="$WORK/mcp-cache" \
        PODIUM_CACHE_MODE=offline-first PODIUM_HARNESS=none PODIUM_MATERIALIZE_ROOT="$1" \
-       podium-mcp > "$1.out" 2> "$1.err"
+       PODIUM_VERIFY_SIGNATURES=always podium-mcp > "$1.out" 2> "$1.err"
      grep -e '^type:' -e '^version:' "$1/ops/mixed/ARTIFACT.md"
    }
    mcp_load "$WORK/out-old"
@@ -13567,7 +13615,7 @@ loads in Claude Code without the extra context. An operator reads the lint
 lines, the search response, and the written file together.
 
 **Prerequisites.** None beyond the isolation block. The scenario binds
-127.0.0.1:8177.
+127.0.0.1:8171.
 
 **Steps.**
 
@@ -13603,11 +13651,11 @@ lines, the search response, and the written file together.
    top-level `when_to_use` holds.
 
    ```bash
-   podium serve --standalone --no-embeddings --layer-path "$WORK/root" --bind 127.0.0.1:8177 > "$WORK/srv.log" 2>&1 &
+   podium serve --standalone --no-embeddings --layer-path "$WORK/root" --bind 127.0.0.1:8171 > "$WORK/srv.log" 2>&1 &
    SRV=$!
-   curl -s --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:8177/healthz
+   curl -s --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:8171/healthz
    server_alive "$SRV" "$WORK/srv.log"
-   curl -s "http://127.0.0.1:8177/v1/search_artifacts?query=zorblax" | jq -c '{total_matched, ids: [.results[]?.id]}'
+   curl -s "http://127.0.0.1:8171/v1/search_artifacts?query=zorblax" | jq -c '{total_matched, ids: [.results[]?.id]}'
    kill "$SRV"; wait "$SRV" 2>/dev/null
    ```
 
@@ -13659,7 +13707,7 @@ lines, the search response, and the written file together.
 
 **Why by hand.** An operator reads the report beside the calls that produced it. A sync counted as a load, a harness that lands under a name the request did not send, a series whose periods do not add up to the totals, an unused artifact missing from the list, or a counts table that SQL cannot read is visible only when the three are compared. Per-caller layer visibility needs an identity provider, and the integration suite covers it.
 
-**Prerequisites.** `sqlite3` and `jq`. The scenario binds 127.0.0.1:8178.
+**Prerequisites.** `sqlite3` and `jq`. The scenario binds 127.0.0.1:8172.
 
 **Steps.**
 
@@ -13676,14 +13724,14 @@ lines, the search response, and the written file together.
    skill team ops/greet "Greet the user at the start of a session."
    skill team ops/farewell "Say goodbye to the user at the end of a session."
    skill finance fin/payroll "Run payroll for the finance team each month."
-   PODIUM_USAGE_FLUSH_INTERVAL=1s podium serve --standalone --no-embeddings --layer-path "$WORK/root" --bind 127.0.0.1:8178 > "$WORK/srv.log" 2>&1 &
+   PODIUM_USAGE_FLUSH_INTERVAL=1s podium serve --standalone --no-embeddings --layer-path "$WORK/root" --bind 127.0.0.1:8172 > "$WORK/srv.log" 2>&1 &
    SRV=$!
-   curl -s --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:8178/healthz
+   curl -s --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:8172/healthz
    server_alive "$SRV" "$WORK/srv.log"
-   URL=http://127.0.0.1:8178
+   URL=http://127.0.0.1:8172
    ```
 
-   **Expect.** `server_alive` prints nothing, and `srv.log` holds a line that contains `podium-server listening on 127.0.0.1:8178`.
+   **Expect.** `server_alive` prints nothing, and `srv.log` holds a line that contains `podium-server listening on 127.0.0.1:8172`.
 
 2. Load `ops/greet` as an agent from two harnesses, sync `ops/farewell`, search with a query and without one, and read the report after the flush.
 
@@ -13999,7 +14047,7 @@ rm -rf "$WORK"
 
 **Why by hand.** The suite drives the gate through the handler and the compiled CLI, and it stubs the web UI's posture read. This scenario reads the served posture body and the layer panel against the running registry. It also reads the startup refusal on a wildcard bind, which parts of the end-to-end suite skip on macOS.
 
-**Prerequisites.** `jq`, `openssl`, and a browser. The scenario binds 127.0.0.1:8182 and 0.0.0.0:8183.
+**Prerequisites.** `jq`, `openssl`, and a browser. The scenario binds 127.0.0.1:8186 and 0.0.0.0:8183.
 
 **Steps.**
 
@@ -14011,13 +14059,13 @@ rm -rf "$WORK"
    printf -- '---\ntype: agent\nversion: 1.0.0\ndescription: Hand over the on-call pager.\nsensitivity: low\n---\n\nBody.\n' > "$WORK/notes/ops/oncall/ARTIFACT.md"
    TOKEN="$(openssl rand -hex 32)"
    PODIUM_OPERATOR_TOKEN="$TOKEN" podium serve --standalone --no-embeddings --public-mode --web-ui \
-     --layer-path "$WORK/seed" --bind 127.0.0.1:8182 > "$WORK/srv.log" 2>&1 &
+     --layer-path "$WORK/seed" --bind 127.0.0.1:8186 > "$WORK/srv.log" 2>&1 &
    SRV=$!
    server_alive "$SRV" "$WORK/srv.log"
-   U=http://127.0.0.1:8182
+   U=http://127.0.0.1:8186
    ```
 
-   **Expect.** `server_alive` prints nothing, and `$WORK/srv.log` carries a `listening on 127.0.0.1:8182 (mode=public)` line.
+   **Expect.** `server_alive` prints nothing, and `$WORK/srv.log` carries a `listening on 127.0.0.1:8186 (mode=public)` line.
 
 2. Send a registration that names a path on the registry host, a malformed registration, and an erasure request, each without the token, then send the registration with it.
 
@@ -14041,7 +14089,7 @@ rm -rf "$WORK"
 
    **Expect.** The first command prints an `HTTP 403` envelope with `"code": "auth.forbidden"` on standard error and `exit=1`. The second prints the new order and `exit=0`.
 
-4. Read the posture with and without the token, then open `http://127.0.0.1:8182/app/#/layers`.
+4. Read the posture with and without the token, then open `http://127.0.0.1:8186/app/#/layers`.
 
    ```bash
    curl -s "$U/v1/ui/session" | jq -c '.layer_capabilities'
@@ -14054,7 +14102,7 @@ rm -rf "$WORK"
 
    ```bash
    kill "$SRV"; wait "$SRV" 2>/dev/null
-   podium serve --standalone --no-embeddings --public-mode --layer-path "$WORK/seed" --bind 127.0.0.1:8182 > "$WORK/srv2.log" 2>&1 &
+   podium serve --standalone --no-embeddings --public-mode --layer-path "$WORK/seed" --bind 127.0.0.1:8186 > "$WORK/srv2.log" 2>&1 &
    SRV=$!
    server_alive "$SRV" "$WORK/srv2.log"
    curl -s -X POST "$U/v1/layers" -H "X-Podium-Operator-Token: $TOKEN" \
@@ -14093,7 +14141,7 @@ rm -rf "$WORK"
 
 **Why by hand.** The suite pins the members in each component. This scenario reads them as the CLI prints them and as the registry answers a revalidation, against two versions a real reingest stored.
 
-**Prerequisites.** `jq` and `curl`. The scenario binds 127.0.0.1:8184.
+**Prerequisites.** `jq` and `curl`. The scenario binds 127.0.0.1:8187.
 
 **Steps.**
 
@@ -14105,10 +14153,10 @@ rm -rf "$WORK"
      printf -- '---\ntype: agent\nversion: %s\ndescription: Meeting notes template for weekly team syncs.\n%b---\n\nBody of %s.\n' "$1" "$2" "$1" > "$WORK/layer/team/notes/ARTIFACT.md"
    }
    note 1.0.0 ""
-   podium serve --standalone --no-embeddings --bind 127.0.0.1:8184 > "$WORK/srv.log" 2>&1 &
+   podium serve --standalone --no-embeddings --bind 127.0.0.1:8187 > "$WORK/srv.log" 2>&1 &
    SRV=$!
    server_alive "$SRV" "$WORK/srv.log"
-   U=http://127.0.0.1:8184
+   U=http://127.0.0.1:8187
    podium layer register --registry "$U" --id notes --local "$WORK/layer" > /dev/null
    podium layer reingest --registry "$U" notes > /dev/null; echo "exit=$?"
    ```
@@ -14442,8 +14490,8 @@ layers change between runs.
 **Prerequisites.** `git` with `git daemon`, `python3`, and Go for
 `tools/minttoken`. `podium-mcp` reads `~/.podium/sync.yaml` from the home
 directory that the account database records for the user, whatever `HOME`
-holds, so the operator's own file applies to its loads. A `WARN:` line about
-`defaults.verify_signatures` from that file is not part of this scenario.
+holds, so the scenario sets `PODIUM_VERIFY_SIGNATURES` on it, as
+"Per-scenario isolation" describes.
 
 **Steps.**
 
@@ -14504,7 +14552,7 @@ holds, so the operator's own file applies to its loads. A `WARN:` line about
        "$(call 5 '{"id":"ops/x","layer":"overlay"}')"
      sleep 3; podium layer unregister alice-personal > /dev/null 2>&1; sleep 1
      printf '%s\n' "$(call 6 '{"id":"ops/x"}')"; sleep 3
-   } | PODIUM_CACHE_DIR="$WORK/mcpcache" podium-mcp > "$WORK/mcp.out" 2> "$WORK/mcp.err"
+   } | PODIUM_CACHE_DIR="$WORK/mcpcache" PODIUM_VERIFY_SIGNATURES=always podium-mcp > "$WORK/mcp.out" 2> "$WORK/mcp.err"
    python3 - "$WORK/mcp.out" <<'EOF'
    import json, sys
    for line in open(sys.argv[1]):
