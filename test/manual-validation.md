@@ -5224,9 +5224,9 @@ grep 'ingested layer' "$WORK/srv.log"
 ```
 
 **Expect.** `ingested layer reg from $WORK/reg (accepted=30, idempotent=0,
-rejected=0, advisories=0)`. A non-zero `rejected` or `advisories` means the
-corpus above did not land as written, and the counts every later step asserts
-will not match.
+rejected=0, advisories=0, removed=0)`. A non-zero `rejected` or `advisories`
+means the corpus above did not land as written, and the counts every later step
+asserts will not match.
 
 **Steps.**
 
@@ -5245,8 +5245,9 @@ will not match.
 
 2. Open `http://127.0.0.1:8462/app/` and read the root page and the sidebar.
 
-   **Expect.** The heading reads `All domains` with `30 ARTIFACTS` and
-   `3 DOMAINS` beside it. Three subdomain cards stand under `SUBDOMAINS`, named
+   **Expect.** The heading reads `All domains` with `0 HERE · 30 IN ALL` and
+   `3 DOMAINS` beside it: the root holds no artifact of its own, and its
+   subtree holds all 30. Three subdomain cards stand under `SUBDOMAINS`, named
    for the three paths step 1 printed. The sidebar's `CATALOG` tree carries
    `eng` with `platform`, `security`, and `teams` beneath it, and carries the
    two compressed chains as `finance/ap` and `ops/regional/emea/payables`, each
@@ -5258,7 +5259,7 @@ will not match.
 3. Open the `eng/teams` domain, which holds more subdomains than a domain page
    presents as cards.
 
-   **Expect.** The heading reads `teams` with `24 ARTIFACTS` and
+   **Expect.** The heading reads `teams` with `0 HERE · 24 IN ALL` and
    `24 SUBDOMAINS`. The subdomain region carries a `Grid` and `List` control and
    a `Show all 24 subdomains` control rather than drawing every card at once,
    and the sidebar's `teams` node lists the first several children followed by
@@ -5406,8 +5407,8 @@ observes a script that failed to run.
    the column headings `Step`, `Owner`, and `Duration`, and the deploy command
    appears in a code block. Neither is shown as raw text with pipes and
    backticks, which is what a viewer that does not render markdown produces.
-   Three tabs stand above the body: `Rendered`, `Frontmatter`, and
-   `Resources 1`.
+   The tabs above the body are `Rendered`, `Frontmatter`, `Resources 1`,
+   `Similarity`, and `Attestations`, in that order.
 
 2. Follow the reference the body carries to another artifact.
 
@@ -5555,16 +5556,20 @@ ingested.
    again. This is the failure an author hits most often.
 
    ```bash
-   sed -i '' 's/^description: Freeze deploys.*/description: Freeze every deploy for the duration of an incident./' \
+   sed -i '' 's/^description: "\{0,1\}Freeze deploys.*/description: Freeze every deploy for the duration of an incident./' \
      "$WORK/reg/eng/platform/freeze/ARTIFACT.md"
+   grep '^description:' "$WORK/reg/eng/platform/freeze/ARTIFACT.md"
    ```
 
-   **Expect.** The report reads `0 ACCEPTED` and `1 CONFLICTS`, and its
-   `NEEDS ATTENTION` region states that a published version was republished with
-   different content and directs the author to bump the version. The registry
-   refuses the change rather than overwriting the stored bytes, which is the
-   §7.3.1 immutability rule reaching a reader. The artifact keeps the
-   description step 2 gave it.
+   **Expect.** The `grep` prints `description: Freeze every deploy for the
+   duration of an incident.`; the pattern accepts the quote the scaffold may
+   write around the value, and a `grep` that prints the old description means
+   the edit did not land and the reingest below reports nothing. The report
+   reads `0 ACCEPTED` and `1 CONFLICTS`, and its `NEEDS ATTENTION` region
+   states that a published version was republished with different content and
+   directs the author to bump the version. The registry refuses the change
+   rather than overwriting the stored bytes, which is the §7.3.1 immutability
+   rule reaching a reader. The artifact keeps the description step 2 gave it.
 
 6. Bump the version and reingest from the panel once more.
 
@@ -6011,20 +6016,23 @@ print("carries a secret value:", "webhook_secret" in doc)
    Open `http://127.0.0.1:8464/app/#/layers` and read the three rows, which
    stand in the precedence order the list reports: `reg`, `gl`, then `mine`.
 
-   **Expect.** The header row reads `Layer`, `Source`, `Visibility`, and
-   `Last ingest`. The `reg` row's Source cell carries a `local` chip with its
-   path, and the `gl` and `mine` rows carry a `git` chip with `main` beside it
-   and the repository beneath. The `mine` row states
-   `order <n> · owner alice@acme.com` under its name, where `<n>` is the order
-   the list printed for `mine`, which is the class the
-   panel reads from `user_defined` and `owner`, and its Visibility cell carries
-   a `user: alice@acme.com` marker, which the panel reads from `users`. The
-   `reg` and `gl` rows are public, so each carries the `public` marker. The
-   `Last ingest` cell reads a relative age for `reg` and `never` for the two
-   git rows, neither of which has ingested. A column that renders empty on
-   every row, or a `mine` row that states no owner, means the panel is reading
-   a member name the server no longer emits: the cell then draws permanently
-   empty and nothing in the page or the response reports it.
+   **Expect.** The header row reads `Layer`, `Source`, `Visibility`, `Trust`,
+   and `Last ingest`. The `reg` row's Source cell carries a `local` chip with
+   its path, and the `gl` and `mine` rows carry a `git` chip with `main` beside
+   it and the repository beneath. The `mine` row states `order 3 · owner
+   alice@acme.com` under its name. The number is the row's place in the
+   precedence order the table draws, counted from the top, rather than the
+   stored order the list printed, because stored orders set precedence within a
+   class alone and are neither contiguous nor comparable across the classes;
+   the `reg` and `gl` rows read `order 1` and `order 2`. The owner marker is
+   the class the panel reads from `user_defined` and `owner`. The `mine` row's
+   Visibility cell carries a `user: alice@acme.com` marker, which the panel
+   reads from `users`. The `reg` and `gl` rows are public, so each carries the
+   `public` marker. The `Last ingest` cell reads a relative age for `reg` and
+   `never` for the two git rows, neither of which has ingested. A column that
+   renders empty on every row, or a `mine` row that states no owner, means the
+   panel is reading a member name the server no longer emits: the cell then
+   draws permanently empty and nothing in the page or the response reports it.
 
 **Cleanup.**
 
@@ -13867,20 +13875,45 @@ so it needs no embedding provider, and it binds 127.0.0.1:8176.
    no count and shows `No overlapping artifacts` in a dashed card.
 
 3. Switch the appearance between Light and Dark with the appearance control
-   in the top bar, and repeat steps 1 and 2 in each theme. Then stop the
-   server.
+   in the top bar, and repeat steps 1 and 2 in each theme.
+
+   **Expect.** In both themes every bar, dot, pill, and tinted row is visible
+   against its ground, and no message line runs past the accent box (a long
+   line ends in an ellipsis and shows in full on hover).
+
+4. Add five more pairs of overlapping skills, so the list holds more entries
+   than its card shows, reingest both layers, and reload the Similarity page.
+   Scroll the list to its end and select the last entry. Then stop the server.
+
+   ```bash
+   skill team ops/restart-gateway "Restart the payment gateway after a failed deploy and confirm its health checks pass."
+   skill shared ops/gateway-restart "Restart the payment gateway after a failed rollout and confirm its health checks pass."
+   skill team ops/rotate-certs "Rotate the TLS certificates of the public load balancer before they expire next week."
+   skill shared ops/cert-rotation "Rotate the TLS certificates of the internal load balancer before they expire next week."
+   skill team eng/triage-flaky "Triage a flaky integration test by rerunning it with verbose logs and bisecting recent commits."
+   skill shared eng/flaky-triage "Triage a flaky end-to-end test by rerunning it with verbose logs and bisecting recent commits."
+   skill team hr/onboard-contractor "Prepare accounts, hardware, and building access for a contractor starting on Monday."
+   skill shared hr/contractor-onboarding "Prepare accounts, hardware, and building access for a vendor starting on Monday."
+   skill team sales/renewal-quote "Draft a renewal quote for an enterprise customer from last year's contract and usage."
+   skill shared sales/quote-renewal "Draft a renewal quote for a strategic customer from last year's contract and usage."
+   for L in team shared; do podium layer reingest --registry http://127.0.0.1:8176 "$L" > /dev/null; echo "$L exit=$?"; done
+   ```
+
+   After the page has been read in both themes:
 
    ```bash
    kill "$SRV"; wait "$SRV" 2>/dev/null
    ```
 
-   **Expect.** In both themes every bar, dot, pill, and tinted row is visible
-   against its ground, no message line runs past the accent box (a long line
-   ends in an ellipsis and shows in full on hover), and the list scrolls
-   without moving the detail beside it when the window is short enough to
-   make it scroll.
+   **Expect.** Both reingests print `exit=0`. The sidebar figure and the badge
+   read `12` and `12 ARTIFACTS`. The list and the detail share one card of
+   fixed height, and the list overflows it: the list scrolls inside the card
+   while the detail beside it stays where it is, and the detail of the last
+   entry, once selected, stands beside the list's end. A list that grows the
+   card, or a scroll that moves the detail with the list, is the defect, in
+   either theme.
 
-**Cleanup.** `rm -rf "$WORK"`. Step 3 stops the server.
+**Cleanup.** `rm -rf "$WORK"`. Step 4 stops the server.
 
 ---
 
