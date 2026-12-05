@@ -58,8 +58,11 @@ func (c catalog) overridden(i int) bool { return i >= c.kept }
 
 // name returns how a diagnostic names record i among the artifacts it
 // overlaps or duplicates: the canonical ID of a kept record, and the
-// layer-qualified reference of an overridden copy, which tells it apart from
-// the kept copy of the same ID.
+// layer-qualified reference <id>@layer:<layer-ref> of an overridden copy,
+// which tells it apart from the kept copy of the same ID. The layer-ref is
+// the layer ID written as it is. Lint opens a registry whose directory names
+// derive no valid layer ID, so the name is not percent-encoded either: it
+// matches the layer the copy's own message and lint.shadowed_artifact name.
 //
 // Spec: §4.2 (Layer-qualified references), §7.3.1
 func (c catalog) name(i int) string {
@@ -67,7 +70,7 @@ func (c catalog) name(i int) string {
 	if !c.overridden(i) {
 		return rec.ID
 	}
-	return version.Reference{ID: rec.ID, Layer: rec.Layer.ID}.String()
+	return rec.ID + "@" + version.LayerQualifier + rec.Layer.ID
 }
 
 // warn returns the warning of code on record i. The diagnostic carries the

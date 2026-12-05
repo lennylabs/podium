@@ -179,10 +179,11 @@ func TestOverriddenCopies(t *testing.T) {
 	}
 }
 
-// Spec: §4.2 (Layer-qualified references) — the reference of an overridden
-// copy writes its layer ID as the layer-ref, escaping a directory-derived
-// layer name that breaks the layer ID rule so the text still parses as no
-// other reference.
+// Spec: §4.2 (Layer-qualified references), §7.3.1 — the reference of an
+// overridden copy writes its layer ID as the layer-ref, as it is. A
+// directory-derived layer name that breaks the layer ID rule, which lint
+// accepts, is written unencoded too, so the peer name matches the layer that
+// the copy's own message names.
 func TestCatalogName_LayerRef(t *testing.T) {
 	t.Parallel()
 	c := newCatalog(
@@ -190,7 +191,7 @@ func TestCatalogName_LayerRef(t *testing.T) {
 		[]filesystem.ArtifactRecord{{ID: "a/b", Layer: filesystem.Layer{ID: "org"}}, {ID: "a/b", Layer: filesystem.Layer{ID: "Odd Layer"}}},
 	)
 	got := []string{c.name(0), c.name(1), c.name(2)}
-	if want := []string{"a/b", "a/b@layer:org", "a/b@layer:Odd%20Layer"}; !reflect.DeepEqual(got, want) {
+	if want := []string{"a/b", "a/b@layer:org", "a/b@layer:Odd Layer"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("names = %q, want %q", got, want)
 	}
 	if c.owner(1) != 0 || c.owner(2) != 0 {

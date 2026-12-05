@@ -8587,7 +8587,7 @@ the materialized file a developer opens holds the higher layer's text, that
 the overridden copy is named in words an author can act on, and that `$?` is
 what a CI step gates on.
 
-**Prerequisites.** A built `podium` binary on `PATH`.
+**Prerequisites.** A built `podium` binary on `PATH`, and `jq`.
 
 **Steps.**
 
