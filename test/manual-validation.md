@@ -19397,7 +19397,8 @@ error item of `load_artifacts` and `loadArtifacts`, `AttestationWarning` and the
 **Why by hand.** The SDKs run as a program a developer writes, so a person
 installs each SDK from the checkout and reads what the program prints.
 
-**Prerequisites.** `git`, `python3` 3.10 or later, Node 20 or later with `npm`,
+**Prerequisites.** `git`, `python3` 3.10 or later, Node.js 22.22.2 or later in
+the 22 line, 24.15.0 or later in the 24 line, or 26 or later, with `npm`,
 `curl`, and `cosign` (run with 3.0.6) on `PATH`. Step 2 installs the Python SDK
 and its `verify` extra from PyPI into a virtual environment under `$WORK`, and
 the TypeScript SDK's packages from npm into the checkout's

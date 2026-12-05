@@ -22,7 +22,7 @@ This page covers how to contribute to Podium: the ways to take part, the develop
 
 - Go 1.27.4 or later for the registry, CLI, and MCP server.
 - Python 3.10 or later for the `podium-py` SDK.
-- Node.js 22 or later to build and test the `@lennylabs/podium-sdk` TypeScript SDK. The published SDK runs on Node.js 20 or later.
+- Node.js 22.22.2 or later in the 22 line, 24.15.0 or later in the 24 line, or 26 or later to build and test the `@lennylabs/podium-sdk` TypeScript SDK, which are the releases that both its test runner and its `@sigstore` packages support. The published SDK runs on Node.js 20 or later, and its attestation checks need the same releases as the build.
 - GNU make.
 
 ### Build
