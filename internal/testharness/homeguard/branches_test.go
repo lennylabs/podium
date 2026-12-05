@@ -330,26 +330,65 @@ func TestEnter_RemovedWorkingDirectory(t *testing.T) {
 	}
 }
 
-// disableGoTelemetry reports a home it cannot write the mode file under, and
-// goConfigDir names no directory under the home where the platform or
+// disableGoTelemetry reports a home it cannot create the telemetry directory
+// under and a mode path it cannot write, and goConfigDir resolves each
+// platform's directory, naming none under the home where the platform or
 // XDG_CONFIG_HOME keeps the configuration elsewhere.
 func TestDisableGoTelemetry_Branches(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", "")
 	file := filepath.Join(t.TempDir(), "file")
 	if err := os.WriteFile(file, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if goConfigDir(file) != "" {
-		if err := disableGoTelemetry(file); err == nil {
-			t.Error("disableGoTelemetry under a regular file returned no error")
+	if err := disableGoTelemetry(file); err == nil {
+		t.Error("disableGoTelemetry under a regular file returned no error")
+	}
+	home := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(goConfigDir(runtime.GOOS, home), "go", "telemetry", "mode"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := disableGoTelemetry(home); err == nil {
+		t.Error("disableGoTelemetry over a mode directory returned no error")
+	}
+	for goos, want := range map[string]string{
+		"darwin":  filepath.Join("/home/alice", "Library", "Application Support"),
+		"linux":   filepath.Join("/home/alice", ".config"),
+		"windows": "",
+		"plan9":   "",
+	} {
+		if got := goConfigDir(goos, "/home/alice"); got != want {
+			t.Errorf("goConfigDir(%s) = %q, want %q", goos, got, want)
 		}
 	}
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	if got := goConfigDir("linux", "/home/alice"); got != "" {
+		t.Errorf("goConfigDir with XDG_CONFIG_HOME set = %q, want none", got)
+	}
 	if runtime.GOOS != "darwin" && runtime.GOOS != "ios" {
-		t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-		if got := goConfigDir("/home/alice"); got != "" {
-			t.Errorf("goConfigDir with XDG_CONFIG_HOME set = %q, want none", got)
-		}
 		if err := disableGoTelemetry("/nonexistent/home"); err != nil {
 			t.Errorf("disableGoTelemetry with no directory under the home = %v", err)
 		}
+	}
+}
+
+// A temporary home isolate cannot turn telemetry off under fails isolate,
+// which removes the directory and leaves HOME as it was.
+func TestIsolate_TelemetryFailureFails(t *testing.T) {
+	home := tempHome(t)
+	t.Setenv("HOME", home)
+	var made string
+	telemetryOff = func(dir string) error {
+		made = dir
+		return errors.New("refused")
+	}
+	t.Cleanup(func() { telemetryOff = disableGoTelemetry })
+	if _, err := isolate([]string{home}, false); err == nil {
+		t.Fatal("isolate with a failed telemetry setting returned no error")
+	}
+	if os.Getenv("HOME") != home {
+		t.Errorf("HOME = %q, want %s", os.Getenv("HOME"), home)
+	}
+	if _, err := os.Stat(made); !os.IsNotExist(err) {
+		t.Errorf("the temporary home %s was not removed: %v", made, err)
 	}
 }

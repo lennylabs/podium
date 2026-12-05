@@ -17,6 +17,9 @@ import (
 // offline, fail to download the modules.
 var goDirVars = []string{"GOCACHE", "GOMODCACHE", "GOPATH", "GOENV"}
 
+// telemetryOff is disableGoTelemetry, replaced by a test that fails it.
+var telemetryOff = disableGoTelemetry
+
 // isolate points HOME and USERPROFILE of the process at a new temporary
 // directory, so every binary a test spawns with the inherited environment,
 // and every in-process call that resolves the home, uses it. It also unsets
@@ -33,7 +36,7 @@ func isolate(homes []string, chdir bool) (func(), error) {
 	}
 	// The binaries cmdharness builds run the go command under this home, so
 	// it gets the telemetry mode file before anything runs there.
-	if terr := disableGoTelemetry(dir); terr != nil {
+	if terr := telemetryOff(dir); terr != nil {
 		_ = os.RemoveAll(dir)
 		return nil, terr
 	}

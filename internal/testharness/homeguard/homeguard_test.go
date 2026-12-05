@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -42,7 +43,7 @@ func tempHome(t *testing.T) string {
 func goWrote(t *testing.T, home string) []string {
 	t.Helper()
 	var wrote []string
-	dir := filepath.Join(goConfigDir(home), "go", "telemetry")
+	dir := filepath.Join(goConfigDir(runtime.GOOS, home), "go", "telemetry")
 	_ = filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
 		if err == nil && !d.IsDir() && d.Name() != "mode" {
 			wrote = append(wrote, p)
@@ -61,7 +62,7 @@ func TestIsolate_GoCommandWritesNothingIntoTheHome(t *testing.T) {
 		t.Skip("no go command")
 	}
 	home := tempHome(t)
-	if goConfigDir(home) == "" {
+	if goConfigDir(runtime.GOOS, home) == "" {
 		t.Skip("the go command keeps its configuration outside HOME on this platform")
 	}
 	t.Setenv("HOME", home)

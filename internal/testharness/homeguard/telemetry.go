@@ -17,7 +17,7 @@ import (
 // fail with "directory not empty". With the mode file present, the go command
 // writes nothing else under the directory and starts no child.
 func disableGoTelemetry(home string) error {
-	cfg := goConfigDir(home)
+	cfg := goConfigDir(runtime.GOOS, home)
 	if cfg == "" {
 		return nil
 	}
@@ -25,9 +25,6 @@ func disableGoTelemetry(home string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("create the go telemetry directory: %w", err)
 	}
-	// The write fails only when the directory MkdirAll just made or found
-	// refuses a file, such as a mode path that is itself a directory, which
-	// no test arranges.
 	if err := os.WriteFile(filepath.Join(dir, "mode"), []byte("off"), 0o644); err != nil {
 		return fmt.Errorf("turn go telemetry off: %w", err)
 	}
@@ -35,11 +32,12 @@ func disableGoTelemetry(home string) error {
 }
 
 // goConfigDir is the user configuration directory os.UserConfigDir resolves
-// for a process whose HOME is home, or "" when that directory does not lie
-// under home: on Windows and Plan 9, and where XDG_CONFIG_HOME names an
-// absolute path.
-func goConfigDir(home string) string {
-	switch runtime.GOOS {
+// on goos for a process whose HOME is home, or "" when that directory does not
+// lie under home: on Windows and Plan 9, and where XDG_CONFIG_HOME names an
+// absolute path. goos is a parameter so one test covers every platform's
+// branch.
+func goConfigDir(goos, home string) string {
+	switch goos {
 	case "darwin", "ios":
 		return filepath.Join(home, "Library", "Application Support")
 	case "windows", "plan9":
