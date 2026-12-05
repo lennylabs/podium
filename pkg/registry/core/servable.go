@@ -34,7 +34,7 @@ func (r *Registry) servableRows(ctx context.Context, rows []store.ManifestRecord
 	tenant := r.TenantFor(ctx)
 	out := make([]store.ManifestRecord, 0, len(rows))
 	for _, m := range rows {
-		if m.Layer != "" && !layerid.Valid(m.Layer) {
+		if !servableLayer(m.Layer) {
 			continue
 		}
 		if !r.isRetired(tenant, m) {
@@ -66,4 +66,45 @@ func (r *Registry) isRetired(tenant string, m store.ManifestRecord) bool {
 	r.retired[key] = verdict
 	r.retiredMu.Unlock()
 	return verdict
+}
+
+// servableLayer reports whether a row of layerID may be served: the empty
+// layer, which has no ID, and every layer whose ID meets the §4.6 layer ID
+// rule. A layer an earlier release stored under an ID the rule refuses
+// serves nothing, its DOMAIN.md files and their embeddings included.
+//
+// Spec: §4.6 (Stored layers whose ID breaks the rule)
+func servableLayer(layerID string) bool {
+	return layerID == "" || layerid.Valid(layerID)
+}
+
+// servableDomains drops every DOMAIN.md record of a layer whose ID breaks
+// the §4.6 layer ID rule. load_domain, search_domains, the domain
+// embeddings, and a re-embed read the tenant's records through it, so a
+// bypass view, which filters no layer, carries none of them either.
+//
+// Spec: §4.6 (Stored layers whose ID breaks the rule)
+func servableDomains(recs []store.DomainRecord) []store.DomainRecord {
+	out := recs[:0:0]
+	for _, rec := range recs {
+		if servableLayer(rec.Layer) {
+			out = append(out, rec)
+		}
+	}
+	return out
+}
+
+// servableManifests drops every row of a layer whose ID breaks the §4.6 layer
+// ID rule and applies no other rule of servableRows, for a re-embed, which
+// reads the tenant's rows as the store lists them.
+//
+// Spec: §4.6 (Stored layers whose ID breaks the rule)
+func servableManifests(rows []store.ManifestRecord) []store.ManifestRecord {
+	out := rows[:0:0]
+	for _, m := range rows {
+		if servableLayer(m.Layer) {
+			out = append(out, m)
+		}
+	}
+	return out
 }

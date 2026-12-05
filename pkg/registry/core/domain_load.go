@@ -144,7 +144,7 @@ func (r *Registry) mergedDomainsWithSources(ctx context.Context, id layer.Identi
 		prec[l.ID] = l.Precedence
 	}
 	byPath := map[string][]store.DomainRecord{}
-	for _, rec := range recs {
+	for _, rec := range servableDomains(recs) {
 		if allowed != nil && !allowed[rec.Layer] {
 			continue
 		}

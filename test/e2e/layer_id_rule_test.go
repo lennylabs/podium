@@ -112,6 +112,25 @@ func seedInvalidLayer(t *testing.T, sqlitePath, id, layerRoot string) {
 		ContentHash: "sha256:" + version.CanonicalContentHash(fm, nil, nil), IngestedAt: time.Now().UTC()}); err != nil {
 		t.Fatalf("seed row: %v", err)
 	}
+	for _, path := range []string{"finance", "payroll"} {
+		raw := []byte("---\ndescription: SECRET domain text of " + path + "\n---\n\nSECRET\n")
+		if err := st.PutDomain(ctx, store.DomainRecord{TenantID: tenant, Layer: id, Path: path, Raw: raw}, ""); err != nil {
+			t.Fatalf("seed DOMAIN.md: %v", err)
+		}
+	}
+}
+
+// assertNoInvalidLayerDomains reads load_domain and search_domains from srv
+// and fails when any answer carries the DOMAIN.md text that seedInvalidLayer
+// stored in the layer whose ID breaks the rule.
+func assertNoInvalidLayerDomains(t *testing.T, srv *serverProc, mode string) {
+	t.Helper()
+	for _, path := range []string{"/v1/load_domain?path=finance", "/v1/load_domain", "/v1/load_domain?path=payroll", "/v1/search_domains?query=SECRET"} {
+		_, body := getRaw(t, srv.BaseURL+path)
+		if strings.Contains(string(body), "SECRET domain text") || strings.Contains(string(body), `"payroll"`) {
+			t.Errorf("%s: GET %s carries the DOMAIN.md of the stored layer: %s", mode, path, body)
+		}
+	}
 }
 
 // Spec: §4.6 (Stored layers whose ID breaks the rule), §7.3.1 (Layer IDs,
@@ -138,6 +157,8 @@ func TestLayerIDRule_StoredInvalidLayer(t *testing.T) {
 	if strings.Contains(log, "\nwarning: forged") {
 		t.Errorf("the stored ID's line feed reached the log raw:\n%s", log)
 	}
+
+	assertNoInvalidLayerDomains(t, srv, "no identity provider")
 
 	var list struct {
 		Layers []struct {
@@ -171,6 +192,12 @@ func TestLayerIDRule_StoredInvalidLayer(t *testing.T) {
 	if status != 404 {
 		t.Errorf("a load that names the stored layer = %d %s, want 404", status, body)
 	}
+
+	stopProc(srv.cmd)
+	public := startServerArgs(t, env, "serve", "--standalone", "--public-mode", "--layer-path", reg)
+	assertNoInvalidLayerDomains(t, public, "public mode")
+	stopProc(public.cmd)
+	srv = startServerArgs(t, env, "serve", "--standalone", "--layer-path", reg)
 
 	res := runPodium(t, "", append(srv.cliEnv(), "HOME="+home), "layer", "unregister", "--registry", srv.BaseURL, id)
 	if res.Exit != 0 {

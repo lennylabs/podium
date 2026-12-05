@@ -254,3 +254,39 @@ func TestReembedOne_EveryCopyOfTheVersion(t *testing.T) {
 		t.Errorf("vectors written for %v after %d embeddings, failure %v; want both copies and a failed call", layers, e.hits, failed)
 	}
 }
+
+// Spec: §4.6 (Stored layers whose ID breaks the rule) — a re-embed writes no
+// vector for an artifact or a DOMAIN.md of a layer whose ID breaks the layer
+// ID rule, because the registry serves nothing from that layer.
+func TestReembed_SkipsLayersWhoseIDBreaksTheRule(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := store.NewMemory()
+	if err := st.CreateTenant(ctx, store.Tenant{ID: "t"}); err != nil {
+		t.Fatalf("CreateTenant: %v", err)
+	}
+	for _, m := range []store.ManifestRecord{
+		{TenantID: "t", ArtifactID: "a", Version: "1.0.0", Description: "a desc", Body: []byte("body a"), Layer: "l"},
+		{TenantID: "t", ArtifactID: "b", Version: "1.0.0", Description: "b desc", Body: []byte("body b"), Layer: "Team Finance"},
+	} {
+		if err := st.PutManifest(ctx, m); err != nil {
+			t.Fatalf("PutManifest: %v", err)
+		}
+	}
+	for _, d := range []store.DomainRecord{
+		{TenantID: "t", Layer: "l", Path: "finance", Raw: []byte("---\ndescription: finance\n---\n")},
+		{TenantID: "t", Layer: "Team Finance", Path: "payroll", Raw: []byte("---\ndescription: payroll\n---\n")},
+	} {
+		if err := st.PutDomain(ctx, d, ""); err != nil {
+			t.Fatalf("PutDomain: %v", err)
+		}
+	}
+	reg := core.New(st, "t", nil).WithVectorSearch(vector.NewMemory(8), &fakeEmbedderRE{dim: 8})
+	res, err := reg.Reembed(ctx, core.ReembedOptions{})
+	if err != nil {
+		t.Fatalf("Reembed: %v", err)
+	}
+	if res.Total != 2 || res.Succeeded != 2 || len(res.Failed) != 0 {
+		t.Errorf("Reembed = %+v, want the artifact and the DOMAIN.md of layer l alone", res)
+	}
+}
