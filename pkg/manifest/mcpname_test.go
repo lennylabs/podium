@@ -41,3 +41,28 @@ func TestHasIDControlCharacter(t *testing.T) {
 		}
 	}
 }
+
+// Spec: §4.2 (Length of canonical IDs) — an ID is at most 1024 characters,
+// counted in Unicode code points, and a byte outside a valid UTF-8 sequence
+// counts as one character.
+func TestIDTooLong(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		id   string
+		long bool
+	}{
+		"ascii at the limit":         {strings.Repeat("a", 1024), false},
+		"ascii over the limit":       {strings.Repeat("a", 1025), true},
+		"two-byte at the limit":      {strings.Repeat("é", 1024), false},
+		"two-byte over the limit":    {strings.Repeat("é", 1025), true},
+		"four-byte at the limit":     {strings.Repeat("😀", 1024), false},
+		"invalid bytes at the limit": {strings.Repeat("\xff", 1024), false},
+		"invalid bytes over":         {strings.Repeat("\xff", 1025), true},
+		"mixed over the limit":       {strings.Repeat("é", 1000) + strings.Repeat("\xff", 25), true},
+		"empty":                      {"", false},
+	} {
+		if got := IDTooLong(c.id); got != c.long {
+			t.Errorf("%s: IDTooLong = %v, want %v", name, got, c.long)
+		}
+	}
+}

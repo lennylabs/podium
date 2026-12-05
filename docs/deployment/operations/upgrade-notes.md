@@ -180,6 +180,17 @@ From 0.8.0, a registry can refuse requests from releases of the `podium` CLI, th
 - A TypeScript SDK used from a source checkout or through `npm link` reports the version `0.0.0-dev` from its `package.json`. That is a Semantic Versioning version lower than every minimum, so the registry refuses such a build whenever `sdk` has a minimum. A published release reports its release version.
 - After a rollback to 0.7.0, no client is refused, because 0.7.0 does not read either setting.
 
+### Request body limit and canonical ID length
+
+From 0.8.0, the registry reads at most `PODIUM_REQUEST_MAX_BODY_BYTES` of every request body other than a SCIM request, 4194304 bytes (4 MiB) by default, and caps a canonical ID at 1024 characters. [Request body limit](../../reference/http-api#request-body-limit) describes the refusal, and [Request bodies](../../reference/configuration#request-bodies) describes the setting.
+
+- A request whose body is larger than the limit is refused with `413 registry.request_too_large` and has no effect. In 0.7.0 the bulk load and the layer, tenant, webhook receiver, and admin routes read a body of any size.
+- `POST /v1/usage` and inbound webhook deliveries are refused with `413` above the limit. In 0.7.0 the registry read the first 1 MiB of each and dropped the rest, so a larger usage request failed as malformed JSON with `400 registry.invalid_argument`, and a larger delivery failed verification with `401 ingest.webhook_invalid`. The limit on a webhook delivery rises from 1 MiB to 4 MiB, and a delivery over it is refused before the registry reads the named layer.
+- A value of `PODIUM_REQUEST_MAX_BODY_BYTES` that is not a positive integer refuses startup with `config.invalid`. Raise the setting if a client sends larger requests, such as a Git host whose push payloads exceed 4 MiB.
+- An artifact whose canonical ID is longer than 1024 characters is refused at its next ingest with `ingest.invalid_artifact` and `details.constraint: "id_length"`, dropped by a filesystem-source `podium sync`, and listed by `podium lint`. A version that 0.7.0 stored under such an ID keeps being served, because ingest does not check a stored row again. Shorten such a directory path before the upgrade.
+- A bulk load that lists an ID longer than 1024 characters is refused as a whole with `400 registry.invalid_argument` and `details.constraint: "id_length"`, so a version stored under such an ID loads only through `load_artifact`.
+- After a rollback to 0.7.0, the registry reads bodies of any size again and truncates usage requests and webhook deliveries at 1 MiB, and it accepts an ID of any length.
+
 ### Layer write and webhook refusals
 
 From 0.8.0, the layer write routes and the inbound webhook route disclose no layer that the caller cannot list.

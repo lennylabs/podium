@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"database/sql"
@@ -107,6 +108,10 @@ type LayerEndpoint struct {
 	// secret (§7.3.1 Inbound webhook refusals). It is placeholderMAC; a test
 	// wraps it to count the work a delivery does.
 	webhookMAC func(body []byte)
+	// maxBody is PODIUM_REQUEST_MAX_BODY_BYTES, the largest request body
+	// the layer, erase, and webhook routes read (§7.2.1). The zero value is
+	// DefaultMaxRequestBodyBytes.
+	maxBody bodyLimit
 	// defaultLayerVisibility is the fallback applied at register
 	// time when an admin-defined layer arrives with no explicit
 	// visibility. One of "public" | "organization" | "private".
@@ -271,6 +276,16 @@ func NewLayerEndpoint(s store.Store, tenantID string, mode *ModeTracker) *LayerE
 		identify:   func(*http.Request) (layer.Identity, error) { return layer.Identity{IsPublic: true}, nil },
 		webhookMAC: placeholderMAC,
 	}
+}
+
+// WithMaxRequestBodyBytes sets PODIUM_REQUEST_MAX_BODY_BYTES, the largest
+// request body the endpoint reads. A value that is not positive keeps
+// DefaultMaxRequestBodyBytes.
+//
+// Spec: §7.2.1 (Request body limit), §13.12
+func (e *LayerEndpoint) WithMaxRequestBodyBytes(n int64) *LayerEndpoint {
+	e.maxBody = bodyLimit(n)
+	return e
 }
 
 // WithClock sets the time source of the reingest answer's queued_at. Nil
@@ -1562,8 +1577,7 @@ func (e *LayerEndpoint) erase(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body eraseRequest
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		writeError(w, http.StatusBadRequest, "registry.invalid_argument", err.Error())
+	if !decodeBody(w, r, e.maxBody, &body) {
 		return
 	}
 	if body.UserID == "" {
@@ -1722,9 +1736,8 @@ func (e *LayerEndpoint) update(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "registry.invalid_argument", "id query param is required")
 		return
 	}
-	body, err := io.ReadAll(r.Body)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "registry.invalid_argument", err.Error())
+	body, ok := readBody(w, r, e.maxBody)
+	if !ok {
 		return
 	}
 	// Spec: §7.3.1 (Concurrent writes of a layer) — an update whose write
@@ -2069,9 +2082,8 @@ func (e *LayerEndpoint) register(w http.ResponseWriter, r *http.Request) {
 	if e.refuseWithoutOperatorToken(w, r) {
 		return
 	}
-	body, err := io.ReadAll(r.Body)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "registry.invalid_argument", err.Error())
+	body, ok := readBody(w, r, e.maxBody)
+	if !ok {
 		return
 	}
 	// Spec: §7.3.1 (Concurrent writes of a layer) — a register whose write
@@ -2660,8 +2672,7 @@ func (e *LayerEndpoint) reorder(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Order []string `json:"order"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "registry.invalid_argument", err.Error())
+	if !decodeBody(w, r, e.maxBody, &req) {
 		return
 	}
 	for attempt := 1; ; attempt++ {
@@ -2812,12 +2823,14 @@ func (e *LayerEndpoint) reingest(w http.ResponseWriter, r *http.Request) {
 	// The break-glass override is optional; an empty or absent body means a
 	// plain reingest. Decode leniently so a nil body (CLI watch, tests) is
 	// not an error.
+	raw, ok := readBody(w, r, e.maxBody)
+	if !ok {
+		return
+	}
 	var body reingestRequest
-	if r.Body != nil {
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
-			writeError(w, http.StatusBadRequest, "registry.invalid_argument", err.Error())
-			return
-		}
+	if err := json.NewDecoder(bytes.NewReader(raw)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+		writeError(w, http.StatusBadRequest, "registry.invalid_argument", err.Error())
+		return
 	}
 	var bg *BreakGlass
 	if body.BreakGlass {
@@ -2978,12 +2991,15 @@ func (e *LayerEndpoint) runIngestAndRespond(w http.ResponseWriter, r *http.Reque
 	// for reasons other than lint or immutability (sensitivity floor,
 	// cross-layer collision, the §4.1 unparseable-manifest rule's
 	// manifest_unparseable, the §4.6 no-inheritance rule's extends_removed,
-	// the §4.1 removed-type rule's type_removed, the registry-assigned-version
-	// rule, quota). Without this a reingest that accepts nothing returns
-	// accepted:0 with no indication of why, which is indistinguishable from
-	// "the snapshot was empty." An entry carries details only when the
-	// rejecting rule defines them, as the manifest_unparseable,
-	// extends_removed, type_removed, and auto_version_duplicate_content
+	// the §4.1 removed-type rule's type_removed, the §4.1 MCP server name
+	// rule's mcp_server_name, the §4.2 control-character rule's
+	// id_control_character, the §4.2 ID length rule's id_length, the
+	// registry-assigned-version rule, quota). Without this a reingest that
+	// accepts nothing returns accepted:0 with no indication of why, which is
+	// indistinguishable from "the snapshot was empty." An entry carries
+	// details only when the rejecting rule defines them, as the
+	// manifest_unparseable, extends_removed, type_removed, mcp_server_name,
+	// id_control_character, id_length, and auto_version_duplicate_content
 	// constraints are.
 	//
 	// Spec: §6.10 (Internal failures) — a reason that holds a dependency's

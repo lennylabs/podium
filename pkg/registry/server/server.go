@@ -63,7 +63,10 @@ type Server struct {
 	// usageRetentionDays is PODIUM_USAGE_RETENTION_DAYS, the largest §8.7
 	// usage report window. Zero takes DefaultUsageRetentionDays.
 	usageRetentionDays int
-	resolveID          func(*http.Request) layer.Identity
+	// maxBody is PODIUM_REQUEST_MAX_BODY_BYTES, the largest request body a
+	// handler reads (§7.2.1). The zero value is DefaultMaxRequestBodyBytes.
+	maxBody   bodyLimit
+	resolveID func(*http.Request) layer.Identity
 	// idVerifier verifies the per-request caller token and maps it to an
 	// Identity (§6.3.2 injected-session-token). When set, the meta-tool
 	// routes verify on every call: a verification failure rejects the
@@ -218,6 +221,15 @@ const DefaultUsageRetentionDays = 365
 // usage report accepts.
 func WithUsageRetentionDays(days int) Option {
 	return func(s *Server) { s.usageRetentionDays = days }
+}
+
+// WithMaxRequestBodyBytes sets PODIUM_REQUEST_MAX_BODY_BYTES, the largest
+// request body a handler reads. A value that is not positive keeps
+// DefaultMaxRequestBodyBytes. The SCIM receiver keeps its own limit.
+//
+// Spec: §7.2.1 (Request body limit), §13.12
+func WithMaxRequestBodyBytes(n int64) Option {
+	return func(s *Server) { s.maxBody = bodyLimit(n) }
 }
 
 // WithIdentityResolver swaps the default anonymous-public resolver for
