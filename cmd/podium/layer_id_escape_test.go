@@ -3,6 +3,7 @@ package main
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	gosync "sync"
 	"testing"
 )
@@ -42,5 +43,23 @@ func TestLayerCommands_QueryEscapeTheID(t *testing.T) {
 			t.Errorf("%s sent %q, want one request whose id is %q", name, got, id)
 		}
 		mu.Unlock()
+	}
+}
+
+// Spec: §4.2 (Layer-qualified references), §4.7.11 (Well-formed requests) —
+// podium verify refuses a reference whose layer qualifier breaks the layer ID
+// rule, such as an earlier release's percent-encoded one, with
+// materialize.request_mismatch and a reason that names the qualifier, before
+// any request.
+func TestVerifyRequest_QualifierBreaksTheRule(t *testing.T) {
+	for _, arg := range []string{"finance/pay@layer:team%20finance", "finance/pay@layer:Team", "finance/pay@layer:overlay"} {
+		_, err := verifyRequest(arg)
+		if err == nil || !strings.Contains(err.Error(), "materialize.request_mismatch") ||
+			!strings.Contains(err.Error(), "the layer qualifier of the requested reference breaks the layer ID rule") {
+			t.Errorf("verifyRequest(%q) = %v", arg, err)
+		}
+	}
+	if _, err := verifyRequest("finance/pay@1.0.0"); err == nil || strings.Contains(err.Error(), "layer qualifier") {
+		t.Errorf("a pinned reference = %v, want the id_form refusal of the @", err)
 	}
 }
