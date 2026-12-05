@@ -18426,7 +18426,7 @@ floor.
    stop
    printf '{"mode":"require","require_types":["hook"]}\n' > "$WORK/floor.json"
    serve 2
-   grep 'tenant trust floor makes the trust policy of layer finance' "$WORK/srv2.log" | sed 's/.*warning: //' | cut -c1-200
+   grep 'tenant trust floor makes the trust policy of layer finance' "$WORK/srv2.log" | sed 's/.*warning: //'
    floor
    podium layer reingest finance > "$WORK/reingest5.txt" 2>&1
    msg < "$WORK/reingest5.txt"
@@ -18602,7 +18602,7 @@ on `PATH`. The scenario makes no outside call: `attest init` runs with
    ```bash
    podium artifact scaffold --type skill --description "Print a report in the auxiliary ledger format" "$WORK/src/skills/finance/aux" > /dev/null
    podium attest --root skills --out "$WORK/wt" 2> "$WORK/wt.err" > /dev/null; echo "exit=$?"
-   sed "s|$WORK|\$WORK|g" "$WORK/wt.err" | cut -c1-120
+   sed "s|$WORK|\$WORK|g" "$WORK/wt.err"
    rm -rf "$WORK/src/skills/finance/aux"
    ```
 
@@ -18684,7 +18684,7 @@ on `PATH`. The scenario makes no outside call: `attest init` runs with
    git update-ref refs/remotes/origin/main HEAD
    git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
    unset GH_TOKEN GITHUB_TOKEN
-   HTTPS_PROXY=http://127.0.0.1:1 podium attest init --root skills 2>&1 | cut -c1-140; echo "exit=$?"
+   HTTPS_PROXY=http://127.0.0.1:1 podium attest init --root skills 2>&1; echo "exit=$?"
    ls .github/workflows
    ```
 
@@ -18748,7 +18748,7 @@ on `PATH`. The scenario makes no outside call: `attest init` runs with
     podium attest init --root skills --root skills > /dev/null 2>&1; echo "exit=$?"
     (cd skills && podium attest init > /dev/null 2>&1); echo "exit=$?"
     git remote set-url origin https://git.acme.com/acme/finance-skills.git
-    podium attest init --root skills --force > /dev/null 2> "$WORK/i2.err"; echo "exit=$?"; cut -c1-160 "$WORK/i2.err"
+    podium attest init --root skills --force > /dev/null 2> "$WORK/i2.err"; echo "exit=$?"; cat "$WORK/i2.err"
     ```
 
     **Expect.** `exit=1` with an error that the file exists and that `--force`
@@ -20983,6 +20983,7 @@ source column, which an operator reads during an upgrade.
      t0=$(date +%s); kill "$SRV"; wait "$SRV"; rc=$?; t1=$(date +%s)
      echo "$to: stop took $((t1 - t0))s, exit $rc"
      kill "$EV" 2>/dev/null; wait "$EV" 2>/dev/null
+     echo "shutting down lines: $(grep -c 'podium-server shutting down' "$WORK/stop-$to.log")"
      tail -n 2 "$WORK/stop-$to.log"
    done
    unset PODIUM_CONFIG_FILE PODIUM_SHUTDOWN_TIMEOUT
@@ -20990,14 +20991,15 @@ source column, which an operator reads during an upgrade.
 
    **Expect.** `3s: stop took 3s, exit 1`, and a default stop of about 15
    seconds with `exit 1`, so the deadline bounds the drain of the open request
-   and a drain that the deadline ends exits with status 1. Each log reads
-   `podium-server shutting down` before the process exits, and one of its
-   last two lines starts with `shutdown: stopped waiting` after the log
-   timestamp and names `GET /v1/events` with no query string. The
-   configuration reference states that line, the method and path it names,
-   and the exit status. A stop that ends at once means the stream was not
-   held, a `3s` stop that takes 15 seconds means the setting was not applied,
-   and a log whose last two lines name no `GET /v1/events` is the defect.
+   and a drain that the deadline ends exits with status 1. Each stop prints
+   `shutting down lines: 1`, so its log reads `podium-server shutting down`
+   before the process exits, and one of its last two lines starts with
+   `shutdown: stopped waiting` after the log timestamp and names `GET
+   /v1/events` with no query string. The configuration reference states that
+   line, the method and path it names, and the exit status. A stop that ends at
+   once means the stream was not held, a `3s` stop that takes 15 seconds means
+   the setting was not applied, and a log whose last two lines name no `GET
+   /v1/events` is the defect.
 
 **Cleanup.**
 
@@ -21359,6 +21361,7 @@ operator content, look correct at a glance.
    podium sync > /dev/null 2> "$WORK/s5.err"; echo "sync exit=$?"
    sed "s|$WORK/||" "$WORK/s5.err"
    podium init --registry "$WORK/reg" --harness codex > /dev/null 2> "$WORK/s5i.err"; echo "init exit=$?"
+   sed "s|$WORK/||" "$WORK/s5i.err"
    find "$WORK/proj2" "$WORK/shared" -mindepth 1 | sed "s|$WORK/||" | sort
    cd "$WORK"
    ```
