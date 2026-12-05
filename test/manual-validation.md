@@ -14147,9 +14147,9 @@ rm -rf "$WORK"
 
 ## S117: The web UI's Usage page, list lines, and rail section render the usage report in both themes
 
-**Goal.** Validate that the web UI shows the usage report on the Usage page, on search results and domain browser rows, and in the artifact viewer's rail, that a request recorded without a client or harness reads as `unknown`, that the artifact table filters, sorts, and pages, and that every part reads in the light and the dark theme.
+**Goal.** Validate that the web UI shows the usage report on the Usage page, on search results and domain browser rows, and in the artifact viewer's rail, that a request recorded without a client or harness reads as `unknown`, that the artifact table filters, sorts, and pages, that a query typed into the top-bar search panel and submitted counts its search hits once, and that every part reads in the light and the dark theme.
 
-**Covers.** The Usage bullet of the §13.10 web UI, read over the §8.7 usage report, and the usage section of `web/DESIGN.md`.
+**Covers.** The Usage bullet of the §13.10 web UI, read over the §8.7 usage report, the §8.7 rule that a search the web UI runs while the reader is still typing carries `purpose=preview` and counts no search hit, and the usage section of `web/DESIGN.md`.
 
 **Why by hand.** The suite drives the surface against a stubbed registry and checks what each element states, and the end-to-end test checks that the served bundle reads and sends the report's member names. Neither looks at the page. A bar that vanishes against one theme's ground, a breakdown tone that marks the unknown part as a named one, or a table column that runs into its neighbour is visible only in a browser.
 
@@ -14197,13 +14197,18 @@ rm -rf "$WORK"
 
    **Expect.** By layer lists platform and team-finance with share bars, platform's in the accent. The first PRELOADS press puts `finance/pay-invoice` first under `PRELOADS ↓`, and the second turns the header to `PRELOADS ↑`. The filter leaves the two finance artifacts and states `Showing 2 of 2`, and the Layer menu then empties the table to `No artifacts match.` while the tiles and the breakdowns keep their figures. Tiles that change with the table's filters are the defect.
 
-4. Search for `review`, open `observability/trace-review`, and follow its rail link.
+4. Open the top-bar search panel with ⌘K (Ctrl+K on Linux), type `review` one character at a time, pausing about half a second after each so the panel lists the results of every prefix, and press ⌘⏎ (Ctrl+⏎ on Linux) to submit the query to the search page. Read the result list, then wait two seconds and read the artifact's search hits from the report. Then open `observability/trace-review` and follow its rail link.
 
-   **Expect.** Each search result closes with a dashed rule and a `30 DAYS` line, `17 on-demand loads 0 preloads 2 search hits` for trace-review. The artifact's rail carries a Usage section after Provenance with a row of daily bars whose last bar is in the accent, `on-demand loads 17`, `last loaded on demand today`, `last preloaded —`, and `Open in Usage →`, which opens the Usage page with the filter holding the artifact ID.
+   ```bash
+   sleep 2
+   curl -s "$U/v1/usage?artifact=observability/trace-review" | jq -c '.artifacts[0] | {search_hits, web: .by_client.web.search_hits}'
+   ```
+
+   **Expect.** Each search result closes with a dashed rule and a `30 DAYS` line, `17 on-demand loads 0 preloads 2 search hits` for trace-review, the two searches of step 1. The line reads `3 search hits` instead when the one-second flush stored the submitted search before the page read the figures. The report line is `{"search_hits":3,"web":1}`: the searches of step 1 and the one search the reader submitted. The searches the panel ran while the reader typed carry `purpose=preview` and count none (§8.7), so a `web` figure above 1, or a result line above `3 search hits`, is the defect. The artifact's rail carries a Usage section after Provenance with a row of daily bars whose last bar is in the accent, `on-demand loads 17`, `last loaded on demand today`, `last preloaded —`, and `Open in Usage →`, which opens the Usage page with the filter holding the artifact ID.
 
 5. Switch the theme to dark with the control in the top bar and repeat steps 2 to 4.
 
-   **Expect.** Every bar, swatch, and figure stays legible against the dark ground, the accent bars keep their tone, and no text or bar disappears, the `unknown` breakdown part and its swatch included. Opening an artifact in the viewer is itself a load, counted under client `web`, so the repeated steps report one more load for each artifact step 4 opened, and the client bar gains a `web` part. The web UI sends no harness, so the harness bar's `unknown` part grows by the same loads. Each search the web UI runs counts a `web` search hit for every artifact it returns, so the search hits that the repeated steps state for `observability/trace-review` exceed the light-theme figures by one for each web UI search that returned it.
+   **Expect.** Every bar, swatch, and figure stays legible against the dark ground, the accent bars keep their tone, and no text or bar disappears, the `unknown` breakdown part and its swatch included. Opening an artifact in the viewer is itself a load, counted under client `web`, so the repeated steps report one more load for each artifact step 4 opened, and the client bar gains a `web` part. The web UI sends no harness, so the harness bar's `unknown` part grows by the same loads. Each search the reader submits counts a `web` search hit for every artifact it returns among its first 10 results, and the searches the panel runs while the reader types count none (§8.7). The repeated step 4 therefore prints `{"search_hits":4,"web":2}`, and its result line states `3 search hits`, or `4 search hits` when the flush stored the second submitted search first.
 
 **Cleanup.**
 
