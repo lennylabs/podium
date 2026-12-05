@@ -214,8 +214,8 @@ func TestRequestBodyLimit_AuthRefusalWins(t *testing.T) {
 	}
 }
 
-// Spec: §7.2.1 (Request body limit) — the admin grant, webhook receiver,
-// and tenant endpoints read their bodies under the setting and refuse a
+// Spec: §7.2.1 (Request body limit) — the admin grant, webhook receiver
+// create and update, and tenant endpoints read their bodies under the setting and refuse a
 // larger body with 413 without acting on it, while the same request within
 // the limit is served.
 func TestRequestBodyLimit_AdminEndpoints(t *testing.T) {
@@ -235,6 +235,15 @@ func TestRequestBodyLimit_AdminEndpoints(t *testing.T) {
 	assertTooLarge(t, "webhook receiver create", status, body, limit)
 	if rs, err := wstore.List(context.Background(), "default"); err != nil || len(rs) != 0 {
 		t.Errorf("receivers after the refused create = %v, %v; want none", rs, err)
+	}
+	if err := wstore.Put(context.Background(), webhook.Receiver{ID: "wh-a", TenantID: "default",
+		URL: "https://hooks.acme.com/a", Secret: "s"}); err != nil {
+		t.Fatal(err)
+	}
+	status, body = sendBody(t, http.MethodPut, ts.URL+"/v1/webhooks/wh-a", strings.NewReader(pad(`{"url":"https://hooks.acme.com/b"}`)))
+	assertTooLarge(t, "webhook receiver update", status, body, limit)
+	if rec, err := wstore.Get(context.Background(), "default", "wh-a"); err != nil || rec.URL != "https://hooks.acme.com/a" {
+		t.Errorf("receiver after the refused update = %+v, %v; want its URL unchanged", rec, err)
 	}
 	status, body = sendBody(t, http.MethodPost, ts.URL+"/v1/admin/grants", strings.NewReader(grant))
 	if status != http.StatusCreated {

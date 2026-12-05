@@ -200,3 +200,53 @@ func TestBodyLimit_DefaultAndNilBody(t *testing.T) {
 		t.Errorf("nil body = %q, %v; want empty and ok", raw, ok)
 	}
 }
+
+// Spec: §7.2.1 (Request body limit), §13.2.1, §7.3.1 (Operator token in
+// public mode), §6.3.1 — a refusal the registry makes before it reads the
+// body keeps its answer for an oversized body: the read-only refusal on the
+// webhook route and on a layer registration, the missing operator token on a
+// public-mode registration, and the no-tenant refusal on a multi-tenant
+// registration. Each case sends a body over the limit with a declared length
+// and one without.
+func TestRequestBodyLimit_EarlierRefusalsWin(t *testing.T) {
+	t.Parallel()
+	const limit = 128
+	newEndpoint := func(t *testing.T) *LayerEndpoint {
+		mem := store.NewMemory()
+		if err := mem.CreateTenant(context.Background(), store.Tenant{ID: "acme", Name: "acme", Active: true}); err != nil {
+			t.Fatal(err)
+		}
+		return NewLayerEndpoint(mem, "acme", NewModeTracker()).WithMaxRequestBodyBytes(limit)
+	}
+	for _, c := range []struct {
+		name   string
+		setup  func(*LayerEndpoint) *LayerEndpoint
+		target string
+		status int
+		code   string
+	}{
+		{"read-only webhook", func(e *LayerEndpoint) *LayerEndpoint { e.mode.Set(ModeReadOnly); return e },
+			"/v1/ingest/webhook/team", http.StatusServiceUnavailable, "registry.read_only"},
+		{"read-only register", func(e *LayerEndpoint) *LayerEndpoint { e.mode.Set(ModeReadOnly); return e },
+			"/v1/layers", http.StatusServiceUnavailable, "registry.read_only"},
+		{"operator token register", func(e *LayerEndpoint) *LayerEndpoint { return e.WithPublicMode(strings.Repeat("t", 32)) },
+			"/v1/layers", http.StatusForbidden, "auth.forbidden"},
+		{"no tenant register", func(e *LayerEndpoint) *LayerEndpoint { return e.WithTenantRouting() },
+			"/v1/layers", http.StatusForbidden, "auth.forbidden"},
+	} {
+		for _, declared := range []bool{true, false} {
+			e := c.setup(newEndpoint(t))
+			h := e.Handler()
+			if strings.HasPrefix(c.target, "/v1/ingest/") {
+				h = e.WebhookHandler()
+			}
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, oversizedRequest(http.MethodPost, c.target, 4*limit, declared))
+			var env ErrorResponse
+			_ = json.Unmarshal(rec.Body.Bytes(), &env)
+			if rec.Code != c.status || env.Code != c.code {
+				t.Errorf("%s declared=%v: %d %s, want %d %s", c.name, declared, rec.Code, rec.Body.String(), c.status, c.code)
+			}
+		}
+	}
+}
