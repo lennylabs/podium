@@ -337,7 +337,7 @@ rm -rf "$WORK"
 | S127 | Visibility follows the subject, the verified email, and the token's `podium:` scopes, and an unparseable `DOMAIN.md` hides its folder | standalone | none | none | none |
 | S128 | An anonymous caller sees public layers alone, visibility entries are non-empty and hold no control character, and a registry that applies no visibility says so | standalone | none | none | none |
 | S130 | A version 3 delivery record carries SHA-384 digests, a sync target keeps a record version floor that refuses a stripped request header before it writes, and `podium verify` refuses a tampered record | standalone | none | none | none |
-| S131 | A later delivery record version and a later lock floor are refused with an upgrade notice | standalone | none | none | Python 3.10+, Node.js 20+, package-index access for the SDK dependencies |
+| S131 | A later delivery record version and a later lock floor are refused with an upgrade notice | standalone | none | none | Python 3.10+, Node.js 22.22.2+, 24.15.0+, or 26+, package-index access for the SDK dependencies |
 | S132 | The registry refuses an old Podium client release with an upgrade notice before it authenticates, and the clients render the notice | standalone | none | none | none |
 | S133 | The version list, the domain listing, and the catalog read list the caller's serving copies and answer a hidden layer as a missing one | standalone | none | none | none |
 | S134 | The usage and overlap reports describe one layer's copy of an ID, and answer a hidden layer's copy as a missing one | standalone | none | none | none |
@@ -352,7 +352,7 @@ rm -rf "$WORK"
 | S145 | `podium sync` and `podium verify` check author attestations under a consumer policy, pin signers, and keep the overlay off `require` IDs | standalone | none | none | none |
 | S146 | Output ownership skips a contested skill directory and holds it until `podium output release`, and a marketplace render fails its target on a refused record | standalone | none | none | none |
 | S147 | `podium-mcp` checks author attestations on each load under `require` and `warn`, and refuses an uncached bundle offline | standalone | none | none | none |
-| S148 | The Python and TypeScript SDKs check author attestations under a consumer policy | standalone | none | none | none |
+| S148 | The Python and TypeScript SDKs check author attestations under a consumer policy | standalone | none | none | Python 3.10+, Node.js 22.22.2+, 24.15.0+, or 26+, package-index access for the SDK dependencies |
 | S149 | A filesystem-source sync checks a layer signed under a root, and the signer and verifier refuse malformed hashes and 0.7.0 keyless envelopes | solo | none | none | none |
 | S150 | A SQLite store that 0.7.0 wrote migrates its keys at the first start in the default layout, refuses elsewhere until `layer-keys migrate` runs, and a store from a newer release is refused | standalone | none | none | none |
 | S151 | A Postgres store that 0.7.0 wrote refuses this build until `layer-keys migrate` runs, and the rollback restores the backup | standard | none | none | Postgres (Docker) |
@@ -16378,9 +16378,10 @@ request reaching the proxy, or a rewritten lock is the defect this scenario
 catches. No registry of a later release exists yet, so a proxy that rewrites
 the `delivery_record` member of each answer stands in for one.
 
-**Prerequisites.** `python3` 3.10 or later, Node.js 20 or later with `npm`,
-and network access to the Python and npm package indexes for the SDK
-dependencies (PyYAML and `tsx`). No container. The scenario binds
+**Prerequisites.** `python3` 3.10 or later, Node.js 22.22.2 or later in the 22
+line, 24.15.0 or later in the 24 line, or 26 or later, with `npm`, and network
+access to the Python and npm package indexes for the SDK dependencies (PyYAML
+and `tsx`). No container. The scenario binds
 127.0.0.1:8622 for the registry and 127.0.0.1:8623 for the proxy.
 
 **Steps.**
@@ -19598,7 +19599,8 @@ error item of `load_artifacts` and `loadArtifacts`, `AttestationWarning` and the
 **Why by hand.** The SDKs run as a program a developer writes, so a person
 installs each SDK from the checkout and reads what the program prints.
 
-**Prerequisites.** `git`, `python3` 3.10 or later, Node 20 or later with `npm`,
+**Prerequisites.** `git`, `python3` 3.10 or later, Node.js 22.22.2 or later in
+the 22 line, 24.15.0 or later in the 24 line, or 26 or later, with `npm`,
 `curl`, and `cosign` (run with 3.0.6) on `PATH`. Step 2 copies the checkout's
 `sdks/podium-py` into `$WORK` and installs the copy with its `verify` extra
 into a virtual environment under `$WORK`, so the build writes its `build/`,
