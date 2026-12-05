@@ -291,10 +291,10 @@ func TestLoadDomain_SubdomainsAreTheDomainsThatExist(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	reg := dlRegistry(t, []string{"ops/run/a", "finance/ap/pay", "finance/hidden/secret/x", "team/only/deep/y"}, map[string]string{
-		"L1\x00picks":                 "---\ninclude: [\"ops/run/*\"]\n---\n",
-		"L1\x00finance/featured":      "---\ninclude: [\"ops/run/*\"]\n---\n",
-		"L1\x00finance/hidden/secret": "---\nunlisted: true\n---\n",
-		"L1\x00team/only/also":        "---\ninclude: [\"ops/run/*\"]\n---\n",
+		"l1\x00picks":                 "---\ninclude: [\"ops/run/*\"]\n---\n",
+		"l1\x00finance/featured":      "---\ninclude: [\"ops/run/*\"]\n---\n",
+		"l1\x00finance/hidden/secret": "---\nunlisted: true\n---\n",
+		"l1\x00team/only/also":        "---\ninclude: [\"ops/run/*\"]\n---\n",
 	})
 	root, err := reg.LoadDomain(ctx, publicID, "", core.LoadDomainOptions{Depth: 3})
 	if err != nil {
@@ -336,11 +336,11 @@ func TestLoadDomain_FoldCountsWhatFoldingSurfaces(t *testing.T) {
 		"finance/mixed/m",
 		"finance/pruned/keep", "finance/pruned/drop",
 	}, map[string]string{
-		"L1\x00finance":            "---\ndiscovery:\n  fold_below_artifacts: 2\n---\n",
-		"L1\x00finance/sparse/hid": "---\nunlisted: true\n---\n",
-		"L1\x00finance/picks":      "---\ninclude: [\"ops/run/a\"]\n---\n",
-		"L1\x00finance/mixed":      "---\ninclude: [\"ops/run/b\"]\n---\n",
-		"L1\x00finance/pruned":     "---\nexclude: [\"finance/pruned/drop\"]\n---\n",
+		"l1\x00finance":            "---\ndiscovery:\n  fold_below_artifacts: 2\n---\n",
+		"l1\x00finance/sparse/hid": "---\nunlisted: true\n---\n",
+		"l1\x00finance/picks":      "---\ninclude: [\"ops/run/a\"]\n---\n",
+		"l1\x00finance/mixed":      "---\ninclude: [\"ops/run/b\"]\n---\n",
+		"l1\x00finance/pruned":     "---\nexclude: [\"finance/pruned/drop\"]\n---\n",
 	})
 	res, err := reg.LoadDomain(ctx, publicID, "finance", core.LoadDomainOptions{})
 	if err != nil {
@@ -379,8 +379,8 @@ func TestLoadDomain_FoldLeavesOutWhatTheParentExcludes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	reg := dlRegistry(t, []string{"ops/run/b", "finance/sub/keep", "finance/sub/drop", "finance/mixed/m", "finance/big/x", "finance/big/y"}, map[string]string{
-		"L1\x00finance":       "---\nexclude: [\"finance/sub/drop\", \"ops/run/b\"]\ndiscovery:\n  fold_below_artifacts: 2\n---\n",
-		"L1\x00finance/mixed": "---\ninclude: [\"ops/run/b\"]\n---\n",
+		"l1\x00finance":       "---\nexclude: [\"finance/sub/drop\", \"ops/run/b\"]\ndiscovery:\n  fold_below_artifacts: 2\n---\n",
+		"l1\x00finance/mixed": "---\ninclude: [\"ops/run/b\"]\n---\n",
 	})
 	res, err := reg.LoadDomain(ctx, publicID, "finance", core.LoadDomainOptions{})
 	if err != nil {
