@@ -19,7 +19,7 @@ from podium import RegistryError
 from podium import _attest_bundle as ab
 from podium import _attest_check as ac
 from podium import _attest_policy as ap
-from podium._attest_failure import policy_unavailable
+from podium._attest_failure import fail, policy_unavailable
 
 VECTORS = pathlib.Path(__file__).parents[3] / "test" / "vectors"
 BUNDLES = json.loads((VECTORS / "attestation-bundles.json").read_text(encoding="utf-8"))
@@ -571,6 +571,52 @@ def test_unloadable_root_beside_a_met_requirement():
     with pytest.raises(RegistryError) as exc:
         ac.Checker(ap.no_policy(), None)._meet_requirement(pf, ap.Requirement((pg,)), fetched, name, [cand])
     assert exc.value.code == "materialize.attestation_invalid"
+
+
+# Spec: §4.7.11 (Attestation check, step 9) — a rule whose signer names
+# public-good fails with materialize.attestation_root_stale while that root is
+# past its maximum age, even when a key signer's bundle meets the requirement,
+# in either order of the signers, as the Go and TypeScript consumers refuse it.
+def test_stale_root_refuses_a_rule_a_key_signer_meets():
+    def stale() -> ab.Root:
+        raise fail("materialize.attestation_root_stale")
+
+    key = SigningKey()
+    name, cand = "finance/pay@2.0.0", "sha256:" + "ef" * 32
+    good = key_bundle(key, statement([(name, cand)]))
+    pf = ap.PolicyFile("p", ap.PolicyDocument(), {}, ap.PublicGoodRoot(load=stale))
+    pg = ap.PolicySigner(ab.Signer(issuer="i", identity="alice@acme.com"), "public-good")
+    for signers in ((pg, *_key_signers(key)), (*_key_signers(key), pg)):
+        match = SimpleNamespace(file=pf, rule=SimpleNamespace(requirements=(ap.Requirement(signers),)))
+        res = ac.Result(resolution=None, candidates=[cand], subject_name=name)  # type: ignore[arg-type]
+        with pytest.raises(RegistryError) as exc:
+            ac.Checker(ap.no_policy(), None)._apply_rule(match, [(ac.attestation_digest(good), good)], res)  # type: ignore[arg-type]
+        assert exc.value.code == "materialize.attestation_root_stale"
+
+
+# Spec: §7.6.3, §4.7.11 (Attestation check, step 10) — a certificate signer
+# whose verification library is missing stops the check with
+# config.attestation_policy_unavailable, even beside a key signer whose bundle
+# meets the requirement, because no certificate bundle can be verified without
+# it. The client constructor refuses such a policy first, so only a check
+# built around that refusal reaches this.
+def test_missing_sigstore_extra_stops_the_check(monkeypatch):
+    def missing(*a, **k):
+        raise ImportError("certificate signers need the sigstore library")
+
+    monkeypatch.setattr(ab, "verify_certificate_bundle", missing)
+    key = SigningKey()
+    name, cand = "finance/pay@2.0.0", "sha256:" + "12" * 32
+    fetched = [(ac.attestation_digest(r), r) for r in (key_bundle(key, statement([(name, cand)])), key_bundle(SigningKey(), statement([(name, cand)])))]
+    pf = ap.PolicyFile("p", ap.PolicyDocument(), {"github": SimpleNamespace(digest="sha256:root")})  # type: ignore[dict-item]
+    cert = ap.PolicySigner(ab.Signer(issuer="i", identity="alice@acme.com"), "github")
+    # The second bundle is no bundle of the key, so the certificate signer is
+    # tried on it whichever signer comes first.
+    for signers in ((cert, *_key_signers(key)), (*_key_signers(key), cert)):
+        for order in (fetched, fetched[::-1]):
+            with pytest.raises(RegistryError) as exc:
+                ac.Checker(ap.no_policy(), None)._meet_requirement(pf, ap.Requirement(signers), order, name, [cand])
+            assert exc.value.code == "config.attestation_policy_unavailable"
 
 
 # Spec: §4.7.11 (Attestation check, steps 5 and 10), §7.5.3 (Attestation

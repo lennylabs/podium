@@ -480,12 +480,36 @@ class Checker:
 
         Spec: §4.7.11 (Attestation check, step 10), §7.5.3 (Attestation members)
         """
+        self._check_root_age(m)
         for req in m.rule.requirements:
             met = self._meet_requirement(m.file, req, fetched, res.subject_name, res.candidates)
             if not res.package_digest:
                 listed = {digest for digest, _ in met}
                 res.package_digest = next((c for c in res.candidates if c in listed), "")
             res.accepted.extend(acc for _, acc in met)
+
+    def _check_root_age(self, m: policy.RuleMatch) -> None:
+        """Apply step 9 to one rule before its requirements.
+
+        When a signer of the rule names ``public-good`` and that root is past
+        its maximum age, the rule fails with
+        ``materialize.attestation_root_stale`` whatever the requirements'
+        bundles show, as the Go and TypeScript consumers check it before step
+        10. Another failure to obtain the root is left to step 10, where it
+        fails a requirement only when no bundle meets it.
+
+        Spec: §4.7.11 (Attestation check, step 9)
+        """
+        names_public_good = any(
+            not ps.signer.public_key and ps.instance == policy.PUBLIC_GOOD for req in m.rule.requirements for ps in req.signers
+        )
+        if not names_public_good:
+            return
+        try:
+            m.file.root(policy.PUBLIC_GOOD)
+        except AttestationFailure as exc:
+            if exc.code == CODE_ATTESTATION_ROOT_STALE:
+                raise
 
     def _meet_requirement(
         self, f: policy.PolicyFile, req: policy.Requirement, fetched: list[tuple[str, bytes]], name: str, candidates: list[str]
