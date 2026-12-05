@@ -14374,7 +14374,7 @@ rm -rf "$WORK"
 
 ## S117: The web UI's Usage page, list lines, and rail section render the usage report in both themes
 
-**Goal.** Validate that the web UI shows the usage report on the Usage page, on search results and domain browser rows, and in the artifact viewer's rail, that a request recorded without a client or harness reads as `unknown`, that the artifact table filters, sorts, and pages, that a query typed into the top-bar search panel and submitted counts its search hits once, and that every part reads in the light and the dark theme.
+**Goal.** Validate that the web UI shows the usage report on the Usage page, on search results and domain browser rows, and in the artifact viewer's rail, that a request recorded without a client or harness reads as `unknown`, that the artifact table filters, sorts, and pages and follows each address the reader opens without a reload, that a query typed into the top-bar search panel and submitted counts its search hits once, and that every part reads in the light and the dark theme.
 
 **Covers.** The Usage bullet of the §13.10 web UI, read over the §8.7 usage report, the §8.7 rule that a search the web UI runs while the reader is still typing carries `purpose=preview` and counts no search hit, and the usage section of `web/DESIGN.md`.
 
@@ -14436,6 +14436,10 @@ rm -rf "$WORK"
 5. Switch the theme to dark with the control in the top bar and repeat steps 2 to 4.
 
    **Expect.** Every bar, swatch, and figure stays legible against the dark ground, the accent bars keep their tone, and no text or bar disappears, the `unknown` breakdown part and its swatch included. Opening an artifact in the viewer is itself a load, counted under client `web`, so the repeated steps report one more load for each artifact step 4 opened, and the client bar gains a `web` part. The web UI sends no harness, so the harness bar's `unknown` part grows by the same loads. Each search the reader submits counts a `web` search hit for every artifact it returns among its first 10 results, and the searches the web UI runs before the reader submits count none (§8.7). The repeated step 4 therefore prints `{"search_hits":4,"web":2}`, and a `web` figure other than 2 is the defect. Its result line states `3 search hits`, or `4 search hits` when the flush stored the second submitted search first.
+
+6. In either theme, open `observability/trace-review`, follow `Open in Usage →` in its rail, click the sidebar's Usage row, and then press the browser's Back button. Do not reload the page between these.
+
+   **Expect.** `Open in Usage →` opens `#/usage/observability%2Ftrace-review@layer:platform`, where the filter holds `observability/trace-review`, the page states `Counting the copy in platform.`, and the table reads `Showing 1 of 1`. The sidebar's Usage row opens `#/usage`, where the filter is empty, the page states no copy, and the table reads `Showing 4 of 4`. Back returns to the copy's address, where the filter, the copy line, and `Showing 1 of 1` stand again. A usage page opened on a copy states which copy it counts (§13.10), and `#/usage` names no copy, so a copy line or a filled filter under `#/usage`, `Showing 0 of 0` or `No artifacts match.` there, or an unfiltered table under the copy's address is the defect.
 
 **Cleanup.**
 
