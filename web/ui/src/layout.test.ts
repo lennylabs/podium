@@ -1401,8 +1401,6 @@ describe("layer table columns", () => {
   // 8px past its container there. The floor fits that column with room for a
   // classic 17px scrollbar, and the ground the pinned actions column takes
   // while the table scrolls starts at the same width as the floor.
-  //
-  // Spec: §13.10 (Layer panel)
   it("fits the table in the content column at a 1280px viewport", () => {
     const shell = document.createElement("div");
     shell.className = "app-body";
@@ -2671,35 +2669,42 @@ describe("usage tables", () => {
   // outside the element, so the region draws an outline inside its own edge
   // in the link tone, which paints above the table it scrolls.
   it("draws the focus ring of a scroll region inside its edge", () => {
-    const rule = ruleText(".usage-table-scroll:focus-visible, .table-scroll:focus-visible");
+    const rule = ruleText(".usage-table-scroll:focus-visible");
     expect(rule).toContain("outline: 2px solid var(--link)");
     expect(rule).toContain("outline-offset: -2px");
+    // The faint field ring is not drawn beside the outline.
+    expect(rule).toContain("box-shadow: none");
   });
 
   // The table regions, the domain table's "Artifacts of this domain" among
   // them, drew only the global field ring, a faint shadow that is hard to
-  // find around a box the size of a table. Each takes the usage regions'
-  // inset outline instead. jsdom matches no `:focus-visible`, so the case
-  // reads every rule whose selector list names the region's focus state.
-  //
-  // Spec: §13.10 (Domain browser)
-  it.each(["table-scroll", "usage-table-scroll"])(
-    "gives a .%s region the inset focus outline",
-    (className) => {
-      const named = `.${className}:focus-visible`;
-      const rules: string[] = [];
-      for (const sheet of Array.from(document.styleSheets)) {
-        for (const rule of Array.from(sheet.cssRules)) {
-          if (rule instanceof CSSStyleRule && rule.selectorText.split(",").map((part) => part.trim()).includes(named)) {
-            rules.push(rule.cssText);
-          }
-        }
-      }
-      const text = rules.join("\n");
-      expect(text).toContain("outline: 2px solid var(--link)");
-      expect(text).toContain("outline-offset: -2px");
-    },
-  );
+  // find around a box the size of a table. The layer table and the
+  // recoverable layers pin columns with `position: sticky`, and a positioned
+  // cell paints over the outline of the container it scrolls in, so the ring
+  // is drawn by the frame around the region, on an overlay stacked above the
+  // pinned cells. jsdom performs no painting, so the case pins the
+  // declarations and the stacking order; the drawn ring is checked in a
+  // browser at a width where the table scrolls.
+  it("draws a table region's focus ring on an overlay above its pinned cells", () => {
+    const overlay = ruleText(".table-frame:has(> .table-scroll:focus-visible)::after");
+    expect(overlay).toContain("position: absolute");
+    expect(overlay).toContain("inset: 0");
+    expect(overlay).toContain("border: 2px solid var(--link)");
+    expect(overlay).toContain("pointer-events: none");
+    expect(ruleText(".table-frame")).toContain("position: relative");
+    const region = ruleText(".table-frame > .table-scroll:focus-visible");
+    expect(region).toContain("outline: none");
+    expect(region).toContain("box-shadow: none");
+    const above = Number(/z-index: (\d+)/.exec(overlay)?.[1]);
+    for (const pinned of [
+      ".layer-table th:last-child, .layer-table td.row-actions",
+      ".restore-table th:last-child, .restore-table td:last-child",
+    ]) {
+      const cell = ruleText(pinned);
+      expect(cell).toContain("position: sticky");
+      expect(above).toBeGreaterThan(Number(/z-index: (\d+)/.exec(cell)?.[1] ?? 0));
+    }
+  });
 
   it.each([
     ["usage-artifact-table", 6],
@@ -2734,8 +2739,6 @@ describe("usage tables", () => {
 // the last line that stood above the title. The last child of a banner gives
 // up its bottom margin, and a paragraph followed by a control keeps the
 // margin that separates the two.
-//
-// Spec: §13.10 (Artifact viewer)
 describe("banner spacing", () => {
   function banner(...tags: string[]): HTMLElement[] {
     const box = document.createElement("div");

@@ -15,6 +15,7 @@ import type { UsageCell } from '../usage';
 import { formatCount, usageHints, useArtifactUsage } from '../usage';
 import { useAsync, useDebounced } from '../useAsync';
 import { FilterField } from './DomainAtScale';
+import { TableRegion } from '../components/TableRegion';
 
 /** tablePage is how many rows one read of the listing asks for (§13.10). */
 export const tablePage = 25;
@@ -160,7 +161,7 @@ export function DomainTable({
         <ListingFailure error={list.error} />
       ) : (
         <>
-          <div className="table-scroll" tabIndex={0} role="region" aria-label="Artifacts of this domain">
+          <TableRegion label="Artifacts of this domain">
             <table className="data-table artifact-rows" aria-label="Artifacts" ref={retry.table}>
               <thead>
                 <tr>
@@ -212,7 +213,7 @@ export function DomainTable({
                 ))}
               </tbody>
             </table>
-          </div>
+          </TableRegion>
           {/* The sentinel sits under the last row. Coming within a screen of
               the viewport, it reads the next page (useReach). */}
           {first !== null && paged.next !== null && (

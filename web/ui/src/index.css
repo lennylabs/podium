@@ -1029,7 +1029,7 @@ h2.label {
    bottom margin when the control was absent, which left about twice the
    space under the last line that stood above the title. The last child
    gives up its bottom margin, so the box closes the same distance below its
-   content whether or not a control ends it (§13.10). */
+   content whether or not a control ends it. */
 .banner > :last-child {
   margin-bottom: 0;
 }
@@ -2296,7 +2296,7 @@ input[type="search"]::-webkit-search-cancel-button {
    it leaves room for a classic 17px scrollbar inside that window. At 960px
    the table ran 8px past its container at that viewport, so a laptop reader
    got a sideways scroll and the actions column covered a sliver of the
-   ingest time (§13.10). */
+   ingest time. */
 .layer-table {
   table-layout: fixed;
   min-width: 928px;
@@ -8065,16 +8065,48 @@ button.cluster-row-selected:hover {
    row grounds, which an inset shadow would sit beneath, and the card cannot
    clip what lies within the region's box.
 
-   Every other region that scrolls a table sideways takes the same ring: the
-   domain table, the layer table, the recoverable layers, the coverage report,
-   and a table in a rendered body. Left to the global rule, such a region drew
-   only the faint field ring meant for inputs, which is hard to find around a
-   box the size of a table, and the reader tabbing into the domain table could
-   not tell that it held focus (§13.10). */
-.usage-table-scroll:focus-visible,
-.table-scroll:focus-visible {
+   The region gives up the global ring while it holds focus: that ring is a
+   faint shadow meant for inputs, and drawn beside the outline it only blurs
+   the edge the outline marks. */
+.usage-table-scroll:focus-visible {
   outline: 2px solid var(--link);
   outline-offset: -2px;
+  box-shadow: none;
+}
+
+/* Every region that scrolls a table sideways takes the same ring: the domain
+   table, the layer table, the recoverable layers, the coverage report, and a
+   table in a rendered body. Left to the global rule, such a region drew only
+   the faint field ring, which is hard to find around a box the size of a
+   table, and the reader tabbing into the domain table could not tell that it
+   held focus.
+
+   The ring is not drawn on the region itself. The layer table pins its
+   actions column and the recoverable layers pin their first and last
+   columns with `position: sticky`, and a positioned cell paints after the
+   outline of the container it scrolls in, so while the table scrolled the
+   pinned cells hid the ring's right edge and part of its top. The frame
+   around the region does not scroll, and it draws the ring on an overlay
+   stacked above the pinned cells, which sit at `z-index: 1`. The overlay
+   takes no pointer events, so the table under it stays usable. */
+.table-frame {
+  position: relative;
+  max-width: 100%;
+}
+
+.table-frame > .table-scroll:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+
+.table-frame:has(> .table-scroll:focus-visible)::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  border: 2px solid var(--link);
+  border-radius: 9px;
+  pointer-events: none;
 }
 
 .usage-artifact-table {
