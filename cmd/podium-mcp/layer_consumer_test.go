@@ -208,6 +208,35 @@ func TestLoadArtifact_LayerBypassesOverlay(t *testing.T) {
 	}
 }
 
+// Spec: §6.4 (Overlay layer label), §4.6 (Layer IDs) — the overlay's copy
+// carries layer "overlay" and no overrides; a layer argument that breaks the
+// layer ID rule, the reserved "overlay" included, is answered as a missing
+// layer before any request, and the overlay does not answer it.
+func TestLoadArtifact_OverlayLabelAndInvalidLayerArgument(t *testing.T) {
+	t.Parallel()
+	stub := twoCopies()
+	s := newCopyBridge(t, stub, "")
+	s.overlay = []filesystem.ArtifactRecord{{
+		ID:            "team/x",
+		ArtifactBytes: []byte("---\ntype: agent\nversion: 9.0.0\n---\n"),
+		AuthoredBytes: []byte("---\ntype: agent\nversion: 9.0.0\n---\n"),
+		Artifact:      &manifest.Artifact{Type: manifest.TypeAgent, Version: "9.0.0", Body: "body of the overlay\n"},
+	}}
+	bare := envelope(t, s.loadArtifact(loadArgs("team/x", "")))
+	if _, has := bare["overrides"]; bare["layer"] != "overlay" || has {
+		t.Errorf("overlay load = %v, want layer overlay and no overrides", bare)
+	}
+	for _, l := range []string{"overlay", "Team-Finance", "team finance", "team%20finance"} {
+		out := envelope(t, s.loadArtifact(map[string]any{"id": "team/x", "layer": l}))
+		if msg, _ := out["message"].(string); !strings.HasPrefix(msg, "registry.not_found") && out["code"] != "registry.not_found" {
+			t.Errorf("layer %q = %v, want registry.not_found", l, out)
+		}
+	}
+	if n := len(stub.seen()); n != 0 {
+		t.Errorf("the refused loads sent %d requests, want none", n)
+	}
+}
+
 // Spec: §5 (Layer in load_artifact) — a layer argument that is not a string
 // is refused with registry.invalid_argument before any request, rather than
 // sent as its printed form; a null layer reads as absent.

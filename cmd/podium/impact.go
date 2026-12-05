@@ -3,6 +3,7 @@ package main
 import (
 	"flag"
 	"fmt"
+	"net/url"
 	"os"
 )
 
@@ -27,7 +28,7 @@ func impactCmd(args []string) int {
 		fmt.Fprintln(os.Stderr, "error: --registry is required")
 		return 2
 	}
-	out, status := doJSON(*registry+"/v1/dependents?id="+id, "GET", nil)
+	out, status := doJSON(*registry+"/v1/dependents?id="+url.QueryEscape(id), "GET", nil)
 	if status >= 400 {
 		fmt.Fprintf(os.Stderr, "impact failed: HTTP %d\n%s\n", status, out)
 		return 1

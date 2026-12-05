@@ -57,6 +57,7 @@ import (
 	"github.com/lennylabs/podium/pkg/clientfloor"
 	"github.com/lennylabs/podium/pkg/hook"
 	"github.com/lennylabs/podium/pkg/identity"
+	"github.com/lennylabs/podium/pkg/layer/layerid"
 	"github.com/lennylabs/podium/pkg/manifest"
 	"github.com/lennylabs/podium/pkg/materialize"
 	"github.com/lennylabs/podium/pkg/metrics"
@@ -1587,6 +1588,13 @@ func (s *mcpServer) loadRequested(args map[string]any) any {
 	if rec := s.overlayMatch(id); rec != nil && argLayer(args) == "" {
 		return s.loadArtifactFromOverlay(rec, args)
 	}
+	// Spec: §4.6 (Layer IDs), §6.4 (Overlay layer label) — a layer argument
+	// that breaks the layer ID rule, the reserved "overlay" included, names
+	// no layer a registry serves, so it is answered as a missing layer
+	// before any request or cache read.
+	if l := argLayer(args); l != "" && !layerid.Valid(l) {
+		return bridgeNotFound(id)
+	}
 	request := s.loadRequest(id, version, args)
 	// The layer reference of a qualified request names its cache keys
 	// (§6.5); a bare request reaches the copy through its own entry.
@@ -1748,8 +1756,9 @@ func (s *mcpServer) loadRequest(id, pin string, args map[string]any) *attest.Req
 }
 
 // argLayer returns the layer argument of a load_artifact call, empty when
-// absent. The value is a raw layer ID, so it is not trimmed: a layer ID may
-// hold white space, and the binding compares the value sent. A value that is
+// absent. The value is a layer ID, so it is not trimmed: the binding compares
+// the value sent, and a value with white space breaks the §4.6 layer ID rule
+// and is answered as a missing layer. A value that is
 // not a string reads as empty; checkLayerArg refuses it before any caller
 // reads the argument.
 func argLayer(args map[string]any) string {
