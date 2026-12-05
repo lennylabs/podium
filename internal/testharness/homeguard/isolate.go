@@ -23,12 +23,19 @@ var goDirVars = []string{"GOCACHE", "GOMODCACHE", "GOPATH", "GOENV"}
 // each inherited PODIUM_* variable whose value names a path inside the
 // .podium directory of one of homes, such as a PODIUM_CACHE_DIR exported in
 // the developer's shell. With chdir it also makes the directory the working
-// directory of the process. The returned function restores the environment
-// and the working directory and removes the directory.
+// directory of the process. It turns the go command's telemetry off under the
+// directory (disableGoTelemetry). The returned function restores the
+// environment and the working directory and removes the directory.
 func isolate(homes []string, chdir bool) (func(), error) {
 	dir, err := os.MkdirTemp("", "podium-test-home-")
 	if err != nil {
 		return nil, fmt.Errorf("create the temporary home: %w", err)
+	}
+	// The binaries cmdharness builds run the go command under this home, so
+	// it gets the telemetry mode file before anything runs there.
+	if terr := disableGoTelemetry(dir); terr != nil {
+		_ = os.RemoveAll(dir)
+		return nil, terr
 	}
 	env := &savedEnv{}
 	goDirs, goErr := goDirDefaults()

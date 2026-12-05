@@ -49,7 +49,7 @@ func fakeGo(t *testing.T, out string) {
 // RunMain and RunMainInHome run m under the guard and pass its code through;
 // RunMainInHome also runs m from the temporary home.
 func TestRunMain_RunsUnderTheGuard(t *testing.T) {
-	home := t.TempDir()
+	home := tempHome(t)
 	guardHomes(t, home)
 	if got := RunMain(fakeRunner{code: 3}); got != 3 {
 		t.Errorf("RunMain = %d, want 3", got)
@@ -107,7 +107,7 @@ func TestAccountHome_Branches(t *testing.T) {
 	if _, err := accountHome(); err == nil {
 		t.Error("accountHome for an unlisted user ID returned no error")
 	}
-	home := t.TempDir()
+	home := tempHome(t)
 	t.Setenv("HOME", home)
 	if homes := RealHomes(); len(homes) != 1 || homes[0] != home {
 		t.Errorf("RealHomes with a failed lookup = %v, want [%s]", homes, home)
@@ -143,7 +143,7 @@ func TestGoDirDefaults_ReadsTheGoCommand(t *testing.T) {
 
 // A setting isolate cannot make fails it and leaves HOME as it was.
 func TestIsolate_RefusedSettingRestoresTheEnvironment(t *testing.T) {
-	home := t.TempDir()
+	home := tempHome(t)
 	t.Setenv("HOME", home)
 	t.Setenv("GOCACHE", "")
 	if err := os.Unsetenv("GOCACHE"); err != nil {
@@ -200,7 +200,7 @@ func TestRun_DisabledCheckSkipsTheFirstScan(t *testing.T) {
 	if os.Getuid() == 0 {
 		t.Skip("root reads a directory of mode 000")
 	}
-	home := t.TempDir()
+	home := tempHome(t)
 	locked := filepath.Join(home, ".podium", "locked")
 	if err := os.MkdirAll(locked, 0o755); err != nil {
 		t.Fatal(err)
@@ -221,7 +221,7 @@ func TestRun_UnreadableAfterTheRunFails(t *testing.T) {
 	if os.Getuid() == 0 {
 		t.Skip("root reads a directory of mode 000")
 	}
-	home := t.TempDir()
+	home := tempHome(t)
 	dir := filepath.Join(home, ".podium", "d")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
@@ -243,7 +243,7 @@ func TestSnapshot_UnreadableParent(t *testing.T) {
 	if os.Getuid() == 0 {
 		t.Skip("root reads a directory of mode 000")
 	}
-	home := t.TempDir()
+	home := tempHome(t)
 	if err := os.Chmod(home, 0); err != nil {
 		t.Fatal(err)
 	}
@@ -259,7 +259,7 @@ func TestRun_FollowsASymlinkedPodium(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("symbolic links need privileges on Windows")
 	}
-	home := t.TempDir()
+	home := tempHome(t)
 	target := filepath.Join(t.TempDir(), "real")
 	writeFile(t, filepath.Join(target, "victim.txt"), "a")
 	if err := os.Symlink(target, filepath.Join(home, ".podium")); err != nil {
@@ -327,5 +327,29 @@ func TestEnter_RemovedWorkingDirectory(t *testing.T) {
 	}
 	if _, err := enter(t.TempDir()); err == nil {
 		t.Error("enter from a removed working directory returned no error")
+	}
+}
+
+// disableGoTelemetry reports a home it cannot write the mode file under, and
+// goConfigDir names no directory under the home where the platform or
+// XDG_CONFIG_HOME keeps the configuration elsewhere.
+func TestDisableGoTelemetry_Branches(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(file, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if goConfigDir(file) != "" {
+		if err := disableGoTelemetry(file); err == nil {
+			t.Error("disableGoTelemetry under a regular file returned no error")
+		}
+	}
+	if runtime.GOOS != "darwin" && runtime.GOOS != "ios" {
+		t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+		if got := goConfigDir("/home/alice"); got != "" {
+			t.Errorf("goConfigDir with XDG_CONFIG_HOME set = %q, want none", got)
+		}
+		if err := disableGoTelemetry("/nonexistent/home"); err != nil {
+			t.Errorf("disableGoTelemetry with no directory under the home = %v", err)
+		}
 	}
 }
