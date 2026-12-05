@@ -284,6 +284,8 @@ Registering a `git` source without configuring the webhook leaves the layer at i
 
 `podium layer reingest <id>` forces a fresh snapshot of the layer's source, whatever its trigger model. A tenant admin may reingest any layer, and the owner of a user-defined layer may reingest that layer. Run it by hand after editing a `local` source, or on a schedule for a `git` host that cannot reach the registry.
 
+The web UI's layer panel shows a Reingest all control to a caller who may reingest at least one listed layer. For a non-admin who owns a layer, the control acts only on the layers that caller may reingest and sends no request for the others.
+
 During a [freeze window](../progressive-adoption#month-6-freeze-windows-for-production-impacting-changes), ingest is blocked unless the command passes `--break-glass` with `--justification` and two `--approver` identities. The command exits 1 when the cycle dropped at least one artifact. The [CLI reference](../../reference/cli#podium-layer-reingest) describes its output and exit status.
 
 ---
