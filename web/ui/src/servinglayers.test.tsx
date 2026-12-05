@@ -163,9 +163,13 @@ async function openViewer(href: string, stubs: Record<string, Stub>): Promise<HT
   return screen.findByLabelText('Artifact viewer');
 }
 
+/** navigate follows a link to `href`, delivering the one `hashchange` a
+ * browser fires for it at once. Setting `location.hash` would also make jsdom
+ * fire its own event a task later, and the page reads each event as another
+ * address opened, which would start the usage list over under the case. */
 function navigate(href: string): void {
   act(() => {
-    window.location.hash = href;
+    window.history.pushState(window.history.state, '', href);
     window.dispatchEvent(new HashChangeEvent('hashchange'));
   });
 }
@@ -689,6 +693,112 @@ describe("the usage page's view of one copy", () => {
       expect(screen.queryByTestId('usage-copy')).toBeNull();
       expect(document.body.textContent).not.toContain('\u202e');
     }
+  });
+});
+
+describe('the usage page follows the address', () => {
+  const twoRows: Stub = {
+    body: {
+      ...(usageEmpty.body as Record<string, unknown>),
+      artifacts: ['finance/ap/pay-invoice', 'finance/ap/match-po'].map((artifact) => ({
+        artifact_id: artifact,
+        type: 'skill',
+        layer: 'org-defaults',
+        loads: 1,
+        syncs: 0,
+        search_hits: 0,
+        by_client: {},
+        by_harness: {},
+        last_loaded: null,
+        last_synced: null,
+      })),
+      artifact_count: 2,
+    },
+  };
+
+  function filterField(): HTMLInputElement {
+    return screen.getByLabelText('Filter by artifact id');
+  }
+
+  /** listReads are the bodies of the artifact list's reads, which carry no
+   * granularity, unlike the summary read above the list. */
+  function listReads(): Record<string, unknown>[] {
+    return usageBodies().filter((body) => body.granularity === undefined);
+  }
+
+  async function openUsage(href: string): Promise<void> {
+    stubRegistry({ ...shellStubs(), '/v1/usage': twoRows });
+    window.location.hash = href;
+    render(<App />);
+    await screen.findByTestId('usage-count');
+  }
+
+  async function expectFullList(): Promise<void> {
+    await waitFor(() => {
+      expect(screen.getByTestId('usage-count').textContent).toBe('Showing 2 of 2');
+    });
+    expect(screen.queryByTestId('usage-copy')).toBeNull();
+    expect(filterField().value).toBe('');
+    expect(listReads().length).toBeGreaterThan(0);
+    for (const body of listReads()) {
+      expect(body).not.toHaveProperty('artifacts');
+      expect(body).not.toHaveProperty('copy_layer');
+      expect(body).not.toHaveProperty('query');
+    }
+  }
+
+  // Spec: §13.10 (Usage), §8.7 — a page opened on a copy states which copy it
+  // counts. The sidebar's address names none, so following it from a copy's
+  // address lists every artifact and states no copy, and the page sends no
+  // read for an empty artifact ID.
+  it("leaves the copy for the sidebar's address", async () => {
+    await openUsage(usageHref(id, 'org-defaults'));
+    expect((await screen.findByTestId('usage-copy')).textContent).toContain('Counting the copy in org-defaults.');
+    expect(filterField().value).toBe(id);
+
+    requests.length = 0;
+    navigate(usageHref());
+    await expectFullList();
+    expect(window.location.hash).toBe('#/usage');
+  });
+
+  // Spec: §13.10 (Usage), §8.7 — an address that names a copy opens the list
+  // on it whether the page was already open or not.
+  it("counts the copy a later address names", async () => {
+    await openUsage(usageHref());
+    await expectFullList();
+
+    requests.length = 0;
+    navigate(usageHref(id, 'org-defaults'));
+    const note = await screen.findByTestId('usage-copy');
+    expect(note.textContent).toContain('Counting the copy in org-defaults.');
+    expect(filterField().value).toBe(id);
+    await waitFor(() => {
+      expect(listReads().length).toBeGreaterThan(0);
+    });
+    for (const body of listReads()) {
+      expect(body).toMatchObject({ artifacts: [id], copy_layer: 'org-defaults' });
+    }
+  });
+
+  // Spec: §13.10 (Usage) — the page writes the typed filter into the address
+  // without a navigation, so the route the shell last parsed still reads
+  // `#/usage`. Following the sidebar's link back to it opens the full list
+  // that address names.
+  it('clears a typed filter when the reader opens the address it was typed on', async () => {
+    await openUsage(usageHref());
+    fireEvent.change(filterField(), { target: { value: 'match' } });
+    await waitFor(() => {
+      expect(window.location.hash).toBe('#/usage/match');
+    });
+    await waitFor(() => {
+      expect(listReads().some((body) => body.query === 'match')).toBe(true);
+    });
+
+    requests.length = 0;
+    navigate(usageHref());
+    await expectFullList();
+    expect(window.location.hash).toBe('#/usage');
   });
 });
 

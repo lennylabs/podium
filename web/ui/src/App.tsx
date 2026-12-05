@@ -690,7 +690,7 @@ function Surface({
     case 'similarity':
       return (
         <SimilaritySurface
-          selected={route.selected}
+          route={route}
           onError={onCatalogOutcome}
           threshold={similarityThreshold}
           onThreshold={onSimilarityThreshold}
@@ -698,9 +698,9 @@ function Surface({
       );
     case 'usage':
       // The page holds its filter in the address as the reader types, so it
-      // is not keyed on the route: a remount per keystroke would drop the
-      // focus from the field.
-      return <UsageSurface query={route.query} copy={route.copy} onError={onCatalogOutcome} />;
+      // is not keyed on the route; it starts its list over on each address
+      // the reader opens, which the route object marks.
+      return <UsageSurface route={route} onError={onCatalogOutcome} />;
     case 'layers':
       // A restore moves the same figures the sidebar footer states, so the
       // recovery surface reports it the way every other layer write does.
