@@ -123,7 +123,7 @@ var manifestFileNames = []string{
 // derived ID is empty or the reserved ID, and two layer directories whose
 // derived IDs are equal, return ErrLayerID.
 func Open(path string) (*Registry, error) {
-	return open(path, true)
+	return open(path, deriveStrict)
 }
 
 // OpenOverlay opens the §6.4 workspace local overlay at path with Open's
@@ -132,10 +132,34 @@ func Open(path string) (*Registry, error) {
 // in messages, and no derivation refuses it: a workspace whose overlay sits
 // at .podium/overlay/ has a directory name equal to the reserved ID.
 func OpenOverlay(path string) (*Registry, error) {
-	return open(path, false)
+	return open(path, deriveNone)
 }
 
-func open(path string, derive bool) (*Registry, error) {
+// OpenForLint opens the directory at path for `podium lint`, which §4.6
+// names no refusal of a directory name for: each layer takes the derived ID
+// of its directory name where that ID exists and no other layer directory
+// derives it, and keeps its directory name otherwise, so lint runs on the
+// workspace overlay, whose directory name is the reserved ID, and on a
+// directory whose name derives no ID.
+//
+// Spec: §4.6 (Layer IDs), §7.3.1 (podium lint output)
+func OpenForLint(path string) (*Registry, error) {
+	return open(path, deriveLenient)
+}
+
+// deriveMode selects how open turns directory names into layer IDs.
+type deriveMode int
+
+const (
+	// deriveStrict derives every ID and refuses one that cannot be derived.
+	deriveStrict deriveMode = iota
+	// deriveLenient derives where it can and keeps the name otherwise.
+	deriveLenient
+	// deriveNone keeps every directory name.
+	deriveNone
+)
+
+func open(path string, mode deriveMode) (*Registry, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return nil, err
@@ -161,13 +185,36 @@ func open(path string, derive bool) (*Registry, error) {
 	} else {
 		reg, err = openMultiLayer(abs, cfg)
 	}
-	if err != nil || !derive {
+	if err != nil || mode == deriveNone {
 		return reg, err
+	}
+	if mode == deriveLenient {
+		deriveLayerIDsLenient(reg.Layers)
+		return reg, nil
 	}
 	if err := deriveLayerIDs(reg.Layers); err != nil {
 		return nil, err
 	}
 	return reg, nil
+}
+
+// deriveLayerIDsLenient replaces each layer's directory name with its §4.6
+// derived ID where the name derives one that no other layer directory
+// derives, and leaves the other names as they are.
+func deriveLayerIDsLenient(layers []Layer) {
+	ids := make([]string, len(layers))
+	count := map[string]int{}
+	for i := range layers {
+		if id, err := layerid.Derive(layers[i].ID); err == nil {
+			ids[i] = id
+			count[id]++
+		}
+	}
+	for i := range layers {
+		if ids[i] != "" && count[ids[i]] == 1 {
+			layers[i].ID = ids[i]
+		}
+	}
 }
 
 // deriveLayerIDs replaces each layer's directory name with its §4.6 derived

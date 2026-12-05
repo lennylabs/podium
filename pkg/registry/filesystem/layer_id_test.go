@@ -86,3 +86,29 @@ func TestOpen_RefusesUnderivableLayerIDs(t *testing.T) {
 		t.Errorf("OpenOverlay = %+v, %v; want the overlay directory name kept", reg, err)
 	}
 }
+
+// Spec: §4.6 (Layer IDs) — podium lint refuses no directory name: a layer
+// takes its derived ID where one exists and no other directory derives it,
+// and keeps its directory name otherwise.
+func TestOpenForLint_RefusesNoDirectoryName(t *testing.T) {
+	t.Parallel()
+	parent := t.TempDir()
+	mkdirs(t, parent, "overlay", "日本")
+	for _, name := range []string{"overlay", "日本"} {
+		reg, err := OpenForLint(filepath.Join(parent, name))
+		if err != nil || reg.Layers[0].ID != name {
+			t.Errorf("OpenForLint(%s) = %+v, %v; want the directory name kept", name, reg, err)
+		}
+	}
+	reg, err := OpenForLint(multiLayerRoot(t, "Personal", "team a", "team-a"))
+	if err != nil {
+		t.Fatalf("OpenForLint: %v", err)
+	}
+	var ids []string
+	for _, l := range reg.Layers {
+		ids = append(ids, l.ID)
+	}
+	if got := strings.Join(ids, ","); got != "personal,team a,team-a" {
+		t.Errorf("layer IDs = %s, want personal,team a,team-a", got)
+	}
+}
