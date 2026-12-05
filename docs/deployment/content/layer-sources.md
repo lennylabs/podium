@@ -265,7 +265,7 @@ Each Git host sends the secret in its own way. The layer's `git_provider` select
 
 A layer whose `git_provider` names a custom provider plugin receives the signature from `X-Hub-Signature-256` alone. The registry does not read `X-Hub-Signature` for such a layer.
 
-A delivery whose signature does not verify is answered `401 ingest.webhook_invalid` and never reaches the content store. Every refused delivery receives that same answer, whatever the cause. The registry does not read the event type or the payload. Each verified delivery runs one ingest of the tracked ref, so a webhook limited to push events avoids ingests that find no change.
+A delivery whose signature does not verify is answered `401 ingest.webhook_invalid` and never reaches the content store. Every delivery refused for its signature, its layer, or its tenant receives that same answer, whatever the cause. A delivery whose body is larger than `PODIUM_REQUEST_MAX_BODY_BYTES`, 4 MiB by default, is answered `413 registry.request_too_large` before the registry reads the named layer, so that answer is the same for every layer and tenant as well. Raise the setting if a Git host sends larger push payloads, as [Request bodies](../../reference/configuration#request-bodies) describes. The registry does not read the event type or the payload. Each verified delivery runs one ingest of the tracked ref, so a webhook limited to push events avoids ingests that find no change.
 
 `podium layer update --id <id> --rotate-webhook-secret` issues a new secret and prints it. Register the new value at the Git host in place of the old one. Re-registering a layer's ID also issues a new secret.
 

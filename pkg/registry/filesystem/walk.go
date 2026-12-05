@@ -98,9 +98,10 @@ func UnparseableRecord(id string, l Layer, file string, err error) ArtifactRecor
 // deployment modes apply before lint, in the order the spec fixes: the §4.1
 // unparseable-manifest rule, then the §4.6 no-inheritance rule, then the §4.1
 // removed-type rule, then the §4.1 MCP server name rule, then the §4.2
-// control-character rule. The rules between the first and the last read the
-// parsed frontmatter, and the parse is checked first so an unparseable record
-// always reports manifest_unparseable. It returns the refusing rule's constraint and
+// control-character rule, then the §4.2 ID length rule. The rules from the
+// no-inheritance rule to the MCP server name rule read the parsed
+// frontmatter, and the parse is checked first so an unparseable record always
+// reports manifest_unparseable. It returns the refusing rule's constraint and
 // reason, or ok false when no rule refuses the record. AuthoredBytes is nil
 // for a plain skill, so its synthesized document is never tested for the
 // extends key or a removed type.
@@ -127,6 +128,11 @@ func (r *ArtifactRecord) Refusal() (constraint, reason string, ok bool) {
 	// name rule and before lint.
 	if manifest.HasIDControlCharacter(r.ID) {
 		return layer.IDControlCharacterConstraint, layer.IDControlCharacterReason, true
+	}
+	// Spec: §4.2 (Length of canonical IDs): after the control-character rule
+	// and before lint.
+	if manifest.IDTooLong(r.ID) {
+		return layer.IDLengthConstraint, layer.IDLengthReason, true
 	}
 	return "", "", false
 }

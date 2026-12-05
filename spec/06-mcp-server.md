@@ -687,6 +687,18 @@ The client version floor (§7.2.3) adds `registry.client_version_unsupported`, a
 }
 ```
 
+The request body limit (§7.2.1) adds `registry.request_too_large`, answered with `413`. It reports a request whose body is larger than `PODIUM_REQUEST_MAX_BODY_BYTES` (§13.12), and the refused request has no effect. Its `details` carry `limit_bytes`, the limit. It carries `retryable: false`, because the registry refuses the same body until the operator raises the limit:
+
+```json
+{
+  "code": "registry.request_too_large",
+  "message": "The request body is larger than the registry's limit of 4194304 bytes.",
+  "details": { "limit_bytes": 4194304 },
+  "retryable": false,
+  "suggested_action": "Send a smaller request, such as a batch that names fewer IDs, or ask the registry operator to raise PODIUM_REQUEST_MAX_BODY_BYTES."
+}
+```
+
 The §4.7.10 record version rule adds `materialize.record_version_unsupported`. A consumer raises it on a `load_artifact` response or a §7.6.2 batch entry whose `delivery_record` names a record version above the highest version the consumer implements (§4.7.10 *Verification procedure*, step 2), before it verifies the record, under every §4.7.9 policy and every attestation mode. Its `message` is the sentence `The registry served delivery record version {served}, which this release of the Podium client does not implement; update the client.` with the served version in place of `{served}`, and its `details` carry `served`, the served version, and `implemented`, the highest version the consumer implements. It carries `retryable: false`, because the same client release refuses every record of that version. The consumer caches, returns, and writes nothing from the record. `podium sync`, its override, a watch cycle, and a §7.8 render also raise it, before any request, for a target whose lock records a `delivery_record` above that version (§7.5.3 *Record version floor*), with the lock's value as `served` in the message and the details. The MCP server returns the refusal as the meta-tool error result of the call (§6.1.1), and the language SDKs raise `RecordVersionUnsupported` (§7.6):
 
 ```json

@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -121,8 +120,7 @@ func (s *Server) handleWebhooksList(w http.ResponseWriter, r *http.Request) {
 			Disabled    bool     `json:"disabled"`
 			Debounce    string   `json:"debounce"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			writeError(w, http.StatusBadRequest, "registry.invalid_argument", err.Error())
+		if !decodeBody(w, r, s.maxBody, &body) {
 			return
 		}
 		if body.URL == "" {
@@ -213,8 +211,7 @@ func (s *Server) handleWebhookOne(w http.ResponseWriter, r *http.Request) {
 			Disabled    *bool     `json:"disabled,omitempty"`
 			Debounce    *string   `json:"debounce,omitempty"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			writeError(w, http.StatusBadRequest, "registry.invalid_argument", err.Error())
+		if !decodeBody(w, r, s.maxBody, &body) {
 			return
 		}
 		if body.URL != nil {

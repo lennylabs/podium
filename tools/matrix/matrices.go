@@ -150,6 +150,7 @@ func KnownMatrices() []Matrix {
 					"registry.overlap_rebuild_unavailable",
 					"registry.reembed_unavailable",
 					"registry.client_version_unsupported",
+					"registry.request_too_large",
 					"domain.not_found",
 				},
 			},

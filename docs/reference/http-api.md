@@ -221,6 +221,24 @@ The `message` is the operator message set by `PODIUM_CLIENT_UPGRADE_MESSAGE`, wi
 
 Podium's clients identify the refusal by its code in the answer to a request that carried `X-Podium-Client`, so a response from object storage or an identity provider never counts as a refusal. They remove every control character from the message, replace invalid UTF-8, and keep the first 1024 code points before they show it. The `podium` CLI writes the message alone on standard error and exits 1, the MCP server returns it as the text of the tool error, and the SDKs raise `ClientVersionUnsupported`.
 
+## Request body limit
+
+The registry reads at most `PODIUM_REQUEST_MAX_BODY_BYTES` of a request body, 4194304 bytes (4 MiB) by default, as [Request bodies](configuration#request-bodies) describes. The limit applies to every route whose request body the registry reads, including the [bulk load](#load_artifacts-bulk), `POST /v1/usage`, the layer and administration routes, and the [ingest webhook](#ingest-webhook). The SCIM receiver under `/scim/v2/` is outside it, and `PODIUM_SCIM_MAX_BODY_BYTES` bounds its bodies.
+
+A request whose body is larger than the limit is refused with `413` and the `registry.request_too_large` envelope. The registry refuses a request whose `Content-Length` declares a larger size before it reads the body, and it refuses a body sent without a `Content-Length` when the body exceeds the limit as it is read. Bytes after the JSON value of the body count toward its size. The refused request has no effect: it loads, counts, records, and writes nothing.
+
+```json
+{
+  "code": "registry.request_too_large",
+  "message": "The request body is larger than the registry's limit of 4194304 bytes.",
+  "details": { "limit_bytes": 4194304 },
+  "retryable": false,
+  "suggested_action": "Send a smaller request, such as a batch that names fewer IDs, or ask the registry operator to raise PODIUM_REQUEST_MAX_BODY_BYTES."
+}
+```
+
+A request that the registry refuses for another reason before it reads the body receives that refusal, whatever the size of the body. A failed authentication, a read-only refusal, and a missing operator token are such refusals.
+
 ## Trace ID header
 
 The registry takes the `trace_id` of a request's audit records from a valid W3C `traceparent` header, otherwise from a valid `X-Podium-Trace-Id` header, and otherwise generates one. A valid `X-Podium-Trace-Id` value is 32 hexadecimal characters that are not all zeros, and the registry records it in lowercase.
@@ -717,7 +735,7 @@ POST /v1/artifacts:batchLoad
 
 | Field | Description |
 |:--|:--|
-| `ids` | The artifact IDs to load. Hard cap: 50 IDs per batch. |
+| `ids` | The artifact IDs to load. Hard cap: 50 IDs per batch. A batch that lists an ID longer than 1024 characters is refused as a whole with `400 registry.invalid_argument` and `details.constraint: "id_length"`, because ingest admits no such ID. The message gives the limit and holds no part of the ID. |
 | `session_id` | The session identifier, at most 256 bytes. A longer one is refused with `400 registry.invalid_argument`. |
 | `version_pins` | A map of artifact ID to the version to load. Each key is an ID that `ids` lists. |
 | `layer_pins` | A map of artifact ID to the ID of the layer whose copy to load, as the `layer` parameter of [`load_artifact`](#layer-qualified-loads) names it. An ID the map does not name, or maps to an empty string, loads the copy of the caller's serving layer. Each key is an ID that `ids` lists. An ID appears once in `ids`, so one batch loads one copy of an ID. |
@@ -1208,7 +1226,7 @@ POST /v1/usage
 
 **Authorization.** Any caller that can search the registry. The request passes through the identity verification, tenant routing, and browser-session handling of `search_artifacts`. Every total covers only the layers in the caller's effective view, so a caller learns nothing about the use of a layer it cannot see. When the caller's token carries read scopes, every total also covers only the artifacts the scopes allow.
 
-**Parameters.** Every parameter is optional. `POST` takes the same parameters as a JSON body, `{"from", "to", "days", "granularity", "layers": [...], "artifacts": [...], "copy_layer", "types": [...], "query", "sort", "order", "limit", "cursor"}`, for a list of artifacts too long for a query string.
+**Parameters.** Every parameter is optional. `POST` takes the same parameters as a JSON body, `{"from", "to", "days", "granularity", "layers": [...], "artifacts": [...], "copy_layer", "types": [...], "query", "sort", "order", "limit", "cursor"}`, for a list of artifacts too long for a query string. A body larger than `PODIUM_REQUEST_MAX_BODY_BYTES` is refused with `413 registry.request_too_large`, as [Request body limit](#request-body-limit) describes.
 
 | Parameter | Description |
 |:--|:--|
@@ -2079,6 +2097,7 @@ The response summarizes the cycle. Its `lint.semantic_overlap` advisories name o
 
 | Code | When |
 |:--|:--|
+| `413 registry.request_too_large` | The delivery's body is larger than `PODIUM_REQUEST_MAX_BODY_BYTES`. The registry refuses it before it reads the layer the delivery names or computes a hash, so the refusal is the same for every layer and tenant. See [Request body limit](#request-body-limit). |
 | `401 ingest.webhook_invalid` | The registry does not accept the delivery: the signature does not verify under the layer's provider and secret, the ID names no layer, the layer is not a `git` source, or, on a multi-tenant registry, the tenant is not provisioned and active. Every such delivery gets the same message, which names no layer, tenant, source type, or provider, and the registry computes the same number of body hashes for each one: two, counting the check of a built-in provider (`github`, `gitlab`, or `bitbucket`), which computes one HMAC-SHA256 over the body. A provider registered as a plugin receives its signature from `X-Hub-Signature-256` alone; a plugin that does not declare that its check computes exactly one HMAC-SHA256 over the body adds work of its own, so a refusal for such a layer can take longer than one for a missing ID. The delivery never reaches the content store. |
 
 ---

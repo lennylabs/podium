@@ -161,6 +161,11 @@ var errorCodeRegistry = map[string]errorCodeMeta{
 	"registry.overlap_rebuild_unavailable": {
 		suggestedAction: "Set PODIUM_LINT_SEMANTIC_OVERLAP=on and configure a search index (PODIUM_VECTOR_BACKEND with PODIUM_EMBEDDING_PROVIDER, or a self-embedding vector backend), then restart the registry.",
 	},
+	// §7.2.1: the registry refuses the same body until the operator raises
+	// PODIUM_REQUEST_MAX_BODY_BYTES, so the refusal is not retryable.
+	requestTooLargeCode: {
+		suggestedAction: "Send a smaller request, such as a batch that names fewer IDs, or ask the registry operator to raise PODIUM_REQUEST_MAX_BODY_BYTES.",
+	},
 	"registry.reembed_unavailable": {
 		suggestedAction: "Configure vector search (PODIUM_VECTOR_BACKEND with PODIUM_EMBEDDING_PROVIDER, or a self-embedding vector backend), then restart the registry.",
 	},

@@ -279,6 +279,7 @@ var exemptEnvs = map[string]string{
 	"PODIUM_WEB_UI_OAUTH_CLIENT_ID":              exemptRefusedElsewhere,
 	"PODIUM_WEB_UI_OAUTH_TOKEN_ENDPOINT":         exemptRefusedElsewhere,
 	"PODIUM_SCIM_MAX_BODY_BYTES":                 exemptOwnResolver,
+	"PODIUM_REQUEST_MAX_BODY_BYTES":              exemptOwnResolver,
 	"PODIUM_SHUTDOWN_TIMEOUT":                    exemptOwnResolver,
 	"PODIUM_SESSION_PIN_LIMIT":                   exemptOwnResolver,
 	"PODIUM_SESSION_PIN_IDLE_TIMEOUT":            exemptOwnResolver,
