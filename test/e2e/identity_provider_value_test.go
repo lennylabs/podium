@@ -105,20 +105,25 @@ func TestIdentityProviderValue_UnknownValueRefusesStartup(t *testing.T) {
 	}
 }
 
-// Spec: §13.12, §6.3 — identity_provider.type in registry.yaml is read under
-// the same rule as PODIUM_IDENTITY_PROVIDER, so an unrecognized type and a
-// provider the registry does not verify each refuse startup with
-// config.identity_provider_unverified naming the value. The refusal names the
+// Spec: §13.12, §6.3, §6.3.1 — identity_provider.type in registry.yaml is read
+// under the same rule as PODIUM_IDENTITY_PROVIDER, so an unrecognized type and
+// a provider the registry does not verify each refuse startup with
+// config.identity_provider_unverified naming the value, and external on a
+// multi-tenant registry refuses with config.multitenant_no_verifier. Each
+// refusal names the
 // key the value came from, as `podium config show --server` reports its
 // source, rather than the variable, which holds no value.
 func TestIdentityProviderValue_UnknownYAMLTypeRefusesStartup(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		value string
-		want  []string
+		value       string
+		code        string
+		multiTenant string
+		want        []string
 	}{
-		{value: "trusted-header", want: []string{"identity_provider.type to external"}},
-		{value: "oauth-device-code", want: []string{"unset registry.yaml:identity_provider.type"}},
+		{value: "trusted-header", code: "config.identity_provider_unverified", want: []string{"identity_provider.type to external"}},
+		{value: "oauth-device-code", code: "config.identity_provider_unverified", want: []string{"unset registry.yaml:identity_provider.type"}},
+		{value: "external", code: "config.multitenant_no_verifier", multiTenant: "true", want: []string{"set registry.yaml:identity_provider.type to one of"}},
 	} {
 		t.Run(tc.value, func(t *testing.T) {
 			t.Parallel()
@@ -132,13 +137,13 @@ func TestIdentityProviderValue_UnknownYAMLTypeRefusesStartup(t *testing.T) {
 				"PODIUM_CONFIG_FILE=" + cfgPath,
 				"PODIUM_IDENTITY_PROVIDER=",
 				"PODIUM_PUBLIC_MODE=",
-				"PODIUM_MULTI_TENANT=",
+				"PODIUM_MULTI_TENANT=" + tc.multiTenant,
 			}
 			out, code := ipvServe(t, env)
 			if code != 1 {
 				t.Errorf("exit code = %d, want 1\noutput:\n%s", code, out)
 			}
-			want := append([]string{"config.identity_provider_unverified", `registry.yaml:identity_provider.type="` + tc.value + `"`}, tc.want...)
+			want := append([]string{tc.code, `registry.yaml:identity_provider.type="` + tc.value + `"`}, tc.want...)
 			for _, w := range want {
 				if !strings.Contains(out, w) {
 					t.Errorf("output missing %q:\n%s", w, out)

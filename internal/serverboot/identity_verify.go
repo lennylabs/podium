@@ -173,13 +173,16 @@ func identityProviderAssignment(source, value string) string {
 // identityVisibilityGuard, which refuses it in either mode, so the predicate
 // matches selectIdentityProvider's nil case and cannot drift from it.
 //
+// source is where the value came from, as identityProviderSource reports it,
+// so a value registry.yaml set is not attributed to the variable.
+//
 // Spec: §6.3.1 / §13.10 / §13.12
-func multiTenantVerifierGuard(multiTenant, publicMode bool, identityProvider string) error {
+func multiTenantVerifierGuard(multiTenant, publicMode bool, identityProvider, source string) error {
 	if !multiTenant || identity.Default.Has(identityProvider) {
 		return nil
 	}
-	cause := fmt.Sprintf("PODIUM_IDENTITY_PROVIDER=%q names no identity provider the registry verifies at request time", identityProvider)
-	remedy := "set PODIUM_IDENTITY_PROVIDER to one of " + strings.Join(verifiedProviders, ", ")
+	cause := fmt.Sprintf("%s=%q names no identity provider the registry verifies at request time", source, identityProvider)
+	remedy := "set " + source + " to one of " + strings.Join(verifiedProviders, ", ")
 	if publicMode {
 		cause = "public mode (PODIUM_PUBLIC_MODE) verifies no caller"
 		remedy = "unset PODIUM_PUBLIC_MODE and " + remedy

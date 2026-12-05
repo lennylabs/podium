@@ -141,7 +141,7 @@ func TestMultiTenantVerifierGuard(t *testing.T) {
 		c := c
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			err := multiTenantVerifierGuard(c.multiTenant, c.publicMode, c.identityProvider)
+			err := multiTenantVerifierGuard(c.multiTenant, c.publicMode, c.identityProvider, identityProviderEnv)
 			if c.wantErr != (err != nil) {
 				t.Fatalf("multiTenantVerifierGuard(multiTenant=%v, public=%v, %q) err=%v, wantErr=%v",
 					c.multiTenant, c.publicMode, c.identityProvider, err, c.wantErr)

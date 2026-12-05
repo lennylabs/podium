@@ -3530,7 +3530,7 @@ func (c *Config) validate() error {
 	// configuration with no verifier before any backend opens. The guard runs
 	// after StartupConfig.Validate, so every refusal Validate returns keeps
 	// precedence (§13.10).
-	if err := multiTenantVerifierGuard(c.multiTenant, c.publicMode, c.identityProvider); err != nil {
+	if err := multiTenantVerifierGuard(c.multiTenant, c.publicMode, c.identityProvider, c.identityProviderSource()); err != nil {
 		return err
 	}
 	if err := expectedOrganizationGuard(c.multiTenant, c.expectedOrganization); err != nil {

@@ -146,7 +146,8 @@ func TestConfig_ExternalIdentityProviderIsConfigured(t *testing.T) {
 	}
 }
 
-// Spec: §13.12, §6.3 — the config.identity_provider_unverified refusals name
+// Spec: §13.12, §6.3, §6.3.1 — the config.identity_provider_unverified and
+// config.multitenant_no_verifier refusals name
 // where the value came from, in the form `podium config show --server` prints
 // a source: the registry.yaml key when the file set it, and
 // PODIUM_IDENTITY_PROVIDER otherwise.
@@ -163,12 +164,14 @@ func TestIdentityProviderRefusals_NameTheValueSource(t *testing.T) {
 
 	label := identityProviderLabelGuard("oidc-jwy", fromFile.identityProviderSource())
 	visibility := identityVisibilityGuard("oauth-device-code", fromFile.identityProviderSource(), true, false, false)
+	multiTenant := multiTenantVerifierGuard(true, false, "external", fromFile.identityProviderSource())
 	for _, tc := range []struct {
 		err  error
 		want []string
 	}{
 		{label, []string{`registry.yaml:identity_provider.type="oidc-jwy"`, "set registry.yaml:identity_provider.type to external"}},
 		{visibility, []string{`registry.yaml:identity_provider.type="oauth-device-code"`, "unset registry.yaml:identity_provider.type"}},
+		{multiTenant, []string{"config.multitenant_no_verifier", `registry.yaml:identity_provider.type="external"`, "set registry.yaml:identity_provider.type to one of"}},
 	} {
 		if tc.err == nil {
 			t.Fatal("the guard admitted a value it refuses")
