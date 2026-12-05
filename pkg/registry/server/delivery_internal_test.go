@@ -105,17 +105,26 @@ func TestDeliveryRecordOf_Version3FramesTheDigests(t *testing.T) {
 	}
 }
 
-// Spec: §7.2 (Delivery record version) — the header value 3 selects version
-// 3, and every other value, an absent header included, selects version 2.
-// The batch member selects version 3 only for the number 3.
+// Spec: §7.2 (Delivery record version), §4.7.10 (Record version negotiation)
+// — the header and the batch member name the highest record version the
+// client implements, so a value from 3 to 2147483647 selects version 3 and
+// every other value, an absent one included, selects version 2.
 func TestRecordVersionSelection(t *testing.T) {
 	t.Parallel()
-	for v, want := range map[string]int{"3": 3, " 3 ": 3, "": 2, "2": 2, "4": 2, "3.0": 2, "three": 2} {
+	for v, want := range map[string]int{
+		"3": 3, " 3 ": 3, "4": 3, "2147483647": 3,
+		"": 2, "2": 2, "03": 2, "+4": 2, "-4": 2, "4.0": 2, "3.0": 2, "2147483648": 2,
+		"99999999999999999999": 2, "three": 2, "3, 4": 2,
+	} {
 		if got := headerRecordVersion(v); got != want {
 			t.Errorf("headerRecordVersion(%q) = %d, want %d", v, got, want)
 		}
 	}
-	for raw, want := range map[string]int{"3": 3, "3.0": 3, "": 2, "null": 2, "2": 2, `"3"`: 2, "[3]": 2, "true": 2} {
+	for raw, want := range map[string]int{
+		"3": 3, "3.0": 3, "4": 3, "4.0": 3, "4e0": 3, "2147483647": 3,
+		"": 2, "null": 2, "2": 2, "3.5": 2, "-4": 2, "2147483648": 2, "1e300": 2,
+		`"3"`: 2, `"4"`: 2, "[3]": 2, "true": 2,
+	} {
 		if got := bodyRecordVersion([]byte(raw)); got != want {
 			t.Errorf("bodyRecordVersion(%s) = %d, want %d", raw, got, want)
 		}
