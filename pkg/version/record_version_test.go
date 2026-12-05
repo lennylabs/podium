@@ -63,7 +63,8 @@ func TestParseBatchResponse_RecordVersionUnsupported(t *testing.T) {
 // name the highest version the client implements.
 func TestRequestedRecordVersion(t *testing.T) {
 	t.Parallel()
-	for v, want := range map[string]int{"3": 3, "4": 3, "2147483647": 3, "": 2, "2": 2, "0": 2, "03": 2, "+4": 2, "4.0": 2, "2147483648": 2, "x": 2} {
+	for v, want := range map[string]int{"3": 3, "4": 3, "2147483647": 3, "": 2, "2": 2, "0": 2, "03": 2, "+4": 2, "4.0": 2, "2147483648": 2, "x": 2,
+		" 3 ": 3, "\t4": 3, "3\u00a0": 2, "\u00853": 2, "3\u3000": 2, "4, 3": 2, "4;alg=x": 2} {
 		if got := RequestedRecordVersion(v); got != want {
 			t.Errorf("RequestedRecordVersion(%q) = %d, want %d", v, got, want)
 		}

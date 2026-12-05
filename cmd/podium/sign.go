@@ -213,9 +213,10 @@ func resolveCopySignature(registry, artifactID, layer string) (servedAttestation
 	if layer != "" {
 		endpoint += "&layer=" + url.QueryEscape(layer)
 	}
-	// Spec: §4.7.10 (Record version negotiation) — the load asks for a
-	// version 3 delivery record, which a registry before 0.8.0 ignores.
-	out, status := doJSONHeaders(endpoint, "GET", nil, map[string]string{server.DeliveryRecordHeader: "3"})
+	// Spec: §4.7.10 (Record version negotiation) — the load names the
+	// highest record version this build implements, which a registry before
+	// 0.8.0 ignores.
+	out, status := doJSONHeaders(endpoint, "GET", nil, map[string]string{server.DeliveryRecordHeader: version.DeliveryRecordHeaderValue()})
 	if status >= 400 {
 		fmt.Fprintf(os.Stderr, "resolve %s failed: HTTP %d\n%s\n", artifactID, status, out)
 		return servedAttestation{}, nil, 1

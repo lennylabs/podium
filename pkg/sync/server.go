@@ -289,7 +289,7 @@ type serverFetcher struct {
 //
 // Spec: §4.7.10, §4.7.11 (Request binding), §6.6 step 2, §7.5
 func (f serverFetcher) fetchServerRecord(ctx context.Context, id, layerID string, implicit bool) (materialRecord, error) {
-	body, err := httpGetBody(ctx, f.client, loadURL(f.base, id, layerID), f.token, f.clientHeader, recordV3Header)
+	body, err := httpGetBody(ctx, f.client, loadURL(f.base, id, layerID), f.token, f.clientHeader, recordVersionHeader)
 	if err != nil {
 		return materialRecord{}, err
 	}
@@ -348,9 +348,10 @@ func (f serverFetcher) fetchServerRecord(ctx context.Context, id, layerID string
 	return rec, nil
 }
 
-// recordV3Header is the §7.2 request header with which every sync load asks
-// for a version 3 delivery record. A registry before 0.8.0 ignores it.
-var recordV3Header = map[string]string{"X-Podium-Delivery-Record": "3"}
+// recordVersionHeader is the §7.2 request header with which every sync load
+// names the highest delivery record version this build implements. A
+// registry before 0.8.0 ignores it.
+var recordVersionHeader = map[string]string{"X-Podium-Delivery-Record": version.DeliveryRecordHeaderValue()}
 
 // loadURL is the §7.2 load request for id, naming layerID in the layer
 // parameter when it is non-empty.

@@ -1277,7 +1277,7 @@ func (s *Server) handleLoadArtifact(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	recordVersion := headerRecordVersion(r.Header.Get(DeliveryRecordHeader))
+	recordVersion := version.RequestedRecordVersion(r.Header.Get(DeliveryRecordHeader))
 	ifNoneMatch := r.Header.Get("If-None-Match")
 	res, err := s.core.LoadArtifact(r.Context(), s.identity(r), id, core.LoadArtifactOptions{
 		Version: q.Get("version"),
@@ -1469,18 +1469,6 @@ func presentString(v string) *string {
 		return nil
 	}
 	return &v
-}
-
-// headerRecordVersion returns the delivery record version a load_artifact
-// request selects with the X-Podium-Delivery-Record header, which names the
-// highest version the client implements: version 3 for a value from 3 to
-// version.DeliveryRecordMax and version 2 for every other value, an absent
-// header included. The surrounding white space HTTP allows around a field
-// value is not part of it.
-//
-// Spec: §7.2 (Delivery record version), §4.7.10
-func headerRecordVersion(v string) int {
-	return version.RequestedRecordVersion(strings.TrimSpace(v))
 }
 
 // ifNoneMatchHit reports whether an If-None-Match request header matches the

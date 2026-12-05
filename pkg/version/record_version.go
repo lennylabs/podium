@@ -3,6 +3,7 @@ package version
 import (
 	"fmt"
 	"strconv"
+	"strings"
 )
 
 // DeliveryRecordImplemented is the highest §4.7.10 record version this build
@@ -10,6 +11,15 @@ import (
 // a served record of a higher version is refused with
 // CodeRecordVersionUnsupported.
 const DeliveryRecordImplemented = DeliveryRecordV3
+
+// DeliveryRecordHeaderValue is the X-Podium-Delivery-Record value every
+// load of this build sends: DeliveryRecordImplemented in decimal, so raising
+// the implemented version raises what every request names.
+//
+// Spec: §7.2 (Delivery record version), §4.7.10 (Record version negotiation)
+func DeliveryRecordHeaderValue() string {
+	return strconv.Itoa(DeliveryRecordImplemented)
+}
 
 // DeliveryRecordMax is the highest record version a request can name and the
 // highest served version a consumer reports as one it does not implement.
@@ -65,12 +75,16 @@ func (e *RecordVersionUnsupportedError) Retryable() bool { return false }
 // selects with the X-Podium-Delivery-Record header. The header names the
 // highest version the client implements, as a decimal integer in ASCII digits
 // with no sign and no leading zero, and a value from 3 to DeliveryRecordMax
-// selects version 3. Every other value, an absent header included, selects
-// version 2, so a client of a later release that names a later version
-// receives version 3 from this release.
+// selects version 3. The spaces and horizontal tabs HTTP allows around a field
+// value are not part of it, and no other character is removed: a value with
+// Unicode white space, a list, or a parameter is another value. Every other
+// value, an absent header included, selects version 2, so a client of a later
+// release that names a later version receives version 3 from this release.
 //
-// Spec: §7.2 (Delivery record version), §4.7.10 (Record version negotiation)
+// Spec: §7.2 (Delivery record version), §4.7.10 (Record version negotiation,
+// Record version changes)
 func RequestedRecordVersion(header string) int {
+	header = strings.Trim(header, " \t")
 	if !canonicalDecimal(header) {
 		return DeliveryRecordV2
 	}

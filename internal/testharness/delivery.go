@@ -37,13 +37,15 @@ func SealDelivery(fields map[string]any) map[string]any {
 }
 
 // NegotiateDelivery applies the §7.2 record version negotiation of a 0.8.0
-// registry to a stub load_artifact response: a request that carries
-// X-Podium-Delivery-Record: 3 is answered with delivery_record 3 and the
-// layer member, which SealDelivery then frames. Every other request leaves
+// registry to a stub load_artifact response: a request whose
+// X-Podium-Delivery-Record selects version 3 under
+// version.RequestedRecordVersion, which is any value from 3 to 2147483647, is
+// answered with delivery_record 3 and the layer member, which SealDelivery
+// then frames. Every other request leaves
 // the response a version 2 record, as a registry before 0.8.0 serves every
 // request.
 func NegotiateDelivery(header http.Header, fields map[string]any, layer string) map[string]any {
-	if header.Get("X-Podium-Delivery-Record") == "3" {
+	if version.RequestedRecordVersion(header.Get("X-Podium-Delivery-Record")) == version.DeliveryRecordV3 {
 		fields["delivery_record"] = version.DeliveryRecordV3
 		if layer != "" {
 			fields["layer"] = layer

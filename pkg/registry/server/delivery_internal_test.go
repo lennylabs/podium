@@ -114,10 +114,11 @@ func TestRecordVersionSelection(t *testing.T) {
 	for v, want := range map[string]int{
 		"3": 3, " 3 ": 3, "4": 3, "2147483647": 3,
 		"": 2, "2": 2, "03": 2, "+4": 2, "-4": 2, "4.0": 2, "3.0": 2, "2147483648": 2,
-		"99999999999999999999": 2, "three": 2, "3, 4": 2,
+		"99999999999999999999": 2, "three": 2, "3, 4": 2, "4;alg=x": 2,
+		"\t3\t": 3, "3\u00a0": 2, "\u00853": 2, "3\u3000": 2, "\u20283": 2,
 	} {
-		if got := headerRecordVersion(v); got != want {
-			t.Errorf("headerRecordVersion(%q) = %d, want %d", v, got, want)
+		if got := version.RequestedRecordVersion(v); got != want {
+			t.Errorf("RequestedRecordVersion(%q) = %d, want %d", v, got, want)
 		}
 	}
 	for raw, want := range map[string]int{
