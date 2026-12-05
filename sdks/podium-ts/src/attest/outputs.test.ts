@@ -13,6 +13,7 @@ import {
   checkRecordedPath,
   checkReservedUnit,
   compare,
+  conflictFailure,
   readOutputRecord,
   RecordUnreadable,
   removeRecorded,
@@ -92,6 +93,17 @@ describe("contested units (§6.6)", () => {
     expect(touchesRecord("x", [file("x", "finance/pay/a.md")], record)?.constraint).toBe("directory");
     expect(touchesRecord("x", [entry("x", ".mcp.json", "mcpServers.db")], record)?.constraint).toBe("entry");
     expect(touchesRecord("x", [entry("x", ".mcp.json", "mcpServers.other"), file("x", "other/a.md")], record)).toBeUndefined();
+  });
+
+  // Spec: §6.6.2 (A consumer with no policy). The recorded ID is named once
+  // rather than as an ID that contests itself.
+  it("names the recorded ID once when the same ID touches its recorded output", () => {
+    const record = [dir("finance/pay", "finance/pay")];
+    const same = conflictFailure(touchesRecord("finance/pay", [file("finance/pay", "finance/pay/a.md")], record)!);
+    expect(same.message).not.toContain("finance/pay and finance/pay");
+    expect(same.message).toContain('finance/pay would write "finance/pay/a.md" over output that the output record lists under the same ID');
+    const other = conflictFailure(touchesRecord("x", [file("x", "finance/pay/a.md")], record)!);
+    expect(other.message).toContain('x and finance/pay contest "finance/pay/a.md"');
   });
 });
 

@@ -52,6 +52,10 @@ package_digest: sha256:9f8e…
 requirement 1: bundle sha256:5a6b… signer instance="public-good" issuer="https://token.actions.githubusercontent.com" identity="https://github.com/acme/finance-skills/.github/workflows/podium-attest.yml@refs/heads/main" attested_time=2026-11-20T10:00:00Z
 ```
 
+Each bundle that met a requirement has its own `requirement` line, numbered by
+the requirement it met, so a requirement that the bundles of two signers meet
+prints two lines with the same number.
+
 An argument of the form `<id>@layer:<layer-ref>` checks that layer's copy and requires a version 3 record of that layer; [`podium verify`](../../reference/cli#podium-verify) lists the refusals. The Attestations tab of the web UI's artifact viewer shows this command with a copy control. On a page whose address names a layer, the tab's command carries that layer. [In the web UI](../registry/ingest#in-the-web-ui) describes the tab.
 
 It loads the policy that `podium sync` loads before anything
@@ -98,7 +102,9 @@ sets `overlay: allow`.
 The lock file records version 2. For an artifact whose check accepted a
 bundle, each lock entry records the package digest that the sync computed and
 the bundles that met a requirement, with the signer that the sync verified.
-Nothing is copied from the attestation members of a registry response.
+When the bundles of several signers meet one requirement, the entry records
+each of them, whatever order the registry serves them in. Nothing is copied
+from the attestation members of a registry response.
 
 ```yaml
 artifacts:
@@ -117,11 +123,27 @@ artifacts:
 ### Pin the signers
 
 A run names each artifact whose signers differ from those of its prior lock
-entries on standard error, `--dry-run` included. With `pin_signers: true` in the
-`defaults.attestation` block, such a change refuses the record with
-`materialize.attestation_untrusted` and the constraint `pinned_signer`. To
-accept a new signer, remove the artifact's entries from the lock, or run one
-sync without `pin_signers`.
+entries on standard error, `--dry-run` included, with the signers added and
+removed. A signer whose bundle now meets a requirement beside a recorded
+signer whose bundle still meets it is named as added, and the recorded signer
+is not named as removed:
+
+```text
+signer change: finance/close-books: signers added [key sha256:3c1d…], removed []
+```
+
+With `pin_signers: true` in the `defaults.attestation` block, such a change
+refuses the record with `materialize.attestation_untrusted` and the constraint
+`pinned_signer`. To accept a new signer, remove the artifact's entries from the
+lock, or run one sync without `pin_signers`.
+
+The comparison reads the bundles that the run fetched. A bundle that the
+registry answers with a `5xx` status or with not found, or that the run cannot
+fetch because the registry is unreachable, is unusable for that run. Its signer
+is then named as removed even when the bundle still meets the requirement,
+unless another fetched bundle of that signer meets it. With `pin_signers:
+true`, the record is then refused and its earlier output is kept until a run
+fetches the bundle again.
 
 The lock lies in the target, which a workspace can commit, so every party who
 can push to the repository can edit it. Pinning therefore constrains a change

@@ -140,7 +140,7 @@ func TestRun_RequireHolderKeepsAgainstRequire(t *testing.T) {
 // constraint record and writes nothing; a run with no policy reports it as
 // a warning and writes; and a run with no policy at a destination whose
 // record a policy keeps skips a record that would touch a recorded unit,
-// for another ID and for the recorded ID.
+// for another ID and for the recorded ID, whose reason names it once.
 func TestRun_UnreadableRecordAndNoPolicy(t *testing.T) {
 	t.Parallel()
 	h := sh.New(t)
@@ -178,8 +178,18 @@ func TestRun_UnreadableRecordAndNoPolicy(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if d := dropOf(t, res, id); d.Code != attest.CodeOutputConflict {
+		d := dropOf(t, res, id)
+		if d.Code != attest.CodeOutputConflict {
 			t.Fatalf("%s with no policy = %+v", id, d)
+		}
+		// The recorded ID is named once, rather than as an ID that
+		// contests itself.
+		want := "ops/pay and finance/pay contest "
+		if id == "finance/pay" {
+			want = "finance/pay would write .claude/skills/pay/SKILL.md over output that the output record lists under the same ID"
+		}
+		if !strings.Contains(d.Reason, want) {
+			t.Fatalf("%s reason = %q, want %q", id, d.Reason, want)
 		}
 		if evilWritten(target) {
 			t.Fatalf("%s overwrote the recorded output", id)

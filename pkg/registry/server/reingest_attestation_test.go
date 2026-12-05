@@ -56,6 +56,36 @@ func TestReingest_AttestationRefusals(t *testing.T) {
 	}
 }
 
+// Spec: §4.7.11 (Tenant trust floor), §7.3.1 — a reingest refused with
+// ingest.attestation_policy_invalid for a constraint of the tenant trust
+// floor suggests updating the policy until it meets the floor, and the other
+// constraints keep the generic action of the code.
+func TestReingest_FloorRefusalSuggestsTheFloor(t *testing.T) {
+	t.Parallel()
+	for constraint, floor := range map[string]bool{
+		"below_floor": true, "missing_required_type": true, "signer_outside_floor": true, "no_requirements": false, "": false,
+	} {
+		runner := func(context.Context, store.LayerConfig, *server.BreakGlass) (*ingest.Result, error) {
+			return nil, &ingest.AttestationError{Code: ingest.CodeAttestationPolicyInvalid, Refusal: true,
+				Message: "refused", Details: map[string]any{"constraint": constraint}}
+		}
+		base, cleanup := newRunnerHarness(t, runner)
+		resp, err := http.Post(base+"/v1/layers/reingest?id=team-shared", "application/json", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var env struct {
+			SuggestedAction string `json:"suggested_action"`
+		}
+		_ = json.NewDecoder(resp.Body).Decode(&env)
+		_ = resp.Body.Close()
+		cleanup()
+		if got := strings.Contains(env.SuggestedAction, "tenant trust floor"); got != floor || env.SuggestedAction == "" {
+			t.Errorf("%q: suggested action %q", constraint, env.SuggestedAction)
+		}
+	}
+}
+
 // Spec: §4.7.11 (Mark reset), §7.3.1 — a reingest body that asks for the mark
 // reset reaches the runner with the reset and its commit in lower case; a
 // to_commit without the reset, one on a layer whose source answers no

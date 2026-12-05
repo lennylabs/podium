@@ -2,6 +2,7 @@ package attest_test
 
 import (
 	"context"
+	"crypto/ecdsa"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -463,6 +464,176 @@ func TestChecker_KeySigner(t *testing.T) {
 	f.setReferences(t, f.bundle)
 	_, err = f.verify(c, "finance/pay", "")
 	wantFailure(t, err, attest.CodeAttestationInvalid, string(sign.ReasonSignature))
+}
+
+// Spec: §4.7.11 (Attestation check, step 10), §7.5.3 (Attestation members)
+// — when the bundles of two key-based signers of one requirement both meet
+// it, the result lists both, in the order of their digests, whatever order
+// the registry serves the references in, and both carry the number of the
+// requirement they met. Before the fix the result listed only the bundle
+// served first, so the signer set that podium sync records followed the
+// served order.
+func TestChecker_EveryBundleThatMeetsARequirement(t *testing.T) {
+	t.Parallel()
+	f := newConsumerFixture(t)
+	keyA, keyB := sh.NewSigningKey(t), sh.NewSigningKey(t)
+	pemA, _ := json.Marshal(sh.PublicKeyPEM(t, &keyA.PublicKey))
+	pemB, _ := json.Marshal(sh.PublicKeyPEM(t, &keyB.PublicKey))
+	rule := `{"ids":["finance/**"],"mode":"require","requirements":[{"signers":[{"public_key":` + string(pemA) + `},{"public_key":` + string(pemB) + `}]}]}`
+	subject := sh.Subject{Name: "finance/pay@2.0.0", SHA256: strings.TrimPrefix(f.digest, "sha256:")}
+	a := f.h.DSSEBundle(sh.Statement(t, slsaType, subject), sh.WithSigningKey(keyA))
+	b := f.h.DSSEBundle(sh.Statement(t, slsaType, subject), sh.WithSigningKey(keyB))
+	f.src.bundles[attest.AttestationDigest(a)] = a
+	f.src.bundles[attest.AttestationDigest(b)] = b
+	c := f.checker(t, rule)
+	first, second := attest.AttestationDigest(a), attest.AttestationDigest(b)
+	if second < first {
+		first, second = second, first
+	}
+	for _, order := range [][][]byte{{a, b}, {b, a}} {
+		f.setReferences(t, order...)
+		res, err := f.verify(c, "finance/pay", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(res.Accepted) != 2 || res.Accepted[0].Digest != first || res.Accepted[1].Digest != second ||
+			res.Accepted[0].Requirement != 1 || res.Accepted[1].Requirement != 1 {
+			t.Fatalf("accepted = %+v", res.Accepted)
+		}
+		ids := map[string]bool{res.Accepted[0].Identity: true, res.Accepted[1].Identity: true}
+		if !ids[sh.KeyIdentifier(t, &keyA.PublicKey)] || !ids[sh.KeyIdentifier(t, &keyB.PublicKey)] || res.PackageDigest != f.digest {
+			t.Fatalf("signers = %v, package digest %s", ids, res.PackageDigest)
+		}
+	}
+}
+
+// Spec: §4.7.11 (Attestation check, steps 5 and 10), §7.5.3 (Attestation
+// members) — the package digest is the first candidate, in candidate order,
+// that a bundle meeting the first requirement lists, whatever order the
+// registry serves the references in. The bundle with the lower digest lists
+// the second candidate, so taking the candidate of the first bundle in digest
+// order would give the wrong one.
+func TestChecker_PackageDigestIsTheFirstListedCandidate(t *testing.T) {
+	t.Parallel()
+	f := newConsumerFixture(t)
+	f.setMember(t, "replaced_by", "finance/pay-next")
+	life, err := attest.ReadLifecycle(f.served.Members)
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidates, err := attest.PackageDigestCandidates(f.served.Record, life)
+	if err != nil || len(candidates) != 2 {
+		t.Fatalf("candidates = %v, %v", candidates, err)
+	}
+	keyA, keyB := sh.NewSigningKey(t), sh.NewSigningKey(t)
+	pemA, _ := json.Marshal(sh.PublicKeyPEM(t, &keyA.PublicKey))
+	pemB, _ := json.Marshal(sh.PublicKeyPEM(t, &keyB.PublicKey))
+	rule := `{"ids":["finance/**"],"mode":"require","requirements":[{"signers":[{"public_key":` + string(pemA) + `},{"public_key":` + string(pemB) + `}]}]}`
+	signed := func(key *ecdsa.PrivateKey, digest string) []byte {
+		return f.h.DSSEBundle(sh.Statement(t, slsaType, sh.Subject{Name: "finance/pay@2.0.0", SHA256: strings.TrimPrefix(digest, "sha256:")}), sh.WithSigningKey(key))
+	}
+	var listsSecond, listsFirst []byte
+	for range 64 {
+		listsSecond, listsFirst = signed(keyA, candidates[1]), signed(keyB, candidates[0])
+		if attest.AttestationDigest(listsSecond) < attest.AttestationDigest(listsFirst) {
+			break
+		}
+	}
+	if attest.AttestationDigest(listsSecond) >= attest.AttestationDigest(listsFirst) {
+		t.Fatal("no signing gave the bundle of the second candidate the lower digest")
+	}
+	f.src.bundles[attest.AttestationDigest(listsSecond)] = listsSecond
+	f.src.bundles[attest.AttestationDigest(listsFirst)] = listsFirst
+	c := f.checker(t, rule)
+	for _, order := range [][][]byte{{listsSecond, listsFirst}, {listsFirst, listsSecond}} {
+		f.setReferences(t, order...)
+		res, err := f.verify(c, "finance/pay", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.PackageDigest != candidates[0] || len(res.Accepted) != 2 || res.Accepted[0].Digest != attest.AttestationDigest(listsSecond) {
+			t.Fatalf("package digest %s, accepted %+v, want %s", res.PackageDigest, res.Accepted, candidates[0])
+		}
+	}
+}
+
+// agingRoot is a public-good root source whose root passes its maximum age
+// during a check: once armed, the first read serves the root and every later
+// read reports it stale.
+type agingRoot struct {
+	root  *sign.AttestationRoot
+	armed atomic.Bool
+	reads atomic.Int32
+}
+
+// AttestationRoot serves the root, or reports it stale after the first read
+// once armed.
+func (a *agingRoot) AttestationRoot(context.Context) (*sign.AttestationRoot, error) {
+	if a.armed.Load() && a.reads.Add(1) > 1 {
+		return nil, fmt.Errorf("%w: test", sign.ErrAttestationRootStale)
+	}
+	return a.root, nil
+}
+
+// Spec: §4.7.11 (Attestation check, steps 9 and 10) — a public-good root that
+// passes its maximum age after step 9 read it, while step 10 verifies the
+// bundles, still fails a requirement that no bundle meets with
+// materialize.attestation_root_stale rather than with an invalid attestation.
+func TestChecker_RootThatAgesDuringTheCheck(t *testing.T) {
+	t.Parallel()
+	f := newConsumerFixture(t)
+	root, err := sign.ParseAttestationRoot(f.h.TrustedRootJSON(sh.GitHubStyleRoot()...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := &agingRoot{root: root}
+	pgRule := `{"ids":["finance/**"],"mode":"require","requirements":[{"signers":[{"issuer":"i","identity":"alice@acme.com"}]}]}`
+	c := f.checkerWith(t, attest.ModeNone, sign.AttestationInstance{Root: src}, pgRule)
+	src.armed.Store(true)
+	_, err = f.verify(c, "finance/pay", "")
+	wantFailure(t, err, attest.CodeAttestationRootStale, "")
+	if src.reads.Load() < 2 {
+		t.Fatalf("the root was read %d times, so step 10 did not read it", src.reads.Load())
+	}
+}
+
+// brokenRoot is a public-good root source that cannot load its root.
+type brokenRoot struct{}
+
+// AttestationRoot reports a load failure that is no refusal reason.
+func (brokenRoot) AttestationRoot(context.Context) (*sign.AttestationRoot, error) {
+	return nil, errors.New("test: the root cannot be loaded")
+}
+
+// Spec: §4.7.11 (Attestation check, step 10), §7.5.3 (Attestation members)
+// — a signer whose root cannot be loaded does not fail a requirement that
+// another signer's bundle meets, whatever their order, and fails it with
+// materialize.attestation_invalid when no bundle meets it. The bundles of
+// a second requirement carry its number.
+func TestChecker_UnloadableRootBesideAMetRequirement(t *testing.T) {
+	t.Parallel()
+	f := newConsumerFixture(t)
+	key := sh.NewSigningKey(t)
+	pem, _ := json.Marshal(sh.PublicKeyPEM(t, &key.PublicKey))
+	b := f.h.DSSEBundle(sh.Statement(t, slsaType, sh.Subject{Name: "finance/pay@2.0.0", SHA256: strings.TrimPrefix(f.digest, "sha256:")}), sh.WithSigningKey(key))
+	f.src.bundles[attest.AttestationDigest(b)] = b
+	f.setReferences(t, b, f.bundle)
+	pg := `{"issuer":"i","identity":"alice@acme.com"}`
+	rule := `{"ids":["finance/**"],"mode":"require","requirements":[{"signers":[` + pg + `,{"public_key":` + string(pem) + `}]},` +
+		`{"predicate_type":"` + slsaType + `","signers":[` + emailSignerJSON + `]}]}`
+	c := f.checkerWith(t, attest.ModeNone, sign.AttestationInstance{Root: brokenRoot{}}, rule)
+	res, err := f.verify(c, "finance/pay", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Accepted) != 2 || res.Accepted[0].Digest != attest.AttestationDigest(b) || res.Accepted[0].Requirement != 1 ||
+		res.Accepted[1].Digest != attest.AttestationDigest(f.bundle) || res.Accepted[1].Requirement != 2 {
+		t.Fatalf("accepted = %+v", res.Accepted)
+	}
+	alone := `{"ids":["finance/**"],"mode":"require","requirements":[{"signers":[` + pg + `]}]}`
+	c = f.checkerWith(t, attest.ModeNone, sign.AttestationInstance{Root: brokenRoot{}}, alone)
+	_, err = f.verify(c, "finance/pay", "")
+	wantFailure(t, err, attest.CodeAttestationInvalid, "")
 }
 
 // Spec: §4.7.11 (Attestation check) — concurrent deliveries share the
