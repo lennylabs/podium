@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"io"
 	"net/http"
 
 	"github.com/lennylabs/podium/pkg/layer/layerid"
@@ -14,11 +13,6 @@ import (
 	"github.com/lennylabs/podium/pkg/registry/core"
 	"github.com/lennylabs/podium/pkg/store"
 )
-
-// maxWebhookBody bounds the inbound webhook payload read so a hostile or
-// misconfigured sender cannot exhaust memory. §9.3 "Bounded payloads": the
-// verifier only needs the raw body to recompute the HMAC.
-const maxWebhookBody = 1 << 20 // 1 MiB
 
 // webhookRefusal is the one message of every refused delivery. It names no
 // layer, tenant, source type, or provider, because a delivery carries no
@@ -90,14 +84,17 @@ func (e *LayerEndpoint) handleWebhook(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "registry.invalid_argument", "layer id required")
 		return
 	}
+	// Spec: §7.3.1 (Inbound webhook refusals), §7.2.1 — the body is read
+	// under PODIUM_REQUEST_MAX_BODY_BYTES before the named layer is read or
+	// any hash is computed, so a delivery over the limit is refused with 413
+	// alike for every layer and tenant.
+	body, ok := readBody(w, r, e.maxBody)
+	if !ok {
+		return
+	}
 	cfg, found, err := e.webhookLayer(r, id)
 	if err != nil {
 		writeUnavailable(w, r, err)
-		return
-	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, maxWebhookBody))
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "registry.invalid_argument", "could not read body")
 		return
 	}
 	// Spec: §7.3.1 (Inbound webhook refusals) — every delivery costs two

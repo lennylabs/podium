@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -191,7 +192,11 @@ func (s *Server) handleBatchLoad(w http.ResponseWriter, r *http.Request) {
 			"method not allowed: "+r.Method)
 		return
 	}
-	req, err := decodeBatchLoadRequest(r.Body)
+	body, ok := readBody(w, r, s.maxBody)
+	if !ok {
+		return
+	}
+	req, err := decodeBatchLoadRequest(bytes.NewReader(body))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "registry.invalid_argument", err.Error())
 		return

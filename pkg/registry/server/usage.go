@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
@@ -10,10 +11,6 @@ import (
 
 	"github.com/lennylabs/podium/pkg/registry/core"
 )
-
-// usageBodyMaxBytes bounds a POST /v1/usage body. 500 artifact IDs and 100
-// layer IDs fit well within it.
-const usageBodyMaxBytes = 1 << 20
 
 // usageRequest is the POST /v1/usage body: the GET parameters as JSON.
 type usageRequest struct {
@@ -52,7 +49,13 @@ func (s *Server) handleUsage(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet:
 		query, err = usageQueryFromURL(r.URL.Query())
 	case http.MethodPost:
-		query, err = usageQueryFromBody(r.Body)
+		// Spec: §7.2.1 (Request body limit) — a body over the limit is
+		// refused with 413 before the report runs.
+		raw, ok := readBody(w, r, s.maxBody)
+		if !ok {
+			return
+		}
+		query, err = usageQueryFromBody(bytes.NewReader(raw))
 	default:
 		writeError(w, http.StatusMethodNotAllowed, "registry.invalid_argument",
 			"method not allowed: "+r.Method)
@@ -131,7 +134,7 @@ func positiveParam(q url.Values, name string) (int, error) {
 // usageQueryFromBody reads the POST body.
 func usageQueryFromBody(body io.Reader) (core.UsageQuery, error) {
 	var req usageRequest
-	dec := json.NewDecoder(io.LimitReader(body, usageBodyMaxBytes))
+	dec := json.NewDecoder(body)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&req); err != nil {
 		return core.UsageQuery{}, errors.New("usage request body: " + err.Error())
