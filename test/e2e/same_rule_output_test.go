@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/BurntSushi/toml"
+
+	sh "github.com/lennylabs/podium/internal/testharness/sigstoreharness"
 )
 
 // writeSameLeafRegistry writes a filesystem registry in which dev/ and ops/
@@ -118,6 +120,48 @@ func TestSync_SameRuleOutputRecordAndRelease(t *testing.T) {
 		t.Fatalf("plain.md = %s", b)
 	}
 	if b, _ := os.ReadFile(filepath.Join(target, ".mcp.json")); !strings.Contains(string(b), "@acme/ops-db") {
+		t.Fatalf(".mcp.json = %s", b)
+	}
+}
+
+// Spec: §6.6.1 (Contested units), §6.6.2 (Release) — dev/* under a warn
+// rule and ops/* under a none rule contest the agent file and the db entry.
+// The stricter mode is warn, so the sync writes as without the rule: ops/*
+// replaces dev/*, standard error carries the contest warning and the
+// replacement warning, the run exits 0, the output record lists each unit
+// under ops/* alone, and `podium output release dev/plain` exits 1 and
+// leaves the ops file.
+func TestSync_CrossRuleWarnContestReplacement(t *testing.T) {
+	h := sh.New(t)
+	reg := writeSameLeafRegistry(t)
+	ws := t.TempDir()
+	target := filepath.Join(ws, "w")
+	env := []string{"PODIUM_ATTESTATION_POLICY_FILE=" + consumerPolicyE2E(t, h,
+		consumerRuleE2E("warn", sh.DefaultSAN, "dev/**"), consumerRuleE2E("none", sh.DefaultSAN, "ops/**"))}
+	res := runPodium(t, ws, env, "sync", "--registry", reg, "--target", target, "--harness", "claude-code")
+	if res.Exit != 0 {
+		t.Fatalf("sync = %d\n%s", res.Exit, res.Stderr)
+	}
+	for _, line := range []string{
+		"warning: dev/plain: materialize.output_conflict (constraint file)\n",
+		"warning: materialize.output_conflict (file): ops/plain replaces the output of dev/plain at .claude/agents/plain.md\n",
+		"warning: materialize.output_conflict (entry): ops/db replaces the output of dev/db at mcpServers.db in .mcp.json\n",
+	} {
+		if !strings.Contains(res.Stderr, line) {
+			t.Fatalf("stderr lacks %q:\n%s", line, res.Stderr)
+		}
+	}
+	rec, _ := os.ReadFile(filepath.Join(target, ".podium/outputs.json"))
+	if strings.Contains(string(rec), `"dev/`) || !strings.Contains(string(rec), `"ops/plain"`) {
+		t.Fatalf("outputs.json = %s", rec)
+	}
+	if r := runPodium(t, ws, env, "output", "release", "dev/plain", "--target", target); r.Exit != 1 {
+		t.Fatalf("release = %d\n%s", r.Exit, r.Stderr)
+	}
+	if b, _ := os.ReadFile(filepath.Join(target, ".claude/agents/plain.md")); !strings.Contains(string(b), "from ops.") {
+		t.Fatalf("plain.md = %s", b)
+	}
+	if b, _ := os.ReadFile(filepath.Join(target, ".mcp.json")); strings.Contains(string(b), "dev-db") {
 		t.Fatalf(".mcp.json = %s", b)
 	}
 }

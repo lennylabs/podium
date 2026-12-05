@@ -83,7 +83,10 @@ func ownershipRun(a adapter.HarnessAdapter, target string, adapted []adaptedReco
 // replaceSameRule applies the replacement of §6.6.1 to the records a run
 // writes: IDs that resolve to one rule and write one unit are written in
 // ascending byte order of the ID, so the greatest ID's output takes the
-// unit. Each other ID loses the units and the files that the greatest ID
+// unit. A contest whose stricter mode is warn or none is written as without
+// the rule, so it is replaced the same way, and a warn contest keeps the
+// contest warning that ownershipRun reported beside the replacement
+// warning. Each other ID loses the units and the files that the greatest ID
 // replaces, so its output neither joins the unit nor is recorded there, in
 // the output record or the sync lock. Each such unit is one warning with
 // materialize.output_conflict, which changes no exit status. adapted is

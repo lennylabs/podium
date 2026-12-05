@@ -100,7 +100,9 @@ func ruleParty(id, rule string, units ...Unit) Party {
 // a group whose greatest ID keeps the unit; a chain through one ID is one
 // group, a file inside the directory of another ID loses to a greater
 // owner and takes the directory from a lesser one, IDs of different rules
-// replace nothing, and a file inside a directory of its own ID is covered by
+// whose stricter mode is warn or none are written as without the rule and
+// replaced the same way, an ID under require replaces nothing of an ID under
+// another rule, and a file inside a directory of its own ID is covered by
 // that directory.
 func TestReplace_Groups(t *testing.T) {
 	file := func(p string) Unit { return Unit{Kind: UnitFile, Path: p} }
@@ -113,8 +115,12 @@ func TestReplace_Groups(t *testing.T) {
 		ruleParty("e/s", "r", file("skills/s/extra.md")),
 		ruleParty("f/t", "r", file("skills/t/extra.md")),
 		ruleParty("g/t", "r", dir("skills/t"), file("skills/t/SKILL.md")),
-		ruleParty("h/u", "r", file("u.md")),
-		ruleParty("i/u", "other", file("u.md")),
+		{ID: "h/u", Rule: "r1", Mode: attest.ModeRequire, Units: []Unit{file("u.md")}},
+		{ID: "i/u", Rule: "r2", Mode: attest.ModeRequire, Units: []Unit{file("u.md")}},
+		{ID: "j/v", Rule: "warn", Mode: attest.ModeWarn, Units: []Unit{file("v.md")}},
+		{ID: "k/v", Rule: "none", Mode: attest.ModeNone, Units: []Unit{file("v.md")}},
+		{ID: "l/w", Rule: "none1", Mode: attest.ModeNone, Units: []Unit{file("w.md")}},
+		{ID: "m/w", Rule: "none2", Mode: attest.ModeNone, Units: []Unit{file("w.md")}},
 	})
 	got := map[string]string{}
 	for _, r := range out.Units {
@@ -124,6 +130,8 @@ func TestReplace_Groups(t *testing.T) {
 		"f.md":              "c/x over a/x,b/x",
 		"skills/s/extra.md": "e/s over d/s",
 		"skills/t/":         "g/t over f/t",
+		"v.md":              "k/v over j/v",
+		"w.md":              "m/w over l/w",
 	}
 	if len(got) != len(want) {
 		t.Fatalf("replacements = %v", got)
@@ -137,7 +145,7 @@ func TestReplace_Groups(t *testing.T) {
 		t.Fatalf("lost = %v", out.Lost)
 	}
 	if _, ok := out.Lost["h/u"]; ok {
-		t.Fatal("an ID of another rule replaced h/u")
+		t.Fatal("an ID under another require rule replaced h/u")
 	}
 	// The units are in folded key order: directories, then files by path.
 	if r := out.Units[1]; r.Failure().Constraint != attest.ConstraintFile || !strings.Contains(r.Failure().Error(), "c/x replaces the output of a/x, b/x at f.md") {

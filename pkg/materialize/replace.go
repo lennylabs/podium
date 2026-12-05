@@ -15,7 +15,10 @@ import (
 // §7.8 render, and a sync writes them at a unit in ascending byte order of
 // the ID, so the greatest ID's output replaces the others: a file or an
 // owned directory holds only its output, and a named entry of a shared file
-// holds only its entry, never a merge of two.
+// holds only its entry, never a merge of two. A contest whose stricter mode
+// is warn, and one whose modes are both none, is written "as without the
+// rule", where the two IDs resolve to the one default rule, so the same
+// replacement applies to it.
 
 // Replacement is one unit that IDs of one rule write, which the output of
 // the greatest of them takes.
@@ -46,10 +49,13 @@ type Replacements struct {
 	Lost map[string][]Unit
 }
 
-// Replace decides the units that parties of one rule write together. The
-// parties are the records a sync writes: a record that a check refused, a
-// skipped record, and a blocked record are not among them. Two parties share
-// a unit when they would contest it under different rules (Compare). Units
+// Replace decides the units that parties write together. The parties are
+// the records a sync writes: a record that a check refused, a skipped
+// record, and a blocked record are not among them. Two parties share a unit
+// when they would contest it under different rules (Compare) and they
+// resolve to one rule or neither resolves to require; a party under require
+// that shares a unit with another written party contests it, and Compare
+// decides that contest. Units
 // that share a unit through a chain form one group, whose greatest ID keeps
 // its output and whose other IDs lose the units they bring to the group. A
 // file inside a directory its own ID owns belongs to that directory, so a
@@ -57,10 +63,10 @@ type Replacements struct {
 //
 // Spec: §6.6.1 (Contested units)
 func Replace(parties []Party) Replacements {
-	rule := map[string]string{}
+	byID := map[string]Party{}
 	var sides []side
 	for _, p := range parties {
-		rule[p.ID] = p.Rule
+		byID[p.ID] = p
 		for _, u := range ownUnits(p.Units) {
 			u.ID = p.ID
 			sides = append(sides, side{id: p.ID, unit: u})
@@ -79,7 +85,7 @@ func Replace(parties []Party) Replacements {
 	}
 	units := map[string]side{}
 	for _, ct := range contests(sides) {
-		if rule[ct.a.id] != rule[ct.b.id] {
+		if !replaces(byID[ct.a.id], byID[ct.b.id]) {
 			continue
 		}
 		na, nb := node(ct.a), node(ct.b)
@@ -99,6 +105,15 @@ func Replace(parties []Party) Replacements {
 	}
 	slices.SortFunc(out.Units, func(a, b Replacement) int { return strings.Compare(a.Unit.key()+a.ID, b.Unit.key()+b.ID) })
 	return out
+}
+
+// replaces reports whether a and b, which share a unit, are written as IDs
+// of one rule: they resolve to one rule, or the stricter of their modes is
+// warn or none, which §6.6.1 writes as without the rule.
+//
+// Spec: §6.6.1 (Contested units)
+func replaces(a, b Party) bool {
+	return a.Rule == b.Rule || (a.Mode != attest.ModeRequire && b.Mode != attest.ModeRequire)
 }
 
 // replaceGroup returns the replacement of one group of sides and adds the

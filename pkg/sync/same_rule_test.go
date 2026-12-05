@@ -273,3 +273,85 @@ func TestRun_SameRuleReplacement_ByteOrder(t *testing.T) {
 		}
 	}
 }
+
+// Spec: §6.6.1 (Contested units), §6.6.2 (Content, Release) — dev/* and
+// ops/* resolve to different rules whose stricter mode is warn (warn and
+// none), or whose modes are both none. Either contest is written as without
+// the rule, where the two IDs resolve to one rule: ops/* replaces dev/* at
+// every unit, the skill directory holds only the ops files, the server
+// entry is the ops server alone, the output record lists each unit under
+// ops/* alone, and a release of a dev ID removes nothing. The warn contest
+// also reports the contest warning of each contested unit beside the
+// replacement warning; the none contest reports the replacement alone.
+func TestRun_CrossRuleWarnAndNoneReplacement(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		def          attest.Mode
+		dev, ops     string
+		devMode      attest.Mode
+		contestWarns bool
+	}{
+		"warn-none": {def: attest.ModeNone, dev: "warn", ops: "none", devMode: attest.ModeWarn, contestWarns: true},
+		// The warn default keeps the output record; both rules are none.
+		"none-none": {def: attest.ModeWarn, dev: "none", ops: "none", devMode: attest.ModeNone},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := sh.New(t)
+			att, f := testAttestation(t, h, tc.def, signerRule(tc.dev, sh.DefaultSAN, "dev/**"), signerRule(tc.ops, sh.DefaultSAN, "ops/**"))
+			dm, dr := att.resolveRule("dev/plain")
+			om, or := att.resolveRule("ops/plain")
+			if dr == or || dm != tc.devMode || om != attest.ModeNone {
+				t.Fatalf("rules: dev %s %q, ops %s %q", dm, dr, om, or)
+			}
+			target := t.TempDir()
+			res, err := Run(Options{RegistryPath: sameLeafRegistry(t, "dev", "ops"), Target: target, AdapterID: "claude-code", Attestation: f})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(res.Dropped) != 0 {
+				t.Fatalf("dropped = %+v", res.Dropped)
+			}
+			want := []string{
+				"materialize.output_conflict (directory): ops/pay replaces the output of dev/pay at .claude/skills/pay/",
+				"materialize.output_conflict (entry): ops/db replaces the output of dev/db at mcpServers.db in .mcp.json",
+				"materialize.output_conflict (file): ops/plain replaces the output of dev/plain at .claude/agents/plain.md",
+			}
+			if got := outputConflictWarnings(res); !slices.Equal(got, want) {
+				t.Fatalf("warnings = %q", res.Warnings)
+			}
+			contest := slices.Contains(res.Warnings, "dev/plain: materialize.output_conflict (constraint file)")
+			if contest != tc.contestWarns {
+				t.Fatalf("contest warning reported = %v, warnings %q", contest, res.Warnings)
+			}
+			if _, err := os.Stat(filepath.Join(target, ".claude/skills/pay/scripts/only-dev.sh")); !os.IsNotExist(err) {
+				t.Fatalf("the skill directory holds dev/pay output: %v", err)
+			}
+			servers := readJSONFile(t, target, ".mcp.json")["mcpServers"].(map[string]any)
+			if args, _ := json.Marshal(servers); string(args) != `{"db":{"args":["@acme/ops-db"],"command":"npx"}}` {
+				t.Fatalf("mcpServers = %s", args)
+			}
+			rec, _, err := materialize.ReadOutputRecord(target)
+			if err != nil || rec == nil {
+				t.Fatalf("record: %v", err)
+			}
+			for _, ns := range []string{"plain", "db", "pay"} {
+				if len(rec.UnitsOf("dev/"+ns)) != 0 || len(rec.UnitsOf("ops/"+ns)) == 0 {
+					t.Fatalf("record = %+v", rec.Units)
+				}
+				if _, _, found, err := materialize.ReleaseOutput(context.Background(), target, "dev/"+ns, 0); err != nil || found {
+					t.Fatalf("release dev/%s = found %v, %v", ns, found, err)
+				}
+			}
+			if b, _ := os.ReadFile(filepath.Join(target, ".claude/agents/plain.md")); !strings.Contains(string(b), "from ops.") {
+				t.Fatalf("plain.md after the releases = %s", b)
+			}
+			if b, _ := os.ReadFile(filepath.Join(target, ".claude/skills/pay/SKILL.md")); !strings.Contains(string(b), "from ops.") {
+				t.Fatalf("SKILL.md after the releases = %s", b)
+			}
+			if _, ok := readJSONFile(t, target, ".mcp.json")["mcpServers"].(map[string]any)["db"]; !ok {
+				t.Fatal("the release of dev/db removed the ops/db entry")
+			}
+		})
+	}
+}
