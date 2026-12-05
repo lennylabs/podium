@@ -150,7 +150,7 @@ Under `true`, every single load and every bulk-load item refuses a version 2 del
 
 The Python SDK verifies Ed25519 signatures through the `cryptography` package, which the `podium-sdk[verify]` extra installs. Hash recomputation needs no extra. A client on the standalone registry's machine resolves `always` from the default key file, so it needs the extra. Install the SDK with `pip install 'podium-sdk[verify]'`.
 
-The TypeScript SDK computes SHA-256 and SHA-384 and verifies Ed25519 through the Web Crypto API (`globalThis.crypto.subtle`). It adds no dependency on the Node versions its `engines` field names, which are Node 20 and later.
+The TypeScript SDK computes SHA-256 and SHA-384 and verifies Ed25519 through the Web Crypto API (`globalThis.crypto.subtle`). It adds no dependency on the Node.js releases its `engines` field names, which are 22.22.2 or later in the 22 line, 24.15.0 or later in the 24 line, or 26 or later.
 
 ### When the policy resolves
 

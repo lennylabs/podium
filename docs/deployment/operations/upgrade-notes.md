@@ -353,6 +353,13 @@ From 0.8.0, the TypeScript client checks that every registry-served record answe
 - The constructor fails with `config.invalid` on a `PODIUM_LOCK_STALE_AFTER` that is not a duration of at least `10s` or a `PODIUM_ATTESTATION_MAX_BYTES` that is not a number of bytes, also under no policy.
 - A rollback needs no step. An earlier client ignores `.podium/outputs.json` and the attestation settings.
 
+### Node.js releases of the TypeScript SDK
+
+From 0.8.0, the `engines` field of `@lennylabs/podium-sdk` names Node.js 22.22.2 or later in the 22 line, 24.15.0 or later in the 24 line, or 26 or later, the releases that its pinned `@sigstore` peer dependencies support. The 0.7.0 package admitted Node.js 20, which is no longer supported.
+
+- Move an application that runs the TypeScript SDK on Node.js 20, or on a Node.js 22 release before 22.22.2 or a 24 release before 24.15.0, to a supported release before the upgrade. `npm` prints an `EBADENGINE` warning when it installs the package under another release, and fails the install when `engine-strict` is set. Yarn v1 rejects an engines mismatch by default, so the install fails there.
+- A rollback to 0.7.0 needs no step.
+
 ### Attestation check in podium-py
 
 From 0.8.0, the Python SDK checks that every record it loads answers the request, and, under an attestation policy, that a trusted author signed it ([Author attestation in the Python SDK](../../signing-and-attestation/consumers/sdks#the-python-sdk)).
