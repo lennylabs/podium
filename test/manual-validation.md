@@ -5611,12 +5611,29 @@ ingested.
    ```bash
    mkdir -p "$WORK/proj" && cd "$WORK/proj"
    podium init --registry http://127.0.0.1:8462 --harness claude-code
-   podium sync | grep -A1 'eng/platform/freeze'
+   podium sync > "$WORK/sync.out" 2> "$WORK/sync.err"; echo "sync exit=$?"
+   grep -A1 'eng/platform/freeze' "$WORK/sync.out"
+   grep 'materialize.output_conflict' "$WORK/sync.err" | sed 's/ replaces the output of .* at / replaces the output of <...> at /'
+   grep -c 'materialize.output_conflict' "$WORK/sync.err"
    ```
 
-   **Expect.** The sync output names `eng/platform/freeze  [reg]` with the path
-   it wrote beneath it. The artifact an author wrote to a directory in step 2 has
-   reached a harness-native file without any step outside this loop.
+   **Expect.** `sync exit=0`. The sync output names `eng/platform/freeze
+   [reg]` with the path it wrote beneath it. The artifact an author wrote to a
+   directory in step 2 has reached a harness-native file without any step
+   outside this loop.
+
+   Standard error also carries a warning for the `oncall-guide` agents of the
+   stack's corpus. The adapter names an agent's file by the last segment of
+   its ID, so the 24 `eng/teams/<team>/oncall-guide` agents share
+   `.claude/agents/oncall-guide.md`. They resolve to one consumer trust policy
+   rule, so the sync writes them in ascending byte order of the ID and the
+   greatest ID's output replaces the others. The consumer writes one warning
+   for that unit, which names the greatest ID and the IDs it replaced, and the
+   warning changes no exit status. The `sed` prints `warning:
+   materialize.output_conflict (file): eng/teams/trust/oncall-guide replaces
+   the output of <...> at .claude/agents/oncall-guide.md`, the elided list
+   holds the other 23 `oncall-guide` IDs, and the count is `1`. A non-zero
+   exit, or a second warning for the same file, is the defect.
 
 **Cleanup.** S54 is the last scenario on this stack.
 
