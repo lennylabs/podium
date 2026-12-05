@@ -30,7 +30,7 @@ func TestIdentityProviderLabelGuard(t *testing.T) {
 	admitted := []string{"", "none", server.ExternalIdentityProvider, "oauth-device-code", customID}
 	admitted = append(admitted, verifiedProviders...)
 	for _, id := range admitted {
-		if err := identityProviderLabelGuard(id); err != nil {
+		if err := identityProviderLabelGuard(id, identityProviderEnv); err != nil {
 			t.Errorf("identityProviderLabelGuard(%q) = %v, want nil", id, err)
 		}
 	}
@@ -38,7 +38,7 @@ func TestIdentityProviderLabelGuard(t *testing.T) {
 	// the free-form label earlier releases started with, and case variants,
 	// which the registry does not fold.
 	for _, id := range []string{"oidc-jwy", "oidc", "oidc_jwt", "External", "OIDC-JWT", "trusted-header"} {
-		err := identityProviderLabelGuard(id)
+		err := identityProviderLabelGuard(id, identityProviderEnv)
 		if err == nil {
 			t.Errorf("identityProviderLabelGuard(%q) = nil, want config.identity_provider_unverified", id)
 			continue
@@ -143,5 +143,43 @@ func TestConfig_ExternalIdentityProviderIsConfigured(t *testing.T) {
 	}
 	if got := c.modeBanner(); got != server.ExternalIdentityProvider {
 		t.Errorf("modeBanner = %q, want external", got)
+	}
+}
+
+// Spec: §13.12, §6.3 — the config.identity_provider_unverified refusals name
+// where the value came from, in the form `podium config show --server` prints
+// a source: the registry.yaml key when the file set it, and
+// PODIUM_IDENTITY_PROVIDER otherwise.
+func TestIdentityProviderRefusals_NameTheValueSource(t *testing.T) {
+	t.Setenv(identityProviderEnv, "")
+	fromFile := &Config{identityProvider: "oidc-jwy"}
+	fromFile.setFromFile("identity_provider", "identity_provider.type")
+	if got := fromFile.identityProviderSource(); got != "registry.yaml:identity_provider.type" {
+		t.Errorf("source of a file value = %q, want registry.yaml:identity_provider.type", got)
+	}
+	if got := (&Config{identityProvider: "oidc-jwy"}).identityProviderSource(); got != identityProviderEnv {
+		t.Errorf("source of a value with no recorded source = %q, want %s", got, identityProviderEnv)
+	}
+
+	label := identityProviderLabelGuard("oidc-jwy", fromFile.identityProviderSource())
+	visibility := identityVisibilityGuard("oauth-device-code", fromFile.identityProviderSource(), true, false, false)
+	for _, tc := range []struct {
+		err  error
+		want []string
+	}{
+		{label, []string{`registry.yaml:identity_provider.type="oidc-jwy"`, "set registry.yaml:identity_provider.type to external"}},
+		{visibility, []string{`registry.yaml:identity_provider.type="oauth-device-code"`, "unset registry.yaml:identity_provider.type"}},
+	} {
+		if tc.err == nil {
+			t.Fatal("the guard admitted a value it refuses")
+		}
+		for _, w := range tc.want {
+			if !strings.Contains(tc.err.Error(), w) {
+				t.Errorf("message does not contain %q:\n%s", w, tc.err)
+			}
+		}
+		if strings.Contains(tc.err.Error(), identityProviderEnv) {
+			t.Errorf("message names %s for a value the file set:\n%s", identityProviderEnv, tc.err)
+		}
 	}
 }

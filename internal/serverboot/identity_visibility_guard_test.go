@@ -44,7 +44,7 @@ func TestIdentityVisibilityGuard(t *testing.T) {
 		c := c
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			err := identityVisibilityGuard(c.identityProvider, c.providerSelected, c.publicMode, c.verifierInstalled)
+			err := identityVisibilityGuard(c.identityProvider, identityProviderEnv, c.providerSelected, c.publicMode, c.verifierInstalled)
 			if c.wantErr != (err != nil) {
 				t.Fatalf("identityVisibilityGuard(%q, selected=%v, public=%v, verifier=%v) err=%v, wantErr=%v",
 					c.identityProvider, c.providerSelected, c.publicMode, c.verifierInstalled, err, c.wantErr)
@@ -70,7 +70,7 @@ func TestIdentityVisibilityGuard(t *testing.T) {
 // Spec: §4.6 / §13.12 — the refusal names the preconditions for public mode.
 func TestIdentityVisibilityGuard_MessageNamesEveryVerifiedProvider(t *testing.T) {
 	t.Parallel()
-	err := identityVisibilityGuard("oauth-device-code", true, false, false)
+	err := identityVisibilityGuard("oauth-device-code", identityProviderEnv, true, false, false)
 	if err == nil {
 		t.Fatal("expected an error for a selected but unverified provider")
 	}

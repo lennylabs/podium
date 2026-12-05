@@ -77,7 +77,7 @@ func refuseIdentityProviderRemoval(ctx context.Context, st identityRecordStore, 
 		return identityRemovalCheck{}, nil
 	}
 	if identity.Default.Has(cfg.identityProvider) && !cfg.publicMode {
-		return identityRemovalCheck{}, identityVisibilityGuard(cfg.identityProvider, true, cfg.publicMode, false)
+		return identityRemovalCheck{}, identityVisibilityGuard(cfg.identityProvider, cfg.identityProviderSource(), true, cfg.publicMode, false)
 	}
 	recorded, err := st.DataMigrationApplied(ctx, store.DeploymentMarkerVerifiedIdentity)
 	if err != nil {

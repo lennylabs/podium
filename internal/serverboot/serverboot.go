@@ -1871,7 +1871,7 @@ func run(ctx context.Context, stop func()) error {
 		log.Printf("multi-tenant mode: routing requests by organization")
 	}
 
-	if err := identityVisibilityGuard(cfg.identityProvider, providerSelected, cfg.publicMode, verifierInstalled); err != nil {
+	if err := identityVisibilityGuard(cfg.identityProvider, cfg.identityProviderSource(), providerSelected, cfg.publicMode, verifierInstalled); err != nil {
 		return err
 	}
 	// §13.10 Startup warning for unapplied visibility. It runs here, after
@@ -3499,7 +3499,7 @@ func (c *Config) validate() error {
 	// §6.3 / §13.10: an unrecognized PODIUM_IDENTITY_PROVIDER refuses the
 	// start ahead of the identity and bind checks below, each of which would
 	// otherwise read the mistyped value as a configured provider.
-	if err := identityProviderLabelGuard(c.identityProvider); err != nil {
+	if err := identityProviderLabelGuard(c.identityProvider, c.identityProviderSource()); err != nil {
 		return err
 	}
 	startup := server.StartupConfig{

@@ -125,11 +125,41 @@ var verifiedProviders = []string{"injected-session-token", "oidc-jwt", "trusted-
 // (config.multitenant_no_verifier). The previous message offered public mode
 // alone, which led an operator who kept the provider into
 // config.public_mode_with_idp.
-func identityVisibilityGuard(identityProvider string, providerSelected, publicMode, verifierInstalled bool) error {
+//
+// source is where the value came from, as identityProviderSource reports it.
+func identityVisibilityGuard(identityProvider, source string, providerSelected, publicMode, verifierInstalled bool) error {
 	if !providerSelected || publicMode || verifierInstalled {
 		return nil
 	}
-	return fmt.Errorf("config.identity_provider_unverified: PODIUM_IDENTITY_PROVIDER=%q has no request-time token verifier wired, so the registry would resolve every caller as anonymous-public and never apply per-layer visibility; the registry verifies %s server-side. Select one of those. To run an open single-tenant registry instead, unset PODIUM_IDENTITY_PROVIDER and set PODIUM_PUBLIC_MODE=true; a registry started with PODIUM_MULTI_TENANT requires a verified provider", identityProvider, strings.Join(verifiedProviders, ", "))
+	return fmt.Errorf("config.identity_provider_unverified: %s=%q has no request-time token verifier wired, so the registry would resolve every caller as anonymous-public and never apply per-layer visibility; the registry verifies %s server-side. Select one of those. To run an open single-tenant registry instead, unset %s and set PODIUM_PUBLIC_MODE=true; a registry started with PODIUM_MULTI_TENANT requires a verified provider", source, identityProvider, strings.Join(verifiedProviders, ", "), source)
+}
+
+// identityProviderEnv is the variable that selects the registry's identity
+// provider.
+const identityProviderEnv = "PODIUM_IDENTITY_PROVIDER"
+
+// identityProviderSource names where the identity provider value came from,
+// in the form `podium config show --server` prints a source:
+// PODIUM_IDENTITY_PROVIDER, or registry.yaml:identity_provider.type when the
+// file set it. A refusal that named the variable for a value the file set
+// sent the operator to an environment that holds no such value.
+//
+// Spec: §13.12
+func (c *Config) identityProviderSource() string {
+	if source := c.settingSource("identity_provider", identityProviderEnv); source != "default" {
+		return source
+	}
+	return identityProviderEnv
+}
+
+// identityProviderAssignment phrases setting the identity provider to value
+// at source: `PODIUM_IDENTITY_PROVIDER=external` for the variable, and the
+// file key with its value for registry.yaml.
+func identityProviderAssignment(source, value string) string {
+	if source == identityProviderEnv {
+		return source + "=" + value
+	}
+	return source + " to " + value
 }
 
 // multiTenantVerifierGuard refuses a multi-tenant configuration whose identity
@@ -173,14 +203,16 @@ func multiTenantVerifierGuard(multiTenant, publicMode bool, identityProvider str
 // later check the misread value happens to trip.
 //
 // Spec: §6.3 / §13.10 (External authentication) / §13.12
-func identityProviderLabelGuard(identityProvider string) error {
+//
+// source is where the value came from, as identityProviderSource reports it.
+func identityProviderLabelGuard(identityProvider, source string) error {
 	if !server.ConfiguresIdentityProvider(identityProvider) ||
 		identityProvider == server.ExternalIdentityProvider ||
 		identity.Default.Has(identityProvider) {
 		return nil
 	}
-	return fmt.Errorf("config.identity_provider_unverified: PODIUM_IDENTITY_PROVIDER=%q names no identity provider this registry recognizes, so it would verify no caller, resolve every caller as anonymous-public, and never apply per-layer visibility; the registry verifies %s server-side. Select one of those, or set PODIUM_IDENTITY_PROVIDER=%s when authentication in front of the registry decides who reaches it",
-		identityProvider, strings.Join(verifiedProviders, ", "), server.ExternalIdentityProvider)
+	return fmt.Errorf("config.identity_provider_unverified: %s=%q names no identity provider this registry recognizes, so it would verify no caller, resolve every caller as anonymous-public, and never apply per-layer visibility; the registry verifies %s server-side. Select one of those, or set %s when authentication in front of the registry decides who reaches it",
+		source, identityProvider, strings.Join(verifiedProviders, ", "), identityProviderAssignment(source, server.ExternalIdentityProvider))
 }
 
 // canonicalAudience returns the canonical entry of the accepted-audience set
