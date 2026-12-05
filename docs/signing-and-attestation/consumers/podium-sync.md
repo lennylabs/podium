@@ -135,7 +135,9 @@ signer change: finance/close-books: signers added [key sha256:3c1d…], removed 
 With `pin_signers: true` in the `defaults.attestation` block, such a change
 refuses the record with `materialize.attestation_untrusted` and the constraint
 `pinned_signer`. To accept a new signer, remove the artifact's entries from the
-lock, or run one sync without `pin_signers`.
+lock, or run one sync without `pin_signers`. An artifact whose every output
+another artifact replaced keeps a lock entry with no `materialized_path`
+that records its signers, so the comparison covers it as well.
 
 The comparison reads the bundles that the run fetched. A bundle that the
 registry answers with a `5xx` status or with not found, or that the run cannot
@@ -234,8 +236,23 @@ composition, the code points HFS+ ignores, and trailing dots and spaces.
   `require` keeps it and the other is skipped with `materialize.output_conflict`.
 - Between two `require` rules the ID that holds the unit keeps it, and both are
   skipped when neither does.
-- A contest whose stricter mode is `warn` is a warning, and two IDs under
-  `none` or under one rule are written as before.
+- A contest whose stricter mode is `warn`, and one whose modes are both
+  `none`, is written as IDs under one rule are, by the next item. A `warn`
+  contest also prints its contest warning, so such a unit carries both
+  warnings, and a contest of two `none` rules prints the replacement warning
+  alone.
+- IDs under one rule, which includes every ID of a run with no policy, contest
+  nothing. The sync writes them in ascending byte order of the ID, so the ID
+  that sorts last holds the unit alone: its file, its directory, or its named
+  entry, which replaces the other entry whole. The sync writes one
+  `materialize.output_conflict` warning per such unit that names the unit and
+  the replaced IDs, the exit status does not change, and the output record
+  lists the unit under the ID that sorts last alone. A replaced ID keeps the
+  attestation members of its lock entries, in an entry with no
+  `materialized_path` when it loses every output, so
+  [pinning its signers](#pin-the-signers) still applies to it.
+  [Artifacts that write one output](../../reference/cli#artifacts-that-write-one-output)
+  shows the warning.
 - A record that the attestation check refused still blocks its units.
 - A record whose output would lie under `.podium/` or `.git` is skipped with the
   constraint `reserved_path`.

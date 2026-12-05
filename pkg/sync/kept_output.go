@@ -104,7 +104,10 @@ func keepPreviousOutput(dropped []layer.Drop, prior *LockFile, run keepRun) kept
 			continue
 		}
 		kept.ids[d.ArtifactID] = true
-		dropped[i].PreviousOutputKept = true
+		// An ID that a §6.6.1 replacement left with an entry and no path
+		// keeps that entry, and with it its signers, but has no output to
+		// keep, so its drop does not say that output was kept.
+		dropped[i].PreviousOutputKept = slices.ContainsFunc(entries, func(la LockArtifact) bool { return la.MaterializedPath != "" })
 	}
 	for _, la := range prior.Artifacts {
 		if !kept.ids[la.ID] {
@@ -140,12 +143,13 @@ func (r keepRun) selects(id, typ string) bool {
 }
 
 // writtenPaths returns each path the run writes, mapped to the config-merge
-// fragments it writes there. A standalone path maps to no fragment.
-func (r keepRun) writtenPaths() map[string][][]byte {
-	out := make(map[string][][]byte, len(r.files))
+// and inject fragments it writes there. A standalone path maps to no
+// fragment.
+func (r keepRun) writtenPaths() map[string][]adapter.File {
+	out := make(map[string][]adapter.File, len(r.files))
 	for _, f := range r.files {
-		if f.Op == adapter.OpMergeJSON {
-			out[f.Path] = append(out[f.Path], f.Content)
+		if f.Op != adapter.OpWrite {
+			out[f.Path] = append(out[f.Path], f)
 			continue
 		}
 		if _, ok := out[f.Path]; !ok {
@@ -160,10 +164,11 @@ func (r keepRun) writtenPaths() map[string][][]byte {
 // it takes it over. A config-merge or inject file is shared by design, and
 // what id holds there is its own entry: an inject block and an in-entry tagged
 // JSON element are keyed by the artifact ID, so no other artifact writes them,
-// while a keyed config-map entry (an mcpServers server) is keyed by the
-// artifact's name, so another artifact takes it over when one of its fragments
-// records the same entry path in the index.
-func (r keepRun) takesOver(id string, entries []LockArtifact, written map[string][][]byte) bool {
+// while a keyed config-map entry (an mcpServers server) and a named table of
+// an inject block ([mcp_servers.<name>]) are keyed by the artifact's name, so
+// another artifact takes it over when one of its fragments records the same
+// entry path in the index or defines the same table.
+func (r keepRun) takesOver(id string, entries []LockArtifact, written map[string][]adapter.File) bool {
 	for _, la := range entries {
 		frags, ok := written[la.MaterializedPath]
 		if !ok {
@@ -175,6 +180,9 @@ func (r keepRun) takesOver(id string, entries []LockArtifact, written map[string
 		if la.Merge == "json" && r.entryTakenOver(id, la.MaterializedPath, frags) {
 			return true
 		}
+		if la.Merge == "inject" && r.tableTakenOver(id, la.MaterializedPath, frags) {
+			return true
+		}
 	}
 	return false
 }
@@ -183,7 +191,7 @@ func (r keepRun) takesOver(id string, entries []LockArtifact, written map[string
 // at rel by another artifact, records the entry path the file's index records
 // for id. A file that cannot be read, or whose index records no entry for id,
 // holds no keyed entry for id, so nothing in it can be taken over.
-func (r keepRun) entryTakenOver(id, rel string, frags [][]byte) bool {
+func (r keepRun) entryTakenOver(id, rel string, frags []adapter.File) bool {
 	doc, err := os.ReadFile(filepath.Join(r.target, filepath.FromSlash(rel)))
 	if err != nil {
 		return false
@@ -193,8 +201,32 @@ func (r keepRun) entryTakenOver(id, rel string, frags [][]byte) bool {
 		return false
 	}
 	for _, frag := range frags {
-		for owner, loc := range materialize.IndexedEntries(frag) {
+		for owner, loc := range materialize.IndexedEntries(frag.Content) {
 			if owner != id && slices.Equal(loc, held) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// tableTakenOver reports whether one of frags, written to the inject file at
+// rel by another artifact, defines a named table that id's block in the file
+// defines, such as [mcp_servers.<name>]. Two blocks that define one table make
+// the TOML file unparseable, so such a fragment takes the kept block over. A
+// file that cannot be read, or that holds no block of id with a named table,
+// holds nothing that can be taken over.
+//
+// Spec: §13.11.3, §6.6.1 (Output units)
+func (r keepRun) tableTakenOver(id, rel string, frags []adapter.File) bool {
+	doc, err := os.ReadFile(filepath.Join(r.target, filepath.FromSlash(rel)))
+	if err != nil {
+		return false
+	}
+	held := materialize.BlockEntries(doc, rel, id)
+	for _, e := range adapter.NamedEntries(frags) {
+		for _, h := range held {
+			if slices.Equal(e.Name, h.Name) {
 				return true
 			}
 		}

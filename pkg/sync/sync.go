@@ -460,6 +460,9 @@ func Run(opts Options) (*Result, error) {
 	// compared before anything is written, and a record the attestation
 	// check refused still blocks the units its output would write.
 	displaced := ownershipRun(a, opts.Target, adapted, blocked, view.att, tr, refused, res)
+	// Spec: §6.6.1 — IDs of one rule that write one unit are written in
+	// ascending byte order, so the greatest ID's output takes the unit.
+	replaced := replaceSameRule(adapted, view.att, refused, res)
 	all := withoutIDs(view.records, refused)
 
 	allFiles := []adapter.File{}
@@ -602,6 +605,7 @@ func Run(opts Options) (*Result, error) {
 			})
 		}
 	}
+	lock.Artifacts = append(lock.Artifacts, pathlessEntries(res.Artifacts, replaced)...)
 	// §13.11.3: a kept artifact's entries carry over unchanged, so the next
 	// run still records its previous output.
 	lock.Artifacts = append(lock.Artifacts, kept.entries...)
@@ -748,9 +752,39 @@ func offlineFirstNoop(opts Options, adapterID string) *Result {
 			idx[la.ID] = i
 			res.Artifacts = append(res.Artifacts, ArtifactResult{ID: la.ID, Version: la.Version, ContentHash: la.ContentHash, Layer: la.Layer})
 		}
-		res.Artifacts[i].Files = append(res.Artifacts[i].Files, la.MaterializedPath)
+		if la.MaterializedPath != "" {
+			res.Artifacts[i].Files = append(res.Artifacts[i].Files, la.MaterializedPath)
+		}
 	}
 	return res
+}
+
+// pathlessEntries returns one lock entry with no materialized_path for each
+// replaced ID that lost every output to the greatest ID of its rule. The
+// entry keeps the ID's version, layer, and attestation members, so the
+// signer comparison and pin_signers of the next sync compare its signers
+// as they compare those of any other ID. The stale-file cleanup and the
+// comparison of a later release read only entries that name a path, so
+// such an entry removes and compares nothing.
+//
+// Spec: §6.6.1 (Contested units), §7.5.3 (Signer changes)
+func pathlessEntries(arts []ArtifactResult, replaced map[string]bool) []LockArtifact {
+	var out []LockArtifact
+	for _, art := range arts {
+		if !replaced[art.ID] || len(art.Files) > 0 {
+			continue
+		}
+		out = append(out, LockArtifact{
+			ID:            art.ID,
+			Version:       art.Version,
+			Type:          art.Type,
+			ContentHash:   art.ContentHash,
+			Layer:         art.Layer,
+			PackageDigest: art.PackageDigest,
+			Attestations:  art.Attestations,
+		})
+	}
+	return out
 }
 
 // resolveRecords dispatches on the registry source (§7.5.2) and returns the

@@ -4,10 +4,14 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/BurntSushi/toml"
+
 	"github.com/lennylabs/podium/internal/testharness"
+	"github.com/lennylabs/podium/pkg/adapter"
 	"github.com/lennylabs/podium/pkg/layer"
 	"github.com/lennylabs/podium/pkg/materialize"
 )
@@ -313,7 +317,7 @@ func TestKeepRun_EntryTakenOver(t *testing.T) {
 	target := t.TempDir()
 	writeRegFile(t, target, ".mcp.json", `{"mcpServers":{"alpha":{}},"x-podium":{"srv/beta":["mcpServers","beta"],"srv/alpha":["mcpServers","alpha"]}}`)
 	run := keepRun{target: target}
-	frag := [][]byte{[]byte(`{"mcpServers":{"alpha":{}},"x-podium":{"srv2/alpha":["mcpServers","alpha"]}}`)}
+	frag := []adapter.File{{Path: ".mcp.json", Op: adapter.OpMergeJSON, Content: []byte(`{"mcpServers":{"alpha":{}},"x-podium":{"srv2/alpha":["mcpServers","alpha"]}}`)}}
 	if run.entryTakenOver("srv/alpha", "missing.json", frag) {
 		t.Errorf("a missing file reported a takeover")
 	}
@@ -376,5 +380,66 @@ func TestRun_UnparseableKeepEndsOnConfigMergeEntryTakeover(t *testing.T) {
 	mustRun(t, opts)
 	if got := readFileString(t, mcp); strings.Contains(got, "alpha") {
 		t.Errorf(".mcp.json after srv2/alpha's removal = %s, want no alpha entry", got)
+	}
+}
+
+// Spec: §13.11.3, §6.6.1 (Output units), §6.7 (Conformance test suite) — a
+// named table of a Codex inject block is keyed by the artifact's name, so an
+// artifact that defines the same table takes a kept block over: after
+// srv/alpha stops parsing, srv2/alpha, also named alpha, writes
+// [mcp_servers.alpha]. The sync does not keep srv/alpha, and
+// .codex/config.toml defines the table once, from srv2/alpha, and parses.
+// Before the fix the kept block stayed beside the new one and the file
+// defined the table twice.
+func TestRun_UnparseableKeepEndsOnInjectTableTakeover(t *testing.T) {
+	t.Parallel()
+	reg := t.TempDir()
+	target := t.TempDir()
+	testharness.WriteTree(t, reg,
+		testharness.WriteTreeOption{Path: ".registry-config", Content: keepLayer},
+		testharness.WriteTreeOption{Path: "team/srv/alpha/ARTIFACT.md", Content: mcpServerSrc("alpha", "Alpha server.")},
+	)
+	opts := Options{RegistryPath: reg, Target: target, AdapterID: "codex"}
+	mustRun(t, opts)
+	writeRegFile(t, reg, "team/srv/alpha/ARTIFACT.md", brokenArtifact)
+	writeRegFile(t, reg, "team/srv2/alpha/ARTIFACT.md",
+		strings.Replace(mcpServerSrc("alpha", "Second alpha."), "@acme/alpha", "@acme/alpha-two", 1))
+	res := mustRun(t, opts)
+	if d := onlyDrop(t, res.Dropped, "srv/alpha"); d.PreviousOutputKept {
+		t.Errorf("drop = %+v marked kept although srv2/alpha defines its table", d)
+	}
+	got := readFileString(t, filepath.Join(target, ".codex", "config.toml"))
+	var doc struct {
+		MCPServers map[string]struct {
+			Args []string `toml:"args"`
+		} `toml:"mcp_servers"`
+	}
+	if _, err := toml.Decode(got, &doc); err != nil {
+		t.Fatalf("config.toml does not parse: %v\n%s", err, got)
+	}
+	if len(doc.MCPServers) != 1 || !slices.Equal(doc.MCPServers["alpha"].Args, []string{"@acme/alpha-two"}) || strings.Contains(got, "podium:begin:srv/alpha") {
+		t.Errorf("config.toml = %s", got)
+	}
+}
+
+// Spec: §13.11.3 — tableTakenOver reads the named tables of the kept block:
+// a missing file and a block of another table report no takeover, and a
+// fragment that defines the kept block's table does.
+func TestKeepRun_TableTakenOver(t *testing.T) {
+	t.Parallel()
+	target := t.TempDir()
+	writeRegFile(t, target, "c.toml", "# podium:begin:srv/alpha\n[mcp_servers.alpha]\ncommand = \"a\"\n# podium:end:srv/alpha\n")
+	run := keepRun{target: target}
+	frag := func(table string) []adapter.File {
+		return []adapter.File{{Path: "c.toml", Op: adapter.OpInject, Key: "srv2/x", Content: []byte("[mcp_servers." + table + "]\ncommand = \"b\"\n")}}
+	}
+	if run.tableTakenOver("srv/alpha", "missing.toml", frag("alpha")) {
+		t.Error("a missing file reported a takeover")
+	}
+	if run.tableTakenOver("srv/alpha", "c.toml", frag("beta")) {
+		t.Error("a fragment of another table reported a takeover")
+	}
+	if !run.tableTakenOver("srv/alpha", "c.toml", frag("alpha")) {
+		t.Error("a fragment of the kept table reported no takeover")
 	}
 }
