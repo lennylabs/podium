@@ -145,9 +145,12 @@ func TestPublicGoodRefresh_StartsOnce(t *testing.T) {
 	}
 	put("a", "require", "github")
 	put("b", "", "")
+	// Spec: §4.6 (Stored layers whose ID breaks the rule) — such a layer runs
+	// no cycle, so its public-good policy starts no refresh.
+	put("Team Finance", "warn", sign.PublicGoodInstance)
 	startRefreshForStoredPolicies(ctx, st, []string{"default", "absent"}, att)
 	if starts.Load() != 0 {
-		t.Fatalf("started for no public-good policy")
+		t.Fatalf("started for no public-good policy of a layer that runs cycles")
 	}
 	put("c", "warn", sign.PublicGoodInstance)
 	startRefreshForStoredPolicies(ctx, st, []string{"default"}, att)
