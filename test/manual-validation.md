@@ -11455,9 +11455,9 @@ when the lower layer publishes `ops/x`, or `exit=0` from the filesystem sync is
 the defect this scenario catches. The cache loads confirm the upgrade note the
 CHANGELOG gives operators.
 
-**Prerequisites.** Built `podium` and `podium-mcp` binaries on `PATH`, a Go
-toolchain, and a checkout whose history holds the `v0.5.2` tag, a release that
-still serves `extends:`.
+**Prerequisites.** Built `podium` and `podium-mcp` binaries on `PATH`, `jq`, a
+Go toolchain, and a checkout whose history holds the `v0.5.2` tag, a release
+that still serves `extends:`.
 
 **Steps.**
 
@@ -11571,11 +11571,12 @@ still serves `extends:`.
      curl -s "$URL/v1/load_artifact?id=$ID" \
        | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["id"], d["version"], "extends_pin" in d)'
    done
-   curl -s "$URL/v1/load_artifact?id=ops/c&version=2.0.0" | grep -o 'registry.not_found'
+   curl -s "$URL/v1/load_artifact?id=ops/c&version=2.0.0" | jq -r .code
    curl -s -o /dev/null -w 'head %{http_code}\n' -I "$URL/v1/load_artifact?id=ops/c&version=2.0.0"
    curl -s "$URL/v1/search_artifacts?query=Team" \
      | python3 -c 'import json,sys; print(sorted((r["id"], r["version"]) for r in json.load(sys.stdin)["results"]))'
    podium impact --registry "$URL" ops/base
+   curl -s "$URL/v1/load_artifact?id=ops/c&version=1.0.0" | jq -r '"content_hash " + .content_hash'
    curl -s -D - -o /dev/null "$URL/v1/load_artifact?id=ops/c" | grep -i '^etag'
    ```
 
@@ -11584,9 +11585,12 @@ still serves `extends:`.
    The loads print `ops/c 1.0.0 False` and `ops/x 1.0.0 False`. The exact load
    prints `registry.not_found`, and the HEAD prints `head 404`. The search
    lists `('ops/c', '1.0.0')` and no `2.0.0`. `impact ops/base` lists no
-   dependent. The `ETag` header is the quoted content hash of `ops/c` 1.0.0
-   with nothing folded in. `2.0.0` from any path, `head 304`, or an `ops/c`
-   dependent of `ops/base` means a retired row is still served.
+   dependent. The `ETag` header reads `"<content_hash>+<fingerprint>"`, where
+   `<content_hash>` is the value the `content_hash` line prints for `ops/c`
+   1.0.0 and `<fingerprint>` is 32 lowercase hexadecimal digits. A content-hash
+   part that differs from the printed `content_hash` means a hash of `ops/base`
+   was folded in. `2.0.0` from any path, `head 304`, or an `ops/c` dependent
+   of `ops/base` means a retired row is still served.
 
 6. Read the reingest body over HTTP, then publish a new `ops/x` from the
    lower layer.
@@ -14414,14 +14418,17 @@ rm -rf "$WORK"
 
    ```bash
    HASH=$(curl -s "$U/v1/load_artifact?id=team/notes" | jq -r .content_hash)
+   ET=$(curl -s -D - -o /dev/null "$U/v1/load_artifact?id=team/notes" | tr -d '\r' | sed -n 's/^[Ee][Tt][Aa][Gg]: //p')
+   echo "hash $HASH"; echo "etag $ET"
    curl -s -I "$U/v1/load_artifact?id=team/notes" | grep -i '^x-podium-deprecation-warning'
-   curl -s -o /dev/null -w '%{http_code}\n' -H "If-None-Match: \"$HASH\"" "$U/v1/load_artifact?id=team/notes"
-   curl -s -o /dev/null -w '%{http_code}\n' -H "If-None-Match: \"$HASH\"" "$U/v1/load_artifact?id=team/notes&version=1.0.0"
+   curl -s -o /dev/null -w 'latest %{http_code}\n' -H "If-None-Match: $ET" "$U/v1/load_artifact?id=team/notes"
+   curl -s -o /dev/null -w 'pinned %{http_code}\n' -H "If-None-Match: $ET" "$U/v1/load_artifact?id=team/notes&version=1.0.0"
+   curl -s -o /dev/null -w 'pinned bare hash %{http_code}\n' -H "If-None-Match: \"$HASH\"" "$U/v1/load_artifact?id=team/notes&version=1.0.0"
    { podium artifact show --version 1.0.0 --registry "$U" team/notes >/dev/null; } 2>&1 | grep -c warning
    kill "$SRV"; wait "$SRV" 2>/dev/null
    ```
 
-   **Expect.** The `HEAD` prints an `X-Podium-Deprecation-Warning` line carrying the same warning. The latest `GET` with the matching validator prints `200`, and the pinned one prints `304`. The pinned `show` prints `0` warning lines.
+   **Expect.** The `etag` line reads `"<hash>+<fingerprint>"`, where `<hash>` is the value on the `hash` line and `<fingerprint>` is 32 lowercase hexadecimal digits. The `HEAD` prints an `X-Podium-Deprecation-Warning` line carrying the same warning. The latest `GET` that sends the entity tag the registry published prints `latest 200`, because a load that carries a deprecation warning receives the full response even when its validator matches, and the pinned one prints `pinned 304`. The bare content hash matches no response, so the last request prints `pinned bare hash 200`. The pinned `show` prints `0` warning lines.
 
 **Cleanup.**
 
