@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/lennylabs/podium/pkg/registry/core"
@@ -116,6 +117,97 @@ func TestUsageReport_HTTPCountsByClientAndVisibility(t *testing.T) {
 	for _, l := range team.Layers {
 		if l.Layer == "secret" {
 			t.Errorf("a caller outside eng sees the secret layer: %s", body)
+		}
+	}
+}
+
+// Spec: §8.7, §7.2.2, §8.1 — a search_artifacts call whose X-Podium-Client
+// purpose is preview, which the web UI sends before the reader submits a
+// query, is answered as any search and counts no search hit; the submitted
+// search, which carries no purpose, counts its hits once. A purpose other
+// than preview, a case-different PREVIEW included, counts as no purpose
+// does, and so does a purpose query parameter, which the registry does not
+// read. Each preview's artifacts.searched event is raised with the request's
+// caller.client purpose preview, which the audit sink records, and carries
+// no context.purpose.
+func TestUsageReport_PreviewSearchCountsNoHit(t *testing.T) {
+	t.Parallel()
+	h, counter := usageHarness(t)
+	var mu sync.Mutex
+	var searched []core.AuditEvent
+	var purposes []string
+	h.reg.WithAudit(func(ctx context.Context, e core.AuditEvent) {
+		if e.Type != "artifacts.searched" {
+			return
+		}
+		purpose := "-"
+		if m, ok := server.AuditMetaFromContext(ctx); ok && m.Client != nil && m.Client.Purpose != "" {
+			purpose = m.Client.Purpose
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		searched = append(searched, e)
+		purposes = append(purposes, purpose)
+	})
+	preview := "name=web&purpose=preview"
+	var previewBody, submittedBody string
+	for i, c := range []struct{ path, client string }{
+		{"/v1/search_artifacts?query=f&top_k=8", preview},
+		{"/v1/search_artifacts?query=fin&top_k=8", preview},
+		{"/v1/search_artifacts?query=finance&top_k=8", preview},
+		{"/v1/search_artifacts?query=finance", "name=web"},
+		{"/v1/search_artifacts?query=finance", "name=sdk&purpose=sync"},
+		{"/v1/search_artifacts?query=finance", "name=cli&purpose=PREVIEW"},
+		{"/v1/search_artifacts?query=finance&purpose=preview", "name=mcp"},
+	} {
+		st, body := usageCall(t, h, http.MethodGet, c.path, "", "alice", "", c.client)
+		if st != http.StatusOK {
+			t.Fatalf("%s: %d %s", c.path, st, body)
+		}
+		switch i {
+		case 2:
+			previewBody = body
+		case 3:
+			submittedBody = body
+		}
+	}
+	var asPreview, asSubmitted struct {
+		TotalMatched int `json:"total_matched"`
+		Results      []struct {
+			ID string `json:"id"`
+		} `json:"results"`
+	}
+	if json.Unmarshal([]byte(previewBody), &asPreview) != nil || json.Unmarshal([]byte(submittedBody), &asSubmitted) != nil ||
+		len(asPreview.Results) != 2 || asPreview.TotalMatched != asSubmitted.TotalMatched || len(asSubmitted.Results) != 2 {
+		t.Errorf("the preview search is not answered as the submitted one:\npreview   %s\nsubmitted %s", previewBody, submittedBody)
+	}
+	if err := counter.Flush(context.Background(), h.st); err != nil {
+		t.Fatal(err)
+	}
+	_, body := usageCall(t, h, http.MethodGet, "/v1/usage", "", "alice", "", "")
+	r := decodeUsage(t, body)
+	// alice sees the two team artifacts, so each counted search adds 2 hits:
+	// the submitted web search, the sdk search with purpose sync, the cli
+	// search whose PREVIEW is not the preview value, and the mcp search whose
+	// purpose rides in the query string rather than the header.
+	if r.Totals.SearchHits != 8 || r.Totals.ByClient["web"].SearchHits != 2 || r.Totals.ByClient["sdk"].SearchHits != 2 ||
+		r.Totals.ByClient["cli"].SearchHits != 2 || r.Totals.ByClient["mcp"].SearchHits != 2 {
+		t.Errorf("search hits, want 2 each for web, sdk, cli, and mcp: %s", body)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(searched) != 7 {
+		t.Fatalf("artifacts.searched events = %d, want 7", len(searched))
+	}
+	if got := strings.Join(purposes, " "); got != "preview preview preview - sync - -" {
+		t.Errorf("caller.client purposes of the events = %q, want the three previews, then -, sync, -, and -", got)
+	}
+	for i, e := range searched {
+		if _, ok := e.Context["purpose"]; ok {
+			t.Errorf("event %d carries context.purpose %q", i, e.Context["purpose"])
+		}
+		if e.Context["query"] == "finance" && e.Context["results"] == "" {
+			t.Errorf("event %d carries no results", i)
 		}
 	}
 }

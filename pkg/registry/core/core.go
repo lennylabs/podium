@@ -1448,7 +1448,9 @@ func (r *Registry) SearchArtifacts(ctx context.Context, id layer.Identity, opts 
 		res.Results = append(res.Results, d)
 	}
 	ev.ResultSize = len(res.Results)
-	r.recordSearchUsage(ctx, &ev, opts.Query, scored)
+	// Spec: §8.7 — a search whose X-Podium-Client purpose is preview counts
+	// no search hit; its event carries the purpose in caller.client.
+	r.recordSearchUsage(ctx, &ev, opts.Query != "" && !searchPreviewFrom(ctx), scored)
 	return res, nil
 }
 
@@ -1459,12 +1461,13 @@ type searchResultRef struct {
 }
 
 // recordSearchUsage records a search's returned artifacts in the audit
-// event's results member and counts a §8.7 search hit for each of the first
-// usageSearchHitDepth results of a search with a query. An empty query lists
-// the catalog rather than searching it, so it counts nothing.
+// event's results member and, when countHits is set, counts a §8.7 search hit
+// for each of the first usageSearchHitDepth results. The caller clears
+// countHits for an empty query, which lists the catalog rather than searching
+// it, and for a preview search.
 //
 // Spec: §8.1, §8.7
-func (r *Registry) recordSearchUsage(ctx context.Context, ev *AuditEvent, query string, returned []scoredRecord) {
+func (r *Registry) recordSearchUsage(ctx context.Context, ev *AuditEvent, countHits bool, returned []scoredRecord) {
 	if len(returned) == 0 {
 		return
 	}
@@ -1475,7 +1478,7 @@ func (r *Registry) recordSearchUsage(ctx context.Context, ev *AuditEvent, query 
 	if b, err := json.Marshal(refs); err == nil {
 		ev.Context["results"] = string(b)
 	}
-	if query == "" {
+	if !countHits {
 		return
 	}
 	tenant := r.TenantFor(ctx)

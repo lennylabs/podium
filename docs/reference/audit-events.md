@@ -43,7 +43,7 @@ Every destination carries a record as one JSON object with the following members
 
 ### Client software
 
-`caller.client` names the client software that sent the request, as the client stated it in the `X-Podium-Client` request header. Each of its members `name`, `version`, `host`, `host_version`, `harness`, and `purpose` appears only when it is non-empty. `name` is `mcp` for `podium-mcp`, `cli` for the `podium` CLI, `sdk` for the SDKs, or a name the caller chose. `purpose` is `sync` on a request from `podium sync`.
+`caller.client` names the client software that sent the request, as the client stated it in the `X-Podium-Client` request header. Each of its members `name`, `version`, `host`, `host_version`, `harness`, and `purpose` appears only when it is non-empty. `name` is `mcp` for `podium-mcp`, `cli` for the `podium` CLI, `sdk` for the SDKs, or a name the caller chose. `purpose` is `sync` on a request from `podium sync`, and `preview` on a search the web UI runs before the reader submits the query.
 
 The client reports `caller.client` itself, and the registry does not verify it. The registry never uses it for authentication, visibility, quotas, or tenant selection. The registry bounds and sanitizes the value and records the result as the client reported it. Neither the query-text PII scrub nor `podium admin erase` rewrites `caller.client`, so a value a client placed in a member stays in the record after an erasure.
 
@@ -67,7 +67,7 @@ The registry stream records the following events. Each carries the trace ID of t
 |:--|:--|
 | `domain.loaded` | A caller invoked `load_domain`. |
 | `domains.searched` | A caller invoked `search_domains`. |
-| `artifacts.searched` | A caller invoked `search_artifacts`. When the call returned results, `context.results` holds them in result order as a JSON array of `{artifact_id, layer}` objects encoded in the string value. |
+| `artifacts.searched` | A caller invoked `search_artifacts`. When the call returned results, `context.results` holds them in result order as a JSON array of `{artifact_id, layer}` objects encoded in the string value. A search whose `caller.client.purpose` is `preview` counts no search hit in the usage report. |
 | `artifact.loaded` | A caller invoked `load_artifact`. |
 | `artifact.published` | A new `(artifact_id, version)` was ingested. |
 | `artifact.deprecated` | An ingested manifest set `deprecated: true`, or, for a skill, the `deprecated` value that its `SKILL.md` `metadata` and `ARTIFACT.md` resolve to is `true`, while the ingesting layer held an earlier version of the ID that was not deprecated. A version of another layer is no earlier version, so the event is decided for each layer's copy alone. |

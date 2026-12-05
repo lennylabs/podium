@@ -14,7 +14,7 @@ import type { ArtifactDescriptor, SearchResponse } from '../api';
 import { catalogArtifactIDs, searchArtifacts } from '../api';
 import { useOfferedCorrection } from './correction';
 import { hasFilters, parseQueryLine } from '../query';
-import { artifactHref, layersHref, searchHref } from '../route';
+import { artifactHref, layersHref, openAddress, searchHref } from '../route';
 import type { Async } from '../useAsync';
 import { useAsync, useDebounced } from '../useAsync';
 
@@ -126,11 +126,17 @@ function PalettePanel({
   const typed = line.trim();
   // The read is keyed on the line once the reader has stopped typing it. Keyed
   // on every keystroke it issued a whole §5 retrieval per character of the
-  // word, and left each superseded one in flight (§13.10).
+  // word, and left each superseded one in flight (§13.10). Every read the
+  // panel issues follows the reader's typing, and the panel never submits a
+  // search of its own: ⏎ opens a row, and handing the line to the search
+  // surface is the submission that surface counts. So each read is a preview,
+  // which counts no usage search hit (§8.7).
   const settled = useDebounced(typed);
   const read = useAsync<SearchResponse>(
     async () =>
-      settled === '' ? { total_matched: 0, results: [] } : searchArtifacts(parseQueryLine(settled), paletteCap),
+      settled === ''
+        ? { total_matched: 0, results: [] }
+        : searchArtifacts(parseQueryLine(settled), paletteCap, '', 'preview'),
     [settled],
   );
   // While the line is still resting, the read for what the field shows has not
@@ -232,8 +238,11 @@ function PalettePanel({
     // The whole typed line travels, filters and all. The search surface runs
     // the same parse over it, so the request it issues and the pills it
     // renders are the ones this panel typed rather than the line read back as
-    // free text.
-    window.location.hash = searchHref(typed);
+    // free text. Handing the line over submits it on the search surface
+    // (§8.7), including a line the surface already holds as a draft in the
+    // address, so the move is announced even when the address does not
+    // change.
+    openAddress(searchHref(typed));
     onClose();
   };
 

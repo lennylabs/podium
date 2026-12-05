@@ -25,15 +25,18 @@ const (
 	clientSanitizeByte = '_'
 )
 
-// The names Podium's own clients send (§7.2.2), and the purpose that marks a
-// request installing artifacts rather than using them.
+// The names Podium's own clients send (§7.2.2), the purpose that marks a
+// request installing artifacts rather than using them, and the purpose that
+// marks a search run before the reader submits its query, which §8.7 counts
+// no search hit for.
 //
-// Spec: §7.2.2
+// Spec: §7.2.2, §8.7
 const (
-	ClientNameMCP = "mcp"
-	ClientNameCLI = "cli"
-	ClientNameSDK = "sdk"
-	PurposeSync   = "sync"
+	ClientNameMCP  = "mcp"
+	ClientNameCLI  = "cli"
+	ClientNameSDK  = "sdk"
+	PurposeSync    = "sync"
+	PurposePreview = "preview"
 )
 
 // The X-Podium-Client member keys (§7.2.2).
@@ -58,7 +61,8 @@ type CallerClient struct {
 	HostVersion string
 	Harness     string
 	// Purpose is PurposeSync on a request that installs artifacts into a
-	// harness's configuration, and empty otherwise.
+	// harness's configuration, PurposePreview on a search run before the
+	// reader submits its query, and empty otherwise.
 	Purpose string
 }
 
@@ -146,13 +150,14 @@ func parseFormURLEncoded(v string) (url.Values, bool) {
 
 // NormalizeClient applies the §7.2.2 sanitization to c and returns nil when
 // no member is left non-empty. Each member is sanitized and truncated, and a
-// purpose other than PurposeSync is dropped before the all-empty check, so a
-// value that carries only an unknown purpose is treated as absent. A provided
-// name or harness is kept as provided. Normalization is idempotent.
+// purpose other than PurposeSync and PurposePreview is dropped before the
+// all-empty check, so a value that carries only an unknown purpose is treated
+// as absent. A provided name or harness is kept as provided. Normalization
+// is idempotent.
 //
-// Spec: §7.2.2, §8.1
+// Spec: §7.2.2, §8.1, §8.7
 func NormalizeClient(c CallerClient) *CallerClient {
-	if c.Purpose != PurposeSync {
+	if c.Purpose != PurposeSync && c.Purpose != PurposePreview {
 		c.Purpose = ""
 	}
 	empty := true

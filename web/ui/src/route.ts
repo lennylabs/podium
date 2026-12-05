@@ -402,6 +402,18 @@ export function openTab(href: string): void {
   window.dispatchEvent(new HashChangeEvent('hashchange'));
 }
 
+/** openAddress moves the address to `href` as following a link does. When
+ * the address already holds `href`, the browser fires no `hashchange`, so the
+ * move is announced here instead: a surface that wrote a draft into the
+ * address with `replaceRoute` still hears that the reader opened it. */
+export function openAddress(href: string): void {
+  if (window.location.hash === href) {
+    window.dispatchEvent(new HashChangeEvent('hashchange'));
+    return;
+  }
+  window.location.hash = href;
+}
+
 /** routeKey names the surface a route selects. `useRoute` parses a fresh
  * object on every hash event, so the object's identity moves even when the
  * reader stayed where they were; an effect that has to run once per entered

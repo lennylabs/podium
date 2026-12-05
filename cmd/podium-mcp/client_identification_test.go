@@ -390,3 +390,30 @@ func TestClientIdentification_NoHeaderOnLinksAndProbes(t *testing.T) {
 		t.Error("control-plane search carried no X-Podium-Client")
 	}
 }
+
+// Spec: §7.2.2, §8.7 — podium-mcp builds its own X-Podium-Client value, so a
+// purpose argument a host passes to search_artifacts never reaches the
+// header's purpose member. An agent behind podium-mcp therefore cannot mark
+// its search a preview and keep it out of the usage report's search hits.
+func TestClientIdentification_PurposeArgumentNotInHeader(t *testing.T) {
+	t.Parallel()
+	st := newClientStub(t)
+	s, _ := newAuditedServer(t, st.srv.URL)
+	for _, purpose := range []string{"preview", "sync"} {
+		_ = s.callTool([]byte(`{"name":"search_artifacts","arguments":{"query":"forecast","purpose":"` + purpose + `"}}`))
+	}
+	st.mu.Lock()
+	sent := append([]string(nil), st.headers["/v1/search_artifacts"]...)
+	st.mu.Unlock()
+	if len(sent) != 2 {
+		t.Fatalf("search_artifacts received %d requests, want 2", len(sent))
+	}
+	for i, header := range sent {
+		if _, ok := headerMembers(t, header)["purpose"]; ok {
+			t.Errorf("request %d X-Podium-Client = %q carries a purpose member", i, header)
+		}
+		if got := headerMembers(t, header); !reflect.DeepEqual(got, mcpClientMembers("", "", "claude-code")) {
+			t.Errorf("request %d members = %v", i, got)
+		}
+	}
+}

@@ -177,6 +177,93 @@ func TestUsageReport_BinaryCountsReportAndCLI(t *testing.T) {
 	}
 }
 
+// Spec: §8.7, §8.1, §7.2.2 — the compiled registry counts no search hit for a
+// search_artifacts call whose X-Podium-Client purpose is preview. The calls
+// below are the ones the web UI sends for one typed query: a preview search at
+// each typing pause and one search without a purpose when the reader submits,
+// so the query counts its hits once. Each preview records artifacts.searched
+// with caller.client.purpose "preview" in the audit log, and the submitted
+// search records no purpose.
+func TestUsageReport_PreviewSearchesCountOnce(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	audit := filepath.Join(home, "audit.log")
+	reg := writeRegistry(t, map[string]string{
+		"ops/greet/SKILL.md":    skillBodyDesc("greet", "Greet the user at the start of a session."),
+		"ops/farewell/SKILL.md": skillBodyDesc("farewell", "Say goodbye to the user at the end of a session."),
+	})
+	srv := startServerArgs(t, []string{
+		"HOME=" + home,
+		"PODIUM_USAGE_FLUSH_INTERVAL=1s",
+		"PODIUM_AUDIT_LOG_PATH=" + audit,
+	}, "serve", "--standalone", "--layer-path", reg)
+	for _, c := range []struct{ path, client string }{
+		{"/v1/search_artifacts?query=ses&top_k=8", "name=web&purpose=preview"},
+		{"/v1/search_artifacts?query=session&top_k=8", "name=web&purpose=preview"},
+		{"/v1/search_artifacts?query=session&top_k=10", "name=web"},
+	} {
+		if st := usageGet(t, srv.BaseURL+c.path, c.client); st != http.StatusOK {
+			t.Fatalf("%s: HTTP %d\n%s", c.path, st, srv.log())
+		}
+	}
+	// A load after the searches marks the flush that carries them: once the
+	// report shows it, the searches buffered before it have been flushed too.
+	if st := usageGet(t, srv.BaseURL+"/v1/load_artifact?id=ops/greet", "name=web"); st != http.StatusOK {
+		t.Fatalf("load: HTTP %d\n%s", st, srv.log())
+	}
+	var report struct {
+		Totals struct {
+			Loads      int64 `json:"loads"`
+			SearchHits int64 `json:"search_hits"`
+		} `json:"totals"`
+	}
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		st, body := getRaw(t, srv.BaseURL+"/v1/usage")
+		if st == http.StatusOK && json.Unmarshal(body, &report) == nil && report.Totals.Loads == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("usage report never showed the flushed load: %d %s", st, body)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	if report.Totals.SearchHits != 2 {
+		t.Errorf("search hits = %d, want 2: the submitted search's two results and nothing for the previews", report.Totals.SearchHits)
+	}
+
+	raw, err := os.ReadFile(audit)
+	if err != nil {
+		t.Fatalf("read audit log: %v", err)
+	}
+	var purposes []string
+	for _, line := range strings.Split(string(raw), "\n") {
+		if !strings.Contains(line, `"artifacts.searched"`) {
+			continue
+		}
+		var rec struct {
+			Caller struct {
+				Client map[string]string `json:"client"`
+			} `json:"caller"`
+			Context map[string]string `json:"context"`
+		}
+		if json.Unmarshal([]byte(line), &rec) != nil {
+			continue
+		}
+		if _, ok := rec.Context["purpose"]; ok {
+			t.Errorf("artifacts.searched carries context.purpose: %s", line)
+		}
+		purpose := rec.Caller.Client["purpose"]
+		if purpose == "" {
+			purpose = "-"
+		}
+		purposes = append(purposes, rec.Context["query"]+":"+purpose)
+	}
+	if got := strings.Join(purposes, " "); got != "ses:preview session:preview session:-" {
+		t.Errorf("artifacts.searched query:purpose = %q, want caller.client to mark the two previews and leave the submitted search unmarked", got)
+	}
+}
+
 // Spec: §8.7, §13.12 — a usage setting outside its range refuses startup with
 // config.invalid naming the variable.
 func TestUsageReport_StartupRefusesBadSettings(t *testing.T) {
