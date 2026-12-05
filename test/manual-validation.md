@@ -38,10 +38,12 @@ below assumes that.
 The fenced blocks run under bash and under zsh, which is the macOS login shell.
 Differences between the two shells have produced silent failures in these
 scenarios before, so a block that behaves differently under one of them is a
-defect in this document. zsh does not word-split an unquoted expansion, it
-reserves `GID` as a read-only parameter holding the process group ID, and it
-expands `${1:+-H "Authorization: Bearer $1"}` as a single word, which drops the
-header and sends an authenticated caller to the registry as anonymous. zsh
+defect in this document. zsh does not word-split an unquoted expansion, and it
+reserves `GID` and `status` as read-only parameters. It ties the lowercase
+`path` array to `PATH`, so a loop variable named `path` replaces the command
+search path. It expands `${1:+-H "Authorization: Bearer $1"}` as a single
+word, which drops the header and sends an authenticated caller to the registry
+as anonymous. zsh
 also sets `MULTIOS`, so in `cmd 2>&1 >/dev/null | filter` standard output
 reaches the pipe as well as `/dev/null`; a step that filters standard error
 alone writes `{ cmd >/dev/null; } 2>&1 | filter`. Each of those reads as a
@@ -58,7 +60,7 @@ export REAL_HOME="$HOME"
 export PODIUM_REPO="${PODIUM_REPO:-$HOME/projects/podium}"
 export PODIUM_BIN="$PODIUM_REPO/bin"
 export PATH="$PODIUM_BIN:$PATH"; hash -r
-export WORK="$(mktemp -d)"
+export WORK="$(d="${TMPDIR:-/tmp}"; mktemp -d "${d%/}/podium-mv.XXXXXX")"
 export PODIUM_SQLITE_PATH="$WORK/podium.db"
 export PODIUM_FILESYSTEM_ROOT="$WORK/objects"
 export PODIUM_AUDIT_LOG_PATH="$WORK/audit.log"
@@ -76,6 +78,10 @@ server_alive() {
 }
 which podium    # must print $PODIUM_BIN/podium
 ```
+
+`$WORK` is created under `TMPDIR` when it is set and under `/tmp`
+otherwise. The block names the parent directory because `mktemp -d` on macOS
+ignores `TMPDIR`.
 
 The registry signs at ingest by default and generates its signing key on first
 run, and a standalone start bootstraps `~/.podium/sync.yaml`, so the block moves
@@ -95,7 +101,7 @@ current directory, and a walk from the repository reaches the operator's real
 `defaults.registry` would then configure the run. A step that needs the
 repository as its working directory names it: `go -C "$PODIUM_REPO"`
 for `go run`, and a subshell `(cd "$PODIUM_REPO" && ...)` for
-`make` and `docker compose`, so the scenario's shell stays in `$WORK`. A scenario whose subject is an unsigned registry sets
+`make`, so the scenario's shell stays in `$WORK`. A scenario whose subject is an unsigned registry sets
 `PODIUM_SIGN=none` in its own steps, and S19, S64, S66, and S68 are the
 scenarios that do.
 
@@ -165,11 +171,14 @@ repeat.
   on S44's, and S52 to S54 run on S51's. The Postgres and MinIO ports that
   `make services-up` publishes are shared infrastructure rather than a
   scenario's own bind.
-- `make services-up` takes the Compose project name from the directory of
-  `$PODIUM_REPO`. When that directory is not named `podium`, as for a
-  worktree, run it as `COMPOSE_PROJECT_NAME=podium make services-up`, because
-  the fixed container names `podium-postgres` and `podium-minio` otherwise
-  conflict with the containers of the main checkout's stack.
+- `make services-up` runs Compose under the project name `podium`, which the
+  `Makefile` sets when `COMPOSE_PROJECT_NAME` is not exported, so a worktree
+  and the main checkout manage one stack with the fixed container names
+  `podium-postgres` and `podium-minio`. A bare `docker compose` takes the
+  project name from the current directory instead, so no scenario runs one. A
+  scenario that needs an empty store starts its own containers under names that
+  carry its ID, as S20, S86, and S153 do, and never runs `docker compose down
+  -v`, which deletes the volumes of the stack it addresses.
 - After a step's `/healthz` poll, run `server_alive "$SRV" <log>`, which the
   isolation block defines, with the PID variable and the log file the step
   recorded. The poll alone cannot tell the scenario's server from another
@@ -779,12 +788,16 @@ the reason.
    curl -s --retry 60 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:8103/healthz
    server_alive "$SRV" "$WORK/srv.log"
    export PODIUM_REGISTRY=http://127.0.0.1:8103
+   grep 'hybrid search: ' "$WORK/srv.log"
    podium search --registry "$PODIUM_REGISTRY" "close the books for the month"
    ```
 
 **Expected.**
 
-- The server log shows embeddings enabled and Ollama calls during ingest.
+- The server log shows embeddings enabled with the line `hybrid search:
+  vector=sqlite-vec embedder=ollama dim=<n>`. The Ollama daemon's own request
+  log records a `POST` to its embedding endpoint for each artifact during
+  ingest and one for the query.
 - The query `close the books for the month` returns the `reconcile` finance
   skill as the top result through vector similarity, even though it shares no
   salient keyword with the description.
@@ -1674,10 +1687,15 @@ SQLite plus filesystem deployment lands in Postgres plus S3 with parity.
 **Covers.** Standalone deployment, the migration command, standard deployment,
 cross-store parity.
 
-**Prerequisites.** `make services-up` and `test.env` (Postgres, S3). Skip if
-absent. The scenario erases the local Postgres and MinIO volumes in step 3, so
-any state another scenario left in those services is lost. Run it when no other
-scenario's data is needed.
+**Prerequisites.** Docker with the `pgvector/pgvector:pg16` image and the
+`pgsty/minio` and `pgsty/mc` images that `docker-compose.yml` pins by digest,
+which the steps name with the same digests. Skip if Docker is absent. The
+scenario starts its own Postgres container `podium-s20-pg-<pid>` on
+127.0.0.1:8680 and its own MinIO container `podium-s20-minio-<pid>` on
+127.0.0.1:8681, where `<pid>` is the scenario shell's PID, and removes both at
+the end. It never runs `docker compose`, so the containers and volumes of the
+`make services-up` stack (the Compose project `podium`) stay as they were. The
+registries bind 127.0.0.1:8129 and 127.0.0.1:8117.
 
 **Steps.**
 
@@ -1685,44 +1703,50 @@ scenario's data is needed.
 2. Build standalone state: author a registry, serve standalone, register a
    Git layer, and confirm a search returns results (as in S09, including its
    liveness check, on `127.0.0.1:8129`). Stop the standalone server.
-3. Recreate the target stores empty. The migration refuses a copied row that
-   the target already holds at a different content hash, so a Postgres volume
-   carrying a row an earlier run wrote fails the command. `make services-down`
-   does not serve here, because it keeps the volumes.
+3. Start the target stores empty. The migration refuses a copied row that
+   the target already holds at a different content hash, so a Postgres store
+   carrying a row an earlier run wrote fails the command. Fresh containers
+   hold no such row.
 
    ```bash
-   (cd "$PODIUM_REPO" && docker compose down -v && make services-up)
-   until [ "$(docker inspect -f '{{.State.Health.Status}}' podium-postgres 2>/dev/null)" = "healthy" ]; do
-     sleep 2
-   done
-   until [ "$(docker inspect -f '{{.State.Status}}' podium-bootstrap 2>/dev/null)" = "exited" ]; do
-     sleep 2
-   done
-   (cd "$PODIUM_REPO" && docker compose ps -a)
+   S20PG="podium-s20-pg-$$" S20S3="podium-s20-minio-$$"
+   docker run -d --name "$S20PG" -e POSTGRES_USER=podium -e POSTGRES_PASSWORD=podium -e POSTGRES_DB=podium \
+     -p 127.0.0.1:8680:5432 pgvector/pgvector:pg16 > /dev/null
+   docker run -d --name "$S20S3" -e MINIO_ROOT_USER=minioadmin -e MINIO_ROOT_PASSWORD=minioadmin \
+     -p 127.0.0.1:8681:9000 pgsty/minio:RELEASE.2026-08-04T00-00-00Z@sha256:b6bfe7239bfc83fb90d31612d9704d86039dd714f7904b3f1ad68f211e602372 server /data > /dev/null
+   until docker exec "$S20PG" pg_isready -U podium -d podium -q; do sleep 1; done; sleep 2
+   until curl -sf -o /dev/null http://127.0.0.1:8681/minio/health/ready; do sleep 1; done
+   docker run --rm --network "container:$S20S3" --entrypoint /bin/sh pgsty/mc:RELEASE.2026-09-16T00-00-00Z@sha256:cfc83108c3abb371f8fb84d99c1fdc88f8c237e022409b0081fb7c0a3be634dd \
+     -c 'mc alias set m http://127.0.0.1:9000 minioadmin minioadmin > /dev/null && mc mb m/podium'
+   docker ps -a --filter "name=podium-s20-" --format '{{.Names}} {{.Status}}'
    ```
 
-   **Expect.** Both loops return, so Postgres reports `healthy` and the bucket
-   bootstrap has completed. `docker compose ps -a` then reports `postgres` and
-   `minio` with a status that begins `Up`, and `bootstrap` with a status that
-   begins `Exited (0)`, such as `Exited (0) 12 seconds ago`. No registry is started
-   against these stores before step 4.
+   **Expect.** Both loops return, so Postgres accepts connections and MinIO
+   reports ready. The bucket step prints ``Bucket created successfully
+   `m/podium`.``. The listing names `podium-s20-pg-<pid>` and
+   `podium-s20-minio-<pid>`, each with a status that begins `Up`. No registry
+   is started against these stores before step 4.
 
 4. Load the standard-store environment and run the migration. The migration
    command takes its target from `--postgres <dsn>` and `--object-store <url>`
    (the §13.4 short form). The `--object-store` S3 URL carries the endpoint,
-   bucket, credentials, region, and TLS toggle from `test.env`. The standalone
+   bucket, credentials, region, and TLS toggle of step 3's MinIO, and the
+   `PODIUM_S3_*` exports name the same store for the starts. The standalone
    source lives under `$WORK`, so name it with `--source-sqlite` and
    `--source-objects`. The `PODIUM_REGISTRY_STORE`, `PODIUM_OBJECT_STORE`, and
    `PODIUM_VECTOR_BACKEND` exports select the standard backends for the
    `podium serve --strict` runs in steps 4b and 5. `PODIUM_NO_EMBEDDINGS=true`
    keeps search BM25-only, so those starts need no embedding provider. Without
-   it, a `test.env` that carries no `OPENAI_API_KEY` stops each start with
-   `missing required configuration for the selected backend(s): OPENAI_API_KEY`.
+   it, each start stops with `missing required configuration for the selected
+   backend(s): OPENAI_API_KEY`.
 
    ```bash
-   set -a; source $PODIUM_REPO/test.env; set +a
    export PODIUM_REGISTRY_STORE=postgres PODIUM_OBJECT_STORE=s3 PODIUM_VECTOR_BACKEND=pgvector PODIUM_NO_EMBEDDINGS=true
-   S3URL="s3://${PODIUM_S3_ACCESS_KEY_ID}:${PODIUM_S3_SECRET_ACCESS_KEY}@localhost:9000/${PODIUM_S3_BUCKET}?region=${PODIUM_S3_REGION}&ssl=false"
+   export PODIUM_POSTGRES_DSN="postgres://podium:podium@127.0.0.1:8680/podium?sslmode=disable"
+   export PODIUM_S3_ENDPOINT=http://127.0.0.1:8681 PODIUM_S3_BUCKET=podium PODIUM_S3_REGION=us-east-1 \
+     PODIUM_S3_ACCESS_KEY_ID=minioadmin PODIUM_S3_SECRET_ACCESS_KEY=minioadmin \
+     PODIUM_S3_FORCE_PATH_STYLE=true
+   S3URL="s3://${PODIUM_S3_ACCESS_KEY_ID}:${PODIUM_S3_SECRET_ACCESS_KEY}@127.0.0.1:8681/${PODIUM_S3_BUCKET}?region=${PODIUM_S3_REGION}&ssl=false"
    podium admin migrate-to-standard \
      --postgres "$PODIUM_POSTGRES_DSN" \
      --object-store "$S3URL" \
@@ -1740,19 +1764,24 @@ scenario's data is needed.
    ```bash
    podium serve --strict --bind 127.0.0.1:8117; echo "exit=$?"
    podium admin sign-stored-rows --dry-run | tee "$WORK/dry-run.log"
-   podium admin sign-stored-rows; echo "exit=$?"
+   DIGEST=$(sed -n 's/^dry-run: plan digest \(sha256:[0-9a-f]*\) over .*/\1/p' "$WORK/dry-run.log")
+   echo "digest=$DIGEST"
+   podium admin sign-stored-rows --plan-digest "$DIGEST"; echo "exit=$?"
    ```
 
    **Expect.** The start prints a non-zero `exit=` and an error naming
    `sign-stored-rows` and `--plan-digest`, and it serves nothing. The dry run
    lists the `deploy` row with `class=migrated signed_by=<key_id>`, because
-   the standalone registry signed it under the same key. The run prints
-   `exit=0`. Step 5 then serves as written. A start that serves the migrated
+   the standalone registry signed it under the same key, and its last line is
+   `dry-run: plan digest sha256:<64 hex> over <n> row(s)`, so `digest=` prints
+   that `sha256:` value. The run binds itself to the reviewed plan with
+   `--plan-digest`, as the migration procedure directs, and prints `exit=0`.
+   Step 5 then serves as written. A start that serves the migrated
    Postgres store before `sign-stored-rows` ran is a defect.
 
 5. Serve in strict mode against the standard stores and compare. Step 3
-   recreated the Postgres and MinIO volumes, so the store holds the migrated
-   rows alone and the listing below is the migrated set.
+   started the Postgres and MinIO containers empty, so the store holds the
+   migrated rows alone and the listing below is the migrated set.
 
    ```bash
    podium serve --strict --bind 127.0.0.1:8117 > "$WORK/srv2.log" 2>&1 &
@@ -1767,16 +1796,24 @@ scenario's data is needed.
 **Expected.**
 
 - The migration command reports the source plan it pumped into Postgres and S3:
-  `tenants: 1`, `manifests: 1`, `layer configs: 1`, `admin grants: 0`, followed
-  by `metadata migration complete (0 admin grant(s) preserved)` and `object
-  migration complete (0 blob(s))`. The `deploy` skill stores its content inline
-  in the manifest, so the filesystem object store holds no blobs and the object
-  count is zero.
+  `tenants: 1`, `manifests: 1`, `layer configs: 1`, `admin grants: 0`, then
+  `layer <tenant-id>/team: attestation record written`, which states what the
+  copy did with the layer's attestation record on a target that held no row for
+  the layer, followed by `metadata migration complete (0 admin grant(s)
+  preserved)` and `object migration complete (0 blob(s))`. The `deploy` skill
+  stores its content inline in the manifest, so the filesystem object store
+  holds no blobs and the object count is zero.
 - The standard server lists the migrated `team` Git layer and returns the
   migrated `deploy` skill in a search for `deploy`, and those are the only rows
   the store holds.
 
-**Cleanup.** Stop the server, `rm -rf "$WORK"`, and `(cd "$PODIUM_REPO" && make services-down)`.
+**Cleanup.**
+
+```bash
+kill "$SRV" 2>/dev/null; wait "$SRV" 2>/dev/null
+docker rm -f -v "$S20PG" "$S20S3" > /dev/null
+rm -rf "$WORK"
+```
 
 ---
 
@@ -2666,7 +2703,7 @@ export GIT_COMMITTER_NAME="podium-bot" GIT_COMMITTER_EMAIL="bot@acme.com"
    ```bash
    export REMOTE="$WORK/remote.git"
    git init --bare -b main "$REMOTE"
-   seed="$(mktemp -d)"; git -C "$seed" init -b main
+   seed="$(mktemp -d "$WORK/seed.XXXXXX")"; git -C "$seed" init -b main
    git -C "$seed" commit --allow-empty -m init
    git -C "$seed" remote add origin "$REMOTE"; git -C "$seed" push origin main
    ```
@@ -2730,7 +2767,7 @@ export GIT_COMMITTER_NAME="podium-bot" GIT_COMMITTER_EMAIL="bot@acme.com"
 8. Inspect the pushed repository by cloning the remote.
 
    ```bash
-   clone="$(mktemp -d)"; git clone -q "$REMOTE" "$clone"
+   clone="$(mktemp -d "$WORK/clone.XXXXXX")"; git clone -q "$REMOTE" "$clone"
    find "$clone" -name marketplace.json -o -name plugin.json | grep -v '/.git/' | sort
    ls -1 "$clone" | grep -v '^.git$'
    ```
@@ -3733,8 +3770,8 @@ misconfigured:
   `oidc-jwt: issuer ... is unreachable at startup` wrapping
   `x509: certificate signed by unknown authority`. A self-signed certificate
   reaches this, so the certificate has to come from a CA in the host trust
-  store. The registry reads no custom CA bundle and has no verification-skip
-  switch.
+  store or from the file `SSL_CERT_FILE` names. The registry has no CA-bundle
+  setting of its own and no verification-skip switch.
 
 1. Install `mkcert` and add its CA to the host trust store. This modifies the
    machine's trust store and prompts for an administrator password.
@@ -3743,10 +3780,28 @@ misconfigured:
    brew install mkcert && mkcert -install
    ```
 
+   To leave the system trust store alone instead, skip `mkcert -install`, give
+   `mkcert` a CA directory of its own, and name that CA in `SSL_CERT_FILE`.
+   `mkcert` creates the CA there when step 2 issues the certificate. The Go
+   runtime of the registry reads `SSL_CERT_FILE` on Linux and on macOS, and
+   `curl` and `python3` read it as well, so every later command runs as
+   written in this shell. The variable replaces the system roots for those
+   processes, so keep it to the shell that runs this stack.
+
+   ```bash
+   brew install mkcert
+   export CAROOT="$(d="${TMPDIR:-/tmp}"; mktemp -d "${d%/}/podium-ca.XXXXXX")"
+   export SSL_CERT_FILE="$CAROOT/rootCA.pem"
+   ```
+
+   Under this alternative a desktop browser does not trust the issuer, so the
+   Keycloak sign-in page of S47 and later shows a certificate warning for
+   `127.0.0.1:8443`, which the run accepts for that origin.
+
 2. Issue a certificate for the loopback names Keycloak will serve.
 
    ```bash
-   export KCERT="$(mktemp -d)"
+   export KCERT="$(d="${TMPDIR:-/tmp}"; mktemp -d "${d%/}/podium-kc.XXXXXX")"
    mkcert -cert-file "$KCERT/cert.pem" -key-file "$KCERT/key.pem" localhost 127.0.0.1
    ```
 
@@ -3773,8 +3828,9 @@ misconfigured:
    ```
 
    **Expect.** `https://127.0.0.1:8443/realms/master`, fetched without `-k`. A
-   `curl` that needs `-k` means the trust store step did not take, and the
-   registry will refuse the issuer for the same reason.
+   `curl` that needs `-k` means the trust store step, or the `SSL_CERT_FILE`
+   export, did not take, and the registry will refuse the issuer for the same
+   reason.
 
 4. Register a confidential client that issues a full access token, completes the
    authorization-code flow against the registry's callback, and grants the scope
@@ -3892,6 +3948,8 @@ misconfigured:
 
 **Teardown for the IdP.** `docker rm -f kc-podium` and `rm -rf "$KCERT"`. The
 `mkcert` CA stays in the trust store until removed with `mkcert -uninstall`.
+Under the `SSL_CERT_FILE` alternative, `rm -rf "$CAROOT"` removes the CA, and
+the trust store was never changed.
 
 **Steps.**
 
@@ -5191,9 +5249,9 @@ grep 'ingested layer' "$WORK/srv.log"
 ```
 
 **Expect.** `ingested layer reg from $WORK/reg (accepted=30, idempotent=0,
-rejected=0, advisories=0)`. A non-zero `rejected` or `advisories` means the
-corpus above did not land as written, and the counts every later step asserts
-will not match.
+rejected=0, advisories=0, removed=0)`. A non-zero `rejected` or `advisories`
+means the corpus above did not land as written, and the counts every later step
+asserts will not match.
 
 **Steps.**
 
@@ -5212,8 +5270,9 @@ will not match.
 
 2. Open `http://127.0.0.1:8462/app/` and read the root page and the sidebar.
 
-   **Expect.** The heading reads `All domains` with `30 ARTIFACTS` and
-   `3 DOMAINS` beside it. Three subdomain cards stand under `SUBDOMAINS`, named
+   **Expect.** The heading reads `All domains` with `0 HERE · 30 IN ALL` and
+   `3 DOMAINS` beside it: the root holds no artifact of its own, and its
+   subtree holds all 30. Three subdomain cards stand under `SUBDOMAINS`, named
    for the three paths step 1 printed. The sidebar's `CATALOG` tree carries
    `eng` with `platform`, `security`, and `teams` beneath it, and carries the
    two compressed chains as `finance/ap` and `ops/regional/emea/payables`, each
@@ -5225,7 +5284,7 @@ will not match.
 3. Open the `eng/teams` domain, which holds more subdomains than a domain page
    presents as cards.
 
-   **Expect.** The heading reads `teams` with `24 ARTIFACTS` and
+   **Expect.** The heading reads `teams` with `0 HERE · 24 IN ALL` and
    `24 SUBDOMAINS`. The subdomain region carries a `Grid` and `List` control and
    a `Show all 24 subdomains` control rather than drawing every card at once,
    and the sidebar's `teams` node lists the first several children followed by
@@ -5373,8 +5432,8 @@ observes a script that failed to run.
    the column headings `Step`, `Owner`, and `Duration`, and the deploy command
    appears in a code block. Neither is shown as raw text with pipes and
    backticks, which is what a viewer that does not render markdown produces.
-   Three tabs stand above the body: `Rendered`, `Frontmatter`, and
-   `Resources 1`.
+   The tabs above the body are `Rendered`, `Frontmatter`, `Resources 1`,
+   `Similarity`, and `Attestations`, in that order.
 
 2. Follow the reference the body carries to another artifact.
 
@@ -5522,16 +5581,20 @@ ingested.
    again. This is the failure an author hits most often.
 
    ```bash
-   sed -i '' 's/^description: Freeze deploys.*/description: Freeze every deploy for the duration of an incident./' \
+   sed -i '' 's/^description: "\{0,1\}Freeze deploys.*/description: Freeze every deploy for the duration of an incident./' \
      "$WORK/reg/eng/platform/freeze/ARTIFACT.md"
+   grep '^description:' "$WORK/reg/eng/platform/freeze/ARTIFACT.md"
    ```
 
-   **Expect.** The report reads `0 ACCEPTED` and `1 CONFLICTS`, and its
-   `NEEDS ATTENTION` region states that a published version was republished with
-   different content and directs the author to bump the version. The registry
-   refuses the change rather than overwriting the stored bytes, which is the
-   §7.3.1 immutability rule reaching a reader. The artifact keeps the
-   description step 2 gave it.
+   **Expect.** The `grep` prints `description: Freeze every deploy for the
+   duration of an incident.`; the pattern accepts the quote the scaffold may
+   write around the value, and a `grep` that prints the old description means
+   the edit did not land and the reingest below reports nothing. The report
+   reads `0 ACCEPTED` and `1 CONFLICTS`, and its `NEEDS ATTENTION` region
+   states that a published version was republished with different content and
+   directs the author to bump the version. The registry refuses the change
+   rather than overwriting the stored bytes, which is the §7.3.1 immutability
+   rule reaching a reader. The artifact keeps the description step 2 gave it.
 
 6. Bump the version and reingest from the panel once more.
 
@@ -5548,12 +5611,29 @@ ingested.
    ```bash
    mkdir -p "$WORK/proj" && cd "$WORK/proj"
    podium init --registry http://127.0.0.1:8462 --harness claude-code
-   podium sync | grep -A1 'eng/platform/freeze'
+   podium sync > "$WORK/sync.out" 2> "$WORK/sync.err"; echo "sync exit=$?"
+   grep -A1 'eng/platform/freeze' "$WORK/sync.out"
+   grep 'materialize.output_conflict' "$WORK/sync.err" | sed 's/ replaces the output of .* at / replaces the output of <...> at /'
+   grep -c 'materialize.output_conflict' "$WORK/sync.err"
    ```
 
-   **Expect.** The sync output names `eng/platform/freeze  [reg]` with the path
-   it wrote beneath it. The artifact an author wrote to a directory in step 2 has
-   reached a harness-native file without any step outside this loop.
+   **Expect.** `sync exit=0`. The sync output names `eng/platform/freeze
+   [reg]` with the path it wrote beneath it. The artifact an author wrote to a
+   directory in step 2 has reached a harness-native file without any step
+   outside this loop.
+
+   Standard error also carries a warning for the `oncall-guide` agents of the
+   stack's corpus. The adapter names an agent's file by the last segment of
+   its ID, so the 24 `eng/teams/<team>/oncall-guide` agents share
+   `.claude/agents/oncall-guide.md`. They resolve to one consumer trust policy
+   rule, so the sync writes them in ascending byte order of the ID and the
+   greatest ID's output replaces the others. The consumer writes one warning
+   for that unit, which names the greatest ID and the IDs it replaced, and the
+   warning changes no exit status. The `sed` prints `warning:
+   materialize.output_conflict (file): eng/teams/trust/oncall-guide replaces
+   the output of <...> at .claude/agents/oncall-guide.md`, the elided list
+   holds the other 23 `oncall-guide` IDs, and the count is `1`. A non-zero
+   exit, or a second warning for the same file, is the defect.
 
 **Cleanup.** S54 is the last scenario on this stack.
 
@@ -5978,19 +6058,23 @@ print("carries a secret value:", "webhook_secret" in doc)
    Open `http://127.0.0.1:8464/app/#/layers` and read the three rows, which
    stand in the precedence order the list reports: `reg`, `gl`, then `mine`.
 
-   **Expect.** The header row reads `Layer`, `Source`, `Visibility`, and
-   `Last ingest`. The `reg` row's Source cell carries a `local` chip with its
-   path, and the `gl` and `mine` rows carry a `git` chip with `main` beside it
-   and the repository beneath. The `mine` row states
-   `order <n> · owner alice@acme.com` under its name, where `<n>` is the order
-   the list printed for `mine`, which is the class the
-   panel reads from `user_defined` and `owner`, and its Visibility cell carries
-   a `user: alice@acme.com` marker, which the panel reads from `users`. The
-   `reg` and `gl` rows are public, so each carries the `public` marker. The
-   `Last ingest` cell reads a relative age for `reg` and `never` for the two
-   git rows, neither of which has ingested. A column that renders empty on
-   every row, or a `mine` row that states no owner, means the panel is reading
-   a member name the server no longer emits: the cell then draws permanently
+   **Expect.** The header row reads `Layer`, `Source`, `Visibility`, `Trust`,
+   and `Last ingest`. The `reg` row's Source cell carries a `local` chip with
+   its path, and the `gl` and `mine` rows carry a `git` chip with `main` beside
+   it and the repository beneath. The `mine` row states `order 3 · owner
+   alice@acme.com` under its name. The number is the row's place in the
+   precedence order the table draws, counted from the top, rather than the
+   stored order the list printed, as "Changing the order" in
+   `docs/deployment/content/layers.md` states; the `reg` and `gl` rows read
+   `order 1` and `order 2`. A row that reads its stored order, such as `order
+   40`, is the defect. The owner marker is the class the panel reads from
+   `user_defined` and `owner`. The `mine` row's Visibility cell carries a
+   `user: alice@acme.com` marker, which the panel reads from `users`. The `reg`
+   and `gl` rows are public, so each carries the `public` marker. The `Last
+   ingest` cell reads a relative age for `reg` and `never` for the two git
+   rows, neither of which has ingested. A column that renders empty on every
+   row, or a `mine` row that states no owner, means the panel is reading a
+   member name the server no longer emits: the cell then draws permanently
    empty and nothing in the page or the response reports it.
 
 **Cleanup.**
@@ -6925,16 +7009,21 @@ diff -r -x sync.lock "$WORK/fs-codex" "$WORK/srv-codex" && echo "IDENTICAL codex
 
 ```bash
 for h in cc codex; do
-  diff <(grep -v -e '^target:' -e '^last_synced_at:' "$WORK/fs-$h/.podium/sync.lock") \
-       <(grep -v -e '^target:' -e '^last_synced_at:' "$WORK/srv-$h/.podium/sync.lock") \
+  echo "$h delivery_record: fs=$(grep -c '^delivery_record:' "$WORK/fs-$h/.podium/sync.lock") srv=$(grep '^delivery_record:' "$WORK/srv-$h/.podium/sync.lock")"
+  diff <(grep -v -e '^target:' -e '^last_synced_at:' -e '^delivery_record:' "$WORK/fs-$h/.podium/sync.lock") \
+       <(grep -v -e '^target:' -e '^last_synced_at:' -e '^delivery_record:' "$WORK/srv-$h/.podium/sync.lock") \
     && echo "LOCKS IDENTICAL $h"
   grep -e '^    - id:' -e 'materialized_path:' "$WORK/fs-$h/.podium/sync.lock"
 done
 ```
 
-   **Expect.** `LOCKS IDENTICAL cc` and `LOCKS IDENTICAL codex`. Each lock
-   carries four entries in ascending `id` order, and both hooks carry an entry
-   of their own against the shared `materialized_path`
+   **Expect.** `cc delivery_record: fs=0 srv=delivery_record: 3` and the same
+   line for `codex`: a server-source sync that writes an artifact from a
+   version 3 delivery record records the top-level `delivery_record: 3`, and a
+   target that only a filesystem source served records none, so the comparison
+   leaves that member out. Then `LOCKS IDENTICAL cc` and `LOCKS IDENTICAL
+   codex`. Each lock carries four entries in ascending `id` order, and both
+   hooks carry an entry of their own against the shared `materialized_path`
    (`.claude/settings.json` under `claude-code`, `.codex/config.toml` under
    `codex`), as do both rules against `AGENTS.md` under `codex`. A lock whose
    entries are in layer order rather than ascending `id` order, or which
@@ -7073,14 +7162,15 @@ one algorithm and read by another, which no in-process test constructs.
    LOAD='{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"load_artifact","arguments":{"id":"close-reporting/variance"}}}'
    printf '%s\n%s\n' "$INIT" "$LOAD" | podium-mcp 2>/dev/null \
      | tail -1 | grep -o '"content_hash":"[^"]*"' | tail -1
-   head -n 3 "$WORK/srv.log"
+   head -n 2 "$WORK/srv.log"
+   grep 'rehash: ' "$WORK/srv.log"
    ```
 
    **Expect.** The first two lines of the server log are the standalone
    bootstrap's `standalone: wrote .../sync.yaml (defaults.registry: ...)` and
-   `standalone: wrote .../registry.yaml`, and the third reports the rewrite
-   over an empty store, `rehash: 0 rewritten, 0 already migrated, ...`. Each
-   line carries a timestamp prefix. The load prints
+   `standalone: wrote .../registry.yaml`, and the `grep` prints one line that
+   reports the rewrite over an empty store, `rehash: 0 rewritten, 0 already
+   migrated, ...`. Each line carries a timestamp prefix. The load prints
    one `content_hash`, of the form
    `"content_hash":"sha256:4e48811607d696dc8e97a071b696e2de25bd7f37cfcfa962007b58ef8511f3eb"`.
    Record the value as the served hash; the digest covers the scaffolded
@@ -7138,14 +7228,17 @@ one algorithm and read by another, which no in-process test constructs.
    rm -rf "$PODIUM_CACHE_DIR"
    printf '%s\n%s\n' "$INIT" "$LOAD" | podium-mcp 2>/dev/null | tail -1 \
      | python3 -c 'import sys,json; print(json.load(sys.stdin)["result"]["structuredContent"]["error"])'
+   grep 'close-reporting/variance@0.1.0' "$WORK/srv2.log" | grep -c 'trace_id='
    ```
 
    **Expect.** `grep -c rehash` prints `0`, because the marker is set. The
-   printed error begins with `materialize.content_hash_mismatch`, names
-   `close-reporting/variance`, and contains no `sha256:` digest, and
-   `$WORK/srv2.log` records the admission refusal with the artifact ID and its
-   version. A successful load here means the registry is not checking
-   stored-row admission.
+   printed error begins with `materialize.content_hash_mismatch` and carries
+   the fixed message the registry sets for that code, which names no artifact
+   and contains no `sha256:` digest, such as `The registry refused a stored row
+   whose bytes do not reproduce its stored content hash.`. The last count is
+   `1` or more: `$WORK/srv2.log` records the admission refusal with the
+   artifact ID, its version, and the request's trace ID. A successful load here
+   means the registry is not checking stored-row admission.
 
 6. Migrate the store and confirm the target rewrites the copied rows. The
    scenario's own server is stopped for the whole step, because no registry
@@ -7168,7 +7261,7 @@ one algorithm and read by another, which no in-process test constructs.
    podium admin migrate-to-standard --target-store=sqlite \
      --target-sqlite "$WORK/target.db" --target-objects "$WORK/target-objects" \
      --source-sqlite "$WORK/podium.db" --source-objects "$WORK/objects"
-   sqlite3 "$WORK/target.db" "select count(*) from data_migrations;"
+   sqlite3 "$WORK/target.db" "select count(*) from data_migrations where name in ('content-hash-framing','package-digest');"
    PODIUM_SQLITE_PATH="$WORK/target.db" PODIUM_FILESYSTEM_ROOT="$WORK/target-objects" \
      podium serve --standalone --no-embeddings --layer-path "$WORK/reg2" \
      --bind 127.0.0.1:8128 > "$WORK/target2.log" 2>&1 &
@@ -7184,15 +7277,14 @@ one algorithm and read by another, which no in-process test constructs.
 
    **Expect.** The command reports `manifests: 1` in its source plan, then
    `metadata migration complete (0 admin grant(s) preserved)` and `object
-   migration complete (4 blob(s))`. `select count(*) from data_migrations`
-   prints `0`, which is the
-   cleared marker. The target's start then logs
-   `rehash: 1 rewritten, 1 already migrated, 0 signature_unverified, 0
-   unreproducible, 0 body_missing, 0 body_unavailable (0 unread), 0 in
-   conflict, 0 in error, 0 event(s) not appended`: the copied row is the
-   rewritten one and the target's own row is the migrated one. The load prints
-   step 3's served hash. A summary line reporting `0 rewritten` means the
-   command did not clear the marker.
+   migration complete (4 blob(s))`. The count prints `0`: the migration removes
+   the records of the content-hash rewrite and of the package digest fill from
+   the target and no other record. The target's start then logs `rehash: 1
+   rewritten, 1 already migrated, 0 signature_unverified, 0 unreproducible, 0
+   body_missing, 0 body_unavailable (0 unread), 0 in conflict, 0 in error, 0
+   event(s) not appended`: the copied row is the rewritten one and the target's
+   own row is the migrated one. The load prints step 3's served hash. A summary
+   line reporting `0 rewritten` means the command did not clear the marker.
 
 7. Repair the scenario's own store and confirm the rewrite runs once. Deleting
    the marker row returns the store to the state a pre-upgrade store is in.
@@ -7735,10 +7827,12 @@ the edits run against the SQLite file a deployment holds.
    ```
 
    **Expect.** The `curl` and the empty-cache loads print
-   `materialize.content_hash_mismatch`, each naming only the artifact. The
-   warm-cache load prints `loaded`: the default `always-revalidate` bridge sends
-   a HEAD, the registry answers the unchanged stored hash without admission,
-   and the bridge serves the copy it fetched through the first, admitted load.
+   `materialize.content_hash_mismatch`, each with the fixed message the
+   registry sets for that code, which names no artifact and carries no
+   `sha256:` digest. The warm-cache load prints `loaded`: the default
+   `always-revalidate` bridge sends a HEAD, the registry answers the unchanged
+   stored hash without admission, and the bridge serves the copy it fetched
+   through the first, admitted load.
 
 5. Clear the stored `signature` and repeat the three loads. Restore the row.
 
@@ -9363,7 +9457,7 @@ silent while the start call runs.
    cat > "$WORK/pair.py" <<'PY'
    import os, sys, threading
    from podium import Client, DeviceCodeError
-   c = Client(registry="http://localhost:1")
+   c = Client(registry="http://localhost:1", verify_signatures="never")
    kw = dict(client_id=os.environ["CLIENT_ID"],
              device_authorization_endpoint=os.environ["DEVICE_URL"],
              token_endpoint=os.environ["TOKEN_URL"])
@@ -9385,6 +9479,13 @@ silent while the start call runs.
        print("REUSE", e.reason)
    PY
    ```
+
+   The client loads no artifact, so it is built with `verify_signatures="never"`.
+   Without it, the non-empty `PODIUM_SIGN_KEY_PATH` that the isolation block
+   exports counts as a configured key, so the default policy resolves to
+   `always`, and the constructor fails closed with
+   `config.signature_provider_unavailable` because no registry in this
+   scenario creates that file.
 
    **Expect.** `which podium` prints `$PODIUM_BIN/podium`, and
    `$WORK/pair.py` exists.
@@ -9409,7 +9510,7 @@ silent while the start call runs.
 3. Run the cancel path and do not visit the URL.
 
    ```bash
-   python3 "$WORK/pair.py" cancel
+   python3 -u "$WORK/pair.py" cancel
    ```
 
    **Expect.** Within about 3 s plus one poll interval the script prints
@@ -9419,7 +9520,7 @@ silent while the start call runs.
 4. Run the approve path again, and deny the request on the verification page.
 
    ```bash
-   python3 "$WORK/pair.py" approve
+   python3 -u "$WORK/pair.py" approve
    ```
 
    **Expect.** `REASON denied`, then `REUSE consumed`. `REASON failed` means
@@ -9531,22 +9632,49 @@ after the withdrawal, is the defect this scenario catches.
 
 **Steps.**
 
-1. Run the isolation block. Set up the S12 registry (layers `public-handbook`
-   with `public: true` and `eng-internal` with `groups: [engineering]`), the
-   runtime key, and the SCIM provisioning exactly as S12 steps 2 and 3 do, with
-   `PODIUM_BOOTSTRAP_ADMINS=carol@acme.com` exported before `podium serve`.
-   Replace every `8108` in those steps with `8139`, so this scenario binds
-   127.0.0.1:8139 rather than S12's port. Mint three tokens.
+1. Run the isolation block. Start an injected-session-token registry on
+   127.0.0.1:8139 with the runtime key and the SCIM provisioning of S12 step
+   3 and `carol@acme.com` as the bootstrap admin, mint three tokens, and
+   register the layers of S12 as carol: `public-handbook` public and
+   `eng-internal` visible to the `engineering` group. The layers are
+   registered through the API rather than declared in `registry.yaml` as S12
+   declares them, because the registry refuses a visibility update and a
+   reorder of a declared layer, and steps 4 to 6 make both.
 
    ```bash
+   mkdir -p "$WORK/pub/handbook" "$WORK/eng/deploy"
+   podium artifact scaffold --type agent --description "Company handbook" --force "$WORK/pub/handbook" > /dev/null
+   podium artifact scaffold --type skill --description "Engineering deploy" --force "$WORK/eng/deploy" > /dev/null
+   go -C "$PODIUM_REPO" run ./tools/minttoken --keys "$WORK/keys" >/dev/null 2>&1   # writes the keypair
+   podium admin runtime register --keys-file "$WORK/keys/runtimes.json" --issuer manual-runtime --algorithm RS256 --public-key-file "$WORK/keys/runtime-pub.pem"
+   export PODIUM_IDENTITY_PROVIDER=injected-session-token PODIUM_RUNTIME_KEYS_PATH="$WORK/keys/runtimes.json"
+   export PODIUM_OAUTH_AUDIENCE=https://podium.manual PODIUM_SCIM_TOKENS=scim-secret PODIUM_SCIM_STORE_PATH="$WORK/scim.json"
+   export PODIUM_BOOTSTRAP_ADMINS=carol@acme.com
+   podium serve --standalone --no-embeddings --bind 127.0.0.1:8139 > "$WORK/srv.log" 2>&1 &
+   SRV=$!
+   curl -s --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:8139/healthz
+   server_alive "$SRV" "$WORK/srv.log"
+   export PODIUM_REGISTRY=http://127.0.0.1:8139
+   ALICE_ID=$(curl -s -X POST -H "Authorization: Bearer scim-secret" -H "Content-Type: application/scim+json" \
+     -d '{"schemas":["urn:ietf:params:scim:schemas:core:2.0:User"],"userName":"alice@acme.com","active":true}' \
+     "$PODIUM_REGISTRY/scim/v2/Users" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
+   curl -s -o /dev/null -w '%{http_code}\n' -X POST -H "Authorization: Bearer scim-secret" -H "Content-Type: application/scim+json" \
+     -d '{"schemas":["urn:ietf:params:scim:schemas:core:2.0:Group"],"displayName":"engineering","members":[{"value":"'"$ALICE_ID"'"}]}' \
+     "$PODIUM_REGISTRY/scim/v2/Groups"
    ALICE=$(go -C "$PODIUM_REPO" run ./tools/minttoken --keys "$WORK/keys" --sub alice@acme.com --email alice@acme.com --groups engineering)
    BOB=$(go -C "$PODIUM_REPO" run ./tools/minttoken --keys "$WORK/keys" --sub bob@acme.com --email bob@acme.com)
    CAROL=$(go -C "$PODIUM_REPO" run ./tools/minttoken --keys "$WORK/keys" --sub carol@acme.com --email carol@acme.com)
    printf '%s' "$BOB" > "$WORK/bob.tok"
+   PODIUM_SESSION_TOKEN="$CAROL" podium layer register --registry "$PODIUM_REGISTRY" --id public-handbook --local "$WORK/pub" --public > /dev/null
+   PODIUM_SESSION_TOKEN="$CAROL" podium layer register --registry "$PODIUM_REGISTRY" --id eng-internal --local "$WORK/eng" --group engineering > /dev/null
+   for l in public-handbook eng-internal; do
+     PODIUM_SESSION_TOKEN="$CAROL" podium layer reingest --registry "$PODIUM_REGISTRY" "$l" > /dev/null; echo "$l reingest exit=$?"
+   done
    ```
 
-   **Expect.** The three tokens are non-empty, and `server_alive` reports the
-   server running.
+   **Expect.** `server_alive` reports the server running, the group request
+   prints `201`, the three tokens are non-empty, and both reingests print
+   `exit=0`.
 
 2. Open a stream as alice and as bob, each logging to a file.
 
@@ -9901,11 +10029,18 @@ receivers.
 selection under `trusted-headers`, and the receiver CRUD and delivery path
 through the compiled binary.
 
-**Prerequisites.** Local Postgres and MinIO from `make services-up`, plus
-`test.env` (Postgres DSN, S3 settings), `psql`, `openssl`, and `python3`. Skip
-if any is absent. Go on macOS verifies TLS against the system keychain and
-ignores `SSL_CERT_FILE`, so on macOS run step 6 only after trusting
-`$WORK/sink.pem` in the login keychain, or run the scenario on Linux.
+**Prerequisites.** Docker with the `pgvector/pgvector:pg16` image and the
+`pgsty/minio` and `pgsty/mc` images that `docker-compose.yml` pins by digest,
+which the steps name with the same digests, plus `openssl` and `python3`. Skip
+if any is absent. The scenario starts its own Postgres container
+`podium-s86-pg-<pid>` on 127.0.0.1:8682 and its own MinIO container
+`podium-s86-minio-<pid>` on 127.0.0.1:8683, where `<pid>` is the scenario
+shell's PID, runs `psql` inside the Postgres container, and removes both
+containers at the end, so the `make services-up` stack stays as it was. The
+registry binds 127.0.0.1:8184 and the two listeners bind 127.0.0.1:9541 and
+127.0.0.1:9542. The registry trusts the listeners' self-signed certificate
+through `SSL_CERT_FILE`, which the Go runtime reads on Linux and on macOS, so
+the scenario changes no system trust store.
 
 **Why by hand.** An operator reads the raw POST bodies and `X-Podium-Signature`
 headers at both listeners side by side, together with the two
@@ -9915,15 +10050,26 @@ catches.
 
 **Steps.**
 
-1. Run the isolation block. Start services, load the environment, and create a
-   self-signed certificate for `127.0.0.1` that both listeners share.
+1. Run the isolation block. Start the Postgres and MinIO containers, export
+   the store settings, and create a self-signed certificate for `127.0.0.1`
+   that both listeners share.
 
    ```bash
-   (cd "$PODIUM_REPO" && make services-up)
-   set -a; source $PODIUM_REPO/test.env; set +a
-   export PODIUM_REGISTRY_STORE=postgres
-   export PODIUM_OBJECT_STORE=s3
    export SFX="$$"
+   S86PG="podium-s86-pg-$SFX" S86S3="podium-s86-minio-$SFX"
+   docker run -d --name "$S86PG" -e POSTGRES_USER=podium -e POSTGRES_PASSWORD=podium -e POSTGRES_DB=podium \
+     -p 127.0.0.1:8682:5432 pgvector/pgvector:pg16 > /dev/null
+   docker run -d --name "$S86S3" -e MINIO_ROOT_USER=minioadmin -e MINIO_ROOT_PASSWORD=minioadmin \
+     -p 127.0.0.1:8683:9000 pgsty/minio:RELEASE.2026-08-04T00-00-00Z@sha256:b6bfe7239bfc83fb90d31612d9704d86039dd714f7904b3f1ad68f211e602372 server /data > /dev/null
+   until docker exec "$S86PG" pg_isready -U podium -d podium -q; do sleep 1; done; sleep 2
+   until curl -sf -o /dev/null http://127.0.0.1:8683/minio/health/ready; do sleep 1; done
+   docker run --rm --network "container:$S86S3" --entrypoint /bin/sh pgsty/mc:RELEASE.2026-09-16T00-00-00Z@sha256:cfc83108c3abb371f8fb84d99c1fdc88f8c237e022409b0081fb7c0a3be634dd \
+     -c 'mc alias set m http://127.0.0.1:9000 minioadmin minioadmin > /dev/null && mc mb m/podium' > /dev/null
+   export PODIUM_REGISTRY_STORE=postgres PODIUM_OBJECT_STORE=s3
+   export PODIUM_POSTGRES_DSN="postgres://podium:podium@127.0.0.1:8682/podium?sslmode=disable"
+   export PODIUM_S3_ENDPOINT=http://127.0.0.1:8683 PODIUM_S3_BUCKET=podium PODIUM_S3_REGION=us-east-1 \
+     PODIUM_S3_ACCESS_KEY_ID=minioadmin PODIUM_S3_SECRET_ACCESS_KEY=minioadmin \
+     PODIUM_S3_FORCE_PATH_STYLE=true
    openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=127.0.0.1" \
      -addext "subjectAltName=IP:127.0.0.1" \
      -keyout "$WORK/sink.key" -out "$WORK/sink.pem"
@@ -9942,7 +10088,9 @@ catches.
    srv.serve_forever()
    EOF
    python3 "$WORK/sink.py" 9541 "$WORK/sink.pem" "$WORK/sink.key" > "$WORK/carol-sink.log" 2>&1 &
+   SINK_A=$!
    python3 "$WORK/sink.py" 9542 "$WORK/sink.pem" "$WORK/sink.key" > "$WORK/bob-sink.log" 2>&1 &
+   SINK_B=$!
    ```
 
    **Expect.** Both listeners are running, and both log files are empty.
@@ -9983,13 +10131,14 @@ catches.
    through an explicit branch, so the block behaves the same under bash and zsh.
 
 3. dave provisions the `globex` tenant, and the operator seeds bob's admin grant
-   in it directly in Postgres. No API grants a new tenant's first admin.
+   in it directly in Postgres, through `psql` inside the Postgres container. No
+   API grants a new tenant's first admin.
 
    ```bash
    as "dave-$SFX@acme.com" default -X POST "$PODIUM_REGISTRY/v1/admin/tenants" \
      -H 'Content-Type: application/json' -d "{\"name\":\"globex-$SFX\"}" | tee "$WORK/tenant.json"
    GLOBEX_ID=$(sed '$d' "$WORK/tenant.json" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
-   psql "$PODIUM_POSTGRES_DSN" -c "INSERT INTO \"org_$GLOBEX_ID\".admin_grants (user_id, org_id, granted_at) VALUES ('bob-$SFX@globex.com', '$GLOBEX_ID', now());"
+   docker exec "$S86PG" psql -U podium -d podium -c "INSERT INTO \"org_$GLOBEX_ID\".admin_grants (user_id, org_id, granted_at) VALUES ('bob-$SFX@globex.com', '$GLOBEX_ID', now());"
    ```
 
    **Expect.** The provisioning request returns HTTP 201 with the tenant's ID,
@@ -10052,6 +10201,14 @@ catches.
    200. `carol-sink.log` holds a `SIG` line with a non-empty signature and a
    `BODY` line whose `event` is `layer.config_changed` and whose `data.layer`
    names both layers. `bob-sink.log` is empty.
+
+**Cleanup.**
+
+```bash
+kill "$SRV" "$SINK_A" "$SINK_B" 2>/dev/null; wait "$SRV" "$SINK_A" "$SINK_B" 2>/dev/null
+docker rm -f -v "$S86PG" "$S86S3" > /dev/null
+rm -rf "$WORK"
+```
 
 ---
 
@@ -11008,11 +11165,19 @@ deactivated tenant and a tenant that holds a layer row without artifacts.
 
    ```bash
    migrate > "$WORK/migrate2.out"
-   diff "$WORK/migrate1.out" "$WORK/migrate2.out" && echo "same rows"
+   diff <(grep -v ': attestation record ' "$WORK/migrate1.out") \
+        <(grep -v ': attestation record ' "$WORK/migrate2.out") && echo "same rows"
+   echo "first run written: $(grep -c ': attestation record written$' "$WORK/migrate1.out")"
+   echo "re-run left: $(grep -c ': attestation record left$' "$WORK/migrate2.out")"
    ```
 
-   **Expect.** `same rows`. Any `diff` output means the re-run is not
-   idempotent (§13.4).
+   **Expect.** `same rows`, `first run written: 3`, and `re-run left: 3`. The
+   command prints, for each layer, whether it wrote, replaced, or left the
+   target's attestation record, so those lines differ between the runs by
+   design and the `diff` leaves them out: the first run writes each record
+   into a target that held no row for the layer, and the re-run leaves the
+   record the first run copied. Any other `diff` output means the re-run is
+   not idempotent (§13.4).
 
 7. Serve the target in multi-tenant mode. As a caller in each tenant, search
    for `service`, which matches every skill's description. As dave, load
@@ -11217,11 +11382,15 @@ service is required.
    command or the store.
 
 7. **Positive control: a single-tenant public-mode registry starts.** Drop the
-   multi-tenant and identity settings and serve in public mode.
+   multi-tenant and identity settings and serve in public mode on a store of
+   its own. Step 5's store recorded a start with a request-time identity
+   verifier, and a later start that installs none, as public mode does, is
+   refused with `config.identity_provider_removed` on that store, so this
+   control starts on a new one.
 
    ```bash
    unset PODIUM_MULTI_TENANT PODIUM_IDENTITY_PROVIDER PODIUM_RUNTIME_KEYS_PATH PODIUM_OAUTH_AUDIENCE
-   PODIUM_PUBLIC_MODE=true podium serve --standalone --no-embeddings --bind 127.0.0.1:8202 > "$WORK/pub.log" 2>&1 &
+   PODIUM_SQLITE_PATH="$WORK/pub.db" PODIUM_PUBLIC_MODE=true podium serve --standalone --no-embeddings --bind 127.0.0.1:8202 > "$WORK/pub.log" 2>&1 &
    SRV=$!
    curl -s --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:8202/healthz
    server_alive "$SRV" "$WORK/pub.log"
@@ -11394,9 +11563,9 @@ when the lower layer publishes `ops/x`, or `exit=0` from the filesystem sync is
 the defect this scenario catches. The cache loads confirm the upgrade note the
 CHANGELOG gives operators.
 
-**Prerequisites.** Built `podium` and `podium-mcp` binaries on `PATH`, a Go
-toolchain, and a checkout whose history holds the `v0.5.2` tag, a release that
-still serves `extends:`.
+**Prerequisites.** Built `podium` and `podium-mcp` binaries on `PATH`, `jq`, a
+Go toolchain, and a checkout whose history holds the `v0.5.2` tag, a release
+that still serves `extends:`.
 
 **Steps.**
 
@@ -11510,11 +11679,12 @@ still serves `extends:`.
      curl -s "$URL/v1/load_artifact?id=$ID" \
        | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["id"], d["version"], "extends_pin" in d)'
    done
-   curl -s "$URL/v1/load_artifact?id=ops/c&version=2.0.0" | grep -o 'registry.not_found'
+   curl -s "$URL/v1/load_artifact?id=ops/c&version=2.0.0" | jq -r .code
    curl -s -o /dev/null -w 'head %{http_code}\n' -I "$URL/v1/load_artifact?id=ops/c&version=2.0.0"
    curl -s "$URL/v1/search_artifacts?query=Team" \
      | python3 -c 'import json,sys; print(sorted((r["id"], r["version"]) for r in json.load(sys.stdin)["results"]))'
    podium impact --registry "$URL" ops/base
+   curl -s "$URL/v1/load_artifact?id=ops/c&version=1.0.0" | jq -r '"content_hash " + .content_hash'
    curl -s -D - -o /dev/null "$URL/v1/load_artifact?id=ops/c" | grep -i '^etag'
    ```
 
@@ -11523,9 +11693,12 @@ still serves `extends:`.
    The loads print `ops/c 1.0.0 False` and `ops/x 1.0.0 False`. The exact load
    prints `registry.not_found`, and the HEAD prints `head 404`. The search
    lists `('ops/c', '1.0.0')` and no `2.0.0`. `impact ops/base` lists no
-   dependent. The `ETag` header is the quoted content hash of `ops/c` 1.0.0
-   with nothing folded in. `2.0.0` from any path, `head 304`, or an `ops/c`
-   dependent of `ops/base` means a retired row is still served.
+   dependent. The `ETag` header reads `"<content_hash>+<fingerprint>"`, where
+   `<content_hash>` is the value the `content_hash` line prints for `ops/c`
+   1.0.0 and `<fingerprint>` is 32 lowercase hexadecimal digits. A content-hash
+   part that differs from the printed `content_hash` means a hash of `ops/base`
+   was folded in. `2.0.0` from any path, `head 304`, or an `ops/c` dependent
+   of `ops/base` means a retired row is still served.
 
 6. Read the reingest body over HTTP, then publish a new `ops/x` from the
    lower layer.
@@ -13753,20 +13926,45 @@ so it needs no embedding provider, and it binds 127.0.0.1:8176.
    no count and shows `No overlapping artifacts` in a dashed card.
 
 3. Switch the appearance between Light and Dark with the appearance control
-   in the top bar, and repeat steps 1 and 2 in each theme. Then stop the
-   server.
+   in the top bar, and repeat steps 1 and 2 in each theme.
+
+   **Expect.** In both themes every bar, dot, pill, and tinted row is visible
+   against its ground, and no message line runs past the accent box (a long
+   line ends in an ellipsis and shows in full on hover).
+
+4. Add five more pairs of overlapping skills, so the list holds more entries
+   than its card shows, reingest both layers, and reload the Similarity page.
+   Scroll the list to its end and select the last entry. Then stop the server.
+
+   ```bash
+   skill team ops/restart-gateway "Restart the payment gateway after a failed deploy and confirm its health checks pass."
+   skill shared ops/gateway-restart "Restart the payment gateway after a failed rollout and confirm its health checks pass."
+   skill team ops/rotate-certs "Rotate the TLS certificates of the public load balancer before they expire next week."
+   skill shared ops/cert-rotation "Rotate the TLS certificates of the internal load balancer before they expire next week."
+   skill team eng/triage-flaky "Triage a flaky integration test by rerunning it with verbose logs and bisecting recent commits."
+   skill shared eng/flaky-triage "Triage a flaky end-to-end test by rerunning it with verbose logs and bisecting recent commits."
+   skill team hr/onboard-contractor "Prepare accounts, hardware, and building access for a contractor starting on Monday."
+   skill shared hr/contractor-onboarding "Prepare accounts, hardware, and building access for a vendor starting on Monday."
+   skill team sales/renewal-quote "Draft a renewal quote for an enterprise customer from last year's contract and usage."
+   skill shared sales/quote-renewal "Draft a renewal quote for a strategic customer from last year's contract and usage."
+   for L in team shared; do podium layer reingest --registry http://127.0.0.1:8176 "$L" > /dev/null; echo "$L exit=$?"; done
+   ```
+
+   After the page has been read in both themes:
 
    ```bash
    kill "$SRV"; wait "$SRV" 2>/dev/null
    ```
 
-   **Expect.** In both themes every bar, dot, pill, and tinted row is visible
-   against its ground, no message line runs past the accent box (a long line
-   ends in an ellipsis and shows in full on hover), and the list scrolls
-   without moving the detail beside it when the window is short enough to
-   make it scroll.
+   **Expect.** Both reingests print `exit=0`. The sidebar figure and the badge
+   read `12` and `12 ARTIFACTS`. The list and the detail share one card of
+   fixed height, and the list overflows it: the list scrolls inside the card
+   while the detail beside it stays where it is, and the detail of the last
+   entry, once selected, stands beside the list's end. A list that grows the
+   card, or a scroll that moves the detail with the list, is the defect, in
+   either theme.
 
-**Cleanup.** `rm -rf "$WORK"`. Step 3 stops the server.
+**Cleanup.** `rm -rf "$WORK"`. Step 4 stops the server.
 
 ---
 
@@ -14353,14 +14551,17 @@ rm -rf "$WORK"
 
    ```bash
    HASH=$(curl -s "$U/v1/load_artifact?id=team/notes" | jq -r .content_hash)
+   ET=$(curl -s -D - -o /dev/null "$U/v1/load_artifact?id=team/notes" | tr -d '\r' | sed -n 's/^[Ee][Tt][Aa][Gg]: //p')
+   echo "hash $HASH"; echo "etag $ET"
    curl -s -I "$U/v1/load_artifact?id=team/notes" | grep -i '^x-podium-deprecation-warning'
-   curl -s -o /dev/null -w '%{http_code}\n' -H "If-None-Match: \"$HASH\"" "$U/v1/load_artifact?id=team/notes"
-   curl -s -o /dev/null -w '%{http_code}\n' -H "If-None-Match: \"$HASH\"" "$U/v1/load_artifact?id=team/notes&version=1.0.0"
+   curl -s -o /dev/null -w 'latest %{http_code}\n' -H "If-None-Match: $ET" "$U/v1/load_artifact?id=team/notes"
+   curl -s -o /dev/null -w 'pinned %{http_code}\n' -H "If-None-Match: $ET" "$U/v1/load_artifact?id=team/notes&version=1.0.0"
+   curl -s -o /dev/null -w 'pinned bare hash %{http_code}\n' -H "If-None-Match: \"$HASH\"" "$U/v1/load_artifact?id=team/notes&version=1.0.0"
    { podium artifact show --version 1.0.0 --registry "$U" team/notes >/dev/null; } 2>&1 | grep -c warning
    kill "$SRV"; wait "$SRV" 2>/dev/null
    ```
 
-   **Expect.** The `HEAD` prints an `X-Podium-Deprecation-Warning` line carrying the same warning. The latest `GET` with the matching validator prints `200`, and the pinned one prints `304`. The pinned `show` prints `0` warning lines.
+   **Expect.** The `etag` line reads `"<hash>+<fingerprint>"`, where `<hash>` is the value on the `hash` line and `<fingerprint>` is 32 lowercase hexadecimal digits. The `HEAD` prints an `X-Podium-Deprecation-Warning` line carrying the same warning. The latest `GET` that sends the entity tag the registry published prints `latest 200`, because a load that carries a deprecation warning receives the full response even when its validator matches, and the pinned one prints `pinned 304`. The bare content hash matches no response, so the last request prints `pinned bare hash 200`. The pinned `show` prints `0` warning lines.
 
 **Cleanup.**
 
@@ -18359,7 +18560,7 @@ floor.
    stop
    printf '{"mode":"require","require_types":["hook"]}\n' > "$WORK/floor.json"
    serve 2
-   grep 'tenant trust floor makes the trust policy of layer finance' "$WORK/srv2.log" | sed 's/.*warning: //' | cut -c1-200
+   grep 'tenant trust floor makes the trust policy of layer finance' "$WORK/srv2.log" | sed 's/.*warning: //'
    floor
    podium layer reingest finance > "$WORK/reingest5.txt" 2>&1
    msg < "$WORK/reingest5.txt"
@@ -18535,7 +18736,7 @@ on `PATH`. The scenario makes no outside call: `attest init` runs with
    ```bash
    podium artifact scaffold --type skill --description "Print a report in the auxiliary ledger format" "$WORK/src/skills/finance/aux" > /dev/null
    podium attest --root skills --out "$WORK/wt" 2> "$WORK/wt.err" > /dev/null; echo "exit=$?"
-   sed "s|$WORK|\$WORK|g" "$WORK/wt.err" | cut -c1-120
+   sed "s|$WORK|\$WORK|g" "$WORK/wt.err"
    rm -rf "$WORK/src/skills/finance/aux"
    ```
 
@@ -18617,7 +18818,7 @@ on `PATH`. The scenario makes no outside call: `attest init` runs with
    git update-ref refs/remotes/origin/main HEAD
    git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
    unset GH_TOKEN GITHUB_TOKEN
-   HTTPS_PROXY=http://127.0.0.1:1 podium attest init --root skills 2>&1 | cut -c1-140; echo "exit=$?"
+   HTTPS_PROXY=http://127.0.0.1:1 podium attest init --root skills 2>&1; echo "exit=$?"
    ls .github/workflows
    ```
 
@@ -18681,7 +18882,7 @@ on `PATH`. The scenario makes no outside call: `attest init` runs with
     podium attest init --root skills --root skills > /dev/null 2>&1; echo "exit=$?"
     (cd skills && podium attest init > /dev/null 2>&1); echo "exit=$?"
     git remote set-url origin https://git.acme.com/acme/finance-skills.git
-    podium attest init --root skills --force > /dev/null 2> "$WORK/i2.err"; echo "exit=$?"; cut -c1-160 "$WORK/i2.err"
+    podium attest init --root skills --force > /dev/null 2> "$WORK/i2.err"; echo "exit=$?"; cat "$WORK/i2.err"
     ```
 
     **Expect.** `exit=1` with an error that the file exists and that `--force`
@@ -19400,11 +19601,16 @@ installs each SDK from the checkout and reads what the program prints.
 
 **Prerequisites.** `git`, `python3` 3.10 or later, Node.js 22.22.2 or later in
 the 22 line, 24.15.0 or later in the 24 line, or 26 or later, with `npm`,
-`curl`, and `cosign` (run with 3.0.6) on `PATH`. Step 2 installs the Python SDK
-and its `verify` extra from PyPI into a virtual environment under `$WORK`, and
+`curl`, and `cosign` (run with 3.0.6) on `PATH`. Step 2 copies the checkout's
+`sdks/podium-py` into `$WORK` and installs the copy with its `verify` extra
+into a virtual environment under `$WORK`, so the build writes its `build/`,
+`podium_sdk.egg-info`, and `podium/_version.py` into the copy rather than the
+checkout, and pip takes only the dependencies from PyPI. Step 2 also installs
 the TypeScript SDK's packages from npm into the checkout's
 `sdks/podium-ts/node_modules`, which includes the `@sigstore` packages the
-TypeScript client loads for any policy above `none`.
+TypeScript client loads for any policy above `none`. Those packages declare
+Node `^22.22.2 || ^24.15.0 || >=26.0.0`, and `npm ci` prints `EBADENGINE`
+warnings under an older Node.
 
 **Steps.**
 
@@ -19415,18 +19621,22 @@ TypeScript client loads for any policy above `none`.
 
    ```bash
    python3 -m venv "$WORK/venv"
-   "$WORK/venv/bin/pip" install -q "$PODIUM_REPO/sdks/podium-py[verify]"
+   cp -R "$PODIUM_REPO/sdks/podium-py" "$WORK/podium-py"
+   rm -rf "$WORK/podium-py/build" "$WORK/podium-py"/*.egg-info
+   "$WORK/venv/bin/pip" install -q "$WORK/podium-py[verify]"
    PY="$WORK/venv/bin/python"
    (cd "$PODIUM_REPO/sdks/podium-ts" && npm ci --no-audit --no-fund > /dev/null)
    "$PODIUM_REPO/sdks/podium-ts/node_modules/.bin/tsc" "$PODIUM_REPO/sdks/podium-ts/src/index.ts" --outDir "$WORK/sdk" \
      --module nodenext --moduleResolution nodenext --target es2024 --skipLibCheck > /dev/null; echo "tsc exit=$?"
    ln -s "$PODIUM_REPO/sdks/podium-ts/node_modules" "$WORK/sdk/node_modules"
-   "$PY" -c 'import podium, sys; print("podium-py from", "checkout" if sys.argv[1] in podium.__file__ else podium.__file__)' "$PODIUM_REPO/sdks/podium-py" 2>/dev/null || "$PY" -c 'import podium; print("podium-py installed")'
+   "$PY" -c 'import podium, sys; print("podium-py from", "venv" if podium.__file__.startswith(sys.argv[1]) else podium.__file__)' "$WORK/venv" 2>/dev/null || "$PY" -c 'import podium; print("podium-py installed")'
    ```
 
    **Expect.** `tsc` prints type diagnostics, if any, and writes the JavaScript;
    the `tsc exit=` value does not matter as long as `$WORK/sdk/index.js` exists.
-   The last line names `podium-py`.
+   The last line is `podium-py from venv`: the SDK was imported from the copy
+   installed in the virtual environment. A line that names a path under the
+   checkout means the checkout's package was imported instead.
 
 3. Create key pairs `A` and `B`, a repository signed with `A`, a local layer
    `team` with one unsigned skill, and the policy files of S147 step 2, with a
@@ -20344,9 +20554,9 @@ container on 127.0.0.1:8670 so stopping it affects no other run, and binds
    ```bash
    docker stop "$PG" > /dev/null
    TP="00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
-   for path in "v1/load_artifact?id=ops/greet" "v1/search_artifacts?query=greet" "v1/quota" "v1/layers"; do
-     st=$(curl -s -o "$WORK/body.json" -w '%{http_code}' -H "traceparent: $TP" "$URL/$path")
-     echo "$path $st $(jq -c '{code, message, trace_id}' "$WORK/body.json")"
+   for rpath in "v1/load_artifact?id=ops/greet" "v1/search_artifacts?query=greet" "v1/quota" "v1/layers"; do
+     st=$(curl -s -o "$WORK/body.json" -w '%{http_code}' -H "traceparent: $TP" "$URL/$rpath")
+     echo "$rpath $st $(jq -c '{code, message, trace_id}' "$WORK/body.json")"
      echo "  leaked terms: $(grep -i -c -E '8670|127\.0\.0\.1|dial|refused|postgres|pgx|sql|org_|select ' "$WORK/body.json")"
    done
    grep -c '4bf92f3577b34da6a3ce929d0e0e4736' "$WORK/srv.log"
@@ -20367,7 +20577,7 @@ container on 127.0.0.1:8670 so stopping it affects no other run, and binds
 
 ```bash
 kill "$SRV"; wait "$SRV" 2>/dev/null
-docker rm -f "$PG" > /dev/null
+docker rm -f -v "$PG" > /dev/null
 rm -rf "$WORK"
 ```
 
@@ -20917,6 +21127,7 @@ source column, which an operator reads during an upgrade.
      t0=$(date +%s); kill "$SRV"; wait "$SRV"; rc=$?; t1=$(date +%s)
      echo "$to: stop took $((t1 - t0))s, exit $rc"
      kill "$EV" 2>/dev/null; wait "$EV" 2>/dev/null
+     echo "shutting down lines: $(grep -c 'podium-server shutting down' "$WORK/stop-$to.log")"
      tail -n 2 "$WORK/stop-$to.log"
    done
    unset PODIUM_CONFIG_FILE PODIUM_SHUTDOWN_TIMEOUT
@@ -20924,14 +21135,15 @@ source column, which an operator reads during an upgrade.
 
    **Expect.** `3s: stop took 3s, exit 1`, and a default stop of about 15
    seconds with `exit 1`, so the deadline bounds the drain of the open request
-   and a drain that the deadline ends exits with status 1. Each log reads
-   `podium-server shutting down` before the process exits, and one of its
-   last two lines starts with `shutdown: stopped waiting` after the log
-   timestamp and names `GET /v1/events` with no query string. The
-   configuration reference states that line, the method and path it names,
-   and the exit status. A stop that ends at once means the stream was not
-   held, a `3s` stop that takes 15 seconds means the setting was not applied,
-   and a log whose last two lines name no `GET /v1/events` is the defect.
+   and a drain that the deadline ends exits with status 1. Each stop prints
+   `shutting down lines: 1`, so its log reads `podium-server shutting down`
+   before the process exits, and one of its last two lines starts with
+   `shutdown: stopped waiting` after the log timestamp and names `GET
+   /v1/events` with no query string. The configuration reference states that
+   line, the method and path it names, and the exit status. A stop that ends at
+   once means the stream was not held, a `3s` stop that takes 15 seconds means
+   the setting was not applied, and a log whose last two lines name no `GET
+   /v1/events` is the defect.
 
 **Cleanup.**
 
@@ -21293,6 +21505,7 @@ operator content, look correct at a glance.
    podium sync > /dev/null 2> "$WORK/s5.err"; echo "sync exit=$?"
    sed "s|$WORK/||" "$WORK/s5.err"
    podium init --registry "$WORK/reg" --harness codex > /dev/null 2> "$WORK/s5i.err"; echo "init exit=$?"
+   sed "s|$WORK/||" "$WORK/s5i.err"
    find "$WORK/proj2" "$WORK/shared" -mindepth 1 | sed "s|$WORK/||" | sort
    cd "$WORK"
    ```
