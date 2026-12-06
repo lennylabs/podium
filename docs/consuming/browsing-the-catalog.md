@@ -325,7 +325,11 @@ on-disk layout matches what the harness expects.
 | `version` | Optional. Default is `latest`, resolved to the most recently ingested non-deprecated version of the caller's serving layer. A pinned version resolves within the same layer, so a version that only another layer holds is not found. |
 | `session_id` | Optional, at most 256 bytes; a longer one is refused with `registry.invalid_argument`. The first `latest` lookup within a session records the serving layer and the version, and later lookups of the same ID in the session reuse that copy while its layer stays visible to the caller, so the host sees a consistent snapshot across the session. A session belongs to one tenant and one caller, so another caller that sends the same `session_id` does not reuse the recorded copy. |
 | `harness` | Optional. Per-call adapter override. Pass `none` to get the canonical layout regardless of the server's default `PODIUM_HARNESS`. |
-| `destination` | Optional. Materialization root for this call, overriding the server's `PODIUM_MATERIALIZE_ROOT`. |
+
+The arguments carry no destination. The MCP server writes under its configured
+`PODIUM_MATERIALIZE_ROOT`, so the model cannot direct a write to a path of its
+choosing. When the root is `none`, the call returns the manifest body with an
+empty `materialized_at` and writes no file.
 
 The result carries `layer`, the layer whose copy was served, and `overrides`, the
 visible layers below it that hold a copy of the ID, highest precedence first.

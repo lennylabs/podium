@@ -64,7 +64,8 @@ directory may contain.
 | `rule` and `mcp-server` | Dropped. The adapter renders a `rule` as a single file or an injected block and an `mcp-server` as a config-merge fragment, so those layouts have no place for bundled files. |
 
 With `--harness none`, every artifact type, including `rule` and `mcp-server`,
-writes its bundled files under `<destination>/<artifact-id>/`.
+writes its bundled files under `<root>/<artifact-id>/`, where `<root>` is the
+sync target or the MCP server's `PODIUM_MATERIALIZE_ROOT`.
 
 A marketplace rendering carries bundled files for its `skill` and `hook`
 components. It also carries them for a `rule` on the Claude marketplace, where a
@@ -398,7 +399,9 @@ every harness.
 3. Set `PODIUM_REGISTRY` to the server URL and `PODIUM_HARNESS` to the adapter
    value from [Supported harnesses](#supported-harnesses).
 4. Set `PODIUM_MATERIALIZE_ROOT` to the directory `load_artifact` writes into,
-   usually the workspace root.
+   usually the workspace root, or to `none` on a host with no project
+   directory, such as Claude Desktop. The MCP server refuses to start without
+   it.
 5. Set `PODIUM_SIGNATURE_PROVIDER` to `registry-managed` and
    `PODIUM_SIGNATURE_VERIFY_KEY` to the registry's public key. A
    [standalone registry](#standalone-registry) consumer skips this step.
@@ -413,13 +416,18 @@ When the harness spawns `podium-mcp`, the agent gains the meta-tools that
 
 ### Where `load_artifact` writes
 
-`load_artifact` writes an artifact's files under the `destination` argument of
-the call, or under `PODIUM_MATERIALIZE_ROOT` when the call passes none. The
+`load_artifact` writes an artifact's files under `PODIUM_MATERIALIZE_ROOT`. The
 harness adapter's paths are relative to that root, so with `claude-code` and the
 root set to the workspace, a skill lands at
 `<workspace>/.claude/skills/<name>/SKILL.md`. A relative root resolves against
-the working directory of the `podium-mcp` process, and the `materialized_at`
-paths the tool returns are absolute.
+the working directory of the `podium-mcp` process when it starts, and the
+`materialized_at` paths the tool returns are absolute.
+
+The root comes from the host configuration alone. The `load_artifact`
+arguments carry no destination, so the model cannot direct a write to a path of
+its choosing. A hook entry or an `mcp-server` entry in a harness settings file
+runs commands, and a destination the model chose could place such a file
+outside the project.
 
 Several artifacts can write into one shared file: a rule injects a block into
 `AGENTS.md` or `GEMINI.md`, and a hook merges an entry into the harness's
@@ -440,11 +448,15 @@ Podium block and entry in the file from its selection. Otherwise, delete the
 entry, or the block between its `podium:begin` and `podium:end` markers, by
 hand.
 
-When neither the argument nor the variable is set, `load_artifact` returns the
-manifest body and writes no file. The recipes in the
-[harness reference](#harness-reference) set the variable to the workspace,
-where the harness reads its files. Remove it from the entry when the agent
-needs only the manifest body.
+`PODIUM_MATERIALIZE_ROOT` is required, and `podium-mcp` refuses to start with
+`config.invalid` when it is unset or empty. The value `none` selects
+content-only loads: `load_artifact` fetches and verifies the artifact, returns
+its manifest body with an empty `materialized_at`, runs no adapter or hook, and
+writes no file and no output record. Use `none` for a host that has no project
+directory, such as Claude Desktop, or whose files the agent does not read. A
+directory that is named `none` is written `./none`. The recipes in the
+[harness reference](#harness-reference) set the variable to the workspace for a
+harness with a project-level surface and to `none` for Claude Desktop.
 
 ### Environment variables
 
@@ -452,7 +464,7 @@ needs only the manifest body.
 |:--|:--|
 | `PODIUM_REGISTRY` | Registry source. The MCP server requires a server URL (`http://` or `https://`) and aborts startup with `config.filesystem_registry_unsupported` when given a filesystem path. `podium sync` accepts a URL or a filesystem path. |
 | `PODIUM_HARNESS` | Harness adapter to use. Pass `none` for canonical raw output. |
-| `PODIUM_MATERIALIZE_ROOT` | Optional. Default directory `load_artifact` writes into. A per-call `destination` argument overrides it. Unset, a call without `destination` writes no file. |
+| `PODIUM_MATERIALIZE_ROOT` | Required. The directory every `load_artifact` call writes into, or `none` for content-only loads that write no file. A relative path resolves against the working directory at startup, and `./none` names a directory called `none`. An unset or empty value refuses startup with `config.invalid`. The `--materialize-root` flag and the `materialize-root` config-file key take the same values. |
 | `PODIUM_OVERLAY_PATH` | Optional. Workspace local-overlay path. Falls back to `<workspace>/.podium/overlay/` when MCP roots resolve. |
 | `PODIUM_IDENTITY_PROVIDER` | `oauth-device-code` (developer hosts, default) or `injected-session-token` (managed runtimes). |
 | `PODIUM_OAUTH_AUTHORIZATION_ENDPOINT`, `PODIUM_OAUTH_TOKEN_URL` | Optional. The identity provider's device-authorization and token endpoints. Under `oauth-device-code`, the MCP server uses a cached `podium login` token, or runs the device-code flow, only when the authorization endpoint is set. The token endpoint defaults to the authorization endpoint followed by `/token`. |
@@ -486,6 +498,9 @@ wrote. A standalone recipe therefore omits `PODIUM_SIGNATURE_PROVIDER` and
 
 The following settings still need attention:
 
+- **Materialization root.** `PODIUM_MATERIALIZE_ROOT` is required with a
+  standalone registry as well. Set it to the workspace, or to `none` for
+  content-only loads.
 - **Harness.** The MCP server reads `PODIUM_HARNESS` and falls back to the
   `none` adapter. It does not read `defaults.harness` from `sync.yaml`, so a
   harness-native layout over the MCP path requires the variable.
@@ -592,6 +607,7 @@ the equivalent file on Windows or Linux.
       "env": {
         "PODIUM_REGISTRY": "https://podium.acme.com",
         "PODIUM_HARNESS": "claude-desktop",
+        "PODIUM_MATERIALIZE_ROOT": "none",
         "PODIUM_SIGNATURE_PROVIDER": "registry-managed",
         "PODIUM_SIGNATURE_VERIFY_KEY": "<registry public key, base64>"
       }
@@ -599,6 +615,10 @@ the equivalent file on Windows or Linux.
   }
 }
 ```
+
+Claude Desktop has no project directory, so the entry sets
+`PODIUM_MATERIALIZE_ROOT` to `none`. Each `load_artifact` call returns the
+manifest body to the conversation and writes no file.
 
 **Workspace sync.** `podium sync` has no project-level surface for Claude
 Desktop. Claude Desktop is a chat application with two on-disk install points:
@@ -687,10 +707,10 @@ where it runs, so an entry that the CLI reads sets `PODIUM_MATERIALIZE_ROOT` to
 `.`, with `cursor-agent` started at the workspace root. The editor and the CLI read
 the same project-level file, and under the CLI the recipe's `${workspaceFolder}`
 names a directory with that literal name under the working directory, so set
-the value for the client the project uses, or pass `destination` on each
-`load_artifact` call. The user-level
-`~/.cursor/mcp.json` applies to every project, so keep the variable in the
-project-level file, or pass `destination` on each `load_artifact` call.
+the value for the client the project uses. The user-level
+`~/.cursor/mcp.json` applies to every project, so keep a workspace root in the
+project-level file. An entry in the user-level file sets the variable to
+`none`, which returns the manifest body and writes no file.
 
 **Workspace sync.**
 
@@ -1005,8 +1025,8 @@ mcp_servers:
 
 `~/.hermes/config.yaml` applies to every project, so an absolute
 `PODIUM_MATERIALIZE_ROOT` makes every session write into that one workspace.
-Point it at the workspace the agent works in, or pass `destination` on each
-`load_artifact` call.
+Point it at the workspace the agent works in, or set it to `none` to return the
+manifest body without writing a file.
 
 **Workspace sync.**
 
