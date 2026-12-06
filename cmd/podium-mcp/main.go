@@ -223,10 +223,14 @@ type config struct {
 	// configuration-file equivalent) until loadConfig resolves it through
 	// resolveMaterializeRoot, after which it is an absolute path, or empty
 	// under none, where a load writes no file (§6.2, §6.6).
-	materializeRoot  string
-	sessionToken     string
-	sessionTokenFile string
-	overlayPath      string
+	materializeRoot string
+	// materializeRootSource names the setting that supplied materializeRoot,
+	// for a refusal of its value: the variable, the flag, or the
+	// configuration-file key with its path (applyFlagsAndConfig).
+	materializeRootSource string
+	sessionToken          string
+	sessionTokenFile      string
+	overlayPath           string
 	// §9.1 LocalSearchProvider: optional semantic backing for the
 	// workspace-overlay index. Both must name a backend (not "" / "none")
 	// to activate; otherwise the overlay stays BM25-only. Selected by the
@@ -342,6 +346,7 @@ func loadConfig(paths systemPaths) (*config, error) {
 		// §6.5: resolution-cache TTL for `latest`, default 30s.
 		resolutionTTL:          parseTTLSeconds(envDefault("PODIUM_CACHE_RESOLUTION_TTL_SECONDS", "30")),
 		materializeRoot:        os.Getenv("PODIUM_MATERIALIZE_ROOT"),
+		materializeRootSource:  materializeRootEnvSource,
 		sessionToken:           os.Getenv(tokenSource),
 		sessionTokenFile:       os.Getenv("PODIUM_SESSION_TOKEN_FILE"),
 		overlayPath:            os.Getenv("PODIUM_OVERLAY_PATH"),
@@ -403,7 +408,7 @@ func loadConfig(paths systemPaths) (*config, error) {
 	}
 	// Spec: §6.2 — the materialization root is required, and an unset or
 	// empty value refuses the start before any other check or side effect.
-	root, err := resolveMaterializeRoot(c.materializeRoot)
+	root, err := resolveMaterializeRoot(c.materializeRoot, c.materializeRootSource)
 	if err != nil {
 		return nil, err
 	}

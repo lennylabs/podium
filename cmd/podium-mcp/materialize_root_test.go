@@ -36,7 +36,7 @@ func TestResolveMaterializeRoot(t *testing.T) {
 		{raw: abs, want: abs},
 	}
 	for _, c := range cases {
-		got, err := resolveMaterializeRoot(c.raw)
+		got, err := resolveMaterializeRoot(c.raw, materializeRootEnvSource)
 		if c.refused {
 			if err != errMaterializeRootUnset {
 				t.Errorf("resolveMaterializeRoot(%q) error = %v, want errMaterializeRootUnset", c.raw, err)
@@ -55,7 +55,7 @@ func TestResolveMaterializeRoot(t *testing.T) {
 func TestResolveMaterializeRoot_RefusesTypingErrors(t *testing.T) {
 	t.Parallel()
 	for _, raw := range []string{" ", "none ", " none", "\tproj", "proj\n", "NONE", "None", "nOnE"} {
-		_, err := resolveMaterializeRoot(raw)
+		_, err := resolveMaterializeRoot(raw, materializeRootEnvSource)
 		if err == nil {
 			t.Errorf("resolveMaterializeRoot(%q) = nil error, want a refusal", raw)
 			continue
@@ -97,6 +97,37 @@ func TestApplyFlagsAndConfig_EmptyMaterializeRootIsUnset(t *testing.T) {
 		}
 		if c.materializeRoot != tc.want {
 			t.Errorf("%s: materializeRoot = %q, want %q", tc.name, c.materializeRoot, tc.want)
+		}
+	}
+}
+
+// Spec: §6.2 — a refusal of a whitespace or miscased value names the setting
+// that supplied it: the flag, the configuration-file key with its path, or the
+// variable. A valid variable under a bad flag or key does not take the blame,
+// and an empty flag leaves the variable as the source.
+func TestApplyFlagsAndConfig_RecordsTheMaterializeRootSource(t *testing.T) {
+	t.Setenv("PODIUM_CONFIG", "")
+	badKey := filepath.Join(t.TempDir(), "c.yaml")
+	if err := os.WriteFile(badKey, []byte("materialize-root: NONE\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	keySource := "the materialize-root configuration-file key (" + badKey + ")"
+	for _, tc := range []struct {
+		name, env string
+		args      []string
+		want      string
+	}{
+		{"bad flag over a valid variable", "none", []string{"--materialize-root= none"}, `config.invalid: the --materialize-root flag " none" has leading or trailing whitespace`},
+		{"bad key over a valid variable", "none", []string{"--config", badKey}, "config.invalid: " + keySource + ` "NONE" is not none`},
+		{"bad variable under an empty flag", "None", []string{"--materialize-root="}, `config.invalid: PODIUM_MATERIALIZE_ROOT "None" is not none`},
+	} {
+		c := &config{materializeRoot: tc.env, materializeRootSource: materializeRootEnvSource}
+		if err := applyFlagsAndConfig(c, tc.args); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		_, err := resolveMaterializeRoot(c.materializeRoot, c.materializeRootSource)
+		if err == nil || !strings.HasPrefix(err.Error(), tc.want) {
+			t.Errorf("%s: error = %v, want prefix %q", tc.name, err, tc.want)
 		}
 	}
 }
@@ -224,7 +255,7 @@ func TestLoadArtifact_NoneReturnsContentAndWritesNothing(t *testing.T) {
 	wd := t.TempDir()
 	t.Chdir(wd) // a stray relative write would land here; not parallel-safe
 	srv := widgetRegistry(t)
-	root, err := resolveMaterializeRoot(materializeRootNone)
+	root, err := resolveMaterializeRoot(materializeRootNone, materializeRootEnvSource)
 	if err != nil {
 		t.Fatal(err)
 	}

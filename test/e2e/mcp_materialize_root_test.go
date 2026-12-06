@@ -152,6 +152,33 @@ func TestMCP_MaterializeRootTypingErrorsRefuseTheStart(t *testing.T) {
 	}
 }
 
+// Spec: §6.2 — a whitespace or miscased value from the --materialize-root flag
+// or the materialize-root configuration-file key refuses the start, and the
+// refusal names that setting rather than the valid variable beside it.
+func TestMCP_MaterializeRootRefusalNamesItsSource(t *testing.T) {
+	t.Parallel()
+	badKey := filepath.Join(t.TempDir(), "c.yaml")
+	if err := os.WriteFile(badKey, []byte("materialize-root: NONE\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"flag", []string{"--materialize-root= none"}, `config.invalid: the --materialize-root flag " none" has leading or trailing whitespace`},
+		{"config key", []string{"--config", badKey}, "config.invalid: the materialize-root configuration-file key (" + badKey + `) "NONE" is not none`},
+	} {
+		code, stderr := mrStartRefused(t, mrBaseEnv(t, "none"), false, tc.args...)
+		if code != 2 || !strings.Contains(stderr, tc.want) {
+			t.Errorf("%s: exit = %d, want 2 and %q\nstderr:\n%s", tc.name, code, tc.want, stderr)
+		}
+		if strings.Contains(stderr, "PODIUM_MATERIALIZE_ROOT \"") {
+			t.Errorf("%s: the refusal blames the variable:\n%s", tc.name, stderr)
+		}
+	}
+}
+
 // Spec: §6.2 — an empty --materialize-root flag or materialize-root
 // configuration-file key counts as unset, so the variable still applies, and
 // a start whose every source is empty refuses with a message that names the

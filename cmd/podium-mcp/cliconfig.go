@@ -36,9 +36,15 @@ func applyFlagsAndConfig(c *config, args []string) error {
 		for k, v := range kv {
 			applyConfigKV(c, k, v)
 		}
+		if kv["materialize-root"] != "" {
+			c.materializeRootSource = "the materialize-root configuration-file key (" + configPath + ")"
+		}
 	}
 	for k, v := range flags {
 		applyConfigKV(c, k, v)
+	}
+	if flags["materialize-root"] != "" {
+		c.materializeRootSource = "the --materialize-root flag"
 	}
 	return nil
 }

@@ -392,7 +392,7 @@ func TestDeliver_SynthesizedSkillTamperedRejected(t *testing.T) {
 func TestDeliver_MaterializedAtAbsoluteForRelativeRoot(t *testing.T) {
 	wd := t.TempDir()
 	t.Chdir(wd) // the relative root resolves against this dir; not parallel-safe
-	root, err := resolveMaterializeRoot("out/dir")
+	root, err := resolveMaterializeRoot("out/dir", materializeRootEnvSource)
 	if err != nil {
 		t.Fatalf("resolveMaterializeRoot: %v", err)
 	}
