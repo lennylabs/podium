@@ -124,6 +124,7 @@ Defaults, configurable per deployment:
 | Query text                          | 30 days (redacted to placeholders after 7 days)         |
 | Deprecated artifact versions        | 90 days after the deprecation flag is set               |
 | Layers unregistered by their owners | 30 days (artifacts and `DOMAIN.md` records soft-deleted, recoverable via admin) |
+| Change events in the §7.6 change-event log | 24 hours (`PODIUM_CHANGE_EVENT_RETENTION`, §13.12) |
 | Artifacts and `DOMAIN.md` files removed from a layer's source | 30 days (soft-deleted, recoverable by restoring the file and reingesting, §7.3.1) |
 
 A purge of a version deletes its §4.7.11 attestation links, and the purge then deletes each stored bundle that no version links.
@@ -161,6 +162,7 @@ The first form calls the registry. The second form is the offline erasure form: 
 
 - Unregisters and purges any user-defined layers owned by the user (and the artifacts ingested from them).
 - Redacts the user identity (replaces it with `redacted-<sha256(user_id+salt)>`) in the requesting tenant's audit records. On a multi-tenant registry, these are the records whose `tenant` (§8.1) is the tenant §6.3.1 selects for the request. Alias discovery reads only those records. On a single-tenant registry, these are the records whose `tenant` is the sole tenant and the records that name no tenant.
+- Replaces the user identity with the same value in the `email` and `forwarded_user` members of the `actor` of each change event that the §7.6 change-event log retains for the requesting tenant, so a stream that delivers such an event after the erasure delivers the replaced value. The offline erasure form does not reach the log.
 - Preserves audit event sequencing for integrity.
 - On a registry started in public mode (§13.10), the admin check admits a request only under the §7.3.1 operator token rule, so an erasure request without `PODIUM_OPERATOR_TOKEN` in the `X-Podium-Operator-Token` header is refused with `403 auth.forbidden` before any layer is read and before any audit record is rewritten, and every erasure request is refused while the variable is unset. A registry started with no identity provider configured admits every caller on the admin check. `podium admin erase` sends the variable's value when it is set in its environment.
 - On a multi-tenant registry, erasure acts in the tenant §6.3.1 selects for the request. The admin check (§4.7.2) runs in that tenant, and only that tenant's layers are purged. Under `oidc-jwt`, a request whose verified organization names no provisioned tenant is rejected with `auth.tenant_unknown` (§6.3.1). Any other request that resolves to no tenant is refused with `403 auth.forbidden` before the admin check, before any layer is read, and before any audit record is rewritten.
