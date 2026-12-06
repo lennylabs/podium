@@ -69,6 +69,7 @@ spec:
               path: /readyz
               port: http
             initialDelaySeconds: 5
+            timeoutSeconds: {{ .Values.readinessProbe.timeoutSeconds }}
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
           {{- with include "podium.volumeMounts" . | trim }}{{ . | nindent 10 }}{{- end }}
