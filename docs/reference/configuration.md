@@ -331,8 +331,8 @@ These variables tune the outbox through which a managed backend receives vectors
 |:--|:--|:--|:--|
 | `PODIUM_VECTOR_OUTBOX_INTERVAL_SECONDS` | integer | `5` | Interval between drain passes. On Pinecone, Weaviate Cloud, and Qdrant Cloud each pass first takes entries of the re-key work list of the key migration `vector-keys-1`. |
 | `PODIUM_VECTOR_OUTBOX_BATCH` | integer | `50` | Rows drained per pass, and entries of the re-key work list taken per pass. |
-| `PODIUM_VECTOR_OUTBOX_LAG_DEPTH` | integer | `100` | Outbox depth at which the registry records `vector.outbox_lagging`. Rows held for an unregistered layer are not counted. |
-| `PODIUM_VECTOR_OUTBOX_LAG_AGE_SECONDS` | integer | `300` | Age of the oldest row at which the registry records `vector.outbox_lagging`. Rows held for an unregistered layer are not counted. |
+| `PODIUM_VECTOR_OUTBOX_LAG_DEPTH` | integer | `100` | Outbox depth at which the outbox enters the lagging state and the registry records `vector.outbox_lagging`, once per entry for the deployment however many replicas drain the outbox. `0` turns the depth threshold off. Rows held for an unregistered layer are not counted. |
+| `PODIUM_VECTOR_OUTBOX_LAG_AGE_SECONDS` | integer | `300` | Age of the oldest row at which the outbox enters the lagging state and the registry records `vector.outbox_lagging`, under the same rule as the depth. `0` turns the age threshold off. Rows held for an unregistered layer are not counted. |
 | `PODIUM_VECTOR_REKEY_TIMEOUT_SECONDS` | integer | `30` | Time one entry of the re-key work list may take. An entry that runs out of time stays for a later pass. A value below 1 refuses the start. |
 
 This variable bounds the vector backend reads of one search, on every vector backend. It is an environment variable only.
@@ -502,7 +502,7 @@ These settings are environment variables only.
 
 | Variable | Type | Default | Description |
 |:--|:--|:--|:--|
-| `PODIUM_STORE_RETENTION_INTERVAL_SECONDS` | integer | `86400` | Interval between store retention sweeps. `0` disables the sweeps. |
+| `PODIUM_STORE_RETENTION_INTERVAL_SECONDS` | integer | `86400` | Interval between store retention sweeps. The deployment runs one sweep per interval however many replicas share the store: each replica tries to claim the sweep in the store at its start and every tenth of the interval, and sweeps only when its claim succeeds. `0` disables the sweeps on the replica that reads it. |
 | `PODIUM_DEPRECATED_RETENTION_DAYS` | integer | `90` | Days after an artifact version is deprecated before a sweep purges it. |
 | `PODIUM_LAYER_RECOVERY_DAYS` | integer | `30` | Days an unregistered layer stays restorable with `podium layer restore`, and an artifact removed from its layer's source stays restorable by putting its folder back and reingesting, before a sweep purges it. |
 
