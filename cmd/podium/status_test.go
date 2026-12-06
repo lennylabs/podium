@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Spec: §13.2.2 — `podium status` surfaces the registry's mode
@@ -104,6 +105,31 @@ func TestStatus_PrintsReadinessStatusWithoutABody(t *testing.T) {
 	out := statusAgainst(t, http.StatusBadGateway, `<html>bad gateway</html>`)
 	if !strings.Contains(out, "readiness:          HTTP 502\n") {
 		t.Errorf("status output missing the HTTP status readiness line:\n%s", out)
+	}
+}
+
+// Spec: §13.9 — the /readyz probe has its own budget, so a slow /healthz
+// followed by a degraded /readyz that takes the whole 2-second probe
+// deadline still prints the readiness line.
+func TestStatus_ReadinessHasItsOwnBudget(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/healthz":
+			time.Sleep(1200 * time.Millisecond)
+			_, _ = w.Write([]byte(`{"mode":"ready"}`))
+		case "/readyz":
+			time.Sleep(2 * time.Second)
+			_, _ = w.Write([]byte(`{"mode":"degraded","replication_lag_seconds":0,"degraded":["object_store"]}`))
+		default:
+			_, _ = w.Write([]byte(`{}`))
+		}
+	}))
+	defer ts.Close()
+	t.Setenv("PODIUM_REGISTRY", ts.URL)
+	out := captureStdout(t, func() { _ = statusCmd(nil) })
+	if !strings.Contains(out, "readiness:          degraded (object_store)\n") {
+		t.Errorf("status output lacks the readiness line after a slow /healthz:\n%s", out)
 	}
 }
 

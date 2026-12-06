@@ -95,7 +95,7 @@ func statusCmd(args []string) int {
 		if resp != nil {
 			_ = resp.Body.Close()
 		}
-		if line, ok := readinessLine(ctx, registry); ok {
+		if line, ok := readinessLine(registry); ok {
 			fmt.Printf("readiness:          %s\n", line)
 		}
 
@@ -153,13 +153,24 @@ func decodeHealthMode(resp *http.Response) string {
 	return body.Mode
 }
 
+// readinessProbeTimeout bounds the /readyz probe of `podium status`. It
+// exceeds the registry's 2-second §13.9 probe deadline, as the Helm chart's
+// readiness probe timeout does.
+const readinessProbeTimeout = 3 * time.Second
+
 // readinessLine probes <registry>/readyz and renders its mode followed by
 // the names in its degraded list, such as "degraded (object_store)", or
 // the HTTP status when the answer carries no readable mode. Spec: §13.9.
 // It reports false when the registry did not answer, which the
 // reachability line already shows. Like /healthz, the probe sends no
 // client header.
-func readinessLine(ctx context.Context, registry string) (string, bool) {
+//
+// The probe has its own readinessProbeTimeout rather than the remainder of
+// the /healthz budget: a degraded registry takes the whole 2-second probe
+// deadline to answer, which is the state this line exists to show.
+func readinessLine(registry string) (string, bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), readinessProbeTimeout)
+	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, registry+"/readyz", nil)
 	if err != nil {
 		return "", false
