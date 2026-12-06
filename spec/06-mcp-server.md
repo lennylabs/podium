@@ -40,7 +40,7 @@ Top-level configuration parameters (env-var form shown; `--flag` and config-file
 | `PODIUM_CACHE_MODE`          | `always-revalidate` / `offline-first` / `offline-only`                                                                           | `always-revalidate`                                                                           |
 | `PODIUM_AUDIT_SINK`          | Local audit stream's §8.3 destination list: file paths, `http://` and `https://` URLs, `otlp+http://` and `otlp+https://` URLs, and the token `default`, which names the file destination `~/.podium/audit.log`. When set without a value, the list is the single file destination `~/.podium/audit.log`. `stdout` refuses startup with `config.audit_sink_unavailable`, because standard output carries the MCP protocol. A list that §8.3 does not admit, a transport setting that §13.12 refuses, and a file destination that cannot be opened also refuse startup with `config.audit_sink_unavailable`. The `--audit-sink` flag and the `audit-sink` config-file key take the same list. | (unset → registry audit only)                                                                 |
 | `PODIUM_AUDIT_HEADERS_FILE`, `PODIUM_AUDIT_TLS_CA_FILE`, `PODIUM_AUDIT_TLS_CERT_FILE`, `PODIUM_AUDIT_TLS_KEY_FILE`, `PODIUM_AUDIT_QUEUE_MAX_BYTES` | Transport and queue settings for the HTTP and OTLP destinations of the local audit stream, with the meanings and refusals §13.12 gives them. The MCP server reads and checks them only when `PODIUM_AUDIT_SINK` is set. Environment only; no flag or config-file key. | See §13.12 |
-| `PODIUM_MATERIALIZE_ROOT`    | Default destination root for `load_artifact`                                                                                     | (host specifies per call)                                                                     |
+| `PODIUM_MATERIALIZE_ROOT`    | Destination root of every `load_artifact` call (§6.6): a directory path, or `none`. A relative path resolves against the MCP server's working directory at startup. `none` selects content-only loads: each `load_artifact` returns the manifest content and writes no file, for a host that has no project directory, such as a desktop chat app, or whose filesystem the agent does not read. A directory named `none` is written as `./none`. An unset or empty value refuses startup with `config.invalid` before any side effect, and the message on standard error says that the variable is required, gives both forms with an example of each (the project directory for a harness with a project-level surface, and `none` for content-only loads), and points to the upgrade notes, so an operator whose host configuration predates the requirement can correct it from the message alone. The `load_artifact` arguments carry no destination | (required) |
 | `PODIUM_PRESIGN_TTL_SECONDS` | Override for presigned URL TTL                                                                                                   | 3600                                                                                          |
 | `PODIUM_VERIFY_SIGNATURES` | Signature policy on materialization: `never` or `always` (§4.7.9). Any other value, including `medium-and-above`, refuses startup | `always` (other consumers: §4.7.9) |
 | `PODIUM_REQUIRE_LAYER_VERIFICATION` | The §4.7.10 layer verification setting: `true` or `false`. When `true`, the MCP server refuses every `load_artifact` response that carries no version 3 delivery record with `materialize.request_mismatch` and `details.constraint: "delivery_record"` (§4.7.11). The `--require-layer-verification` flag and the `require-layer-verification` config-file key take precedence, and `defaults.require_layer_verification` (§7.5.2) applies when none of them is set. An empty value counts as unset, and any other value refuses startup | `false` |
@@ -333,7 +333,7 @@ On `load_artifact(<id>)`, the registry returns the canonical manifest body inlin
 
 **Shared files.** A `load_artifact` writes the output of one artifact, so the write reconciles only that artifact's contribution to a shared inject or config-merge file (§6.7). In each shared file the write touches, it replaces the loaded artifact's earlier Podium-managed block or Podium-owned entry and leaves the blocks and entries of every other artifact in place, so successive loads of different artifacts accumulate in the file and a re-load of an artifact at a new version leaves one copy of its block or entry. `podium sync` writes its whole selection in one batch and reconciles every Podium-owned block and entry in the files it writes (§7.5). The MCP server removes no block or entry other than the loaded artifact's own, so a block or entry an earlier load wrote stays in the file until the same artifact is loaded into that file again, a `podium sync` rewrites the file, or the operator deletes it. This holds when the artifact was later removed, left the caller's view, or no longer writes to that file.
 
-The destination path comes from the host, either via `PODIUM_MATERIALIZE_ROOT` or per-call in the `load_artifact` arguments.
+The destination path comes from the host configuration alone. `PODIUM_MATERIALIZE_ROOT` (§6.2) names it for every `load_artifact` call of the process, and the call's arguments carry no destination, so the model cannot direct a write to a path of its choosing. A destination the model chose could place a harness configuration file that runs commands, such as a hook entry or an `mcp-server` entry (§6.7), outside the project. When `PODIUM_MATERIALIZE_ROOT` is `none`, a load runs steps 1 and 2, runs no adapter or hook, writes nothing, and touches no output record (§6.6.2). Its result carries the manifest content and an empty `materialized_at`.
 
 When `PODIUM_HARNESS=none` (the default), step 3 is a no-op: the canonical layout is written directly. Hosts that want raw artifacts (build pipelines, evaluation harnesses, custom scripts) leave the adapter unset. The hook step (4) runs whether or not an adapter is configured.
 
@@ -555,6 +555,7 @@ The MCP server is a stdio subprocess spawned by its host. The host is responsibl
 | Delivery-hash mismatch at the §6.6 step-2 check, a fetched body that fails the §4.7.10 step 6 check at step 1, or a response that fails §4.7.10 steps 1 to 4 for a reason other than its record version | Fail with `materialize.content_hash_mismatch`; do not cache and do not write to disk. |
 | Delivery record version above the highest version the consumer implements (§4.7.10 step 2) | Fail with `materialize.record_version_unsupported`; do not cache and do not write to disk. The message names the served version and the update of the client as the remedy. |
 | Latest resolution older than the revision mark of its layer | Fail with `materialize.stale_resolution`; do not cache, index, or write to disk. The envelope names the artifact, the served version, the served artifact revision, and the reference revision the answer was compared with, which is the session reference or the mark (§6.5). A pinned request is never compared with the mark. |
+| `PODIUM_MATERIALIZE_ROOT` unset or empty      | Refuse to start with `config.invalid` and the message §6.2 describes: the variable is required, its two forms with an example of each, and a pointer to the upgrade notes. |
 | Unknown `PODIUM_HARNESS` value                | Refuse to start; CLI lists the available adapter values.                                                                                                    |
 | Adapter cannot translate an artifact          | Fail with structured error naming the missing translation; suggest `harness: none` for raw output.                                                          |
 | Canonical ID that breaks the §4.2 control-character rule | Fail with `materialize.untranslatable` and `details.constraint: "id_control_character"` for every harness, `none` included; do not write to disk. |
@@ -748,7 +749,7 @@ Codes are namespaced (`auth.*`, `config.*`, `ingest.*`, `materialize.*`, `quota.
 
 ## 6.11 Host Configuration Recipes
 
-The Podium MCP server is a stdio binary the host spawns alongside its other MCP servers. Each host has its own MCP config format; the snippets below show what to add for the common harnesses. All three reuse the same env-var contract from §6.2. A consumer of a standard deployment supplies the registry's §4.7.9 verification key set out of band in `PODIUM_SIGNATURE_VERIFY_KEY`, as one key or, during a key rotation, as a comma-separated list. A standalone consumer, running under the same user account as its registry, resolves the key from the registry's own key file and needs neither `PODIUM_SIGNATURE_PROVIDER` nor `PODIUM_SIGNATURE_VERIFY_KEY` (§4.7.9).
+The Podium MCP server is a stdio binary the host spawns alongside its other MCP servers. Each host has its own MCP config format; the snippets below show what to add for the common harnesses. Every snippet sets `PODIUM_MATERIALIZE_ROOT`: to the project directory for a harness with a project-level surface, where a host that starts the server in the project directory can give `.`, and to `none` for Claude Desktop, which has none (§6.7.1). Every snippet reuses the env-var contract from §6.2. A consumer of a standard deployment supplies the registry's §4.7.9 verification key set out of band in `PODIUM_SIGNATURE_VERIFY_KEY`, as one key or, during a key rotation, as a comma-separated list. A standalone consumer, running under the same user account as its registry, resolves the key from the registry's own key file and needs neither `PODIUM_SIGNATURE_PROVIDER` nor `PODIUM_SIGNATURE_VERIFY_KEY` (§4.7.9).
 
 **Claude Desktop** (`~/Library/Application Support/Claude/claude_desktop_config.json` on macOS; equivalents on Windows/Linux):
 
@@ -760,6 +761,7 @@ The Podium MCP server is a stdio binary the host spawns alongside its other MCP 
       "env": {
         "PODIUM_REGISTRY": "https://podium.acme.com",
         "PODIUM_HARNESS": "claude-desktop",
+        "PODIUM_MATERIALIZE_ROOT": "none",
         "PODIUM_SIGNATURE_PROVIDER": "registry-managed",
         "PODIUM_SIGNATURE_VERIFY_KEY": "<base64 Ed25519 public key>"
       }
@@ -778,6 +780,7 @@ The Podium MCP server is a stdio binary the host spawns alongside its other MCP 
       "env": {
         "PODIUM_REGISTRY": "https://podium.acme.com",
         "PODIUM_HARNESS": "claude-code",
+        "PODIUM_MATERIALIZE_ROOT": "${WORKSPACE}",
         "PODIUM_OVERLAY_PATH": "${WORKSPACE}/.podium/overlay/",
         "PODIUM_SIGNATURE_PROVIDER": "registry-managed",
         "PODIUM_SIGNATURE_VERIFY_KEY": "<base64 Ed25519 public key>"
@@ -797,6 +800,7 @@ The Podium MCP server is a stdio binary the host spawns alongside its other MCP 
       "env": {
         "PODIUM_REGISTRY": "https://podium.acme.com",
         "PODIUM_HARNESS": "cursor",
+        "PODIUM_MATERIALIZE_ROOT": "${workspaceFolder}",
         "PODIUM_SIGNATURE_PROVIDER": "registry-managed",
         "PODIUM_SIGNATURE_VERIFY_KEY": "<base64 Ed25519 public key>"
       }
@@ -815,6 +819,7 @@ The Podium MCP server is a stdio binary the host spawns alongside its other MCP 
       "env": {
         "PODIUM_REGISTRY": "https://podium.acme.com",
         "PODIUM_HARNESS": "opencode",
+        "PODIUM_MATERIALIZE_ROOT": ".",
         "PODIUM_SIGNATURE_PROVIDER": "registry-managed",
         "PODIUM_SIGNATURE_VERIFY_KEY": "<base64 Ed25519 public key>"
       }
@@ -833,6 +838,7 @@ The Podium MCP server is a stdio binary the host spawns alongside its other MCP 
       "env": {
         "PODIUM_REGISTRY": "https://podium.acme.com",
         "PODIUM_HARNESS": "pi",
+        "PODIUM_MATERIALIZE_ROOT": ".",
         "PODIUM_SIGNATURE_PROVIDER": "registry-managed",
         "PODIUM_SIGNATURE_VERIFY_KEY": "<base64 Ed25519 public key>"
       }
@@ -851,6 +857,7 @@ The Podium MCP server is a stdio binary the host spawns alongside its other MCP 
       "env": {
         "PODIUM_REGISTRY": "https://podium.acme.com",
         "PODIUM_HARNESS": "hermes",
+        "PODIUM_MATERIALIZE_ROOT": ".",
         "PODIUM_SIGNATURE_PROVIDER": "registry-managed",
         "PODIUM_SIGNATURE_VERIFY_KEY": "<base64 Ed25519 public key>"
       }
@@ -859,6 +866,6 @@ The Podium MCP server is a stdio binary the host spawns alongside its other MCP 
 }
 ```
 
-**Standalone (no env override).** When `podium serve` has auto-bootstrapped `~/.podium/sync.yaml` with `defaults.registry: http://127.0.0.1:8080` (§13.10), or `podium init --global --standalone` has written it explicitly (§7.7), the MCP server resolves the registry from there and the env var can be omitted.
+**Standalone (no env override).** When `podium serve` has auto-bootstrapped `~/.podium/sync.yaml` with `defaults.registry: http://127.0.0.1:8080` (§13.10), or `podium init --global --standalone` has written it explicitly (§7.7), the MCP server resolves the registry from there and `PODIUM_REGISTRY` can be omitted. `PODIUM_MATERIALIZE_ROOT` is still required.
 
-For other MCP-speaking hosts (custom runtimes, non-major harnesses), the same snippet pattern applies; `PODIUM_HARNESS=none` writes the canonical layout when no harness-specific adapter is configured.
+For other MCP-speaking hosts (custom runtimes, non-major harnesses), the same snippet pattern applies; `PODIUM_HARNESS=none` writes the canonical layout under `PODIUM_MATERIALIZE_ROOT` when no harness-specific adapter is configured.

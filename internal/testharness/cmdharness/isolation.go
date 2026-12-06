@@ -59,6 +59,23 @@ func MCPSeamArgs(t testing.TB) []string {
 	return []string{"--test-account-home", home, "--test-machine-config-dir", filepath.Join(home, ".no-machine-config")}
 }
 
+// MaterializeRootSetting is the podium-mcp setting that names the destination
+// root of every load (§6.2).
+const MaterializeRootSetting = "PODIUM_MATERIALIZE_ROOT"
+
+// MCPEnv returns env with PODIUM_MATERIALIZE_ROOT=none added when env does
+// not set the variable. podium-mcp refuses to start without the variable
+// (§6.2), and none selects content-only loads, which write no file: a test
+// that names no root expects nothing written. A test that names a root keeps
+// its own value, and a test of the refusal of an unset root builds its
+// environment without MCPEnv.
+func MCPEnv(env []string) []string {
+	if _, ok := lookupEnv(env, MaterializeRootSetting); ok {
+		return env
+	}
+	return append(append([]string(nil), env...), MaterializeRootSetting+"=none")
+}
+
 // lookupEnv returns the value of the last KEY=VALUE entry of env for key.
 func lookupEnv(env []string, key string) (string, bool) {
 	for i := len(env) - 1; i >= 0; i-- {

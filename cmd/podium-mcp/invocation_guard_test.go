@@ -35,7 +35,7 @@ func TestDeliver_UserInvokedSkillGuardNamesInvocation(t *testing.T) {
 			resp.SkillRaw = "---\nname: ping\ndescription: Ping the on-call channel.\nmetadata:\n  invocation: \"" +
 				tc.invocation + "\"\n---\n\nPing.\n"
 			resp = sealDelivery(resp)
-			m, ok := s.deliverLoadArtifact(resp, deliverOpts{harness: "hermes", destination: dest}).(map[string]any)
+			m, ok := s.deliverLoadArtifact(resp, deliverOpts{harness: "hermes"}).(map[string]any)
 			if !ok {
 				t.Fatalf("deliver returned %T, want an error map", m)
 			}

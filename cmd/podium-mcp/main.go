@@ -14,7 +14,7 @@
 //	PODIUM_REGISTRY            Registry URL (server source; required, §6.1).
 //	PODIUM_HARNESS             Adapter ID (default: none).
 //	PODIUM_CACHE_DIR           Content-addressed cache root.
-//	PODIUM_MATERIALIZE_ROOT    Materialization destination.
+//	PODIUM_MATERIALIZE_ROOT    Materialization destination, or none (required, §6.2).
 //	PODIUM_SESSION_TOKEN       Injected JWT (§6.3.2).
 //	PODIUM_SESSION_TOKEN_FILE  File path holding the JWT.
 //	PODIUM_HOST_PYTHON         Host Python version, e.g. 3.11.4 (§4.4.1).
@@ -217,7 +217,12 @@ type config struct {
 	// ignores it, and the offline modes serve a present entry whatever its
 	// age. Sourced from PODIUM_CACHE_RESOLUTION_TTL_SECONDS; 0 disables
 	// expiry.
-	resolutionTTL    time.Duration
+	resolutionTTL time.Duration
+	// materializeRoot is the destination root of every load_artifact call.
+	// It holds the PODIUM_MATERIALIZE_ROOT value (or its flag or
+	// configuration-file equivalent) until loadConfig resolves it through
+	// resolveMaterializeRoot, after which it is an absolute path, or empty
+	// under none, where a load writes no file (§6.2, §6.6).
 	materializeRoot  string
 	sessionToken     string
 	sessionTokenFile string
@@ -396,6 +401,13 @@ func loadConfig(paths systemPaths) (*config, error) {
 	if err := applyFlagsAndConfig(c, os.Args[1:]); err != nil {
 		return nil, err
 	}
+	// Spec: §6.2 — the materialization root is required, and an unset or
+	// empty value refuses the start before any other check or side effect.
+	root, err := resolveMaterializeRoot(c.materializeRoot)
+	if err != nil {
+		return nil, err
+	}
+	c.materializeRoot = root
 	// §4.7.11 User home: ~/.podium/sync.yaml is the file under the home the
 	// account database records, never under HOME, which a project
 	// configuration can set for the bridge. A failed lookup reads no user
@@ -1644,7 +1656,7 @@ func (s *mcpServer) loadRequested(args map[string]any) any {
 		// whose record the directory no longer holds) still falls through
 		// to the registry in offline-first, with no validator.
 		if rec, _, ok := cached(now, true); ok {
-			opts := deliverOpts{harness: harnessFromArgs(s.cfg.harness, args), destination: destFromArgs(args), request: request}
+			opts := deliverOpts{harness: harnessFromArgs(s.cfg.harness, args), request: request}
 			if s.cfg.cacheMode == "offline-first" {
 				return s.cachedOrRefetch(*rec, args, opts)
 			}
@@ -1671,10 +1683,9 @@ func (s *mcpServer) loadRequested(args map[string]any) any {
 				// Revalidated: restart the TTL window once the cached record
 				// passes verification.
 				return s.cachedOrRefetch(*rec, args, deliverOpts{
-					harness:     harnessFromArgs(s.cfg.harness, args),
-					destination: destFromArgs(args),
-					resolution:  &resolutionWrite{ID: id, Version: version, Layer: qualRef, Session: s.effectiveSessionID(args), Now: now, RefreshOnly: true, Scope: scope.cache, MarkScope: scope.mark, Scoped: true},
-					request:     request,
+					harness:    harnessFromArgs(s.cfg.harness, args),
+					resolution: &resolutionWrite{ID: id, Version: version, Layer: qualRef, Session: s.effectiveSessionID(args), Now: now, RefreshOnly: true, Scope: scope.cache, MarkScope: scope.mark, Scoped: true},
+					request:    request,
 				})
 			}
 		}
@@ -1704,10 +1715,9 @@ func (s *mcpServer) loadRequested(args map[string]any) any {
 		// Revalidated: restart the TTL window once the cached record
 		// passes verification.
 		return s.cachedOrRefetch(*condRec, args, deliverOpts{
-			harness:     harnessFromArgs(s.cfg.harness, args),
-			destination: destFromArgs(args),
-			resolution:  &resolutionWrite{ID: id, Version: version, Layer: qualRef, Session: s.effectiveSessionID(args), Now: now, RefreshOnly: true, Scope: scope.cache, MarkScope: scope.mark, Scoped: true},
-			request:     request,
+			harness:    harnessFromArgs(s.cfg.harness, args),
+			resolution: &resolutionWrite{ID: id, Version: version, Layer: qualRef, Session: s.effectiveSessionID(args), Now: now, RefreshOnly: true, Scope: scope.cache, MarkScope: scope.mark, Scoped: true},
+			request:    request,
 		})
 	}
 	if err != nil {
@@ -1750,7 +1760,6 @@ func (s *mcpServer) deliverFreshLoad(body []byte, etag string, scope callScope, 
 	// response leaves the index unchanged.
 	return s.deliverLoadArtifact(resp, deliverOpts{
 		harness:         harnessFromArgs(s.cfg.harness, args),
-		destination:     destFromArgs(args),
 		refresh:         s.largeResourceRefresher(args),
 		manifestRefresh: s.manifestBodyRefresher(args),
 		resolution:      &resolutionWrite{ID: id, Version: version, Layer: layerRefOf(request.Layer), Session: s.effectiveSessionID(args), Now: now, Scope: scope.cache, MarkScope: scope.mark, Scoped: true},
@@ -2028,7 +2037,7 @@ func (s *mcpServer) degradedCacheFallback(request *attest.Request, now time.Time
 	if err != nil {
 		return nil, false
 	}
-	opts := deliverOpts{harness: harnessFromArgs(s.cfg.harness, args), destination: destFromArgs(args), request: request}
+	opts := deliverOpts{harness: harnessFromArgs(s.cfg.harness, args), request: request}
 	if verr := s.verifyCachedRecord(*cached, opts); cacheMiss(verr) {
 		return nil, false
 	}
@@ -2095,14 +2104,10 @@ func (s *mcpServer) largeResourceRefresher(args map[string]any) resourceRefreshe
 }
 
 // deliverOpts threads the per-call adjustments deliverLoadArtifact
-// needs: the harness override and the per-call destination root.
+// needs, such as the harness override. The destination root is not one of
+// them: it comes from the host configuration alone (§6.6).
 type deliverOpts struct {
 	harness string
-	// destination is the §6.2 / §6.6 per-call materialization root. When
-	// set it takes precedence over PODIUM_MATERIALIZE_ROOT, so a host can
-	// supply the destination per load_artifact call instead of (or in
-	// addition to) the process-wide env var.
-	destination string
 	// refresh re-requests a freshly presigned large_resources URL set so a
 	// 403/expired URL is replaced rather than retried unchanged (§6.6 step
 	// 1). Set only on the live-fetch path; nil on cache/overlay paths, which
@@ -2342,40 +2347,6 @@ func (s *mcpServer) cacheVerifiedRecord(resp loadArtifactResponse) error {
 	})
 }
 
-// destFromArgs returns the per-call materialization destination from a
-// load_artifact call's arguments (§6.2 / §6.6). The host may name it
-// `destination`, `materialize_root`, or `path`; the first set wins.
-func destFromArgs(args map[string]any) string {
-	for _, key := range []string{"destination", "materialize_root", "path"} {
-		if v, ok := args[key].(string); ok && v != "" {
-			return v
-		}
-	}
-	return ""
-}
-
-// absMaterializeRoot returns root as an absolute path so the materialized_at
-// entries the bridge reports are absolute and ready to use (spec: §5.1 "The
-// returned materialized_at paths are absolute and ready to use"). The
-// destination may arrive relative via the per-call destination argument or
-// PODIUM_MATERIALIZE_ROOT; absolutizing it once means every joined path is
-// absolute regardless of the caller's working directory, so a host that
-// resolves the paths against its own CWD (which can differ from the MCP server
-// process CWD) lands on the correct location. The on-disk write absolutizes
-// internally (materialize.WriteKeeping -> filepath.Abs), so this only aligns the
-// reported paths with where the files actually land. A filepath.Abs failure
-// (it only fails when the working directory is unknowable) leaves root
-// unchanged so materialization still proceeds.
-func absMaterializeRoot(root string) string {
-	if root == "" {
-		return root
-	}
-	if abs, err := filepath.Abs(root); err == nil {
-		return abs
-	}
-	return root
-}
-
 // writeLoadedArtifact writes the output of one load_artifact under root. A
 // load carries one artifact, so the §6.7 reconciliation of a shared inject or
 // config-merge file is limited to that artifact: its earlier block or entry is
@@ -2470,19 +2441,14 @@ func (s *mcpServer) deliverLoadArtifact(resp loadArtifactResponse, opts ...deliv
 	}
 	s.writeResolution(o.resolution, resp)
 
-	// Materialize to host filesystem when a destination is configured,
-	// either per call (§6.2 / §6.6) or via PODIUM_MATERIALIZE_ROOT. The
-	// per-call destination wins when both are present.
+	// Spec: §6.6 — materialize under the configured root, which loadConfig
+	// made absolute so every materialized_at entry is absolute (§5.1). The
+	// call's arguments carry no destination, so the model cannot direct a
+	// write outside it. Under none the root is empty: the load runs no
+	// adapter or hook, writes nothing, and touches no output record.
 	materialized := []string{}
 	var warnings []string
-	root := o.destination
-	if root == "" {
-		root = s.cfg.materializeRoot
-	}
-	// §5.1: absolutize the root so every materialized_at entry is absolute,
-	// matching the sandbox-profile entry (already absolute) and the actual
-	// on-disk write location.
-	root = absMaterializeRoot(root)
+	root := s.cfg.materializeRoot
 	if root != "" {
 		a, err := s.adapters.Get(harnessID)
 		if err != nil {
@@ -2790,13 +2756,9 @@ func (s *mcpServer) loadArtifactFromOverlay(rec *filesystem.ArtifactRecord, args
 	s.auditLoadArtifact(resp.ID, resp.Frontmatter, harnessFromArgs(s.cfg.harness, args))
 	materialized := []string{}
 	var warnings []string
-	root := destFromArgs(args)
-	if root == "" {
-		root = s.cfg.materializeRoot
-	}
-	// §5.1: absolutize the root so the overlay path returns absolute
-	// materialized_at entries, matching the registry-served path.
-	root = absMaterializeRoot(root)
+	// Spec: §6.6 — the configured root alone, as on the registry-served
+	// path; empty under none, which writes nothing.
+	root := s.cfg.materializeRoot
 	if root != "" {
 		harnessID := s.cfg.harness
 		if h, ok := args["harness"].(string); ok && h != "" {

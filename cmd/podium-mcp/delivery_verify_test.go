@@ -257,11 +257,11 @@ func TestDeliverLoadArtifact_LargeResourceLinkIsFramed(t *testing.T) {
 			t.Parallel()
 			dest := t.TempDir()
 			var order []string
-			s := newTestServer(t, &config{harness: "none", verifyPolicy: sign.PolicyNever})
+			s := newTestServer(t, &config{harness: "none", materializeRoot: dest, verifyPolicy: sign.PolicyNever})
 			s.hooks = []hook.Hook{tagHook{tag: "H", order: &order}}
 			rec := sealed()
 			tc.mutate(&rec)
-			wantRefused(t, s.deliverLoadArtifact(rec, deliverOpts{destination: dest}), tc.code)
+			wantRefused(t, s.deliverLoadArtifact(rec, deliverOpts{}), tc.code)
 			if len(order) != 0 {
 				t.Errorf("a hook ran on a refused record: %v", order)
 			}
@@ -347,9 +347,9 @@ func TestLoadArtifact_DeliveryComparisonRunsBeforeTheSignaturePolicy(t *testing.
 func TestDeliverLoadArtifact_SandboxRefusalFollowsTheReadEvent(t *testing.T) {
 	t.Parallel()
 	dest := t.TempDir()
-	s, path := orderServer(t, &config{harness: "none", verifyPolicy: sign.PolicyNever})
+	s, path := orderServer(t, &config{harness: "none", materializeRoot: dest, verifyPolicy: sign.PolicyNever})
 	rec := liveRecord(sandboxedFM)
-	wantRefused(t, s.deliverLoadArtifact(rec, deliverOpts{destination: dest}), "materialize.sandbox_unsupported")
+	wantRefused(t, s.deliverLoadArtifact(rec, deliverOpts{}), "materialize.sandbox_unsupported")
 	if s.cache.has(rec.ContentHash) {
 		t.Error("a gate-refused record was cached")
 	}

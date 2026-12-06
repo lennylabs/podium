@@ -160,6 +160,7 @@ func TestLoadConfig_MissingRegistryErrors(t *testing.T) {
 
 func TestLoadConfig_BadCacheModeErrors(t *testing.T) {
 	t.Setenv("PODIUM_REGISTRY", "http://127.0.0.1:1")
+	t.Setenv("PODIUM_MATERIALIZE_ROOT", "none")
 	t.Setenv("PODIUM_CACHE_MODE", "bogus")
 	t.Setenv("PODIUM_VERIFY_SIGNATURES", "never")
 	if _, err := loadConfig(testPaths(t)); err == nil {
@@ -169,6 +170,7 @@ func TestLoadConfig_BadCacheModeErrors(t *testing.T) {
 
 func TestLoadConfig_Defaults(t *testing.T) {
 	t.Setenv("PODIUM_REGISTRY", "http://127.0.0.1:1")
+	t.Setenv("PODIUM_MATERIALIZE_ROOT", "none")
 	t.Setenv("PODIUM_CACHE_MODE", "")
 	t.Setenv("PODIUM_HARNESS", "")
 	t.Setenv("PODIUM_VERIFY_SIGNATURES", "never")
@@ -186,6 +188,7 @@ func TestLoadConfig_Defaults(t *testing.T) {
 
 func TestLoadConfig_TokenEnvIndirection(t *testing.T) {
 	t.Setenv("PODIUM_REGISTRY", "http://127.0.0.1:1")
+	t.Setenv("PODIUM_MATERIALIZE_ROOT", "none")
 	t.Setenv("PODIUM_SESSION_TOKEN_ENV", "MY_HOST_TOKEN")
 	t.Setenv("MY_HOST_TOKEN", "from-named-env")
 	t.Setenv("PODIUM_VERIFY_SIGNATURES", "never")

@@ -179,6 +179,7 @@ func runTracedMCP(t *testing.T, bin, collector, registry string, calls []rpcCall
 	cmd := exec.CommandContext(ctx, bin, cmdharness.MCPSeamArgs(t)...)
 	cmd.Dir = home
 	cmd.Env = []string{
+		"PODIUM_MATERIALIZE_ROOT=none",
 		"HOME=" + home,
 		"PODIUM_REGISTRY=" + registry,
 		"PODIUM_VERIFY_SIGNATURES=never",

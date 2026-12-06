@@ -28,6 +28,7 @@ func loadArtifactWith(t *testing.T, bin, registry, cacheDir string, args map[str
 	cmd := exec.Command(bin, cmdharness.MCPSeamArgs(t)...)
 	cmd.Dir = cmdharness.IsolatedHome(t)
 	cmd.Env = append(cmd.Env,
+		"PODIUM_MATERIALIZE_ROOT=none",
 		"PODIUM_VERIFY_SIGNATURES=never",
 		"PODIUM_REGISTRY="+registry,
 		"PODIUM_HARNESS=none",

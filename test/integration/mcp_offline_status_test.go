@@ -20,6 +20,7 @@ func callToolOver(t *testing.T, registry, cacheDir, tool string, args map[string
 	cmd := exec.Command(bin, cmdharness.MCPSeamArgs(t)...)
 	cmd.Dir = cmdharness.IsolatedHome(t)
 	cmd.Env = append(cmd.Env,
+		"PODIUM_MATERIALIZE_ROOT=none",
 		"PODIUM_VERIFY_SIGNATURES=never",
 		"PODIUM_REGISTRY="+registry,
 		"PODIUM_HARNESS=none",

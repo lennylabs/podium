@@ -45,6 +45,7 @@ func TestLoadArtifact_AlwaysRevalidateFallbackRefusesAnEditedCacheRecord(t *test
 	dest := t.TempDir()
 	rec := cachedRecord("team/x", "---\ntype: agent\nversion: 1.0.0\n---\nbody\n", "body\n", nil)
 	srv := cacheServer(t, dir, "http://127.0.0.1:1", "always-revalidate")
+	srv.cfg.materializeRoot = dest
 	if err := srv.cacheVerifiedRecord(rec); err != nil {
 		t.Fatalf("cacheVerifiedRecord: %v", err)
 	}
@@ -54,7 +55,7 @@ func TestLoadArtifact_AlwaysRevalidateFallbackRefusesAnEditedCacheRecord(t *test
 		t.Fatalf("edit: %v", err)
 	}
 
-	out := srv.loadArtifact(map[string]any{"id": "team/x", "destination": dest})
+	out := srv.loadArtifact(map[string]any{"id": "team/x"})
 	wantRefused(t, out, "materialize.content_hash_mismatch")
 	if entries, _ := os.ReadDir(dest); len(entries) != 0 {
 		t.Errorf("a refused fallback wrote to the destination: %v", entries)

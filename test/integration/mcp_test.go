@@ -48,7 +48,7 @@ func TestPodiumMCP_InitializeReturnsCapabilities(t *testing.T) {
 	bin := buildMCP(t)
 	cmd := exec.Command(bin, cmdharness.MCPSeamArgs(t)...)
 	cmd.Dir = cmdharness.IsolatedHome(t)
-	cmd.Env = append(cmd.Env, "PODIUM_VERIFY_SIGNATURES=never", "PODIUM_REGISTRY="+h.URL)
+	cmd.Env = append(cmd.Env, "PODIUM_MATERIALIZE_ROOT=none", "PODIUM_VERIFY_SIGNATURES=never", "PODIUM_REGISTRY="+h.URL)
 	cmd.Stdin = bytes.NewReader(newlineDelimitedRequests([]rpcCall{
 		{Method: "initialize", ID: 1},
 	}))
@@ -78,7 +78,7 @@ func TestPodiumMCP_ToolsListReturnsMetaTools(t *testing.T) {
 	bin := buildMCP(t)
 	cmd := exec.Command(bin, cmdharness.MCPSeamArgs(t)...)
 	cmd.Dir = cmdharness.IsolatedHome(t)
-	cmd.Env = append(cmd.Env, "PODIUM_VERIFY_SIGNATURES=never", "PODIUM_REGISTRY="+h.URL)
+	cmd.Env = append(cmd.Env, "PODIUM_MATERIALIZE_ROOT=none", "PODIUM_VERIFY_SIGNATURES=never", "PODIUM_REGISTRY="+h.URL)
 	cmd.Stdin = bytes.NewReader(newlineDelimitedRequests([]rpcCall{
 		{Method: "tools/list", ID: 1},
 	}))
@@ -109,7 +109,7 @@ func TestPodiumMCP_RejectsFilesystemRegistry(t *testing.T) {
 	cmd := exec.Command(bin, cmdharness.MCPSeamArgs(t)...)
 	cmd.Dir = cmdharness.IsolatedHome(t)
 	// An absolute filesystem path is a §7.5.2 filesystem source.
-	cmd.Env = append(cmd.Env, "PODIUM_VERIFY_SIGNATURES=never", "PODIUM_REGISTRY="+dir)
+	cmd.Env = append(cmd.Env, "PODIUM_MATERIALIZE_ROOT=none", "PODIUM_VERIFY_SIGNATURES=never", "PODIUM_REGISTRY="+dir)
 	// No stdin is consumed: the bridge must reject the config before serving.
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -139,6 +139,7 @@ func TestPodiumMCP_RejectsUnknownHarness(t *testing.T) {
 	cmd := exec.Command(bin, cmdharness.MCPSeamArgs(t)...)
 	cmd.Dir = cmdharness.IsolatedHome(t)
 	cmd.Env = append(cmd.Env,
+		"PODIUM_MATERIALIZE_ROOT=none",
 		"PODIUM_VERIFY_SIGNATURES=never",
 		"PODIUM_REGISTRY=http://127.0.0.1:1", // server source so only the harness is at fault
 		"PODIUM_HARNESS=claude-codex-typo",
@@ -177,7 +178,7 @@ func TestPodiumMCP_ToolsListDescriptionsSchemasAndInstructions(t *testing.T) {
 	bin := buildMCP(t)
 	cmd := exec.Command(bin, cmdharness.MCPSeamArgs(t)...)
 	cmd.Dir = cmdharness.IsolatedHome(t)
-	cmd.Env = append(cmd.Env, "PODIUM_VERIFY_SIGNATURES=never", "PODIUM_REGISTRY="+h.URL)
+	cmd.Env = append(cmd.Env, "PODIUM_MATERIALIZE_ROOT=none", "PODIUM_VERIFY_SIGNATURES=never", "PODIUM_REGISTRY="+h.URL)
 	cmd.Stdin = bytes.NewReader(newlineDelimitedRequests([]rpcCall{
 		{Method: "initialize", ID: 1, Params: map[string]any{"protocolVersion": "2024-11-05"}},
 		{Method: "tools/list", ID: 2},
@@ -265,7 +266,7 @@ func TestPodiumMCP_ToolsCallProxiesSearchArtifacts(t *testing.T) {
 	bin := buildMCP(t)
 	cmd := exec.Command(bin, cmdharness.MCPSeamArgs(t)...)
 	cmd.Dir = cmdharness.IsolatedHome(t)
-	cmd.Env = append(cmd.Env, "PODIUM_VERIFY_SIGNATURES=never", "PODIUM_REGISTRY="+h.URL)
+	cmd.Env = append(cmd.Env, "PODIUM_MATERIALIZE_ROOT=none", "PODIUM_VERIFY_SIGNATURES=never", "PODIUM_REGISTRY="+h.URL)
 	cmd.Stdin = bytes.NewReader(newlineDelimitedRequests([]rpcCall{
 		{Method: "tools/call", ID: 1, Params: map[string]any{
 			"name": "search_artifacts",
@@ -336,7 +337,7 @@ func TestPodiumMCP_ResourcesMirror(t *testing.T) {
 	bin := buildMCP(t)
 	cmd := exec.Command(bin, cmdharness.MCPSeamArgs(t)...)
 	cmd.Dir = cmdharness.IsolatedHome(t)
-	cmd.Env = append(cmd.Env, "PODIUM_VERIFY_SIGNATURES=never", "PODIUM_REGISTRY="+h.URL, "PODIUM_CACHE_DIR="+t.TempDir())
+	cmd.Env = append(cmd.Env, "PODIUM_MATERIALIZE_ROOT=none", "PODIUM_VERIFY_SIGNATURES=never", "PODIUM_REGISTRY="+h.URL, "PODIUM_CACHE_DIR="+t.TempDir())
 	cmd.Stdin = bytes.NewReader(newlineDelimitedRequests([]rpcCall{
 		{Method: "initialize", ID: 1, Params: map[string]any{"protocolVersion": "2024-11-05"}},
 		{Method: "resources/list", ID: 2},
@@ -409,8 +410,9 @@ func buildMCP(t testing.TB) string {
 // and HOME, USERPROFILE, and PODIUM_CACHE_DIR inside the test's temporary
 // home for each of them that extra does not set, so a podium-mcp process
 // that inherits the environment never resolves the developer's real
-// ~/.podium.
+// ~/.podium. PODIUM_MATERIALIZE_ROOT is none unless extra names a root
+// (cmdharness.MCPEnv).
 func inheritedEnv(t testing.TB, extra ...string) []string {
 	t.Helper()
-	return append(os.Environ(), cmdharness.IsolatedEnv(t, extra...)...)
+	return append(os.Environ(), cmdharness.IsolatedEnv(t, cmdharness.MCPEnv(extra)...)...)
 }
