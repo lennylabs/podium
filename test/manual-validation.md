@@ -21752,7 +21752,8 @@ timestamp, and the keys a published trusted root carries.
 - A Google, GitHub, or Microsoft account for the staging login provider at
   `https://oauth2.sigstage.dev/auth`, and its email address. Fulcio records the
   upstream provider as the issuer, so a Google login yields the issuer
-  `https://accounts.google.com`, and step 1 names it. The provider's tokens
+  `https://accounts.google.com`. Step 4 reads the issuer from the token, and
+  `<ISSUER>` below stands for that value. The provider's tokens
   expire about a minute after the verification code is exchanged, so step 4
   signs in the same command that logs in. Each signature is written to the
   staging transparency log, which is public and records the email address.
@@ -21762,20 +21763,20 @@ timestamp, and the keys a published trusted root carries.
 **Steps.**
 
 
-1. Run the isolation block and the `podiumtest` block. Name the identity and
-   the issuer that Fulcio records for the login, and define the helpers: `iso`
-   converts an OpenSSL date to RFC 3339, and `rec` prints the layer's
-   attestation record.
+1. Run the isolation block and the `podiumtest` block. Name the identity of
+   the login, check the cosign release, and define the helpers: `iso` converts
+   an OpenSSL date to RFC 3339, and `rec` prints the layer's attestation
+   record.
 
    ```bash
    export IDENT='<email address of the staging login>'
-   export ISSUER='https://accounts.google.com'
+   cosign version 2>&1 | grep GitVersion
    iso() { python3 -c 'import re,sys,datetime; s=re.sub(r"\.[0-9]+","",sys.argv[1]).split(); print(datetime.datetime.strptime(" ".join(s[:4]),"%b %d %H:%M:%S %Y").strftime("%Y-%m-%dT%H:%M:%SZ"))' "$1"; }
    rec() { podium layer show finance 2> "$WORK/show.err" | python3 -c 'import json,sys; l=json.load(sys.stdin); d=l.get("attestation_details") or {}; m=l.get("attestation_mark") or ""; print("record:", l.get("attestation_status"), d.get("constraint"), m[:19] + ("Z" if m else ""), l.get("attested_commit")); [print("  bundle:", {k: v for k, v in b.items() if k != "digest" and v}) for b in d.get("bundles") or []]' | sed "s/$IDENT/<IDENT>/g"; grep '^next step:' "$WORK/show.err" | cut -c1-120; }
    ```
 
-   **Expect.** `which podium` prints `$PODIUM_BIN/podium`, and
-   `cosign version | grep GitVersion` prints `v3.1.0` or later.
+   **Expect.** `which podium` prints `$PODIUM_BIN/podium`, and the cosign line
+   prints `GitVersion:` with `v3.1.0` or later.
 
 2. Install `sigstore` into a virtual environment, write the staging trusted
    root and signing configuration from the staging TUF repository, and write
@@ -21843,15 +21844,18 @@ timestamp, and the keys a published trusted root carries.
    the layer subject first, no `.podium/signed-at/` subject, and the artifacts
    in ID order.
 
-4. Log in and sign in one command. The login prints a link; open it, log in
+4. Log in and sign in one command. The braces make the shell read the whole
+   command before the login reads the verification code from the terminal.
+   The login prints a link; open it, log in
    with the account of step 1, and paste the verification code. As soon as
    the code is accepted, the loop of the documentation's "Sign in other
    environments" page signs each statement that `statements.txt` lists, with
    the token and with the staging signing configuration, which names Fulcio,
    the Rekor v2 log, and the timestamp authority. The token is removed
-   afterwards.
+   afterwards, and `ISSUER` takes the issuer that the token reports.
 
    ```bash
+   {
    "$WORK/venv/bin/python" -I "$WORK/staging/login.py" "$WORK/staging" && \
    while read -r f; do
      cosign attest-blob --statement "$f" --bundle "$f.sigstore.json" --identity-token "$WORK/staging/token" \
@@ -21859,17 +21863,22 @@ timestamp, and the keys a published trusted root carries.
        --yes < /dev/null > /dev/null 2> "$WORK/cosign.err"; echo "cosign exit=$?"; grep -o 'unexpected response: [0-9]* {[^}]*}' "$WORK/cosign.err" | head -n 1
    done < "$WORK/statements.txt"
    rm -f "$WORK/staging/token"
-   python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["identity"] == sys.argv[2], d["federated_issuer"] == sys.argv[3])' "$WORK/staging/ident.json" "$IDENT" "$ISSUER"
+   }
+   ISSUER="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["federated_issuer"])' "$WORK/staging/ident.json")"; export ISSUER
+   python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["identity"] == sys.argv[2])' "$WORK/staging/ident.json" "$IDENT"
+   echo "issuer: $ISSUER"
    ```
 
    **Expect.** `cosign exit=0` with no `unexpected response` line, then
-   `True True`: the token names the identity and the upstream issuer of step
-   1. An error that names an expired token means more than about a minute
-   passed between the code and the signing; run the step again. A cosign
-   release before 3.1.0 exits 1 here with `unexpected response: 400
-   {"code":3, "message":"invalid type, must be hashedrekord", "details":[]}`,
-   because it submits the DSSE envelope as a `dsse` entry, which a Rekor v2
-   log refuses; install a later release.
+   `True`, because the token names the identity of step 1, and `issuer:
+   <ISSUER>`, the upstream provider of the login, such as
+   `https://accounts.google.com` for a Google account. An error that names an
+   expired token means more than about a minute passed between the code and
+   the signing; run the step again. A cosign release before 3.1.0 exits 1
+   here with `unexpected response: 400 {"code":3, "message":"invalid type,
+   must be hashedrekord", "details":[]}`, because it submits the DSSE
+   envelope as a `dsse` entry, which a Rekor v2 log refuses; install a later
+   release.
 
 5. Read the bundle: its format, its log entry, its timestamp, and its
    certificate. `TSA_TIME` is the time the timestamp authority vouches for.
@@ -21912,34 +21921,78 @@ timestamp, and the keys a published trusted root carries.
    lies inside that window. A log entry of another kind, such as `dsse`
    `0.0.2`, is a bundle that Podium refuses with `log_entry`.
 
-6. Write the requirements file the operator will register, import the bundle,
-   and check the directory against the requirements with the staging root, and
-   without it.
+6. Write the requirements file the operator will register, and give the
+   bundle's timestamp one certificate in a copy: the TSA certificate that the
+   staging trusted root lists, placed in the certificate set of the timestamp,
+   which lies outside the timestamp's signature. The signing client requested
+   no certificate, so the timestamp of the signed bundle embeds none. Import the
+   copy, and check the directory against the requirements with the staging
+   root, and without it.
 
    ```bash
    python3 - "$WORK/req0.json" "$ISSUER" "$IDENT" <<'PY'
    import json, sys
    json.dump({"trust_requirements": [{"signers": [{"issuer": sys.argv[2], "identity": sys.argv[3], "instance": "staging"}]}]}, open(sys.argv[1], "w"), indent=2)
    PY
+   cat > "$WORK/tscert.py" <<'PY'
+   import base64, json, sys
+   src, dst, root = sys.argv[1:4]
+   def head(b, i):
+       n = b[i + 1]; j = i + 2
+       if n & 0x80:
+           k = n & 0x7F; n = int.from_bytes(b[j:j + k], "big"); j += k
+       return j, n
+   def kids(el):
+       j, n = head(el, 0); out = []; i = j
+       while i < j + n:
+           a, m = head(el, i); out.append(el[i:a + m]); i = a + m
+       return out
+   def enc(tag, val):
+       n = len(val)
+       size = bytes([n]) if n < 0x80 else bytes([0x80 | ((n.bit_length() + 7) // 8)]) + n.to_bytes((n.bit_length() + 7) // 8, "big")
+       return bytes([tag]) + size + val
+   b = json.load(open(src))
+   ts = b["verificationMaterial"]["timestampVerificationData"]["rfc3161Timestamps"][0]
+   status, token = kids(base64.b64decode(ts["signedTimestamp"]))
+   oid, wrapped = kids(token)
+   signed = kids(kids(wrapped)[0])
+   tsas = [a for a in json.load(open(root))["timestampAuthorities"] if not a.get("validFor", {}).get("end")]
+   cert = base64.b64decode(sorted(tsas, key=lambda a: a["validFor"]["start"])[-1]["certChain"]["certificates"][0]["rawBytes"])
+   if signed[3][0] == 0xA0:
+       j, n = head(signed[3], 0)
+       signed[3] = enc(0xA0, signed[3][j:j + n] + cert)
+   else:
+       signed.insert(3, enc(0xA0, cert))
+   sd = enc(0x30, b"".join(signed))
+   resp = enc(0x30, status + enc(0x30, oid + enc(0xA0, sd)))
+   ts["signedTimestamp"] = base64.b64encode(resp).decode()
+   json.dump(b, open(dst, "w"))
+   PY
+   tsder() { python3 -c 'import base64,json,sys; b=json.load(open(sys.argv[1])); open(sys.argv[2],"wb").write(base64.b64decode(b["verificationMaterial"]["timestampVerificationData"]["rfc3161Timestamps"][0]["signedTimestamp"]))' "$1" "$2"; }
    tscerts() { openssl ts -reply -in "$1" -token_out 2>/dev/null | openssl pkcs7 -inform DER -print_certs 2>/dev/null | grep -c '^subject'; }
-   echo "timestamp certificates before import: $(tscerts "$BUNDLE.ts.der")"
-   (cd "$WORK/src" && podium attest import "$BUNDLE" --root skills --commit HEAD); echo "exit=$?"
+   python3 "$WORK/tscert.py" "$BUNDLE" "$WORK/with-cert.json" "$WORK/staging/trusted_root.json"; tsder "$WORK/with-cert.json" "$WORK/with-cert.ts.der"
+   echo "timestamp certificates: signed $(tscerts "$BUNDLE.ts.der"), copy $(tscerts "$WORK/with-cert.ts.der")"
+   (cd "$WORK/src" && podium attest import "$WORK/with-cert.json" --root skills --commit HEAD); echo "exit=$?"
    F="$(ls "$WORK/src/skills/.podium/attestations")"; D="sha256:${F%.sigstore.json}"
-   python3 -c 'import base64,json,sys; b=json.load(open(sys.argv[1])); open(sys.argv[2],"wb").write(base64.b64decode(b["verificationMaterial"]["timestampVerificationData"]["rfc3161Timestamps"][0]["signedTimestamp"]))' "$WORK/src/skills/.podium/attestations/$F" "$WORK/imported.ts.der"
+   tsder "$WORK/src/skills/.podium/attestations/$F" "$WORK/imported.ts.der"
    echo "timestamp certificates after import: $(tscerts "$WORK/imported.ts.der")"
    (cd "$WORK/src" && podium attest check --root skills --commit HEAD --requirements "$WORK/req0.json" --trusted-root staging="$WORK/staging/trusted_root.json"); echo "exit=$?"
-   (cd "$WORK/src" && podium attest check --root skills --commit HEAD --requirements "$WORK/req0.json") 2>&1 | sed "s|$WORK|\$WORK|g"; echo "--"
+   (cd "$WORK/src" && podium attest check --root skills --commit HEAD --requirements "$WORK/req0.json") > "$WORK/c6.out" 2>&1; echo "exit=$?"
+   sed "s|$WORK|\$WORK|g" "$WORK/c6.out"
    commit "sign"
    ```
 
-   **Expect.** Before the import the timestamp embeds at most one certificate.
-   The import prints `wrote skills/.podium/attestations/<64 hex>.sigstore.json`
-   and `exit=0` without `--public-key`, because the bundle is certificate-signed.
-   After the import the timestamp embeds `0` certificates. The first check
-   prints that the working tree matches commit `HEAD`, no `note:` line, and an
-   `ok:` line that names `.podium/layer/skills` and the two packages, then
-   `exit=0`. The second prints an error that names `$WORK/req0.json`, the
-   instance `staging`, and `--trusted-root <instance>=<file>` as the remedy.
+   **Expect.** `timestamp certificates: signed 0, copy 1`. The import prints
+   `wrote skills/.podium/attestations/<64 hex>.sigstore.json` and `exit=0`
+   without `--public-key`, because the bundle is certificate-signed. After the
+   import the timestamp embeds `0` certificates: the import removes the
+   certificates that each timestamp embeds. The first check prints that the
+   working tree matches commit `HEAD`, no `note:` line, and an `ok:` line that
+   names `.podium/layer/skills` and the two packages, then `exit=0`, so the
+   timestamp still verifies after the removal. The second check prints
+   `exit=1` and an error that names `$WORK/req0.json` and the instance
+   `staging`, because a signer whose instance has no trusted root refuses the
+   requirements file.
 
 7. Break the bundle in copies of the repository, and check each copy: with
    the timestamp removed, with the log entry removed, and with the
@@ -22020,7 +22073,7 @@ timestamp, and the keys a published trusted root carries.
    **Expect.** `package_digest: sha256:<hex>`, `attestation_outcome:
    "verified" evaluated_at="<time>"`, and `attestation: "<D>" "verified"
    predicate_type="https://lennylabs.github.io/podium/attestation/subjects/v1"
-   instance="staging" issuer="https://accounts.google.com" identity="<IDENT>"
+   instance="staging" issuer="<ISSUER>" identity="<IDENT>"
    attested_at="<TSA_TIME>"`, where `<D>` equals the next line. The
    `load_artifact` line is `verified [('verified', 'staging', True, True)]`. The
    served bundle equals the file in the attestation directory (`True`). The
@@ -22047,8 +22100,8 @@ timestamp, and the keys a published trusted root carries.
     one `bundle:` line, then `served: failed link_downgraded ['unverified']`,
     then, after the restore, `record: ok None <TSA_TIME> None` and
     `served: verified None ['verified']`. The `bundle:` lines hold, in order:
-    `'identity': '<IDENT>'`, `'instance': 'staging'`, `'issuer':
-    'https://accounts.google.com'`, and `'reason': 'identity'`; the same
+    `'identity': '<IDENT>'`, `'instance': 'staging'`, `'issuer': '<ISSUER>'`,
+    and `'reason': 'identity'`; the same
     members with `'reason': 'issuer'`; and `{'reason': 'timestamp_condition'}`
     alone,
     because the bundle's signature, chain, and time did not verify under
@@ -22086,10 +22139,10 @@ timestamp, and the keys a published trusted root carries.
     **Expect.** `exit=0`, the listing names `finance/close-books [finance]`
     and `finance/pay-invoice [finance]`, and no `rejected:` line follows. The
     lock entry carries `package_digest: sha256:<hex>`, `instance: staging`,
-    `issuer: https://accounts.google.com`, and `identity: <IDENT>`. The verify
+    `issuer: <ISSUER>`, and `identity: <IDENT>`. The verify
     prints `request binding: ok`, `attestation: mode require`, `attestation:
     ok`, `package_digest: sha256:<hex>`, `requirement 1: bundle <D> signer
-    instance="staging" issuer="https://accounts.google.com" identity="<IDENT>"
+    instance="staging" issuer="<ISSUER>" identity="<IDENT>"
     attested_time=<TSA_TIME>`, and `verify ok`.
 
 12. Add a second user source, `PODIUM_ATTESTATION_POLICY_FILE`, whose signer
@@ -22308,7 +22361,7 @@ trusted root that TUF serves.
 
    ```bash
    BF="$(ls "$WORK/signed/skills/.podium/attestations")"; BUNDLE="$WORK/signed/skills/.podium/attestations/$BF"
-   python3 - "$BUNDLE" > "$WORK/b5.txt" <<'PY'
+   python3 - "$BUNDLE" "$PODIUM_REPO/pkg/sign/embedded/public-good.trusted_root.json" > "$WORK/b5.txt" <<'PY'
    import base64, datetime, json, sys
    b = json.load(open(sys.argv[1])); vm = b["verificationMaterial"]
    st = json.loads(base64.b64decode(b["dsseEnvelope"]["payload"]))
@@ -22316,11 +22369,17 @@ trusted root that TUF serves.
    e = vm.get("tlogEntries") or []
    print("log entries:", len(e), [x["kindVersion"] for x in e], "inclusion promise:", [bool(x.get("inclusionPromise")) for x in e],
          "integrated:", [datetime.datetime.fromtimestamp(int(x["integratedTime"]), datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") for x in e if x.get("integratedTime")])
-   print("timestamps:", len((vm.get("timestampVerificationData") or {}).get("rfc3161Timestamps") or []))
+   ts = (vm.get("timestampVerificationData") or {}).get("rfc3161Timestamps") or []
+   print("timestamps:", len(ts))
+   if ts:
+       open(sys.argv[1] + ".ts.der", "wb").write(base64.b64decode(ts[0]["signedTimestamp"]))
+   listed = {l["logId"]["keyId"] for l in json.load(open(sys.argv[2]))["tlogs"]}
+   print("log listed in the embedded root:", [x["logId"]["keyId"] in listed for x in e])
    open(sys.argv[1] + ".subjects", "w").write("".join(f'{s["digest"]["sha256"]}  {s["name"]}\n' for s in st["subject"]))
    open(sys.argv[1] + ".leaf.der", "wb").write(base64.b64decode(vm["certificate"]["rawBytes"]))
    PY
    cat "$WORK/b5.txt"
+   if [ -f "$BUNDLE.ts.der" ]; then echo "timestamp: $(openssl ts -reply -in "$BUNDLE.ts.der" -text 2>/dev/null | sed -n 's/^Time stamp: //p')"; fi
    podium attest "$WORK/repo" --root skills --commit "$MAIN" --out "$WORK/sub" > /dev/null
    diff "$WORK/sub/podium-subjects-1.sha256" "$BUNDLE.subjects" && echo "subjects equal"
    openssl x509 -inform DER -in "$BUNDLE.leaf.der" -noout -ext subjectAltName
@@ -22331,7 +22390,9 @@ trusted root that TUF serves.
    application/vnd.in-toto+json https://slsa.dev/provenance/v1`. One log entry
    in an accepted form: a Rekor v1 `dsse` `0.0.1` or `intoto` `0.0.2` entry
    with an inclusion promise and an integrated time, or a Rekor v2
-   `hashedrekord` `0.0.2` entry beside one timestamp. Record which. `subjects
+   `hashedrekord` `0.0.2` entry beside one timestamp, whose time the
+   `timestamp:` line prints. Record which, and whether the embedded root lists
+   the entry's log (`True` or `False`); steps 9 and 13 depend on it. `subjects
    equal`: the workflow signed the digests that `podium attest` computes. The
    subject alternative name is
    `URI:https://github.com/<owner>/<repo>/.github/workflows/podium-attest.yml@refs/heads/main`,
@@ -22381,9 +22442,9 @@ trusted root that TUF serves.
    is recorded and the content is stored. Its record is `ok`, or, for a binary
    built from source, `ingest.attestation_root_stale`. `ls` prints the path of
    the refreshed copy within two minutes. The second record is `record: warn ok
-   None <time> <MAIN>`: `<time>` equals the earliest time of step 5, the
-   integrated time or the timestamp, and the attested commit is the source
-   commit that the certificate records.
+   None <time> <MAIN>`: `<time>` equals the earlier of the integrated time and
+   the timestamp that step 5 printed, to the second, and the attested commit is
+   the source commit that the certificate records.
 
 8. Switch to `require` and read the served version and the coverage report.
 
@@ -22425,6 +22486,12 @@ trusted root that TUF serves.
 
    **Expect.** An `ok:` line for `req.json`, then `refused:` lines for the
    bundle with the reasons `source_binding`, `ref_binding`, and `identity`.
+   The check runs under the `public-good` root that the binary embeds. When
+   step 5 printed `False` for the embedded root's listing of the entry's log,
+   which happens when the entry lies in a log shard newer than that root,
+   every check prints `refused:` with the reason `log_entry` instead, because
+   an embedded root that predates a log shard refuses the bundles logged in
+   that shard.
 
 10. Register the copy with another repository identifier, read what the
     registry reports, and restore the saved policy.
@@ -22497,7 +22564,8 @@ trusted root that TUF serves.
 13. Name a consumer policy with the preset's signer in the user's
     `~/.podium/sync.yaml`, and sync under the `public-good` root that the binary
     embeds, with the TUF repository unreachable. Then sync with the default
-    maximum age, and then with the network.
+    maximum age, then with the network, which refreshes the root, and then
+    with the TUF repository unreachable again.
 
     ```bash
     mkdir -p "$HOME/.podium"
@@ -22512,24 +22580,31 @@ trusted root that TUF serves.
     printf 'defaults:\n  attestation:\n    policy_file: acme-policy.json\n' > "$HOME/.podium/sync.yaml"
     HTTPS_PROXY=http://127.0.0.1:1 PODIUM_SIGSTORE_ROOT_MAX_AGE=0 podium sync --registry "$PODIUM_REGISTRY" --harness claude-code --target "$WORK/ws" > "$WORK/s13a.out" 2>&1; echo "exit=$?"
     grep -E '^  - |^rejected' "$WORK/s13a.out"
-    ls "$HOME/.podium/sigstore/public-good/root_copy.json" 2>&1 | head -n 1 | sed "s|$WORK|\$WORK|"
     HTTPS_PROXY=http://127.0.0.1:1 podium sync --registry "$PODIUM_REGISTRY" --harness claude-code --target "$WORK/ws-stale" 2>&1 | grep '^rejected' | cut -c1-120
     podium sync --registry "$PODIUM_REGISTRY" --harness claude-code --target "$WORK/ws2" > "$WORK/s13c.out" 2>&1; echo "exit=$?"
-    ls "$HOME/.podium/sigstore/public-good/root_copy.json" | sed "s|$WORK|\$WORK|"
+    HTTPS_PROXY=http://127.0.0.1:1 podium sync --registry "$PODIUM_REGISTRY" --harness claude-code --target "$WORK/ws3" > "$WORK/s13d.out" 2>&1; echo "exit=$?"
+    grep -c '^rejected' "$WORK/s13d.out"
     awk '/- id: finance\/close-books$/{f=1; next} /- id: /{f=0} f' "$WORK/ws2/.podium/sync.lock" | grep -E 'instance:|issuer:|identity:' | sed "s|$R|<owner>/<repo>|"
     podium verify finance/close-books 2>&1 | grep -E '^(attestation|requirement)|verify' | sed "s|$R|<owner>/<repo>|"
     ```
 
-    **Expect.** The first sync exits 0, lists `finance/close-books [finance]`
-    and `finance/pay-invoice [finance]` with no `rejected:` line, and leaves no
-    root copy (`ls` reports that the file does not exist): the check ran under
-    the embedded root, which a maximum age of `0` admits. For a binary built
-    from source, the second sync prints `rejected: finance/close-books
+    **Expect.** The first sync exits 0 and lists `finance/close-books
+    [finance]` and `finance/pay-invoice [finance]` with no `rejected:` line:
+    the check ran under the embedded root, which a maximum age of `0` admits.
+    When step 5 printed `False` for the embedded root's listing of the entry's
+    log, the first sync instead exits 1 with a `rejected:` line for each
+    artifact that names `materialize.attestation_invalid` and the reason
+    `log_entry`, because an embedded root that predates a log shard refuses
+    the bundles logged in that shard. For a binary built from source, the
+    second sync prints `rejected: finance/close-books
     (materialize.attestation_root_stale): ...` and the same for
-    `finance/pay-invoice`, because its embedded root counts as older than any
-    limit. A release binary counts the age from its build date and prints no
-    `rejected:` line there. The third sync exits 0 and writes the refreshed
-    copy. The lock carries `instance: public-good`, `issuer:
+    `finance/pay-invoice`: no refresh has succeeded, so no verified copy of the
+    root exists under `~/.podium/sigstore/public-good/`, and the embedded root
+    counts as older than any limit. A release binary counts the age from its
+    build date and prints no `rejected:` line there. The third sync exits 0. The
+    fourth sync, with the TUF repository unreachable again and the default
+    maximum age, exits 0 and `grep` prints `0`: it verified under the copy
+    that the third sync refreshed and kept, which is within the maximum age. The lock carries `instance: public-good`, `issuer:
     https://token.actions.githubusercontent.com`, and the workflow identity.
     The verify prints `attestation: mode require`, `attestation: ok`, a
     `requirement 1:` line with `instance="public-good"`, the issuer, the
