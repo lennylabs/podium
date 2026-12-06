@@ -239,3 +239,104 @@ func TestAuditVolumeMeter_ConcurrentRecordFlushAllow(t *testing.T) {
 		t.Errorf("stored %d events, want %d", n, writers*each)
 	}
 }
+
+// blockingStore's AddAuditVolume signals entered, then blocks until release
+// is closed or its context ends, standing in for a store write that stalls.
+type blockingStore struct {
+	*store.Memory
+	entered chan struct{}
+	release chan struct{}
+}
+
+func newBlockingStore() *blockingStore {
+	return &blockingStore{Memory: store.NewMemory(), entered: make(chan struct{}, 1), release: make(chan struct{})}
+}
+
+func (s *blockingStore) AddAuditVolume(ctx context.Context, tenant string, days []store.AuditVolumeDay) error {
+	select {
+	case s.entered <- struct{}{}:
+	default:
+	}
+	select {
+	case <-s.release:
+		return s.Memory.AddAuditVolume(ctx, tenant, days)
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// Spec: §4.7.8 (The gate) — the gate counts the events of a flush still in
+// progress: with the tenant's 3 events taken out of the buffer by a flush
+// whose store write has not committed, a gate at a cap of 3 refuses rather
+// than reading a stored count and a buffer that both miss them.
+func TestAuditVolumeMeter_GateCountsFlushInProgress(t *testing.T) {
+	t.Parallel()
+	st := newBlockingStore()
+	m := NewAuditVolumeMeter(clock.NewFrozen(noon))
+	for i := 0; i < 3; i++ {
+		m.Record("acme")
+	}
+	flushed := make(chan error, 1)
+	go func() { flushed <- m.Flush(context.Background(), st) }()
+	<-st.entered
+	allowed := make(chan bool, 1)
+	go func() {
+		ok, err := m.Allow(context.Background(), st, "acme", 3)
+		if err != nil {
+			t.Errorf("Allow: %v", err)
+		}
+		allowed <- ok
+	}()
+	time.Sleep(50 * time.Millisecond)
+	close(st.release)
+	if err := <-flushed; err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
+	if <-allowed {
+		t.Error("the gate admitted a write at the cap while a flush held the tenant's 3 events")
+	}
+}
+
+// Spec: §4.7.8 — a gate waiting behind a flush whose store write hangs gives up
+// when its request context ends, and returns the context's error, which the
+// reingest runner answers as 503 registry.unavailable; the hung flush returns
+// once its own context ends.
+func TestAuditVolumeMeter_GateHonorsContextBehindHungFlush(t *testing.T) {
+	t.Parallel()
+	st := newBlockingStore()
+	m := NewAuditVolumeMeter(clock.NewFrozen(noon))
+	m.Record("acme")
+	flushCtx, cancelFlush := context.WithCancel(context.Background())
+	flushed := make(chan error, 1)
+	go func() { flushed <- m.Flush(flushCtx, st) }()
+	<-st.entered
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	ok, err := m.Allow(ctx, st, "acme", 5)
+	if ok || !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("Allow behind a hung flush = %v, %v; want false and the deadline error", ok, err)
+	}
+	if took := time.Since(start); took > time.Second {
+		t.Errorf("Allow returned %v after its 100ms deadline", took)
+	}
+	waitCtx, cancelWait := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancelWait()
+	if err := m.Flush(waitCtx, st); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("a second Flush behind the hung one = %v, want the deadline error", err)
+	}
+	cancelFlush()
+	if err := <-flushed; err == nil {
+		t.Error("the hung flush returned no error after its context ended")
+	}
+	if !meterHas(t, m, "acme", 1) {
+		t.Error("the hung flush lost its event")
+	}
+}
+
+// meterHas reports whether m holds exactly n unstored events of tenant today.
+func meterHas(t *testing.T, m *AuditVolumeMeter, tenant string, n int64) bool {
+	t.Helper()
+	empty := store.NewMemory()
+	return allow(t, m, empty, tenant, n+1) && !allow(t, m, empty, tenant, n)
+}

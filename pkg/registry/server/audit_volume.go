@@ -31,23 +31,39 @@ type AuditVolumeStore interface {
 // raised from zero is gated on the events it already emitted that day. An
 // event with no tenant counts against none and is not buffered.
 //
-// flushMu serializes Flush, and Allow holds it too, so no flush is between
-// taking a batch out of pending and either committing it or putting it back
-// while Allow reads the stored count and the buffer: every event is then in
-// exactly one of the two. mu guards pending; Record takes only mu, so emitters
-// never wait for the store. Lock order is flushMu, then mu.
+// flushSem is a one-slot semaphore that serializes Flush, and Allow holds it
+// too, so no flush is between taking a batch out of pending and either
+// committing it or putting it back while Allow reads the stored count and the
+// buffer: every event is then in exactly one of the two. It is a channel
+// rather than a mutex so that a caller waiting behind a flush whose store
+// write hangs gives up when its own context ends. mu guards pending; Record
+// takes only mu, so emitters never wait for the store. Lock order is
+// flushSem, then mu.
 type AuditVolumeMeter struct {
-	clk     clock.Clock
-	flushMu sync.Mutex
-	mu      sync.Mutex
+	clk      clock.Clock
+	flushSem chan struct{}
+	mu       sync.Mutex
 	// pending maps a tenant to its unstored events per UTC day.
 	pending map[string]map[string]int64
 }
 
 // NewAuditVolumeMeter returns a meter that dates events by c.
 func NewAuditVolumeMeter(c clock.Clock) *AuditVolumeMeter {
-	return &AuditVolumeMeter{clk: c, pending: map[string]map[string]int64{}}
+	return &AuditVolumeMeter{clk: c, flushSem: make(chan struct{}, 1), pending: map[string]map[string]int64{}}
 }
+
+// acquire takes flushSem, or returns ctx's error when ctx ends first.
+func (m *AuditVolumeMeter) acquire(ctx context.Context) error {
+	select {
+	case m.flushSem <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// release gives flushSem back.
+func (m *AuditVolumeMeter) release() { <-m.flushSem }
 
 // today is the current UTC day as YYYY-MM-DD.
 func (m *AuditVolumeMeter) today() string {
@@ -73,15 +89,18 @@ func (m *AuditVolumeMeter) Record(tenant string) {
 
 // Flush adds the buffered events to the stored counts, one transaction per
 // tenant, and keeps the events of every tenant whose write fails for the next
-// flush. It returns the joined write errors.
+// flush. It returns the joined write errors, or ctx's error when ctx ends
+// while it waits for a flush already in progress.
 //
 // Spec: §4.7.8
 func (m *AuditVolumeMeter) Flush(ctx context.Context, st AuditVolumeStore) error {
 	if m == nil {
 		return nil
 	}
-	m.flushMu.Lock()
-	defer m.flushMu.Unlock()
+	if err := m.acquire(ctx); err != nil {
+		return fmt.Errorf("audit volume: wait for a flush in progress: %w", err)
+	}
+	defer m.release()
 	m.mu.Lock()
 	batch := m.pending
 	m.pending = map[string]map[string]int64{}
@@ -127,16 +146,20 @@ func auditVolumeDays(days map[string]int64) []store.AuditVolumeDay {
 // limit, the tenant's resolved daily cap. It is true without a store read for
 // a nil meter and for a limit of zero or less (unenforced). Otherwise it is
 // true while the tenant's stored count for the current UTC day plus this
-// replica's unstored events of that day is below limit. A failed store read
-// returns the error, and the caller refuses the write.
+// replica's unstored events of that day is below limit. It waits for a flush
+// in progress, so the events that flush holds are counted once; when ctx ends
+// first, or the store read fails, it returns the error, and the caller
+// refuses the write.
 //
 // Spec: §4.7.8
 func (m *AuditVolumeMeter) Allow(ctx context.Context, st AuditVolumeStore, tenant string, limit int64) (bool, error) {
 	if m == nil || limit <= 0 {
 		return true, nil
 	}
-	m.flushMu.Lock()
-	defer m.flushMu.Unlock()
+	if err := m.acquire(ctx); err != nil {
+		return false, fmt.Errorf("audit volume: wait for a flush in progress: %w", err)
+	}
+	defer m.release()
 	day := m.today()
 	stored, err := st.AuditVolume(ctx, tenant, day)
 	if err != nil {
