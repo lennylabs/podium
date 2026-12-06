@@ -232,6 +232,7 @@ func TestVectorOutbox_LagSignalUnderBurstThenDrains(t *testing.T) {
 		interval:  time.Second,
 		batch:     500, // a single pass covers the whole burst
 		lagDepth:  lagDepth,
+		lag:       st,
 		onLagging: vectorOutboxLaggingCallback(sink, "default"),
 	}
 

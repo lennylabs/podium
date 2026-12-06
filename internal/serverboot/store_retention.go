@@ -55,11 +55,18 @@ type storeRetention struct {
 // the owner-unregistered recovery window ("30 days (artifacts
 // soft-deleted, recoverable via admin)").
 //
+// The deployment runs one sweep per interval whatever the number of replicas
+// (§13.1.3): the replica attempts the run claim at its start and then every
+// tenth of the interval, and sweeps only when its claim succeeds. holder names
+// the replica in the claims it wins.
+//
 // The scheduler is best-effort: a sweep failure logs a warning and the
-// next tick retries. Disabled when the interval is non-positive. Its
+// next claimed run retries. Disabled when the interval is non-positive. Its
 // goroutine is counted in writers, so the caller can wait for the sweep in
 // progress after it cancels ctx.
-func startStoreRetentionScheduler(ctx context.Context, cfg *Config, r storeRetention, writers *backgroundWriters) {
+//
+// Spec: §8.4, §13.1.3
+func startStoreRetentionScheduler(ctx context.Context, cfg *Config, r storeRetention, holder string, writers *backgroundWriters) {
 	if r.st == nil {
 		return
 	}
@@ -69,12 +76,15 @@ func startStoreRetentionScheduler(ctx context.Context, cfg *Config, r storeReten
 	}
 	r.deprecatedWindow = time.Duration(cfg.deprecatedRetentionDays) * 24 * time.Hour
 	r.layerWindow = time.Duration(cfg.layerRecoveryDays) * 24 * time.Hour
+	claim := sweepClaim{passes: r.st, holder: holder, interval: interval, now: r.clock()}
 	writers.Go("store retention sweep", func() {
-		t := time.NewTicker(interval)
+		t := time.NewTicker(claimAttemptEvery(interval))
 		defer t.Stop()
-		// An immediate pass, then one per tick, until ctx is cancelled.
+		// An attempt at once, then one per tick, until ctx is cancelled.
 		for {
-			r.runOnce(ctx)
+			if claim.try(ctx) {
+				r.runOnce(ctx)
+			}
 			select {
 			case <-ctx.Done():
 				return
@@ -82,16 +92,57 @@ func startStoreRetentionScheduler(ctx context.Context, cfg *Config, r storeReten
 			}
 		}
 	})
-	log.Printf("store retention scheduler running (interval=%ds, deprecated=%dd, layer recovery=%dd)",
-		cfg.storeRetentionInterval, cfg.deprecatedRetentionDays, cfg.layerRecoveryDays)
+	log.Printf("store retention scheduler running (interval=%ds, claim attempts every %s, replica=%s, deprecated=%dd, layer recovery=%dd)",
+		cfg.storeRetentionInterval, claimAttemptEvery(interval), holder, cfg.deprecatedRetentionDays, cfg.layerRecoveryDays)
+}
+
+// claimAttemptEvery returns how often a replica attempts the run claim of a
+// pass whose interval is interval: every tenth of it, so the deployment
+// starts each run between one interval and 1.1 intervals after the last.
+//
+// Spec: §13.1.3
+func claimAttemptEvery(interval time.Duration) time.Duration {
+	return max(interval/10, time.Millisecond)
+}
+
+// sweepClaim claims runs of the store retention sweep for one replica.
+type sweepClaim struct {
+	passes   store.BackgroundPasses
+	holder   string
+	interval time.Duration
+	now      func() time.Time
+}
+
+// try attempts the claim and reports whether this replica won the run. A
+// claim the store cannot write runs nothing, and the next attempt tries again.
+//
+// Spec: §13.1.3
+func (c sweepClaim) try(ctx context.Context) bool {
+	ok, err := c.passes.ClaimPassRun(ctx, store.PassStoreRetention, c.holder, c.now(), c.interval)
+	if err != nil {
+		if ctx.Err() == nil {
+			log.Printf("store retention: claim the sweep: %v; no sweep runs until a claim succeeds", err)
+		}
+		return false
+	}
+	if ok {
+		log.Printf("store retention: sweep claimed by %s", c.holder)
+	}
+	return ok
+}
+
+// clock returns the time source of the sweep: r.now when set, else the UTC
+// wall clock.
+func (r storeRetention) clock() func() time.Time {
+	if r.now != nil {
+		return r.now
+	}
+	return func() time.Time { return time.Now().UTC() }
 }
 
 // runOnce runs one sweep.
 func (r storeRetention) runOnce(ctx context.Context) {
-	now := time.Now().UTC()
-	if r.now != nil {
-		now = r.now()
-	}
+	now := r.clock()()
 	// Spec: §8.4 — each sweep applies the unserved-row rules again, so a row
 	// a replica of an earlier release left served during a rolling upgrade,
 	// or after a rollback, is soft-deleted before the purge reads it.

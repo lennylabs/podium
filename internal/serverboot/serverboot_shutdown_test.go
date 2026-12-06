@@ -107,7 +107,7 @@ func TestStartStoreRetentionScheduler_StopsOnContextCancel(t *testing.T) {
 	defer goleak.VerifyNone(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	writers := &backgroundWriters{}
-	startStoreRetentionScheduler(ctx, &Config{storeRetentionInterval: 3600, deprecatedRetentionDays: 90, layerRecoveryDays: 30}, storeRetention{st: store.NewMemory()}, writers)
+	startStoreRetentionScheduler(ctx, &Config{storeRetentionInterval: 3600, deprecatedRetentionDays: 90, layerRecoveryDays: 30}, storeRetention{st: store.NewMemory()}, "test-replica", writers)
 	cancel()
 	writers.wait()
 }
@@ -137,7 +137,7 @@ func TestStartStoreRetentionScheduler_ShutdownWaitsForTheSweepInProgress(t *test
 	st := &tenantsBlock{Store: store.NewMemory(), entered: make(chan struct{}, 1), release: make(chan struct{})}
 	ctx, cancel := context.WithCancel(context.Background())
 	writers := &backgroundWriters{timeout: time.Minute}
-	startStoreRetentionScheduler(ctx, &Config{storeRetentionInterval: 3600, layerRecoveryDays: 30}, storeRetention{st: st}, writers)
+	startStoreRetentionScheduler(ctx, &Config{storeRetentionInterval: 3600, layerRecoveryDays: 30}, storeRetention{st: st}, "test-replica", writers)
 	<-st.entered
 	cancel()
 	done := make(chan struct{})

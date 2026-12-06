@@ -20,8 +20,8 @@ import (
 // embeds each pending row's composed text and writes the vector to the external
 // backend, retrying with exponential backoff on failure. After each pass it
 // publishes the outbox depth to the §13.8 podium_vector_outbox_depth gauge and
-// emits a vector.outbox_lagging audit event when depth or age first crosses the
-// configured threshold.
+// emits a vector.outbox_lagging audit event when its write of the deployment's
+// lagging state records the outbox's entry into it (§13.1.3).
 type vectorDrainWorker struct {
 	outbox    store.VectorOutbox
 	vec       vector.Provider
@@ -54,8 +54,16 @@ type vectorDrainWorker struct {
 	// drainRekey runs one pass of the re-key drain before each outbox pass.
 	// Nil runs none.
 	drainRekey func(ctx context.Context)
+	// lag holds the deployment's outbox lagging state, which every replica
+	// that shares the store writes (§13.1.3), so one entry records one event
+	// however many replicas drain. Nil records no event.
+	lag lagStateWriter
+}
 
-	wasLagging bool
+// lagStateWriter writes the deployment flag that holds the §4.7 outbox
+// lagging state. The store implements it.
+type lagStateWriter interface {
+	SetDeploymentFlag(ctx context.Context, name string, value bool, now time.Time) (bool, error)
 }
 
 // outboxLayerStore is the store read the drain worker needs to keep a row's
@@ -307,8 +315,12 @@ func (w *vectorDrainWorker) backoff(attempts int) time.Duration {
 	return d
 }
 
-// publishStats updates the depth gauge and fires the lagging callback on the
-// transition into a lagging state.
+// publishStats updates the depth gauge and writes the deployment's lagging
+// state, and it fires the lagging callback only when its own conditional
+// write changed the state to lagging: a write that another replica made first,
+// a write to not lagging, and a write that failed fire nothing.
+//
+// Spec: §4.7, §13.1.3
 func (w *vectorDrainWorker) publishStats(ctx context.Context, now time.Time) {
 	depth, oldest, err := w.outbox.VectorOutboxStats(ctx)
 	if err != nil {
@@ -322,10 +334,17 @@ func (w *vectorDrainWorker) publishStats(ctx context.Context, now time.Time) {
 		age = now.Sub(oldest)
 	}
 	lagging := (w.lagDepth > 0 && depth >= w.lagDepth) || (w.lagAge > 0 && age >= w.lagAge)
-	if lagging && !w.wasLagging && w.onLagging != nil {
+	if w.lag == nil {
+		return
+	}
+	changed, err := w.lag.SetDeploymentFlag(ctx, store.FlagVectorOutboxLagging, lagging, now)
+	if err != nil {
+		log.Printf("vector outbox: record the lagging state: %v; no lagging event for this pass", err)
+		return
+	}
+	if changed && lagging && w.onLagging != nil {
 		w.onLagging(depth, age)
 	}
-	w.wasLagging = lagging
 }
 
 // startVectorOutboxWorker launches the §4.7.2 drain worker when the store
@@ -362,6 +381,7 @@ func startVectorOutboxWorker(ctx context.Context, cfg *Config, st store.Store, v
 		redact:    newOutboxRedactor(cfg.outboxSecrets()...),
 		layers:    st,
 		rekey:     st,
+		lag:       st,
 		// Spec: §13.4 (Key migrations) — the re-key drain runs with the
 		// outbox drain, after the registry serves, at its interval.
 		drainRekey: drainRekey,

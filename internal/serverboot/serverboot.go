@@ -1369,6 +1369,8 @@ func run(ctx context.Context, stop func()) error {
 	// context cannot hold the shutdown.
 	writersCtx, stopWriters := context.WithCancel(ctx)
 	writers := &backgroundWriters{timeout: cfg.shutdown.deadline()}
+	// §13.1.3: the name this process records in the run claims it wins.
+	replicaID := newReplicaID()
 	if bootWritersHook != nil {
 		bootWritersHook(writers)
 	}
@@ -2197,7 +2199,7 @@ func run(ctx context.Context, stop func()) error {
 	if cfg.storeRetentionInterval > 0 {
 		purgeReport.rewrite = registry
 		purgeReport.shutdownDeadline = writers.deadline
-		startStoreRetentionScheduler(writersCtx, cfg, purgeReport, writers)
+		startStoreRetentionScheduler(writersCtx, cfg, purgeReport, replicaID, writers)
 	}
 
 	// §13.2.1 read-only probe: ping the metadata store on a tick
