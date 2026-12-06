@@ -2123,6 +2123,13 @@ func run(ctx context.Context, stop func()) error {
 	// Spec: §4.7.11 (Re-evaluation) — a register or an update that changes a
 	// layer's trust policy re-evaluates the layer's links and requests an
 	// ingest cycle of the layer under the new policy.
+	// §4.7.8: the final audit-volume flush is deferred before the wait for
+	// the requested ingest cycles below, so it runs after that wait and
+	// after the HTTP drain, and stores the events those cycles and the
+	// drained requests emitted; the writers wait and the store closes,
+	// deferred earlier, run after it.
+	finalAuditVolumeFlush := startAuditVolume(writersCtx, cfg.auditVolume, st, auditMeter, clock.Real{}, writers)
+	defer finalAuditVolumeFlush()
 	requested := newReingestQueue(ctx, func(ctx context.Context, lc store.LayerConfig) error {
 		_, err := runner(ctx, lc, nil)
 		return err
@@ -2158,8 +2165,6 @@ func run(ctx context.Context, stop func()) error {
 	startOverlapSweep(writersCtx, cfg.semanticOverlap, st, registry, writers)
 	finalUsageFlush := startUsageCounts(writersCtx, cfg.usage, st, usageCounter, clock.Real{}, writers)
 	defer finalUsageFlush()
-	finalAuditVolumeFlush := startAuditVolume(writersCtx, cfg.auditVolume, st, auditMeter, clock.Real{}, writers)
-	defer finalAuditVolumeFlush()
 
 	// §8.6 local chain-head anchoring: with PODIUM_AUDIT_ANCHOR_INTERVAL_SECONDS
 	// above 0 and a file destination, a goroutine signs the chain head with the

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -130,8 +131,8 @@ func TestReingestGate_StoreReadFailureRefuses(t *testing.T) {
 	}
 }
 
-// Spec: §4.7.8, §13.12 — startAuditVolume deletes the counts of earlier days
-// at startup, flushes the buffer on its interval, and flushes once more at
+// Spec: §4.7.8, §13.12 — startAuditVolume deletes the counts of the days
+// before the previous one at startup, flushes the buffer on its interval, and flushes once more at
 // shutdown after the loops stopped.
 func TestStartAuditVolume_RetentionAndFlush(t *testing.T) {
 	t.Parallel()
@@ -151,8 +152,8 @@ func TestStartAuditVolume_RetentionAndFlush(t *testing.T) {
 		n, _ := st.AuditVolume(context.Background(), "default", day)
 		return n
 	}
-	if count("2026-05-30") != 0 || count("2026-05-31") != 0 || count("2026-06-01") != 1 {
-		t.Fatalf("after the startup deletion: %d, %d, %d; want 0, 0, 1", count("2026-05-30"), count("2026-05-31"), count("2026-06-01"))
+	if count("2026-05-30") != 0 || count("2026-05-31") != 1 || count("2026-06-01") != 1 {
+		t.Fatalf("after the startup deletion: %d, %d, %d; want 0, 1, 1", count("2026-05-30"), count("2026-05-31"), count("2026-06-01"))
 	}
 	meter.Record("default")
 	waitFor(t, func() bool { return count("2026-06-01") == 2 })
@@ -225,4 +226,66 @@ func TestAuditVolumeSink_CountsEventTenant(t *testing.T) {
 	if countAuditVolume(nil, meter) != nil {
 		t.Error("a nil sink must stay nil")
 	}
+}
+
+// Spec: §4.7.8 (Shared daily counts) — a retention pass on a replica whose
+// clock already reads day D+1 keeps day D's row, which a replica whose clock
+// runs behind still counts as its current day, and deletes the rows before D.
+func TestAuditVolumeRetention_KeepsThePreviousDay(t *testing.T) {
+	t.Parallel()
+	st := store.NewMemory()
+	for _, d := range []string{"2026-05-31", "2026-06-01"} {
+		if err := st.AddAuditVolume(t.Context(), "default", []store.AuditVolumeDay{{Day: d, Events: 7}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ahead := clock.NewFrozen(time.Date(2026, 6, 2, 0, 0, 5, 0, time.UTC))
+	runAuditVolumeRetention(t.Context(), st, ahead)
+	behind := server.NewAuditVolumeMeter(clock.NewFrozen(time.Date(2026, 6, 1, 23, 59, 58, 0, time.UTC)))
+	if ok, err := behind.Allow(t.Context(), st, "default", 7); ok || err != nil {
+		t.Errorf("a replica still on 06-01 after the pass on 06-02: Allow = %v, %v; want refused", ok, err)
+	}
+	if n, _ := st.AuditVolume(t.Context(), "default", "2026-05-31"); n != 0 {
+		t.Errorf("the row of 05-31 survived the pass on 06-02: %d", n)
+	}
+}
+
+// hangingVolumeStore's AddAuditVolume blocks until its context ends and counts
+// its calls, standing in for a store write that stalls.
+type hangingVolumeStore struct {
+	store.Store
+	calls atomic.Int32
+}
+
+func (s *hangingVolumeStore) AddAuditVolume(ctx context.Context, _ string, _ []store.AuditVolumeDay) error {
+	s.calls.Add(1)
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+// Spec: §4.7.8, §13.12 — each periodic flush runs under the shorter of the
+// flush interval and the flush timeout, so a store write that hangs ends with
+// its flush, the next flush runs, the events stay buffered, and the reingest
+// gate behind it is not held past its own deadline.
+func TestStartAuditVolume_PeriodicFlushIsBounded(t *testing.T) {
+	t.Parallel()
+	st := &hangingVolumeStore{Store: store.NewMemory()}
+	ctx, cancel := context.WithCancel(context.Background())
+	meter := newTestMeter()
+	meter.Record("default")
+	writers := &backgroundWriters{}
+	final := startAuditVolume(ctx, auditVolumeConfig{flushInterval: 20 * time.Millisecond, retentionEvery: time.Hour}, st, meter, clock.NewFrozen(meterDay), writers)
+	waitFor(t, func() bool { return st.calls.Load() >= 3 })
+	gctx, gcancel := context.WithTimeout(context.Background(), time.Second)
+	defer gcancel()
+	if ok, err := meter.Allow(gctx, store.NewMemory(), "default", 1); ok || err != nil {
+		t.Errorf("gate behind the bounded flushes: %v, %v; want the buffered event to refuse a cap of 1", ok, err)
+	}
+	cancel()
+	if !writers.wait() {
+		t.Fatalf("loops still ran: %v", writers.still())
+	}
+	// The final flush is not called: against this store it would wait out its
+	// own 10-second deadline, which TestStartAuditVolume_StoreFailures covers.
+	_ = final
 }

@@ -25,6 +25,12 @@ const (
 	// including its wait for a periodic flush in progress. §4.7.8 fixes it at
 	// 10 seconds, as §8.7 does for the usage flush.
 	auditVolumeFinalFlushTimeout = 10 * time.Second
+	// maxAuditVolumeFlushTimeout caps the deadline of one periodic flush. A
+	// periodic flush runs under the shorter of the flush interval and this
+	// cap, so a store write that hangs ends with its flush, which keeps its
+	// events for the next one, rather than holding the flush slot that the
+	// reingest gate waits on.
+	maxAuditVolumeFlushTimeout = 10 * time.Second
 )
 
 // auditVolumeConfig is the §4.7.8 flush configuration from
@@ -71,8 +77,9 @@ func (c auditVolumeConfig) settings() []Setting {
 	return []Setting{{"audit_volume.flush_interval", c.setting.display(flush.String()), c.setting.source()}}
 }
 
-// startAuditVolume runs the §4.7.8 flush loop and the deletion of earlier
-// days' counts until ctx is cancelled. Both write the store, so they run as
+// startAuditVolume runs the §4.7.8 flush loop and the deletion of the counts
+// before the previous day until ctx is cancelled. Each periodic flush runs
+// under the shorter of the interval and maxAuditVolumeFlushTimeout. Both write the store, so they run as
 // background writers the shutdown waits for (§13.12). The deletion runs once
 // before startAuditVolume returns. The returned function flushes once more,
 // for the graceful shutdown, under its own deadline because ctx is already
@@ -86,8 +93,11 @@ func startAuditVolume(ctx context.Context, cfg auditVolumeConfig, st store.Store
 		interval = defaultAuditVolumeFlushInterval
 	}
 	writers.Go("audit volume flush", func() {
+		timeout := min(interval, maxAuditVolumeFlushTimeout)
 		usageLoop(ctx, interval, func(ctx context.Context) {
-			if err := meter.Flush(ctx, st); err != nil {
+			fctx, cancel := context.WithTimeout(ctx, timeout)
+			defer cancel()
+			if err := meter.Flush(fctx, st); err != nil {
 				log.Printf("audit volume: flush failed; the events stay buffered for the next flush: %v", err)
 			}
 		})
@@ -110,17 +120,20 @@ func startAuditVolume(ctx context.Context, cfg auditVolumeConfig, st store.Store
 }
 
 // runAuditVolumeRetention deletes the stored counts of every UTC day earlier
-// than the current one. Every replica runs it, and the deletion is idempotent.
+// than the previous one. It keeps the previous day's rows because a replica
+// whose clock runs ahead of another's around midnight would otherwise delete
+// the row the other replica still counts as its current day, and so refill a
+// spent budget there. Every replica runs it, and the deletion is idempotent.
 //
 // Spec: §4.7.8
 func runAuditVolumeRetention(ctx context.Context, st store.Store, c clock.Clock) {
-	today := c.Now().UTC().Format(store.UsageDayLayout)
-	n, err := st.DeleteAuditVolumeBefore(ctx, today)
+	cutoff := c.Now().UTC().AddDate(0, 0, -1).Format(store.UsageDayLayout)
+	n, err := st.DeleteAuditVolumeBefore(ctx, cutoff)
 	if err != nil {
-		log.Printf("audit volume: deleting the counts before %s failed: %v", today, err)
+		log.Printf("audit volume: deleting the counts before %s failed: %v", cutoff, err)
 		return
 	}
 	if n > 0 {
-		log.Printf("audit volume: deleted %d counts before %s", n, today)
+		log.Printf("audit volume: deleted %d counts before %s", n, cutoff)
 	}
 }
