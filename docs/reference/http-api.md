@@ -2198,7 +2198,7 @@ GET /v1/quota
 Streams change events as NDJSON (`Content-Type: application/x-ndjson`).
 
 ```
-GET /v1/events?type={event}&type={event}
+GET /v1/events?type={event}&type={event}&after={id}
 ```
 
 **Authorization.** Any caller. Each event is filtered by the caller's visibility, as described below.
@@ -2208,8 +2208,30 @@ GET /v1/events?type={event}&type={event}
 | Parameter | Description |
 |:--|:--|
 | `type` | An event name to receive. Repeat it to filter by several names. Omit it to receive every event type. |
+| `after` | The `id` of the last event the caller received. The stream resumes after that event, as [Resuming a stream](#resuming-a-stream) describes. Omit it to receive the events recorded after the stream opens. |
 
-**Response.** The connection stays open until the client disconnects. The handler emits a `{"event":"_heartbeat"}` line every 30 seconds, so a proxy-buffered consumer sees the connection stay alive. The `_heartbeat` line reaches every caller. This is the wire endpoint the SDK `client.subscribe(events)` helper wraps.
+**Response.** The connection stays open until the client disconnects. Each event line carries the members of the [webhook payload](#outbound-webhooks) and an `id`, 32 lowercase hexadecimal characters that identify the event. The handler emits a `{"event":"_heartbeat"}` line every 30 seconds, so a proxy-buffered consumer sees the connection stay alive. The `_heartbeat` line reaches every caller and carries no `id`. This is the wire endpoint the SDK `client.subscribe(events)` helper wraps.
+
+```json
+{"event":"artifact.published","id":"3f9c2a7d0b8e4c1f9a6d5e2b7c4a1f08","trace_id":"...","timestamp":"2026-12-06T10:00:00.123456Z","actor":{},"data":{"id":"finance/run","version":"1.0.0","layer":"team-finance"}}
+```
+
+**Errors.**
+
+| Status and code | Cause |
+|:--|:--|
+| `400 registry.invalid_argument` | `after` is not 32 lowercase hexadecimal characters. No stream opens. |
+| `503 registry.unavailable` | The registry could not read its record of events to fix the stream's starting point. No stream opens. |
+
+**Replicas.** The registry records each event in its metadata store, and every replica delivers the stream from that record. A caller connected to any replica receives the events of every replica that shares the store, in the order the store recorded them, under the same `id` on every replica. A replica delivers the events it records itself at once, and the events of other replicas within `PODIUM_CHANGE_EVENT_POLL_INTERVAL` ([Configuration](configuration#change-events)). An event that the registry fails to record reaches no caller, and the registry logs the failure.
+
+**Slow callers.** A caller that reads more slowly than events arrive receives every event, later, because the replica reads the events the connection could not take from its record.
+
+#### Resuming a stream
+
+A caller that reconnects, to any replica, passes the `id` of the last event it received as `after`. The stream then delivers the events recorded after that event, oldest first, followed by the events recorded later, and repeats none up to and including the named one.
+
+The registry keeps each event for `PODIUM_CHANGE_EVENT_RETENTION`, 24 hours by default. When it no longer holds the named event, because the retention passed or the `id` is not an event of the caller's tenant, the stream's first line is `{"event":"_resync"}`, and the stream continues with the events recorded after it opened. A caller that receives `_resync` re-reads the state it follows, because events after its last `id` can be missing. The registry also sends `_resync` to a caller whose unread events expired before it read them.
 
 **Visibility.**
 
@@ -2221,7 +2243,7 @@ GET /v1/events?type={event}&type={event}
 
 **Notes.**
 
-- For each event, the registry reads the layer visibility once and each group's membership once, when a caller's delivery first needs them, and applies those reads to every caller of the event.
+- For each event, each replica reads the layer visibility once and each group's membership once, when a live delivery on that replica first needs them, and applies those reads to every caller the replica delivers the event to live. An event delivered to a resumed or slow stream from the registry's record is evaluated for that caller when it is delivered.
 - The registry resolves the caller's identity when the stream opens. A credential that expires while the stream is open does not close it, and a group claim in that credential applies until the caller reconnects.
 - The stream follows the caller's layer visibility rather than the [layer read visibility](#layer-read-visibility) rule. A caller with no verified subject on a registry that verifies callers receives the events of `public: true` layers, although `GET /v1/layers` lists it no layers.
 - A registry started in public mode, or with no identity provider configured, admits every layer. A caller there receives every event its scopes permit.
@@ -2638,7 +2660,7 @@ Set the receiver's `debounce` field to coalesce a burst of `layer.ingested` even
 
 ## Subscriptions (SDK)
 
-The SDKs expose `client.subscribe(events)` for in-process consumers that do not run their own webhook receiver. The wire endpoint is the `/v1/events` streaming endpoint, and the SDK handles the connection and reconnection logic. The stream applies the caller's layer visibility, as the [Events stream](#events-stream) section describes.
+The SDKs expose `client.subscribe(events)` for in-process consumers that do not run their own webhook receiver. The wire endpoint is the `/v1/events` streaming endpoint. The iteration ends when the connection ends, and the SDKs do not reconnect: a consumer resumes by calling `subscribe` again with `after` set to the `id` of the last event it received, as [Resuming a stream](#resuming-a-stream) describes. The stream applies the caller's layer visibility, as the [Events stream](#events-stream) section describes.
 
 Typical consumers are sync watchers, downstream rebuild triggers, and eval pipelines reacting to new artifact versions.
 

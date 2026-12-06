@@ -38,6 +38,7 @@ The governance features below run on a clustered deployment. Each of them also r
 | [Multi-tenancy and quotas](#multi-tenancy-and-quotas) | Per-tenant layer lists, admin grants, audit streams, and quotas. |
 | [Visibility against a verified identity](#visibility-against-a-verified-identity) | Layer visibility evaluated against a verified caller on every call. |
 | [Audit across replicas](#audit-across-replicas) | A hash-chained audit stream from every replica, delivered to the destinations each replica lists. |
+| [Change events across replicas](#change-events-across-replicas) | Every replica delivers every replica's change events, and a subscriber resumes on any replica after a reconnect. |
 | [Freeze windows](#freeze-windows) | Ingest rejected during declared critical periods, with a two-approver override. |
 | [Signing](#signing) | Every replica signs at ingest under one key mounted from one Secret. |
 | [SCIM 2.0](#scim-20) | Group membership pushed from the IdP for layer visibility to reference. |
@@ -67,6 +68,12 @@ Chain verification depends on whether the list includes a file destination:
 - Local chain-head anchoring (`PODIUM_AUDIT_ANCHOR_INTERVAL_SECONDS`) runs only on a replica whose list includes a file destination, because the anchor and verify passes walk the file.
 
 Each registry audit record carries a `tenant` attribute naming the org whose audit stream it belongs to, and a SIEM separates the per-tenant streams by filtering on it. The following records carry no tenant: records that describe the registry as a whole, operator `tenant.managed` records, records of requests that resolve to no provisioned tenant, and records written before the attribute existed.
+
+### Change events across replicas
+
+The registry records each change event in the Postgres store, and every replica delivers the [events stream](../../reference/http-api#events-stream) from that record. A `podium sync --watch` or an SDK subscriber that reaches any replica through the load balancer receives the events of every replica, in the order the store recorded them. A replica delivers the events it records itself at once, and reads the events of other replicas every `PODIUM_CHANGE_EVENT_POLL_INTERVAL`, one second by default.
+
+Each event carries an `id`. A subscriber that reconnects, for example because a rolling restart stopped its replica, passes the last `id` it received and resumes on whichever replica the load balancer picks. `podium sync --watch` does this on its own. The registry keeps each event for `PODIUM_CHANGE_EVENT_RETENTION`, 24 hours by default, and a subscriber that resumes after an event it no longer keeps receives a `_resync` line and re-reads the state it follows. [Change events](../../reference/configuration#change-events) lists both settings.
 
 ### Freeze windows
 

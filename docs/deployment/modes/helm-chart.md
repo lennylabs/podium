@@ -43,6 +43,7 @@ Some registry settings have no chart value:
 
 - Multi-tenant mode and the instance operators, `PODIUM_MULTI_TENANT` and `PODIUM_OPERATOR_ADMINS`, go in the secret or in `extraEnv`. [Tenants and admins](../identity/tenants) describes both.
 - The SCIM 2.0 receiver's bearer tokens, `PODIUM_SCIM_TOKENS`, go in the secret. [Groups and SCIM](../identity/groups) describes the receiver.
+- The change-event settings, `PODIUM_CHANGE_EVENT_POLL_INTERVAL` and `PODIUM_CHANGE_EVENT_RETENTION`, go in `extraEnv`. [Change events](../../reference/configuration#change-events) describes both.
 - Configuration-file-only keys, such as the `layers:`, `freeze_windows:`, and `discovery:` blocks, have no environment variable. The registry reads them only from a `registry.yaml` file, which `PODIUM_CONFIG_FILE` can name, and the chart has no value that mounts one. [Configuration](../../reference/configuration) lists the keys and their variables.
 
 ## Signing values

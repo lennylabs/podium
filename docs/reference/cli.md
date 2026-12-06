@@ -541,7 +541,7 @@ podium sync [--registry <url-or-path>] [--target <path>] [--harness <name>]
 | `--type <t1,t2,...>` | Restrict to a comma-separated list of artifact types. |
 | `--overlay <path>` | Workspace overlay path watched alongside the registry. The command lists and records an artifact the overlay serves under the layer `overlay`, whatever the directory is called. |
 | `--on-unparseable keep\|remove` | What a filesystem-source sync does with the previous output of an artifact whose manifest does not parse. See [Previous output of an unparseable artifact](#previous-output-of-an-unparseable-artifact). |
-| `--watch` | Run continuously. Re-materialize on registry change events, or on fsnotify events against a filesystem source. |
+| `--watch` | Run continuously. Re-materialize on registry change events, or on fsnotify events against a filesystem source. Against a registry, a dropped event stream reconnects and resumes after the last event received, on whichever replica it reaches. |
 | `--dry-run` | Print the resolved set; write nothing. |
 | `--preview` | Print the scope-preview aggregate counts and exit; write nothing. Requires a server-source registry, because the counts come from `GET /v1/scope/preview`. |
 | `--check` | Validate the merged `sync.yaml` and report warnings: unresolved profiles, malformed globs, target/profile collisions, and invalid `listing_budgets` entries. With `--config`, validate every target in the named file and materialize none. |
