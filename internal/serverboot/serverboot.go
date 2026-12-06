@@ -1106,7 +1106,7 @@ func run(ctx context.Context, stop func()) error {
 
 	st, err := openStore(cfg)
 	if err != nil {
-		return fmt.Errorf("open store: %w", err)
+		return OpenStoreError(storeLabel(cfg), "open store", err)
 	}
 	// Spec: §4.7.11 (Tenant trust floor) — every cycle, re-evaluation, and
 	// served-outcome decision reads the floor of the layer's tenant.
@@ -1294,6 +1294,15 @@ func run(ctx context.Context, stop func()) error {
 		return err
 	}
 	scrubber := pre.scrubber
+
+	// §13.4 (Rollback floors): every refusal that precedes the stored-value
+	// rewrite has passed, so the start records its floor before the rewrite,
+	// the package digest fill, and the repo form rewrite write anything. A
+	// refused start therefore leaves no floor behind, and the replicas of a
+	// rolling update it stalled keep starting on the store.
+	if err := recordRollbackFloor(ctx, st); err != nil {
+		return err
+	}
 
 	// §13.4: rewrite every stored §4.7.6 content hash from the bytes the
 	// registry holds, once per store, before the bootstrap ingest and before

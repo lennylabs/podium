@@ -72,6 +72,12 @@ type rehashDeps struct {
 	// them; sign-stored-rows writes them to stdout, where the operator reads
 	// the command's result, and keeps the per-row lines in the log.
 	Summary io.Writer
+	// BeforeFirstWrite, when set, runs once before the apply step writes its
+	// first row or a completion record the store did not hold, and a failure
+	// stops every write. sign-stored-rows records the §13.4 rollback floor
+	// through it, so a run that writes nothing records none. The boot leaves
+	// it nil, because the start recorded its floor before the rewrite.
+	BeforeFirstWrite func(context.Context) error
 }
 
 // summarize writes one summary line to d.Summary, or logs it when none is set.
@@ -240,7 +246,7 @@ func rehashStoredHashes(ctx context.Context, d rehashDeps, skipIfMarked bool) (r
 	if err := refuseStrandedSignature(plan, d.Signer); err != nil {
 		return rehashCounts{}, false, err
 	}
-	counts, held := applyRehash(ctx, d, plan)
+	counts, held := applyRehash(ctx, d, plan, applied)
 	return counts, held, nil
 }
 
@@ -473,14 +479,43 @@ type rehashApplier struct {
 	// co-located SQLite store, the held row stays in the store, and the next
 	// start is refused until sign-stored-rows records completion.
 	held bool
+	// prepared reports that deps.BeforeFirstWrite ran and succeeded, and
+	// prepareErr holds its failure, which stops every later write.
+	prepared   bool
+	prepareErr error
+}
+
+// beforeWrite runs deps.BeforeFirstWrite once and reports whether the apply
+// step may write. A failure holds the completion record back and is reported
+// as the run's record error, so sign-stored-rows exits with a failure status
+// and a later run tries again.
+//
+// Spec: §13.4 (Rollback floors)
+func (a *rehashApplier) beforeWrite(ctx context.Context) bool {
+	if a.prepared || a.deps.BeforeFirstWrite == nil {
+		return true
+	}
+	if a.prepareErr != nil {
+		return false
+	}
+	if err := a.deps.BeforeFirstWrite(ctx); err != nil {
+		a.prepareErr = err
+		a.held = true
+		a.counts.recordErr = err
+		log.Printf("rehash: no row written: %v", err)
+		return false
+	}
+	a.prepared = true
+	return true
 }
 
 // applyRehash writes every unmigrated row through the store's compare-and-swap
 // on its stored hash and signature, so two replicas running the pass together
 // never overwrite each other, signs each row the plan marks for signing, and
 // appends one artifact.signed event (§8.1) per signed write. It returns the
-// counts and whether a row held the completion record back.
-func applyRehash(ctx context.Context, d rehashDeps, plan []rehashRow) (rehashCounts, bool) {
+// counts and whether a row held the completion record back. recorded reports
+// whether the completion record was present before the run.
+func applyRehash(ctx context.Context, d rehashDeps, plan []rehashRow, recorded bool) (rehashCounts, bool) {
 	a := &rehashApplier{
 		deps:         d,
 		counts:       rehashCounts{stillSigned: map[string]int{}},
@@ -490,7 +525,7 @@ func applyRehash(ctx context.Context, d rehashDeps, plan []rehashRow) (rehashCou
 		a.counts.countSigningState(row, a.apply(ctx, row))
 	}
 
-	if !a.held {
+	if !a.held && (recorded || a.beforeWrite(ctx)) {
 		if err := d.Store.SetDataMigrationApplied(ctx, store.DataMigrationContentHashFraming, true); err != nil {
 			log.Printf("rehash: recording the completed rewrite failed: %v", err)
 			a.counts.recordErr = fmt.Errorf("record the completed rewrite: %w", err)
@@ -593,6 +628,9 @@ func (a *rehashApplier) tally(row rehashRow) bool {
 // write replaces the row through the store's compare-and-swap on the stored
 // hash and signature the plan read, and reports whether it landed.
 func (a *rehashApplier) write(ctx context.Context, row rehashRow, signature string) bool {
+	if !a.beforeWrite(ctx) {
+		return false
+	}
 	err := a.deps.Store.RehashManifest(ctx, row.rec.TenantID, row.rec.Layer, row.rec.ArtifactID, row.rec.Version, row.rec.ContentHash, row.rec.Signature, row.newHash, signature)
 	switch {
 	case err == nil:
