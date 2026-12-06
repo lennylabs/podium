@@ -1610,6 +1610,14 @@ func (e *LayerEndpoint) erase(w http.ResponseWriter, r *http.Request) {
 		e.emitLayerEvent(r, store.LayerConfig{}, l, "erase", nil)
 		purged = append(purged, l.ID)
 	}
+	// Spec: §8.5 — the change-event log keeps actors for its retention, so
+	// the erasure replaces the user's identity in the tenant's retained
+	// events. It runs before the audit half, so a failure here leaves no
+	// user.erased record that claims an erasure the log does not reflect.
+	if _, err := e.store.RedactChangeEventActors(r.Context(), tenantID, body.UserID, audit.Tombstone(body.UserID, body.Salt)); err != nil {
+		writeUnavailable(w, r, err)
+		return
+	}
 	redacted, err := e.eraseAudit(r, body, tenantID)
 	if err != nil {
 		writeUnavailable(w, r, err)

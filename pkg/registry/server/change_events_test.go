@@ -1,0 +1,441 @@
+package server_test
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/lennylabs/podium/pkg/layer"
+	"github.com/lennylabs/podium/pkg/registry/core"
+	"github.com/lennylabs/podium/pkg/registry/server"
+	"github.com/lennylabs/podium/pkg/store"
+)
+
+// seedEventsStore seeds the tenants and layers newEventsRegistry seeds.
+func seedEventsStore(t *testing.T) *store.Memory {
+	t.Helper()
+	ctx := context.Background()
+	mem := store.NewMemory()
+	for _, tenant := range []string{"t", "B"} {
+		if err := mem.CreateTenant(ctx, store.Tenant{ID: tenant}); err != nil {
+			t.Fatalf("CreateTenant %s: %v", tenant, err)
+		}
+	}
+	for _, cfg := range []store.LayerConfig{
+		{TenantID: "t", ID: "eng", SourceType: "local", Order: 1, Groups: []string{"eng"}},
+		{TenantID: "t", ID: "pub", SourceType: "local", Order: 2, Public: true},
+		{TenantID: "B", ID: "pub-b", SourceType: "local", Order: 1, Public: true},
+	} {
+		if err := mem.PutLayerConfig(ctx, cfg); err != nil {
+			t.Fatalf("PutLayerConfig %s: %v", cfg.ID, err)
+		}
+	}
+	return mem
+}
+
+// eventReplica is one registry process of a test deployment.
+type eventReplica struct {
+	srv *server.Server
+	ts  *httptest.Server
+}
+
+// newEventReplicas serves n registries bound to tenant "t" over one store, as
+// replicas that share a metadata store do. The poll interval is short so a
+// replica learns another's events quickly.
+func newEventReplicas(t *testing.T, st store.Store, n int) []eventReplica {
+	t.Helper()
+	out := make([]eventReplica, n)
+	for i := range out {
+		srv := server.New(core.New(st, "t", nil), withEventsIdentities(),
+			server.WithChangeEventPollInterval(20*time.Millisecond))
+		srv.SetHeartbeatForTesting(50 * time.Millisecond)
+		ts := httptest.NewServer(srv.Handler())
+		t.Cleanup(ts.Close)
+		out[i] = eventReplica{srv: srv, ts: ts}
+	}
+	return out
+}
+
+// streamLines opens GET /v1/events as user with the given query and returns
+// the response status and a channel of every line other than _heartbeat.
+func streamLines(t *testing.T, base, user, query string) (int, <-chan map[string]any) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, base+"/v1/events"+query, nil)
+	if user != "" {
+		req.Header.Set(eventsUserHeader, user)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("GET /v1/events%s: %v", query, err)
+	}
+	t.Cleanup(func() { _ = resp.Body.Close() })
+	out := make(chan map[string]any, 64)
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		var env map[string]any
+		_ = json.Unmarshal(body, &env)
+		out <- env
+		close(out)
+		return resp.StatusCode, out
+	}
+	go func() {
+		defer close(out)
+		scan := bufio.NewScanner(resp.Body)
+		for scan.Scan() {
+			var ev map[string]any
+			if json.Unmarshal(scan.Bytes(), &ev) != nil || ev["event"] == "_heartbeat" {
+				continue
+			}
+			out <- ev
+		}
+	}()
+	return http.StatusOK, out
+}
+
+// takeLines reads n lines from ch, failing after two seconds.
+func takeLines(t *testing.T, who string, ch <-chan map[string]any, n int) []map[string]any {
+	t.Helper()
+	var got []map[string]any
+	for len(got) < n {
+		select {
+		case ev, ok := <-ch:
+			if !ok {
+				t.Fatalf("%s: stream closed after %d of %d lines", who, len(got), n)
+			}
+			got = append(got, ev)
+		case <-time.After(2 * time.Second):
+			t.Fatalf("%s: %d of %d lines within 2s", who, len(got), n)
+		}
+	}
+	return got
+}
+
+// expectQuiet fails when ch carries a line within d.
+func expectQuiet(t *testing.T, who string, ch <-chan map[string]any, d time.Duration) {
+	t.Helper()
+	select {
+	case ev := <-ch:
+		t.Fatalf("%s: unexpected line %v", who, ev)
+	case <-time.After(d):
+	}
+}
+
+// summarize renders lines as event:data.id:id-present, in order.
+func summarize(lines []map[string]any) string {
+	parts := make([]string, 0, len(lines))
+	for _, ev := range lines {
+		data, _ := ev["data"].(map[string]any)
+		parts = append(parts, ev["event"].(string)+":"+asString(data["id"]))
+	}
+	return strings.Join(parts, " ")
+}
+
+func asString(v any) string {
+	s, _ := v.(string)
+	return s
+}
+
+func ids(lines []map[string]any) []string {
+	out := make([]string, 0, len(lines))
+	for _, ev := range lines {
+		out = append(out, asString(ev["id"]))
+	}
+	return out
+}
+
+// Spec: §7.6 (Change-event stream) — every replica that shares one metadata
+// store delivers every event of the subscriber's tenant, whichever replica
+// published it, in the order the store recorded it, under one id. On the base
+// the stream was an in-process bus, so the other replica's subscriber
+// received nothing.
+func TestChangeEvents_EveryReplicaDeliversEveryEvent(t *testing.T) {
+	t.Parallel()
+	reps := newEventReplicas(t, seedEventsStore(t), 2)
+	_, onA := streamLines(t, reps[0].ts.URL, "bob", "")
+	_, onB := streamLines(t, reps[1].ts.URL, "bob", "")
+
+	publishArtifact(reps[0].srv, pubScope, "one")
+	publishArtifact(reps[1].srv, pubScope, "two")
+	publishArtifact(reps[0].srv, pubScope, "three")
+
+	a := takeLines(t, "A", onA, 3)
+	b := takeLines(t, "B", onB, 3)
+	want := "artifact.published:one artifact.published:two artifact.published:three"
+	if summarize(a) != want || summarize(b) != want {
+		t.Fatalf("A = %s\nB = %s\nwant %s", summarize(a), summarize(b), want)
+	}
+	for i, id := range ids(a) {
+		if !store.ChangeEventIDPattern.MatchString(id) || id != ids(b)[i] {
+			t.Fatalf("ids A=%v B=%v, want the same 32-hex ids on both replicas", ids(a), ids(b))
+		}
+	}
+}
+
+// Spec: §7.6 (Resume) — a stream reopened on another replica with after set to
+// the last id received delivers the later events, oldest first, and none up to
+// and including the named one, then continues live.
+func TestChangeEvents_ResumeOnAnotherReplica(t *testing.T) {
+	t.Parallel()
+	reps := newEventReplicas(t, seedEventsStore(t), 2)
+	ctx, cancel := context.WithCancel(context.Background())
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, reps[0].ts.URL+"/v1/events", nil)
+	req.Header.Set(eventsUserHeader, "bob")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	publishArtifact(reps[0].srv, pubScope, "one")
+	publishArtifact(reps[0].srv, pubScope, "two")
+	scan := bufio.NewScanner(resp.Body)
+	var last string
+	for seen := 0; seen < 2 && scan.Scan(); {
+		var ev map[string]any
+		_ = json.Unmarshal(scan.Bytes(), &ev)
+		if ev["event"] == "artifact.published" {
+			last = asString(ev["id"])
+			seen++
+		}
+	}
+	cancel()
+	_ = resp.Body.Close()
+
+	publishArtifact(reps[1].srv, pubScope, "three")
+	publishArtifact(reps[0].srv, engScope, "withheld-from-bob")
+	publishArtifact(reps[1].srv, pubScope, "four")
+	_, resumed := streamLines(t, reps[1].ts.URL, "bob", "?after="+last)
+	got := takeLines(t, "resumed", resumed, 2)
+	if s := summarize(got); s != "artifact.published:three artifact.published:four" {
+		t.Fatalf("resumed backlog = %s, want three then four", s)
+	}
+	publishArtifact(reps[0].srv, pubScope, "five")
+	if s := summarize(takeLines(t, "resumed", resumed, 1)); s != "artifact.published:five" {
+		t.Fatalf("live after backlog = %s, want five", s)
+	}
+}
+
+// Spec: §7.6 (Resume) — an after that names no event the log retains for the
+// subscriber's tenant opens with _resync and continues as a stream opened
+// without after; a malformed after is refused before any stream opens.
+func TestChangeEvents_ResyncAndMalformedAfter(t *testing.T) {
+	t.Parallel()
+	mem := seedEventsStore(t)
+	reps := newEventReplicas(t, mem, 1)
+	ctx := context.Background()
+	other := store.ChangeEvent{ID: store.NewChangeEventID(), TenantID: "B", Type: "artifact.published", RecordedAt: time.Now()}
+	if _, err := mem.RecordChangeEvent(ctx, other); err != nil {
+		t.Fatal(err)
+	}
+	old := store.ChangeEvent{ID: store.NewChangeEventID(), TenantID: "t", Type: "artifact.published", RecordedAt: time.Now().Add(-48 * time.Hour)}
+	if _, err := mem.RecordChangeEvent(ctx, old); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mem.DeleteChangeEventsBefore(ctx, time.Now().Add(-24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	for name, after := range map[string]string{
+		"never issued":  store.NewChangeEventID(),
+		"other tenant":  other.ID,
+		"deleted event": old.ID,
+	} {
+		_, ch := streamLines(t, reps[0].ts.URL, "bob", "?after="+after)
+		first := takeLines(t, name, ch, 1)[0]
+		if first["event"] != "_resync" || first["id"] != nil {
+			t.Fatalf("%s: first line %v, want {\"event\":\"_resync\"}", name, first)
+		}
+		publishArtifact(reps[0].srv, pubScope, name)
+		if s := summarize(takeLines(t, name, ch, 1)); s != "artifact.published:"+name {
+			t.Fatalf("%s: after _resync got %s", name, s)
+		}
+	}
+	for _, bad := range []string{"xyz", "", strings.Repeat("A", 32)} {
+		status, ch := streamLines(t, reps[0].ts.URL, "bob", "?after="+bad)
+		env := <-ch
+		if status != http.StatusBadRequest || env["code"] != "registry.invalid_argument" {
+			t.Fatalf("after=%q: status %d body %v, want 400 registry.invalid_argument", bad, status, env)
+		}
+	}
+}
+
+// faultLog fails the change-event log methods it is armed for.
+type faultLog struct {
+	store.Store
+	mu       sync.Mutex
+	failHead bool
+	failRec  bool
+}
+
+func (f *faultLog) ChangeEventHead(ctx context.Context) (int64, error) {
+	f.mu.Lock()
+	fail := f.failHead
+	f.mu.Unlock()
+	if fail {
+		return 0, errors.New("head unreadable")
+	}
+	return f.Store.ChangeEventHead(ctx)
+}
+
+func (f *faultLog) RecordChangeEvent(ctx context.Context, ev store.ChangeEvent) (int64, error) {
+	f.mu.Lock()
+	fail := f.failRec
+	f.mu.Unlock()
+	if fail {
+		return 0, errors.New("record refused")
+	}
+	return f.Store.RecordChangeEvent(ctx, ev)
+}
+
+// Spec: §7.6 (Store reads, Change-event stream) — a stream whose starting point
+// cannot be read is refused with 503 registry.unavailable; an event the
+// registry fails to record reaches no subscriber and is logged with its type,
+// trace ID, and tenant; an event with no tenant is not recorded.
+//
+// Not parallel: it redirects the standard logger.
+func TestChangeEvents_StoreFailures(t *testing.T) {
+	logs := captureLog(t)
+	f := &faultLog{Store: seedEventsStore(t)}
+	reps := newEventReplicas(t, f, 1)
+
+	f.mu.Lock()
+	f.failHead = true
+	f.mu.Unlock()
+	status, ch := streamLines(t, reps[0].ts.URL, "bob", "")
+	if env := <-ch; status != http.StatusServiceUnavailable || env["code"] != "registry.unavailable" {
+		t.Fatalf("unreadable head: status %d body %v, want 503 registry.unavailable", status, env)
+	}
+	f.mu.Lock()
+	f.failHead, f.failRec = false, true
+	f.mu.Unlock()
+	_, live := streamLines(t, reps[0].ts.URL, "bob", "")
+	publishArtifact(reps[0].srv, pubScope, "lost")
+	expectQuiet(t, "unrecorded", live, 200*time.Millisecond)
+	if !strings.Contains(logs.String(), "change events: record artifact.published trace  tenant t: record refused") {
+		t.Fatalf("log = %q, want the record failure with type, trace, and tenant", logs.String())
+	}
+	f.mu.Lock()
+	f.failRec = false
+	f.mu.Unlock()
+	publishArtifact(reps[0].srv, core.EventScope{Layers: []string{"pub"}}, "no-tenant")
+	if evs, _ := f.ListChangeEvents(context.Background(), "", 0, 0); len(evs) != 0 {
+		t.Fatalf("log holds %d events, want none for a failed record and a tenantless event", len(evs))
+	}
+}
+
+// blockingWriter is a ResponseWriter whose body writes block until release
+// closes, so the stream cannot take events while the test publishes.
+type blockingWriter struct {
+	header  http.Header
+	release chan struct{}
+	mu      sync.Mutex
+	body    bytes.Buffer
+	wrote   chan struct{}
+	once    sync.Once
+}
+
+func (b *blockingWriter) Header() http.Header { return b.header }
+func (b *blockingWriter) WriteHeader(int)     {}
+func (b *blockingWriter) Flush()              {}
+func (b *blockingWriter) Write(p []byte) (int, error) {
+	b.once.Do(func() { close(b.wrote) })
+	<-b.release
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.body.Write(p)
+}
+
+// Spec: §7.6 (Slow subscribers) — a subscriber that reads more slowly than
+// events arrive receives every event, later, from the log. On the base the
+// bus dropped what a full buffer could not take.
+func TestChangeEvents_SlowSubscriberReceivesEveryEvent(t *testing.T) {
+	t.Parallel()
+	reps := newEventReplicas(t, seedEventsStore(t), 1)
+	srv := reps[0].srv
+	srv.SetEventBufferForTesting(2)
+	w := &blockingWriter{header: http.Header{}, release: make(chan struct{}), wrote: make(chan struct{})}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/v1/events?type=artifact.published", nil)
+	req.Header.Set(eventsUserHeader, "bob")
+	done := make(chan struct{})
+	go func() { defer close(done); srv.Handler().ServeHTTP(w, req) }()
+
+	time.Sleep(50 * time.Millisecond) // the stream is registered
+	publishArtifact(srv, pubScope, "e0")
+	<-w.wrote // the stream holds e0 and blocks writing it
+	const total = 20
+	for i := 1; i < total; i++ {
+		publishArtifact(srv, pubScope, "e"+string(rune('a'+i)))
+	}
+	time.Sleep(100 * time.Millisecond) // the feed dispatched all of them
+	close(w.release)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		w.mu.Lock()
+		n := strings.Count(w.body.String(), `"artifact.published"`)
+		w.mu.Unlock()
+		if n == total {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	<-done
+	var got []string
+	for _, line := range strings.Split(strings.TrimSpace(w.body.String()), "\n") {
+		var ev map[string]any
+		if json.Unmarshal([]byte(line), &ev) == nil && ev["event"] == "artifact.published" {
+			got = append(got, asString(ev["data"].(map[string]any)["id"]))
+		}
+	}
+	want := []string{"e0"}
+	for i := 1; i < total; i++ {
+		want = append(want, "e"+string(rune('a'+i)))
+	}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("slow subscriber got %v, want every event in order %v", got, want)
+	}
+}
+
+// Spec: §7.6 (Change-event stream visibility) — a backlog delivery withholds
+// what a live delivery withholds, and the prior-visibility arm of a
+// layer.config_changed applies on a replica that did not publish it.
+func TestChangeEvents_VisibilityOnBacklogAndOtherReplica(t *testing.T) {
+	t.Parallel()
+	reps := newEventReplicas(t, seedEventsStore(t), 2)
+	// An anchor event both subscribers can resume after.
+	_, anchorCh := streamLines(t, reps[0].ts.URL, "bob", "")
+	publishArtifact(reps[0].srv, pubScope, "anchor")
+	anchor := asString(takeLines(t, "anchor", anchorCh, 1)[0]["id"])
+
+	publishArtifact(reps[0].srv, engScope, "eng-only")
+	publishArtifact(reps[0].srv, pubScope, "everyone")
+	_, bob := streamLines(t, reps[1].ts.URL, "bob", "?after="+anchor)
+	_, alice := streamLines(t, reps[1].ts.URL, "alice", "?after="+anchor)
+	if s := summarize(takeLines(t, "bob", bob, 1)); s != "artifact.published:everyone" {
+		t.Fatalf("bob backlog = %s, want only the public event", s)
+	}
+	if s := summarize(takeLines(t, "alice", alice, 2)); s != "artifact.published:eng-only artifact.published:everyone" {
+		t.Fatalf("alice backlog = %s", s)
+	}
+
+	// bob could see "pub" before it was made eng-only: the withdrawal reaches
+	// him on replica B although replica A published it.
+	prior := layer.Visibility{Public: true}
+	reps[0].srv.PublishEvent(context.Background(),
+		core.EventScope{TenantID: "t", Layers: []string{"eng"}, Prior: &prior},
+		"layer.config_changed", map[string]any{"layer": "eng", "action": "update"})
+	got := takeLines(t, "bob", bob, 1)[0]
+	if got["event"] != "layer.config_changed" {
+		t.Fatalf("bob got %v, want the withdrawing layer.config_changed", got)
+	}
+}

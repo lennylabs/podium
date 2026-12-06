@@ -12,25 +12,29 @@ import (
 // layer.config_changed carry no tenant) and a reorder's `layer` value is a
 // joined string that no per-layer lookup resolves.
 //
+// The registry records the scope with the event in the §7.6 change-event log
+// as JSON, so a replica that did not publish the event evaluates it on the
+// terms the publisher would.
+//
 // Spec: §7.6
 type EventScope struct {
 	// TenantID is the tenant the event belongs to. An empty value withholds
 	// the event from every subscriber.
-	TenantID string
+	TenantID string `json:"tenant_id"`
 	// Layers lists the layers the event names, in reorder sequence for a
 	// reorder. An empty list withholds the event from every subscriber.
-	Layers []string
+	Layers []string `json:"layers"`
 	// Path is the artifact ID or domain path the event names. An empty value
 	// skips the §6.3.1 scope gate.
-	Path string
+	Path string `json:"path,omitempty"`
 	// Prior is the visibility Layers[0] held before a layer.config_changed,
 	// snapshotted at publish time because an unregister tombstones the record
 	// before delivery. It is nil on every other event.
-	Prior *layer.Visibility
+	Prior *layer.Visibility `json:"prior,omitempty"`
 	// PriorUserDefined reports whether Layers[0] was a user-defined layer
 	// when Prior was snapshotted, so Prior's users entries are matched on
 	// the terms §4.6 sets for that class.
-	PriorUserDefined bool
+	PriorUserDefined bool `json:"prior_user_defined,omitempty"`
 }
 
 // EventAudience evaluates one published event for each subscriber that

@@ -661,3 +661,29 @@ func withoutChain(rec map[string]any) map[string]any {
 	delete(out, "prev_hash")
 	return out
 }
+
+// Spec: §8.5 — an erasure replaces the user's identity in the actor of the
+// tenant's retained §7.6 change events with the audit tombstone, so a stream
+// that resumes after the erasure delivers the replaced value.
+func TestErase_RedactsRetainedChangeEvents(t *testing.T) {
+	t.Parallel()
+	ts, _, st := eraseTestEndpoint(t, layer.Identity{Sub: "carol@acme.com", Email: "carol@acme.com", IsAuthenticated: true}, nil)
+	ctx := context.Background()
+	ev := store.ChangeEvent{ID: store.NewChangeEventID(), TenantID: "t", Type: "artifact.published",
+		RecordedAt: time.Now(), Actor: json.RawMessage(`{"email":"alice@acme.com"}`)}
+	if _, err := st.RecordChangeEvent(ctx, ev); err != nil {
+		t.Fatal(err)
+	}
+	resp := postErase(t, ts.URL, map[string]any{"user_id": "alice@acme.com", "salt": "s"})
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+	evs, err := st.ListChangeEvents(ctx, "t", 0, 0)
+	if err != nil || len(evs) != 1 {
+		t.Fatalf("ListChangeEvents = %v, %v", evs, err)
+	}
+	if want := `{"email":"` + audit.Tombstone("alice@acme.com", "s") + `"}`; string(evs[0].Actor) != want {
+		t.Fatalf("actor = %s, want %s", evs[0].Actor, want)
+	}
+}

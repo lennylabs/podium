@@ -401,6 +401,12 @@ func UserErasedEvent(userID, salt, admin, tenant string, transformed int, supers
 	}
 }
 
+// Tombstone returns the §8.5 redaction value of userID under salt, the value
+// an erasure writes in place of the user's identity wherever it redacts it.
+//
+// Spec: §8.5
+func Tombstone(userID, salt string) string { return tombstoneFor(userID, salt) }
+
 // tombstoneFor returns the §8.5 audit redaction value
 // redacted-<sha256(user_id+salt)>: the full 32-byte SHA-256 digest of the
 // user id concatenated with the salt, with no delimiter between them.
