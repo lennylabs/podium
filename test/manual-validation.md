@@ -21844,8 +21844,9 @@ timestamp, and the keys a published trusted root carries.
    the layer subject first, no `.podium/signed-at/` subject, and the artifacts
    in ID order.
 
-4. Log in and sign in one command. The braces make the shell read the whole
-   command before the login reads the verification code from the terminal.
+4. Log in and sign in one command. The braces enclose the whole block, so the
+   shell reads all of it before the login reads the verification code from
+   the terminal.
    The login prints a link; open it, log in
    with the account of step 1, and paste the verification code. As soon as
    the code is accepted, the loop of the documentation's "Sign in other
@@ -21863,10 +21864,10 @@ timestamp, and the keys a published trusted root carries.
        --yes < /dev/null > /dev/null 2> "$WORK/cosign.err"; echo "cosign exit=$?"; grep -o 'unexpected response: [0-9]* {[^}]*}' "$WORK/cosign.err" | head -n 1
    done < "$WORK/statements.txt"
    rm -f "$WORK/staging/token"
-   }
    ISSUER="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["federated_issuer"])' "$WORK/staging/ident.json")"; export ISSUER
    python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["identity"] == sys.argv[2])' "$WORK/staging/ident.json" "$IDENT"
    echo "issuer: $ISSUER"
+   }
    ```
 
    **Expect.** `cosign exit=0` with no `unexpected response` line, then
@@ -22440,7 +22441,12 @@ trusted root that TUF serves.
 
    **Expect.** The first reingest exits 0, because a failed check under `warn`
    is recorded and the content is stored. Its record is `ok`, or, for a binary
-   built from source, `ingest.attestation_root_stale`. `ls` prints the path of
+   built from source, `ingest.attestation_root_stale`. When step 5 printed
+   `False` for the embedded root's listing of the entry's log, a release
+   binary records `ingest.attestation_missing` with the constraint
+   `no_accepted_bundle` instead, with the reason `log_entry`, or `time` for a
+   Rekor v1 entry without a timestamp, until the refresh replaces the
+   embedded root. `ls` prints the path of
    the refreshed copy within two minutes. The second record is `record: warn ok
    None <time> <MAIN>`: `<time>` equals the earlier of the integrated time and
    the timestamp that step 5 printed, to the second, and the attested commit is
@@ -22489,9 +22495,10 @@ trusted root that TUF serves.
    The check runs under the `public-good` root that the binary embeds. When
    step 5 printed `False` for the embedded root's listing of the entry's log,
    which happens when the entry lies in a log shard newer than that root,
-   every check prints `refused:` with the reason `log_entry` instead, because
-   an embedded root that predates a log shard refuses the bundles logged in
-   that shard.
+   every check prints `refused:` instead, with the reason `log_entry`, or
+   `time` for a Rekor v1 entry that no timestamp accompanies, because its
+   signed entry timestamp verifies under no log key of the root. An embedded
+   root that predates a log shard refuses the bundles logged in that shard.
 
 10. Register the copy with another repository identifier, read what the
     registry reports, and restore the saved policy.
@@ -22594,8 +22601,9 @@ trusted root that TUF serves.
     When step 5 printed `False` for the embedded root's listing of the entry's
     log, the first sync instead exits 1 with a `rejected:` line for each
     artifact that names `materialize.attestation_invalid` and the reason
-    `log_entry`, because an embedded root that predates a log shard refuses
-    the bundles logged in that shard. For a binary built from source, the
+    `log_entry`, or `time` for a Rekor v1 entry that no timestamp accompanies,
+    because an embedded root that predates a log shard refuses the bundles
+    logged in that shard. For a binary built from source, the
     second sync prints `rejected: finance/close-books
     (materialize.attestation_root_stale): ...` and the same for
     `finance/pay-invoice`: no refresh has succeeded, so no verified copy of the
