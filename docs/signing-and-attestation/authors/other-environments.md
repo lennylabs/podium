@@ -37,20 +37,24 @@ Run the steps below in the signing job, on the commit the job checked out.
 ### 2. Write the statements
 
 ```bash
-podium attest --root skills --commit HEAD --format statement --out out
+podium attest --root skills --commit HEAD --format statement --out out > statements.txt
 ```
 
-The command writes one in-toto statement per file into `out/`, with the layer subject first and one subject per artifact, and prints each path. `--commit HEAD` reads the layer from the commit, so the digests match the ones the registry computes from the same commit whatever a checkout changes.
+The command writes one in-toto statement per file into `out/`, with the layer subject first and one subject per artifact, and prints each path, which `statements.txt` keeps. `--commit HEAD` reads the layer from the commit, so the digests match the ones the registry computes from the same commit whatever a checkout changes.
 
 ### 3. Sign each statement
 
-Sign each file with a keyless signing tool, such as cosign:
+Sign each file that `statements.txt` lists with a keyless signing tool, such as cosign:
 
 ```bash
-for f in out/podium-statement-*.json; do
-  cosign attest-blob --statement "$f" --bundle "$f.sigstore.json" --yes
-done
+while read -r f; do
+  cosign attest-blob --statement "$f" --bundle "$f.sigstore.json" --yes < /dev/null
+done < statements.txt
 ```
+
+The loop reads the paths that `podium attest` printed, so a second run in the same directory does not sign the `.sigstore.json` bundles of the first, whose names also end in `.json`. For an instance other than `public-good`, pass the instance's signing configuration with `--signing-config` and its trusted root with `--trusted-root`.
+
+A transparency log on Rekor v2, such as the Rekor v2 log of a private Sigstore instance or of the Sigstore staging instance, accepts only `hashedrekord` entries. cosign 3.1.0 and later submit a DSSE envelope to such a log as a `hashedrekord` entry. Earlier releases, cosign 3.0.6 among them, submit it as a `dsse` entry, which the log refuses with `invalid type, must be hashedrekord`, so the signing fails. sigstore-python 4.6.0 and later also sign a prepared statement against a Rekor v2 log, through its Python API (`SigningContext` and `Signer.sign_dsse`). On an instance that requires a transparency log, the registry, `podium attest check`, `podium sync`, `podium verify`, `podium-mcp`, and the SDKs refuse a bundle with a Rekor v2 entry of another kind, and report the reason `log_entry`.
 
 ### 4. Import the bundles
 
@@ -95,11 +99,11 @@ podium layer register --id finance --repo https://github.com/acme/finance-skills
 Each signing run writes the statements of the commit with a signed time, signs each one with the key without a transparency log, imports the bundles, and checks them:
 
 ```bash
-podium attest --root skills --commit HEAD --format statement --signed-time --out out
-for f in out/podium-statement-*.json; do
+podium attest --root skills --commit HEAD --format statement --signed-time --out out > statements.txt
+while read -r f; do
   cosign attest-blob --key cosign.key --statement "$f" --bundle "$f.sigstore.json" \
-    --use-signing-config=false --tlog-upload=false --yes
-done
+    --use-signing-config=false --tlog-upload=false --yes < /dev/null
+done < statements.txt
 podium attest import out/*.sigstore.json --root skills --commit HEAD --public-key cosign.pub
 podium attest check --root skills --requirements requirements.json
 ```
