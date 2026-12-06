@@ -21,6 +21,8 @@ This page indexes registry problems by symptom and by error code, and links each
 | A private Git layer stops cloning after an upgrade or a rollback. | [Upgrade notes for 0.7.0](upgrade-notes#rollback-floor-for-the-layer-credential-columns) |
 | Writes fail with `registry.read_only`, and responses carry `X-Podium-Read-Only: true`. | [Read-only mode](capacity#read-only-mode) |
 | Ingests are missing after a read-only window. | [Operational issues](#operational-issues) |
+| `/readyz` reports `mode: degraded` with `object_store`, and loads of artifacts with large resources fail with `registry.unavailable`. | [`/readyz`](../../reference/http-api#readyz) |
+| Every pod leaves the Service during an object-store outage. | [`/readyz`](../../reference/http-api#readyz) on the health-check timeout |
 | Every OIDC token is rejected, or a caller on a multi-tenant registry sees an empty catalog. | [OIDC common pitfalls](../identity/oidc/#common-pitfalls) |
 | A group membership change has not taken effect. | [Operational issues](#operational-issues) and [Groups](../identity/groups) |
 | The audit queue keeps growing, or the integrity pass reports a gap. | [Audit and observability](observability#troubleshooting) |

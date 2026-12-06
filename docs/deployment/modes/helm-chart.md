@@ -38,6 +38,7 @@ The following values select what the registry runs. The defaults are those in `v
 | `extraEnv` | Empty | Additional container environment entries, rendered after every other entry. |
 | `strategy.type` | `RollingUpdate` | The Deployment strategy, `RollingUpdate` or `Recreate`. |
 | `startupProbe.periodSeconds` and `startupProbe.failureThreshold` | `10` and `90` | The startup budget, fifteen minutes by default. |
+| `readinessProbe.timeoutSeconds` | `3` | The timeout of the readiness probe on `/readyz`. The registry answers within its 2-second probe deadline, with `200` and `mode: degraded` while the object store is down, so a value above 2 keeps each pod in the Service through an object-store outage. |
 
 Some registry settings have no chart value:
 
