@@ -98,7 +98,7 @@ func (n *nsProvider) Put(ctx context.Context, tenantID, layerID, artifactID, ver
 	// on the next read. Settle the write here — poll until the just-written
 	// vector is queryable — so the suite's Put/Query and upsert assertions hold
 	// against an eventually-consistent backend without changing the shared suite.
-	// An already-consistent backend (Pinecone, Qdrant with ?wait=true) returns on
+	// A backend that is already consistent (Qdrant with ?wait=true) returns on
 	// the first poll. An empty tenant is a rejection case that never reaches here.
 	if scoped == "" {
 		return nil
@@ -130,10 +130,62 @@ func (n *nsProvider) Query(ctx context.Context, tenantID string, vec []float32, 
 	return n.inner.Query(ctx, n.tenant(tenantID), vec, topK, filter)
 }
 func (n *nsProvider) Delete(ctx context.Context, tenantID, layerID, artifactID, version string) error {
-	return n.inner.Delete(ctx, n.tenant(tenantID), "L", artifactID, version)
+	scoped := n.tenant(tenantID)
+	if err := n.inner.Delete(ctx, scoped, layerID, artifactID, version); err != nil {
+		return err
+	}
+	n.settleAbsent(ctx, scoped, layerID, func(m vector.Match) bool {
+		return m.ArtifactID == artifactID && m.Version == version
+	})
+	return nil
 }
 func (n *nsProvider) DeleteLayer(ctx context.Context, tenantID, layerID string) error {
-	return n.inner.DeleteLayer(ctx, n.tenant(tenantID), layerID)
+	scoped := n.tenant(tenantID)
+	if err := n.inner.DeleteLayer(ctx, scoped, layerID); err != nil {
+		return err
+	}
+	n.settleAbsent(ctx, scoped, layerID, func(vector.Match) bool { return true })
+	return nil
+}
+
+// settleAbsent polls until no row of layerID that match selects is queryable
+// in the scoped tenant, or the deadline elapses. A managed backend applies a
+// delete asynchronously (Pinecone serverless applies writes and deletes with
+// eventual consistency), and the conformance suite queries right after a
+// delete. The probes are unit vectors on the first axes, which is where the
+// suite's fixtures lie. On the deadline the poll returns and lets the suite's
+// own assertion report the mismatch.
+func (n *nsProvider) settleAbsent(ctx context.Context, scoped, layerID string, match func(vector.Match) bool) {
+	if scoped == "" || layerID == "" {
+		return
+	}
+	dim := n.inner.Dimensions()
+	probes := [][]float32{}
+	for axis := 0; axis < dim && axis < 4; axis++ {
+		v := make([]float32, dim)
+		v[axis] = 1
+		probes = append(probes, v)
+	}
+	deadline := time.Now().Add(liveConsistencyDeadline)
+	for {
+		present := false
+		for _, v := range probes {
+			matches, err := n.inner.Query(ctx, scoped, v, 20, vector.Layers(layerID))
+			if err != nil {
+				present = true
+				break
+			}
+			for _, m := range matches {
+				if m.Layer == layerID && match(m) {
+					present = true
+				}
+			}
+		}
+		if !present || time.Now().After(deadline) {
+			return
+		}
+		time.Sleep(liveConsistencyInterval)
+	}
 }
 
 // charEmbedder is a deterministic storage-only embedder for the live
