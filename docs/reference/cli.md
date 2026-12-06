@@ -1590,9 +1590,9 @@ podium admin tenant deactivate <id> --registry <url>
 | Flag | Effect |
 |:--|:--|
 | `--storage-bytes N` | Per-tenant storage budget in bytes. `0` disables the budget. |
-| `--search-qps N` | Per-tenant search QPS budget. `0` selects the deployment default (`PODIUM_QUOTA_SEARCH_QPS`). A negative value disables the budget for the tenant. |
-| `--materialize-rate N` | Per-tenant materialization rate budget. `0` selects the deployment default (`PODIUM_QUOTA_MATERIALIZE_RATE`). A negative value disables the budget for the tenant. |
-| `--audit-volume-per-day N` | Per-tenant audit-volume budget per day. `0` selects the deployment default (`PODIUM_QUOTA_AUDIT_VOLUME_PER_DAY`). A negative value disables the budget for the tenant. |
+| `--search-qps N` | Per-tenant search QPS budget, enforced by each replica on the requests it serves. `0` selects the deployment default (`PODIUM_QUOTA_SEARCH_QPS`). A negative value disables the budget for the tenant. |
+| `--materialize-rate N` | Per-tenant materialization rate budget in requests per second, enforced by each replica on the requests it serves. `0` selects the deployment default (`PODIUM_QUOTA_MATERIALIZE_RATE`). A negative value disables the budget for the tenant. |
+| `--audit-volume-per-day N` | Per-tenant audit-volume budget per UTC day, counted across every replica. `0` selects the deployment default (`PODIUM_QUOTA_AUDIT_VOLUME_PER_DAY`). A negative value disables the budget for the tenant. |
 | `--max-user-layers N` | Per-identity cap on user-defined layers. A positive value is enforced ahead of the deployment default. `0` selects the deployment default (`PODIUM_MAX_USER_LAYERS`, or 3 when that is unset). A negative value disables the cap. |
 | `--expose-scope-preview true\|false` | Whether the tenant exposes aggregate scope-preview counts. |
 | `--active true\|false` | `update` only. Sets the tenant's active state. |

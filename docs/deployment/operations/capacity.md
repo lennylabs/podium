@@ -15,7 +15,7 @@ The baseline deployment holds 10K artifacts at 100 QPS, with 1 GB of Postgres an
 | Dimension | Threshold | What to do |
 |:--|:--|:--|
 | Artifacts | 100K | Increase the Postgres instance size, review the pgvector index parameters, and consider sharding embeddings. |
-| QPS | 1K | Scale registry replicas horizontally, and put a CDN in front of object storage for resource bytes. |
+| QPS | 1K | Scale registry replicas horizontally, and put a CDN in front of object storage for resource bytes. Each replica enforces the per-tenant search QPS and materialization rate limits on its own requests, so adding replicas raises the rate a tenant can reach. See [Quotas across replicas](../modes/clustered#quotas-across-replicas). |
 | QPS | 10K | Review search query patterns. Consider a dedicated Elasticsearch for BM25, with pgvector or a [managed vector backend](../services/vector-backends) for vector search. |
 | Tenants | 50 | Confirm that the `RegistryStore` connection pool is sized for the tenant count, and increase the pgbouncer pool if one is in use. |
 | Audit volume | 1M events/day | Set retention explicitly. Keep or replace the file destination in `PODIUM_AUDIT_LOG_PATH`, add an `http(s)` or `otlp+http(s)` destination that ships the stream to a SIEM or a collector, or ship `stdout` through the container log pipeline. See [Audit destinations](observability#audit-destinations). |
