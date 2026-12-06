@@ -90,7 +90,7 @@ func TestReingestRunner_ProviderFromTheClaimedLayer(t *testing.T) {
 	if err := st.PutLayerConfig(context.Background(), store.LayerConfig{TenantID: "default", ID: "ops", SourceType: "local", LocalPath: dir}); err != nil {
 		t.Fatal(err)
 	}
-	runner := buildReingestRunner(st, &server.Server{}, &Config{}, nil, nil, nil, nil, nil, server.NewAuditVolumeMeter(), false, collocatedVectorIngest{})
+	runner := buildReingestRunner(st, &server.Server{}, &Config{}, nil, nil, nil, nil, nil, newTestMeter(), false, collocatedVectorIngest{})
 	res, err := runner(context.Background(), store.LayerConfig{TenantID: "default", ID: "ops", SourceType: "retired"}, nil)
 	if err != nil || res == nil || res.Accepted != 1 {
 		t.Fatalf("reingest = %+v, %v; want the stored local source ingested", res, err)

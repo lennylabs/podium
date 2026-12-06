@@ -1,102 +1,241 @@
 package server
 
 import (
+	"context"
+	"errors"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/lennylabs/podium/internal/clock"
+	"github.com/lennylabs/podium/pkg/store"
 )
 
-// Spec: §4.7.8 — the meter refuses a tenant once its daily count reaches the limit.
-func TestAuditVolumeMeter_EnforcesDailyLimit(t *testing.T) {
-	m := NewAuditVolumeMeter()
-	fixed := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
-	m.now = func() time.Time { return fixed }
+// allow calls m.Allow against st and fails the test on a store error.
+func allow(t *testing.T, m *AuditVolumeMeter, st AuditVolumeStore, tenant string, limit int64) bool {
+	t.Helper()
+	ok, err := m.Allow(t.Context(), st, tenant, limit)
+	if err != nil {
+		t.Fatalf("Allow(%s, %d): %v", tenant, limit, err)
+	}
+	return ok
+}
 
+// noon is a fixed instant in the middle of a UTC day.
+var noon = time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+
+// Spec: §4.7.8 — the gate refuses a tenant once its count for the day reaches
+// the limit, before and after the events are flushed, and keeps each tenant's
+// budget separate.
+func TestAuditVolumeMeter_EnforcesDailyLimit(t *testing.T) {
+	t.Parallel()
+	st := store.NewMemory()
+	m := NewAuditVolumeMeter(clock.NewFrozen(noon))
 	for i := 0; i < 3; i++ {
-		if !m.Allow("acme", 3) {
+		if !allow(t, m, st, "acme", 3) {
 			t.Fatalf("Allow returned false at event %d, want true (under budget)", i)
 		}
 		m.Record("acme")
 	}
-	if m.Allow("acme", 3) {
-		t.Error("Allow returned true after the daily budget was spent")
+	if allow(t, m, st, "acme", 3) {
+		t.Error("Allow returned true after the daily budget was spent, before the flush")
 	}
-	// A different tenant has its own budget.
-	if !m.Allow("globex", 3) {
+	if err := m.Flush(t.Context(), st); err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
+	if n, _ := st.AuditVolume(t.Context(), "acme", "2026-06-01"); n != 3 || allow(t, m, st, "acme", 3) {
+		t.Errorf("after the flush: stored %d, want 3, and the gate must still refuse", n)
+	}
+	if !allow(t, m, st, "globex", 3) {
 		t.Error("globex was gated by acme's budget")
 	}
 }
 
-// Spec: §4.7.8 — the daily count resets at the UTC day boundary.
-func TestAuditVolumeMeter_ResetsAtUTCDayBoundary(t *testing.T) {
-	m := NewAuditVolumeMeter()
-	day := time.Date(2026, 6, 1, 23, 0, 0, 0, time.UTC)
-	m.now = func() time.Time { return day }
+// Spec: §4.7.8 — the gate counts the events another replica flushed, so two
+// replicas whose own events stay under the cap are refused once their sum
+// reaches it, and a restarted replica (a fresh meter) still refuses.
+func TestAuditVolumeMeter_SharedAcrossReplicas(t *testing.T) {
+	t.Parallel()
+	st := store.NewMemory()
+	c := clock.NewFrozen(noon)
+	a, b := NewAuditVolumeMeter(c), NewAuditVolumeMeter(c)
+	for i := 0; i < 3; i++ {
+		a.Record("acme")
+		b.Record("acme")
+	}
+	if !allow(t, a, st, "acme", 5) || !allow(t, b, st, "acme", 5) {
+		t.Fatal("each replica alone is under the cap before any flush")
+	}
+	if err := a.Flush(t.Context(), st); err != nil {
+		t.Fatalf("Flush a: %v", err)
+	}
+	if allow(t, b, st, "acme", 5) {
+		t.Error("replica b must count a's flushed events with its own")
+	}
+	if err := b.Flush(t.Context(), st); err != nil {
+		t.Fatalf("Flush b: %v", err)
+	}
+	restarted := NewAuditVolumeMeter(c)
+	if allow(t, restarted, st, "acme", 5) {
+		t.Error("a restarted replica refilled the spent budget")
+	}
+}
 
+// Spec: §4.7.8 — the gate reads the current UTC day's row, so the budget is
+// spent again only on the next day, and an event emitted before midnight and
+// flushed after it counts toward the earlier day.
+func TestAuditVolumeMeter_DayAttribution(t *testing.T) {
+	t.Parallel()
+	st := store.NewMemory()
+	c := clock.NewFrozen(time.Date(2026, 6, 1, 23, 59, 0, 0, time.UTC))
+	m := NewAuditVolumeMeter(c)
 	m.Record("acme")
 	m.Record("acme")
-	if m.Allow("acme", 2) {
+	if allow(t, m, st, "acme", 2) {
 		t.Fatal("budget not spent on day one")
 	}
-	// Advance to the next UTC day.
-	day = time.Date(2026, 6, 2, 0, 30, 0, 0, time.UTC)
-	if !m.Allow("acme", 2) {
-		t.Error("budget did not reset at the UTC day boundary")
+	c.Set(time.Date(2026, 6, 2, 0, 1, 0, 0, time.UTC))
+	if !allow(t, m, st, "acme", 2) {
+		t.Error("the budget did not reset at the UTC day boundary")
+	}
+	if err := m.Flush(t.Context(), st); err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
+	d1, _ := st.AuditVolume(t.Context(), "acme", "2026-06-01")
+	d2, _ := st.AuditVolume(t.Context(), "acme", "2026-06-02")
+	if d1 != 2 || d2 != 0 {
+		t.Errorf("stored counts = %d on 06-01 and %d on 06-02, want 2 and 0", d1, d2)
 	}
 }
 
-// Spec: §4.7.8 — a zero limit is unenforced.
-func TestAuditVolumeMeter_ZeroLimitDisablesEnforcement(t *testing.T) {
-	m := NewAuditVolumeMeter()
-	for i := 0; i < 1000; i++ {
-		m.Record("acme")
-	}
-	if !m.Allow("acme", 0) {
-		t.Error("a zero limit must not gate writes")
-	}
+// flakyStore fails AddAuditVolume for the tenants in fail and AuditVolume when
+// readErr is set, standing in for a store fault.
+type flakyStore struct {
+	*store.Memory
+	fail    map[string]bool
+	readErr error
 }
 
-// Spec: §4.7.8 — a nil meter records nothing and allows every write.
-func TestAuditVolumeMeter_NilSafe(t *testing.T) {
-	var m *AuditVolumeMeter
-	m.Record("acme") // must not panic
-	if !m.Allow("acme", 0) {
-		t.Error("a nil meter must allow")
+func (s *flakyStore) AddAuditVolume(ctx context.Context, tenant string, days []store.AuditVolumeDay) error {
+	if s.fail[tenant] {
+		return errors.New("store down")
 	}
+	return s.Memory.AddAuditVolume(ctx, tenant, days)
 }
 
-// Spec: §4.7.8 — Allow compares the tenant's count against the limit the
-// caller resolved, treats zero and negative limits as unenforced, and keeps
-// each tenant's count separate.
-func TestAuditVolumeMeter_AllowLimit(t *testing.T) {
-	m := NewAuditVolumeMeter()
-	fixed := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
-	m.now = func() time.Time { return fixed }
+func (s *flakyStore) AuditVolume(ctx context.Context, tenant, day string) (int64, error) {
+	if s.readErr != nil {
+		return 0, s.readErr
+	}
+	return s.Memory.AuditVolume(ctx, tenant, day)
+}
+
+// Spec: §4.7.8 — a failed flush keeps the failing tenant's events for the next
+// flush and stores the other tenants', and the gate keeps counting the kept
+// events in between.
+func TestAuditVolumeMeter_FailedFlushKeepsEvents(t *testing.T) {
+	t.Parallel()
+	st := &flakyStore{Memory: store.NewMemory(), fail: map[string]bool{"acme": true}}
+	m := NewAuditVolumeMeter(clock.NewFrozen(noon))
 	m.Record("acme")
 	m.Record("acme")
-	cases := []struct {
-		tenant string
-		limit  int64
-		want   bool
-	}{
-		{"acme", 2, false},
-		{"acme", 3, true},
-		{"acme", 0, true},
-		{"acme", -1, true},
-		{"globex", 1, true},
+	m.Record("globex")
+	if err := m.Flush(t.Context(), st); err == nil {
+		t.Fatal("Flush returned no error for a failing tenant")
 	}
-	for _, tc := range cases {
-		if got := m.Allow(tc.tenant, tc.limit); got != tc.want {
-			t.Errorf("Allow(%q, %d) = %v, want %v", tc.tenant, tc.limit, got, tc.want)
+	if allow(t, m, st, "acme", 2) {
+		t.Error("the gate lost the events of a failed flush")
+	}
+	st.fail = nil
+	if err := m.Flush(t.Context(), st); err != nil {
+		t.Fatalf("second Flush: %v", err)
+	}
+	acme, _ := st.AuditVolume(t.Context(), "acme", "2026-06-01")
+	globex, _ := st.AuditVolume(t.Context(), "globex", "2026-06-01")
+	if acme != 2 || globex != 1 {
+		t.Errorf("stored acme=%d globex=%d, want 2 and 1 (no event lost or added twice)", acme, globex)
+	}
+}
+
+// Spec: §4.7.8 — a store read that fails at the gate returns the error, and an
+// unenforced limit reads no store.
+func TestAuditVolumeMeter_ReadErrorAndUnenforced(t *testing.T) {
+	t.Parallel()
+	boom := errors.New("read failed")
+	st := &flakyStore{Memory: store.NewMemory(), readErr: boom}
+	m := NewAuditVolumeMeter(clock.NewFrozen(noon))
+	if ok, err := m.Allow(t.Context(), st, "acme", 1); ok || !errors.Is(err, boom) {
+		t.Errorf("Allow on a failing read = %v, %v; want false and the store error", ok, err)
+	}
+	for _, limit := range []int64{0, -1} {
+		if ok, err := m.Allow(t.Context(), st, "acme", limit); !ok || err != nil {
+			t.Errorf("Allow(limit %d) = %v, %v; want true without a store read", limit, ok, err)
 		}
 	}
 }
 
-// Spec: §4.7.8 — a nil meter allows every write whatever the limit.
-func TestAuditVolumeMeter_NilAllowsAnyLimit(t *testing.T) {
-	var m *AuditVolumeMeter
-	for _, limit := range []int64{-1, 0, 1} {
-		if !m.Allow("acme", limit) {
-			t.Errorf("nil meter Allow(acme, %d) = false, want true", limit)
+// Spec: §4.7.8 — a nil meter records nothing, flushes nothing, and allows
+// every write; an event with no tenant counts against none.
+func TestAuditVolumeMeter_NilAndNoTenant(t *testing.T) {
+	t.Parallel()
+	var nilMeter *AuditVolumeMeter
+	nilMeter.Record("acme")
+	if ok, err := nilMeter.Allow(t.Context(), nil, "acme", 1); !ok || err != nil {
+		t.Errorf("nil meter Allow = %v, %v; want true", ok, err)
+	}
+	if err := nilMeter.Flush(t.Context(), nil); err != nil {
+		t.Errorf("nil meter Flush: %v", err)
+	}
+	st := store.NewMemory()
+	m := NewAuditVolumeMeter(clock.NewFrozen(noon))
+	m.Record("")
+	if err := m.Flush(t.Context(), st); err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
+	if n, _ := st.AuditVolume(t.Context(), "", "2026-06-01"); n != 0 {
+		t.Errorf("an event with no tenant was stored: %d", n)
+	}
+}
+
+// Spec: §4.7.8 — Record, Flush, and Allow run concurrently without losing or
+// doubling an event (run under -race).
+func TestAuditVolumeMeter_ConcurrentRecordFlushAllow(t *testing.T) {
+	t.Parallel()
+	st := store.NewMemory()
+	m := NewAuditVolumeMeter(clock.NewFrozen(noon))
+	const writers, each = 8, 200
+	var wg sync.WaitGroup
+	for i := 0; i < writers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < each; j++ {
+				m.Record("acme")
+			}
+		}()
+	}
+	done := make(chan struct{})
+	var bg sync.WaitGroup
+	bg.Add(1)
+	go func() {
+		defer bg.Done()
+		for {
+			select {
+			case <-done:
+				return
+			default:
+				_ = m.Flush(context.Background(), st)
+				_, _ = m.Allow(context.Background(), st, "acme", 1<<40)
+			}
 		}
+	}()
+	wg.Wait()
+	close(done)
+	bg.Wait()
+	if err := m.Flush(t.Context(), st); err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
+	if n, _ := st.AuditVolume(t.Context(), "acme", "2026-06-01"); n != writers*each {
+		t.Errorf("stored %d events, want %d", n, writers*each)
 	}
 }
