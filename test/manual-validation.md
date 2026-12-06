@@ -1196,13 +1196,13 @@ absent.
 
 1. Run the isolation block.
 2. Start services and load the environment. The Postgres registry store keeps a
-   persistent volume across `make services-up` and `make services-down`, so a
-   prior run's `(artifact_id, version)` pairs survive into this one. A
-   re-ingested version with different bytes is rejected as
-   `ingest.immutable_violation` (§4.7.6 version immutability), which would leave
-   the prior run's resource-free `report` in place. Export a per-run artifact id
-   so each run authors and queries a fresh artifact and the large-resource path
-   is exercised against newly ingested bytes.
+   persistent volume across `make services-up` and `make services-down`, so the
+   default database carries state from earlier scenarios: their artifacts, and
+   the record that a previous start ran with an identity provider. A strict
+   start without an identity provider against that database is refused with
+   `config.identity_provider_removed` (§13.2.3). Create a throwaway database for
+   this run, as S15 does. The server creates the per-org schema inside it but
+   does not create the database itself.
 
    ```bash
    (cd "$PODIUM_REPO" && make services-up)
@@ -1213,6 +1213,9 @@ absent.
    export PODIUM_EMBEDDING_PROVIDER=openai
    export PODIUM_EMBEDDING_MODEL=text-embedding-3-small
    export REPORT="report-$$"
+   export PGDB="podium_s14_$$"
+   docker exec podium-postgres createdb -U podium "$PGDB"
+   export PODIUM_POSTGRES_DSN="postgres://podium:podium@localhost:5432/$PGDB?sslmode=disable"
    ```
 
 3. Author a registry that includes a large resource file, then serve in strict
@@ -1238,17 +1241,19 @@ absent.
 - `config show --server` reports the Postgres store, the S3 object store, and
   the pgvector backend.
 - The server boots and `healthz` returns 200.
-- Semantic search returns the `$REPORT` skill (a name of the form
-  `report-<pid>`). Artifacts left in the persistent Postgres store by earlier
-  runs may also appear in the result list.
+- Semantic search returns `Showing 1 of 1 results` with the `$REPORT` skill (a
+  name of the form `report-<pid>`), because the throwaway database holds only
+  this run's artifact.
 - The large resource is stored in S3 and served through a presigned URL when
   loaded. The `load_artifact` response lists `big-template.txt` under
   `large_resources` with a presigned `http://localhost:9000/podium/...` URL and
   an empty inline `resources` map, so the control plane does not stream the
   large body inline (§7.2 sets the inline cutoff at 256 KB).
 
-**Cleanup.** Stop the server, `rm -rf "$WORK"`, and `(cd "$PODIUM_REPO" && make services-down)` when
-finished with the standard-mode scenarios.
+**Cleanup.** Stop the server, `rm -rf "$WORK"`, drop the throwaway database with
+`docker exec podium-postgres dropdb -U podium "$PGDB"`, and run
+`(cd "$PODIUM_REPO" && make services-down)` when finished with the standard-mode
+scenarios.
 
 ---
 
