@@ -22813,7 +22813,7 @@ PID: Postgres on 127.0.0.1:8740, MinIO on 127.0.0.1:8741, and HAProxy on
 container reaches the registries through `host.docker.internal`, which Docker
 Desktop forwards to services bound on the host's loopback interface. The
 registries bind 127.0.0.1:8735 and 127.0.0.1:8736. It never runs `docker
-compose` and never stops `podium-postgres` or `podium-minio`. Step 6 needs
+compose` and never stops `podium-postgres` or `podium-minio`. Step 5 needs
 the `podiumtest` build of `podium-mcp` from the isolation section.
 
 **Steps.**
@@ -22949,20 +22949,24 @@ the `podiumtest` build of `podium-mcp` from the isolation section.
      because these requests read no object storage.
    - The full load of `variance` prints `object-held load 500
      registry.unavailable`, because the load needs the object store.
-   - Each `readyz` line takes about 2 seconds, because the object-store
+   - Each `readyz` line takes at most about 2 seconds. The object-store
      probe of the S3 client retries a refused connection until the probe's
-     2-second deadline. The 3-second check timeout outlasts it.
+     2-second deadline, and a request that arrives while a probe call is in
+     flight, such as one an HAProxy check started, waits for that call and
+     answers sooner. The 3-second check timeout outlasts the deadline.
    - `podium status` prints `reachability:       OK`,
      `registry mode:      ready`, and
      `readiness:          degraded (object_store)`.
 
-5. Read the MCP `health` tool against one replica.
+5. Read the MCP `health` tool against one replica. `podium-mcp` refuses to
+   start without `PODIUM_MATERIALIZE_ROOT`, and `none` selects content-only
+   loads that write no file, which a `health` call does not need.
 
    ```bash
    printf '%s\n%s\n' \
      '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"m","version":"0"}}}' \
      '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"health","arguments":{}}}' \
-     | PODIUM_REGISTRY=http://127.0.0.1:8735 PODIUM_VERIFY_SIGNATURES=always podium-mcp 2>/dev/null \
+     | PODIUM_REGISTRY=http://127.0.0.1:8735 PODIUM_VERIFY_SIGNATURES=always PODIUM_MATERIALIZE_ROOT=none podium-mcp 2>/dev/null \
      | python3 -c 'import sys,json
    for line in sys.stdin:
        m = json.loads(line)
@@ -23002,8 +23006,9 @@ the `podiumtest` build of `podium-mcp` from the isolation section.
    grep -v '^2' "$WORK/load.codes"
    ```
 
-   **Expect.** Each `readyz` line shows status `200`, a time of about 2
-   seconds and below 3, and
+   **Expect.** Each `readyz` line shows status `200`, a time of at most about
+   2 seconds (shorter when the request joins a probe call an HAProxy check
+   started), and
    `{"mode":"degraded","replication_lag_seconds":0,"degraded":["object_store"]}`,
    because the object-store probe fails at its 2-second deadline. `lbstate` prints `a UP`
    and `b UP`, because the check timeout of 3 seconds outlasts the probe. The
