@@ -368,6 +368,7 @@ rm -rf "$WORK"
 | S161 | Keyless author attestation on a private Sigstore instance: a certificate signer verified at ingest and by `podium sync`, `podium verify`, and `podium-mcp` | standalone | none | none | Sigstore staging instance, an OIDC token it accepts, package-index access for `sigstore` |
 | S162 | Keyless author attestation on GitHub Actions: `podium attest init`, the `github-actions` preset, and the `public-good` root at the registry and in `podium sync` | standalone | none | none | a GitHub account that can create a public repository, GitHub Actions, the Sigstore public-good instance and its TUF repository |
 | S163 | `podium-mcp` requires `PODIUM_MATERIALIZE_ROOT`, and `load_artifact` takes no destination | standalone | none | none | none |
+| S179 | Change events reach subscribers on every replica, resume after a reconnect to another replica, and expire after the retention | standard | none | none | Postgres, Docker (`haproxy:3.0` image) |
 
 ---
 
@@ -22785,6 +22786,278 @@ the public-good transparency log.
 
 ```bash
 kill "$SRV" 2>/dev/null; wait "$SRV" 2>/dev/null
+rm -rf "$WORK"
+```
+
+---
+
+## S179: Change events reach subscribers on every replica, resume after a reconnect to another replica, and expire after the retention
+
+**Goal.** Validate that three registry replicas on one Postgres store deliver
+every change event to the subscribers of every replica, whichever replica
+published it, under one `id` and in one order, with each subscriber's layer
+visibility applied; that a stream and `podium sync --watch` resume on another
+replica after the last event they received; and that an event older than the
+retention answers a resume with `_resync`. A standalone registry on SQLite
+shows the same resume across a restart.
+
+**Covers.** The change-event stream served from the metadata store, the
+`after` parameter and the `_resync` line, `podium sync --watch` resuming after
+a reconnect, `PODIUM_CHANGE_EVENT_RETENTION` and
+`PODIUM_CHANGE_EVENT_POLL_INTERVAL` with their startup refusals and
+`podium config show --server` rows, through the compiled binaries and a load
+balancer.
+
+**Why by hand.** The automated suites run two processes on one SQLite file and
+an in-test proxy. This scenario runs three replicas on Postgres behind HAProxy,
+suspends a watcher while the replica holding its stream dies, and waits out a
+real retention sweep.
+
+**Prerequisites.** Docker with the `make services-up` stack (Postgres on 5432)
+and the `haproxy:3.0` image, `jq`, and Go for `tools/minttoken`. The scenario
+binds 127.0.0.1:8790 (HAProxy), 8791 (HAProxy statistics), 8792, 8793, and
+8794 (replicas A, B, and C), and 8796 (the SQLite registry), and starts the
+container `ha-F-s179-haproxy`.
+
+**Steps.**
+
+1. Run the isolation block. Create a database, mint a runtime key and tokens
+   for alice, bob, and carol, and start three replicas on the database with
+   carol as the bootstrap admin. Each replica keeps its own audit file and log.
+
+   ```bash
+   (cd "$PODIUM_REPO" && make services-up)
+   DB="podium_s179_$$"
+   docker exec podium-postgres psql -q -U podium -d podium -c "CREATE DATABASE $DB"
+   unset PODIUM_SQLITE_PATH
+   export PODIUM_REGISTRY_STORE=postgres PODIUM_POSTGRES_DSN="postgres://podium:podium@127.0.0.1:5432/$DB?sslmode=disable"
+   podium admin signing-key generate --key-file "$PODIUM_SIGN_KEY_PATH" > /dev/null
+   go -C "$PODIUM_REPO" run ./tools/minttoken --keys "$WORK/keys" >/dev/null 2>&1
+   podium admin runtime register --keys-file "$WORK/keys/runtimes.json" --issuer manual-runtime --algorithm RS256 --public-key-file "$WORK/keys/runtime-pub.pem"
+   export PODIUM_IDENTITY_PROVIDER=injected-session-token PODIUM_RUNTIME_KEYS_PATH="$WORK/keys/runtimes.json"
+   export PODIUM_OAUTH_AUDIENCE=https://podium.manual PODIUM_BOOTSTRAP_ADMINS=carol@acme.com
+   ALICE=$(go -C "$PODIUM_REPO" run ./tools/minttoken --keys "$WORK/keys" --sub alice@acme.com --email alice@acme.com)
+   BOB=$(go -C "$PODIUM_REPO" run ./tools/minttoken --keys "$WORK/keys" --sub bob@acme.com --email bob@acme.com)
+   CAROL=$(go -C "$PODIUM_REPO" run ./tools/minttoken --keys "$WORK/keys" --sub carol@acme.com --email carol@acme.com)
+   printf '%s' "$ALICE" > "$WORK/alice.tok"
+   start_replica() {
+     PODIUM_AUDIT_LOG_PATH="$WORK/audit-$1.log" podium serve --strict --no-embeddings --bind "127.0.0.1:$2" >> "$WORK/$1.log" 2>&1 &
+     eval "SRV_$1=\$!"
+   }
+   start_replica A 8792; start_replica B 8793; start_replica C 8794
+   for p in 8792 8793 8794; do curl -s --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null "http://127.0.0.1:$p/healthz"; done
+   server_alive "$SRV_A" "$WORK/A.log" && server_alive "$SRV_B" "$WORK/B.log" && server_alive "$SRV_C" "$WORK/C.log" && echo "three replicas serving"
+   podium config show --server | grep change_events
+   ```
+
+   **Expect.** `three replicas serving`, then the rows
+   `change_events.poll_interval` with `1s` and `change_events.retention` with
+   `24h0m0s`, each with the source `default`.
+
+2. Register the public layer `team` and the layer `eng` that only alice can
+   see, through replica A as carol, and put HAProxy in front of the three
+   replicas.
+
+   ```bash
+   mkdir -p "$WORK/team" "$WORK/eng"
+   podium artifact scaffold --type skill --description "Greet the user at the start of a session." --force "$WORK/team/greet" > /dev/null
+   podium artifact scaffold --type skill --description "Deploy the service." --force "$WORK/eng/deploy" > /dev/null
+   PODIUM_SESSION_TOKEN="$CAROL" podium layer register --registry http://127.0.0.1:8792 --id team --local "$WORK/team" --public > /dev/null
+   PODIUM_SESSION_TOKEN="$CAROL" podium layer register --registry http://127.0.0.1:8792 --id eng --local "$WORK/eng" --user alice@acme.com > /dev/null
+   for l in team eng; do PODIUM_SESSION_TOKEN="$CAROL" podium layer reingest --registry http://127.0.0.1:8792 "$l" > /dev/null; echo "$l reingest exit=$?"; done
+   cat > "$WORK/haproxy.cfg" <<'EOF'
+   global
+     log stdout format raw local0
+   defaults
+     mode http
+     timeout connect 2s
+     timeout client 1h
+     timeout server 1h
+     retries 0
+   listen stats
+     bind :8791
+     stats enable
+     stats uri /
+   frontend fe
+     bind :8790
+     default_backend replicas
+   backend replicas
+     balance roundrobin
+     option httpchk GET /readyz
+     http-check expect status 200
+     default-server inter 1s fall 2 rise 2
+     server A host.docker.internal:8792 check
+     server B host.docker.internal:8793 check
+     server C host.docker.internal:8794 check
+   EOF
+   docker run -d --rm --name ha-F-s179-haproxy -p 127.0.0.1:8790:8790 -p 127.0.0.1:8791:8791 \
+     -v "$WORK/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro" haproxy:3.0 > /dev/null
+   sleep 4; curl -s 'http://127.0.0.1:8791/;csv' | awk -F, '$1=="replicas" && $2!="BACKEND" {print $2, $18}'
+   ```
+
+   **Expect.** Both reingests print `exit=0`, and HAProxy
+   reports `A UP`, `B UP`, and `C UP`.
+
+3. Open a stream as alice on replica B and one as bob on replica C, start a
+   watcher as alice through HAProxy, then add an artifact to `team` and
+   reingest it through replica C.
+
+   ```bash
+   curl -sN -H "Authorization: Bearer $ALICE" "http://127.0.0.1:8793/v1/events" > "$WORK/alice.ndjson" &
+   ALICE_CURL=$!
+   curl -sN -H "Authorization: Bearer $BOB" "http://127.0.0.1:8794/v1/events" > "$WORK/bob.ndjson" &
+   BOB_CURL=$!
+   mkdir -p "$WORK/watch"
+   PODIUM_SESSION_TOKEN_FILE="$WORK/alice.tok" podium sync --watch --registry http://127.0.0.1:8790 --harness none --target "$WORK/watch" > "$WORK/watch.log" 2>&1 &
+   WATCH=$!
+   sleep 3
+   podium artifact scaffold --type skill --description "Say goodbye at the end of a session." --force "$WORK/team/farewell" > /dev/null
+   PODIUM_SESSION_TOKEN="$CAROL" podium layer reingest --registry http://127.0.0.1:8794 team > /dev/null
+   sleep 3
+   for f in alice bob; do echo "--- $f"; jq -c 'select(.event != "_heartbeat") | [.event, .data.id // .data.layer, .id]' "$WORK/$f.ndjson"; done
+   ls "$WORK/watch"
+   ```
+
+   **Expect.** alice's and bob's files each carry an `artifact.published` line
+   for `farewell` and a `layer.ingested` line for `team`, in that order, and
+   the two files show the same `id` values, 32 lowercase hexadecimal
+   characters each. The watcher's target lists `deploy`, `farewell`, and
+   `greet`, because alice sees both layers. A file that lacks the lines while
+   the other replica's file has them is the defect this scenario catches: a
+   replica delivers only its own events.
+
+4. Add an artifact to `eng` and reingest it through replica A.
+
+   ```bash
+   podium artifact scaffold --type skill --description "Roll the service back." --force "$WORK/eng/rollback" > /dev/null
+   PODIUM_SESSION_TOKEN="$CAROL" podium layer reingest --registry http://127.0.0.1:8792 eng > /dev/null
+   sleep 3
+   for f in alice bob; do echo "--- $f"; jq -c 'select(.event != "_heartbeat") | [.event, .data.id // .data.layer]' "$WORK/$f.ndjson" | tail -n 2; done
+   ls "$WORK/watch"
+   ```
+
+   **Expect.** alice's last two lines are the `artifact.published` line for
+   `rollback` and the `layer.ingested` line for `eng`. bob's last two lines are
+   still the two `team` lines of step 3. The watcher's target lists
+   `rollback`.
+
+5. Stop alice's stream, publish two artifacts through replica B, and reopen
+   alice's stream on replica A after the last `id` she received.
+
+   ```bash
+   LAST=$(jq -r 'select(.id != null) | .id' "$WORK/alice.ndjson" | tail -n 1)
+   kill "$ALICE_CURL"
+   for n in one two; do podium artifact scaffold --type skill --description "Extra skill $n for the resume check." --force "$WORK/team/extra-$n" > /dev/null; done
+   PODIUM_SESSION_TOKEN="$CAROL" podium layer reingest --registry http://127.0.0.1:8793 team > /dev/null
+   curl -sN -H "Authorization: Bearer $ALICE" "http://127.0.0.1:8792/v1/events?after=$LAST" > "$WORK/alice-resumed.ndjson" &
+   ALICE_CURL=$!
+   sleep 3
+   jq -c 'select(.event != "_heartbeat") | [.event, .data.id // .data.layer]' "$WORK/alice-resumed.ndjson"
+   ```
+
+   **Expect.** The resumed file carries `artifact.published` lines for
+   `extra-one` and `extra-two` and a `layer.ingested` line for `team`, and no
+   line of steps 3 and 4.
+
+6. Resume after an `id` the registry never issued, and send an `after` that is
+   not an `id`.
+
+   ```bash
+   curl -sN -m 3 -H "Authorization: Bearer $BOB" "http://127.0.0.1:8794/v1/events?after=0123456789abcdef0123456789abcdef" | head -n 1
+   curl -s -H "Authorization: Bearer $BOB" "http://127.0.0.1:8794/v1/events?after=xyz" -w ' %{http_code}\n'
+   ```
+
+   **Expect.** The first command prints `{"event":"_resync"}`. The second
+   prints an envelope with `"code":"registry.invalid_argument"` followed by
+   `400`.
+
+7. Suspend the watcher, kill the replica that holds its stream, publish an
+   artifact through a surviving replica, wait until HAProxy marks the killed
+   replica down, and resume the watcher. The wait keeps the watcher's sync
+   from reaching the dead replica, which HAProxy, configured without
+   retries, would answer with `503`.
+
+   ```bash
+   HOLDER=$(curl -s 'http://127.0.0.1:8791/;csv' | awk -F, '$1=="replicas" && $2!="BACKEND" && $5>0 {print $2}')
+   echo "watcher stream on replica $HOLDER"
+   kill -STOP "$WATCH"
+   eval "kill -9 \$SRV_$HOLDER"
+   case "$HOLDER" in A) SURVIVOR=8793;; *) SURVIVOR=8792;; esac
+   podium artifact scaffold --type skill --description "Published while the watcher was away." --force "$WORK/team/while-away" > /dev/null
+   PODIUM_SESSION_TOKEN="$CAROL" podium layer reingest --registry "http://127.0.0.1:$SURVIVOR" team > /dev/null
+   until curl -s 'http://127.0.0.1:8791/;csv' | awk -F, -v r="$HOLDER" '$1=="replicas" && $2==r {print $18}' | grep -q DOWN; do sleep 1; done
+   kill -CONT "$WATCH"
+   for i in 1 2 3 4 5 6 7 8 9 10; do sleep 2; ls "$WORK/watch" | grep while-away && break; done
+   case "$HOLDER" in A) start_replica A 8792;; B) start_replica B 8793;; C) start_replica C 8794;; esac
+   ```
+
+   **Expect.** The first line names one replica. Within 20 seconds of the
+   watcher resuming, `ls` prints `while-away`: the watcher reconnected through HAProxy to a
+   surviving replica with the `id` of its last event and received the event
+   recorded while it was suspended, with no further change made. An empty
+   result is the defect: the watcher reconnected without resuming and stays
+   stale until the next change.
+
+8. Restart the three replicas with a one-minute retention, wait for the sweep,
+   and resume after the `id` of step 5. Then start a replica with a retention
+   below the minimum.
+
+   ```bash
+   kill "$WATCH" "$ALICE_CURL" "$BOB_CURL" 2>/dev/null
+   for r in A B C; do eval "kill \$SRV_$r"; done; sleep 16
+   export PODIUM_CHANGE_EVENT_RETENTION=1m
+   start_replica A 8792; start_replica B 8793; start_replica C 8794
+   for p in 8792 8793 8794; do curl -s --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null "http://127.0.0.1:$p/healthz"; done
+   sleep 130
+   curl -sN -m 3 -H "Authorization: Bearer $ALICE" "http://127.0.0.1:8793/v1/events?after=$LAST" | head -n 1
+   grep -h 'change events: retention sweep removed' "$WORK/A.log" "$WORK/B.log" "$WORK/C.log" | head -n 1
+   PODIUM_CHANGE_EVENT_RETENTION=59s PODIUM_AUDIT_LOG_PATH="$WORK/audit-x.log" podium serve --strict --no-embeddings --bind 127.0.0.1:8795; echo "exit=$?"
+   unset PODIUM_CHANGE_EVENT_RETENTION
+   ```
+
+   **Expect.** The resume prints `{"event":"_resync"}`, and a replica log
+   holds a `change events: retention sweep removed <n> events recorded before
+   <time>` line. The last start prints a refusal that names
+   `config.invalid: PODIUM_CHANGE_EVENT_RETENTION must be a duration of at
+   least 1m` and `exit=1`, without binding 8795.
+
+9. Stop the replicas and HAProxy. On a standalone registry on SQLite, note the
+   last `id` of an ingest, restart the registry, add an artifact, ingest
+   again, and resume.
+
+   ```bash
+   for r in A B C; do eval "kill \$SRV_$r"; done
+   docker stop ha-F-s179-haproxy > /dev/null
+   unset PODIUM_REGISTRY_STORE PODIUM_POSTGRES_DSN PODIUM_IDENTITY_PROVIDER PODIUM_RUNTIME_KEYS_PATH PODIUM_OAUTH_AUDIENCE PODIUM_BOOTSTRAP_ADMINS
+   export PODIUM_SQLITE_PATH="$WORK/podium.db"
+   sleep 16
+   podium serve --standalone --no-embeddings --layer-path "$WORK/team" --bind 127.0.0.1:8796 > "$WORK/sqlite.log" 2>&1 &
+   SRV=$!
+   curl -s --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:8796/healthz; server_alive "$SRV" "$WORK/sqlite.log"
+   curl -sN http://127.0.0.1:8796/v1/events > "$WORK/sqlite.ndjson" &
+   S_CURL=$!
+   sleep 1; curl -s -o /dev/null -X POST "http://127.0.0.1:8796/v1/layers/reingest?id=team"; sleep 2
+   SLAST=$(jq -r 'select(.id != null) | .id' "$WORK/sqlite.ndjson" | tail -n 1); kill "$S_CURL"
+   kill "$SRV"; wait "$SRV" 2>/dev/null
+   podium serve --standalone --no-embeddings --layer-path "$WORK/team" --bind 127.0.0.1:8796 >> "$WORK/sqlite.log" 2>&1 &
+   SRV=$!
+   curl -s --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:8796/healthz; server_alive "$SRV" "$WORK/sqlite.log"
+   podium artifact scaffold --type skill --description "Added after the restart." --force "$WORK/team/after-restart" > /dev/null
+   curl -s -o /dev/null -X POST "http://127.0.0.1:8796/v1/layers/reingest?id=team"
+   curl -sN -m 3 "http://127.0.0.1:8796/v1/events?after=$SLAST" | jq -c 'select(.event != "_heartbeat") | [.event, .data.id // .data.layer]'
+   ```
+
+   **Expect.** `server_alive` reports the server running both times. The
+   resumed stream carries the `artifact.published` line for `after-restart` and
+   the `layer.ingested` line for `team` of the second reingest, and no line of
+   the first one, because the record survived the restart on SQLite.
+
+**Cleanup.**
+
+```bash
+kill "$SRV" 2>/dev/null; wait "$SRV" 2>/dev/null
+docker stop ha-F-s179-haproxy > /dev/null 2>&1
+docker exec podium-postgres psql -q -U podium -d podium -c "DROP DATABASE IF EXISTS $DB WITH (FORCE)"
 rm -rf "$WORK"
 ```
 
