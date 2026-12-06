@@ -2227,7 +2227,7 @@ GET /v1/events?type={event}&type={event}&after={id}
 
 **Slow callers.** A caller that reads more slowly than events arrive receives every event, later, because the replica reads the events the connection could not take from its record.
 
-#### Resuming a stream
+### Resuming a stream
 
 A caller that reconnects, to any replica, passes the `id` of the last event it received as `after`. The stream then delivers the events recorded after that event, oldest first, followed by the events recorded later, and repeats none up to and including the named one.
 
