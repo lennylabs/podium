@@ -1204,6 +1204,9 @@ export interface ScopePreview {
 
 export interface RegistryEvent {
   event: string;
+  // Spec §7.6 — the change event's id, which `subscribe` takes as `after`
+  // to resume. `_heartbeat` and `_resync` lines carry none.
+  id?: string;
   trace_id?: string;
   timestamp?: string;
   actor?: Record<string, unknown>;
@@ -2434,10 +2437,12 @@ export class Client {
     return this.get("/v1/scope/preview", {}) as Promise<ScopePreview>;
   }
 
-  // Spec §7.6 — subscribe streams change events. Phase 14 ships a
-  // long-poll JSON-Lines variant; SSE / websocket land alongside the
-  // server's outbound webhook subsystem.
-  async *subscribe(eventTypes: string[]): AsyncIterable<RegistryEvent> {
+  // Spec §7.6 — subscribe streams change events as JSON Lines, yielding
+  // every line, `_heartbeat` and `_resync` included. The iteration ends with
+  // the connection and does not reconnect: a caller resumes by calling
+  // subscribe again with `opts.after` set to the `id` of the last event it
+  // received, and re-reads the state it follows on `_resync`.
+  async *subscribe(eventTypes: string[], opts: { after?: string } = {}): AsyncIterable<RegistryEvent> {
     // spec: §7.6.3 — resolve the §4.7.9 policy before the registry request.
     await this.verification();
     // §7.4 offline-only short-circuit before opening the event stream.
@@ -2445,6 +2450,9 @@ export class Client {
     const url = new URL(this.registry + "/v1/events");
     for (const t of eventTypes) {
       url.searchParams.append("type", t);
+    }
+    if (opts.after !== undefined) {
+      url.searchParams.set("after", opts.after);
     }
     let resp: Response;
     try {

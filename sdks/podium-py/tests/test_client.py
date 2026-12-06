@@ -803,6 +803,19 @@ def test_subscribe_sends_repeated_type_params(stub_server):
     _assert_sdk_client(stub_server.clients[0])
 
 
+# Spec: §7.6 (Resume) — subscribe sends `after` as a query parameter so the
+# stream resumes after that event, and yields each event with its `id`.
+def test_subscribe_sends_after_and_yields_id(stub_server):
+    event_id = "0123456789abcdef0123456789abcdef"
+    stub_server.next_response = {"event": "artifact.published", "id": event_id}
+    client = Client(registry=f"http://127.0.0.1:{stub_server.server_port}")
+    ev = next(client.subscribe(["artifact.published"], after="fedcba9876543210fedcba9876543210"))
+    assert "after=fedcba9876543210fedcba9876543210" in stub_server.last_path
+    assert ev["id"] == event_id
+    next(client.subscribe(["artifact.published"]))
+    assert "after=" not in stub_server.last_path
+
+
 # Spec: §7.6 — the client attaches its session/access token as the
 # Bearer credential so it reaches the registry with the same identity as the
 # MCP path; visibility filtering then applies server-side.
