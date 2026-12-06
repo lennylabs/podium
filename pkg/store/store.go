@@ -550,6 +550,8 @@ type Store interface {
 	SCIMDirectoryStore
 	// KeyMigrations runs the §13.4 key migrations.
 	KeyMigrations
+	// ChangeEventLog holds the §7.6 change-event log.
+	ChangeEventLog
 
 	// Tenants
 	CreateTenant(ctx context.Context, t Tenant) error
