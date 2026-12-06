@@ -1667,18 +1667,17 @@ func run(ctx context.Context, stop func()) error {
 	// provider (signing mode none) serves an empty delivery signature.
 	bootOpts = append(bootOpts, server.WithDeliverySigner(signProvider))
 
-	// §13.9 /readyz reachability probes, run at request time and
-	// bounded by the handler's deadline. The metadata-store probe
-	// pings the read path (GetTenant); the object-store probe (when an
-	// object store is configured) confirms the backend answers. A
-	// failing probe makes /readyz report not_ready (503) so a load
-	// balancer pulls the registry out of rotation, distinct from the
-	// §13.2.1 read_only replication-fallback state (200, in rotation).
-	readyChecks := []server.ReadinessCheck{storeReadinessCheck(st, tenantID)}
+	// §13.9 /readyz probes, run concurrently at request time, each under
+	// its own deadline. A metadata-store failure reports not_ready (503)
+	// so a load balancer pulls the replica out of rotation. An object-store
+	// failure reports degraded (200): the replica still answers searches,
+	// inline loads, HEAD revalidations, and matching conditional GETs, and
+	// a shared object-store outage fails every replica at once, so taking
+	// them out of rotation would leave the balancer with none.
+	bootOpts = append(bootOpts, server.WithStoreReadiness(storeReadinessCheck(st, tenantID)))
 	if objStore != nil {
-		readyChecks = append(readyChecks, objectStoreReadinessCheck(objStore))
+		bootOpts = append(bootOpts, server.WithDegradingReadiness(server.DependencyObjectStore, objectStoreReadinessCheck(objStore)))
 	}
-	bootOpts = append(bootOpts, server.WithReadinessChecks(readyChecks...))
 	// §13.2.1 replication lag: the Postgres store reports the replica's
 	// replay lag; every other backend (and a primary with no replica)
 	// reports 0. Threaded into the /readyz body and the
