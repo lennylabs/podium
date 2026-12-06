@@ -1,0 +1,144 @@
+package storetest
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"fmt"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/lennylabs/podium/pkg/store"
+)
+
+// passRunClaims checks the run claim: the first claim of a pass succeeds, a
+// claim less than one interval after the last claimed start is refused, a
+// claim at exactly one interval succeeds and moves the start, and passes are
+// claimed independently.
+//
+// Spec: §13.1.3
+func passRunClaims(t *testing.T, s store.Store) {
+	ctx := context.Background()
+	t0 := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	const iv = 30 * time.Second
+	pass, other := uniqueName("pass"), uniqueName("other")
+	got := []bool{}
+	for _, c := range []struct {
+		pass string
+		at   time.Time
+	}{
+		{pass, t0},
+		{pass, t0.Add(iv - time.Microsecond)},
+		{other, t0},
+		{pass, t0.Add(iv)},
+		{pass, t0.Add(iv + time.Second)},
+		{pass, t0.Add(2 * iv)},
+	} {
+		ok, err := s.ClaimPassRun(ctx, c.pass, "replica-a", c.at, iv)
+		must(t, err)
+		got = append(got, ok)
+	}
+	if want := []bool{true, false, true, true, false, true}; fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("claims = %v, want %v", got, want)
+	}
+}
+
+// passRunClaimConcurrent checks that of several replicas claiming one run at
+// once exactly one wins.
+//
+// Spec: §13.1.3
+func passRunClaimConcurrent(t *testing.T, s store.Store) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	pass := uniqueName("pass")
+	var won, failed atomic.Int32
+	var wg sync.WaitGroup
+	for i := range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ok, err := s.ClaimPassRun(ctx, pass, fmt.Sprintf("replica-%d", i), now, time.Minute)
+			if err != nil {
+				failed.Add(1)
+			}
+			if ok {
+				won.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	if won.Load() != 1 || failed.Load() != 0 {
+		t.Fatalf("concurrent claims won %d and failed %d, want 1 and 0", won.Load(), failed.Load())
+	}
+}
+
+// deploymentFlags checks the conditional flag write: a flag starts false, a
+// write reports a change only when it changed the stored value, and flags are
+// independent.
+//
+// Spec: §13.1.3
+func deploymentFlags(t *testing.T, s store.Store) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	flag, other := uniqueName("flag"), uniqueName("other")
+	got := []bool{}
+	for _, c := range []struct {
+		name  string
+		value bool
+	}{
+		{flag, false},
+		{flag, true},
+		{flag, true},
+		{other, true},
+		{flag, false},
+		{flag, false},
+		{flag, true},
+	} {
+		changed, err := s.SetDeploymentFlag(ctx, c.name, c.value, now)
+		must(t, err)
+		got = append(got, changed)
+	}
+	if want := []bool{false, true, false, true, true, false, true}; fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("flag changes = %v, want %v", got, want)
+	}
+}
+
+// deploymentFlagConcurrent checks that of several replicas writing the same
+// new value at once exactly one reports the change.
+//
+// Spec: §13.1.3
+func deploymentFlagConcurrent(t *testing.T, s store.Store) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	flag := uniqueName("flag")
+	var changed, failed atomic.Int32
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ok, err := s.SetDeploymentFlag(ctx, flag, true, now)
+			if err != nil {
+				failed.Add(1)
+			}
+			if ok {
+				changed.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	if changed.Load() != 1 || failed.Load() != 0 {
+		t.Fatalf("concurrent flag writes changed %d and failed %d, want 1 and 0", changed.Load(), failed.Load())
+	}
+}
+
+// uniqueName returns a pass or flag name no other run uses. The Postgres
+// suite shares one database across its cases, and the claims and flags live
+// in public, outside the per-case org schemas.
+func uniqueName(prefix string) string {
+	var b [6]byte
+	_, _ = rand.Read(b[:]) // crypto/rand.Read never returns an error
+	return prefix + "_" + hex.EncodeToString(b[:])
+}

@@ -38,6 +38,9 @@ type Memory struct {
 	// is store-wide rather than per tenant, and mu guards it like every
 	// other map here.
 	migrations map[string]bool
+	// background holds the §13.1.3 run claims and deployment flags, under
+	// its own lock.
+	background backgroundState
 	// overlaps holds the §7.3.1 semantic overlap records per tenant, keyed by
 	// the owner's copy and the peer's copy, and overlapRuns the computation
 	// entries per tenant, keyed by copy.
