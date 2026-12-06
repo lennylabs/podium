@@ -164,12 +164,13 @@ func (n *nsProvider) DeleteLayer(ctx context.Context, tenantID, layerID string) 
 // a delete that also removed another layer's row is still in flight when the
 // suite reads that row.
 func (n *nsProvider) settleAbsent(ctx context.Context, scoped, layerID string, match func(vector.Match) bool) {
-	if scoped == "" || layerID == "" {
+	dim := n.inner.Dimensions()
+	if scoped == "" || layerID == "" || dim < 1 {
 		return
 	}
 	ctx, cancel := context.WithTimeout(ctx, liveConsistencyDeadline)
 	defer cancel()
-	probe := make([]float32, n.inner.Dimensions())
+	probe := make([]float32, dim)
 	probe[0] = 1
 	for {
 		present := false
