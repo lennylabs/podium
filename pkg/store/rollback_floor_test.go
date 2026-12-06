@@ -331,3 +331,22 @@ func TestRollbackFloor_SeparateVectorPartRecordsTheFloorFirst(t *testing.T) {
 		t.Errorf("%s, want %s", got, want)
 	}
 }
+
+// Spec: §13.4 (Rollback floors) — an open whose floor read fails, and a
+// floor record that cannot be written, report the failure rather than
+// treating the store as unfloored.
+func TestRollbackFloor_ReadAndWriteFailuresAreReported(t *testing.T) {
+	db, err := sql.Open("sqlite3", filepath.Join(t.TempDir(), "podium.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	missing := refuseFloorAtOpen(db, `SELECT 1`, "no_such_table")
+	_ = db.Close()
+	closed := refuseFloorAtOpen(db, sqliteFloorTableExists, "data_migrations")
+	write := recordFloor(context.Background(), scriptedTx{}, `?`)
+	for name, err := range map[string]error{"missing table": missing, "closed handle": closed, "write": write} {
+		if err == nil || errors.Is(err, ErrStoreFromNewerRelease) || !strings.Contains(err.Error(), "rollback floor") {
+			t.Errorf("%s: %v; want a plain error naming the rollback floor", name, err)
+		}
+	}
+}

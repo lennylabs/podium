@@ -223,3 +223,25 @@ func TestOpenStoreError_Texts(t *testing.T) {
 		}
 	}
 }
+
+// Spec: §13.4 (Rollback floors) — when sign-stored-rows cannot record its
+// floor, it writes no row and no completion record, holds the record back,
+// and reports the failure as the run's record error.
+func TestRehashApply_FloorFailureStopsEveryWrite(t *testing.T) {
+	ctx := context.Background()
+	st := store.NewMemory()
+	calls := 0
+	d := rehashDeps{Store: st, BeforeFirstWrite: func(context.Context) error {
+		calls++
+		return errors.New("store down")
+	}}
+	counts, held := applyRehash(ctx, d, nil, false)
+	recorded, err := st.DataMigrationApplied(ctx, store.DataMigrationContentHashFraming)
+	a := &rehashApplier{deps: d}
+	first, second := a.beforeWrite(ctx), a.write(ctx, rehashRow{}, "")
+	got := fmt.Sprintf("held=%v recordErr=%v completion=%v %v hook calls=%d applier=%v %v held=%v",
+		held, counts.recordErr, recorded, err, calls, first, second, a.held)
+	if want := "held=true recordErr=store down completion=false <nil> hook calls=2 applier=false false held=true"; got != want {
+		t.Errorf("%s, want %s", got, want)
+	}
+}

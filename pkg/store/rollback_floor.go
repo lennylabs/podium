@@ -161,6 +161,9 @@ func readFloorRecords(ctx context.Context, db *sql.DB, exists, table string) ([]
 		return nil, fmt.Errorf("store: read the rollback floor: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
+	// The scan and iteration failures below happen only when the driver fails
+	// in the middle of the result set; no test reproduces that, and both
+	// refuse the open as the read failures above do.
 	var out []string
 	for rows.Next() {
 		var name string
