@@ -178,6 +178,14 @@ var orgTableStmts = append([]string{
 		search_hits BIGINT NOT NULL DEFAULT 0,
 		PRIMARY KEY (tenant_id, day, layer, artifact_id, client_kind, harness)
 	)`,
+	// §4.7.8 daily audit-event counts, one row per tenant and UTC day, which
+	// every replica adds its buffered events to.
+	`CREATE TABLE IF NOT EXISTS audit_volume_daily (
+		tenant_id TEXT NOT NULL,
+		day DATE NOT NULL,
+		events BIGINT NOT NULL DEFAULT 0,
+		PRIMARY KEY (tenant_id, day)
+	)`,
 	domainEmbeddingsPendingTable,
 }, append(attestationTableStmts("BYTEA", "TIMESTAMPTZ"), // Spec: §4.7.11 (Attestation storage)
 	scimTableStmts("BOOLEAN", "TIMESTAMPTZ")...)...) // Spec: §6.3.1

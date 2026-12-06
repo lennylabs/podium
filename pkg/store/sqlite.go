@@ -180,6 +180,14 @@ func (s *SQLite) applySchema() error {
 			search_hits INTEGER NOT NULL DEFAULT 0,
 			PRIMARY KEY (tenant_id, day, layer, artifact_id, client_kind, harness)
 		) WITHOUT ROWID`,
+		// §4.7.8 daily audit-event counts, one row per tenant and UTC day,
+		// which every replica adds its buffered events to.
+		`CREATE TABLE IF NOT EXISTS audit_volume_daily (
+			tenant_id TEXT NOT NULL,
+			day TEXT NOT NULL,
+			events INTEGER NOT NULL DEFAULT 0,
+			PRIMARY KEY (tenant_id, day)
+		) WITHOUT ROWID`,
 	}
 	// Indexes are created after the additive column migration because
 	// idx_manifests_tenant_layer references the `layer` column, which the
