@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -22,11 +23,11 @@ const mrUpgradeNotes = "https://lennylabs.github.io/podium/deployment/operations
 // and returns its exit status and standard error. The process gets its own
 // empty HOME, cache directory, audit sink path, and working directory, which
 // the caller checks for side effects.
-func mrStartRefused(t *testing.T, env []string, unset bool) (int, string) {
+func mrStartRefused(t *testing.T, env []string, unset bool, args ...string) (int, string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, cmdharness.Bin(t, "podium-mcp"), cmdharness.MCPSeamArgs(t)...)
+	cmd := exec.CommandContext(ctx, cmdharness.Bin(t, "podium-mcp"), append(cmdharness.MCPSeamArgs(t), args...)...)
 	cmd.Dir = t.TempDir()
 	full := isolatedEnv(t, env...)
 	if unset {
@@ -81,6 +82,7 @@ func TestMCP_MaterializeRootRequiredRefusesTheStart(t *testing.T) {
 			for _, want := range []string{
 				"config.invalid",
 				"PODIUM_MATERIALIZE_ROOT is required",
+				"the --materialize-root flag, and the materialize-root configuration-file key are all unset or empty",
 				"PODIUM_MATERIALIZE_ROOT=/path/to/project",
 				"PODIUM_MATERIALIZE_ROOT=.",
 				"project directory",
@@ -116,6 +118,66 @@ func TestMCP_MaterializeRootFlagSatisfiesTheRequirement(t *testing.T) {
 	}
 	if !strings.Contains(res.Stdout, `"load_artifact"`) {
 		t.Errorf("tools/list did not answer:\n%s", res.Stdout)
+	}
+}
+
+// mrBaseEnv is the environment of a start whose subject is the root setting:
+// a registry that is never reached and no signature material.
+func mrBaseEnv(t *testing.T, root string) []string {
+	t.Helper()
+	return []string{
+		"PODIUM_REGISTRY=http://127.0.0.1:1",
+		"PODIUM_VERIFY_SIGNATURES=never",
+		"PODIUM_CACHE_DIR=" + filepath.Join(t.TempDir(), "cache"),
+		cmdharness.MaterializeRootSetting + "=" + root,
+	}
+}
+
+// Spec: §6.2 — a value with leading or trailing whitespace, a
+// whitespace-only value, and a miscased none refuse the start with
+// config.invalid naming the value, before any side effect.
+func TestMCP_MaterializeRootTypingErrorsRefuseTheStart(t *testing.T) {
+	t.Parallel()
+	for _, value := range []string{" ", "none ", " none", "NONE", "None"} {
+		t.Run(strconv.Quote(value), func(t *testing.T) {
+			t.Parallel()
+			code, stderr := mrStartRefused(t, mrBaseEnv(t, value), false)
+			if code != 2 {
+				t.Errorf("exit = %d, want 2\nstderr:\n%s", code, stderr)
+			}
+			if want := "config.invalid: PODIUM_MATERIALIZE_ROOT " + strconv.Quote(value); !strings.Contains(stderr, want) {
+				t.Errorf("stderr lacks %q:\n%s", want, stderr)
+			}
+		})
+	}
+}
+
+// Spec: §6.2 — an empty --materialize-root flag or materialize-root
+// configuration-file key counts as unset, so the variable still applies, and
+// a start whose every source is empty refuses with a message that names the
+// variable, the flag, and the key.
+func TestMCP_EmptyFlagOrKeyDoesNotHideTheVariable(t *testing.T) {
+	t.Parallel()
+	emptyKey := filepath.Join(t.TempDir(), "c.yaml")
+	if err := os.WriteFile(emptyKey, []byte("materialize-root: \"\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tools := []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}` + "\n")
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"empty flag", []string{"--materialize-root="}},
+		{"empty config key", []string{"--config", emptyKey}},
+	} {
+		res := runBin(t, cmdharness.Bin(t, "podium-mcp"), t.TempDir(), mrBaseEnv(t, "none"), tools, 30*time.Second, tc.args...)
+		if res.Exit != 0 || !strings.Contains(res.Stdout, `"load_artifact"`) {
+			t.Errorf("%s with the variable set: exit = %d, want a start\nstderr:\n%s", tc.name, res.Exit, res.Stderr)
+		}
+	}
+	code, stderr := mrStartRefused(t, mrBaseEnv(t, ""), false, "--config", emptyKey, "--materialize-root=")
+	if code != 2 || !strings.Contains(stderr, "the variable, the --materialize-root flag, and the materialize-root configuration-file key are all unset or empty") {
+		t.Errorf("every source empty: exit = %d, stderr:\n%s", code, stderr)
 	}
 }
 

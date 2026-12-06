@@ -119,7 +119,11 @@ func applyConfigKV(c *config, key, val string) {
 	case "cache-resolution-ttl-seconds":
 		c.resolutionTTL = parseTTLSeconds(val)
 	case "materialize-root":
-		c.materializeRoot = val
+		// Spec: §6.2 — an empty flag or key counts as unset, so it does
+		// not hide a root that a lower-precedence source sets.
+		if val != "" {
+			c.materializeRoot = val
+		}
 	case "overlay-path":
 		c.overlayPath = val
 	case "audit-sink":

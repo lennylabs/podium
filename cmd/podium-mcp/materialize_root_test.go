@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -29,7 +30,7 @@ func TestResolveMaterializeRoot(t *testing.T) {
 		{raw: "", refused: true},
 		{raw: "none", want: ""},
 		{raw: "./none", want: filepath.Join(cwd, "none")},
-		{raw: "None", want: filepath.Join(cwd, "None")},
+		{raw: "none/", want: filepath.Join(cwd, "none")},
 		{raw: ".", want: cwd},
 		{raw: "rel/sub", want: filepath.Join(cwd, "rel", "sub")},
 		{raw: abs, want: abs},
@@ -48,6 +49,58 @@ func TestResolveMaterializeRoot(t *testing.T) {
 	}
 }
 
+// Spec: §6.2 — a value with leading or trailing whitespace, a whitespace-only
+// value, and a value that equals none when case is ignored but is not none
+// refuse with config.invalid naming the value.
+func TestResolveMaterializeRoot_RefusesTypingErrors(t *testing.T) {
+	t.Parallel()
+	for _, raw := range []string{" ", "none ", " none", "\tproj", "proj\n", "NONE", "None", "nOnE"} {
+		_, err := resolveMaterializeRoot(raw)
+		if err == nil {
+			t.Errorf("resolveMaterializeRoot(%q) = nil error, want a refusal", raw)
+			continue
+		}
+		msg := err.Error()
+		if !strings.HasPrefix(msg, "config.invalid: PODIUM_MATERIALIZE_ROOT ") || !strings.Contains(msg, strconv.Quote(raw)) {
+			t.Errorf("resolveMaterializeRoot(%q) error = %q, want config.invalid naming the value", raw, msg)
+		}
+	}
+}
+
+// Spec: §6.2 — an empty --materialize-root flag or materialize-root
+// configuration-file key counts as unset, so a root from a lower-precedence
+// source still applies, and a set flag still wins.
+func TestApplyFlagsAndConfig_EmptyMaterializeRootIsUnset(t *testing.T) {
+	t.Setenv("PODIUM_CONFIG", "")
+	cfgFile := filepath.Join(t.TempDir(), "c.yaml")
+	if err := os.WriteFile(cfgFile, []byte("materialize-root: \"\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	nullFile := filepath.Join(t.TempDir(), "n.yaml")
+	if err := os.WriteFile(nullFile, []byte("materialize-root:\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"empty flag", []string{"--materialize-root="}, "/env"},
+		{"empty flag, separate value", []string{"--materialize-root", ""}, "/env"},
+		{"empty config key", []string{"--config", cfgFile}, "/env"},
+		{"null config key", []string{"--config", nullFile}, "/env"},
+		{"set flag over empty key", []string{"--config", cfgFile, "--materialize-root=/flag"}, "/flag"},
+	} {
+		c := &config{materializeRoot: "/env"}
+		if err := applyFlagsAndConfig(c, tc.args); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if c.materializeRoot != tc.want {
+			t.Errorf("%s: materializeRoot = %q, want %q", tc.name, c.materializeRoot, tc.want)
+		}
+	}
+}
+
 // Spec: §6.2, §6.9 — the refusal of an unset root carries config.invalid,
 // says the variable is required, gives the project-directory form and the
 // none form with an example of each, and points to the upgrade notes.
@@ -57,6 +110,7 @@ func TestErrMaterializeRootUnset_Message(t *testing.T) {
 	for _, want := range []string{
 		"config.invalid",
 		"PODIUM_MATERIALIZE_ROOT is required",
+		"the variable, the --materialize-root flag, and the materialize-root configuration-file key are all unset or empty",
 		"PODIUM_MATERIALIZE_ROOT=/path/to/project",
 		"PODIUM_MATERIALIZE_ROOT=.",
 		"PODIUM_MATERIALIZE_ROOT=none",
