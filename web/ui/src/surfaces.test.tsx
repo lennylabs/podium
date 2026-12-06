@@ -18697,6 +18697,39 @@ describe("similarity", () => {
       expect(window.location.hash).toBe(similarityHref(settleBill.artifact_id));
     });
 
+    // Spec: §13.10 — the page writes a selection into the address without a
+    // navigation, so the route the shell last parsed still names no entry.
+    // Following the sidebar's link to that bare address opens the first
+    // entry, which the bare address names, and the address is corrected to
+    // it, rather than leaving the earlier selection under an address that
+    // names none.
+    it("opens the first entry when the reader follows the bare address after a selection", async () => {
+      stubRegistry({
+        "/v1/ui/session": { body: posture({ public_mode: true }) },
+        "/v1/overlap": { body: report(diagnostics(true)) },
+      });
+      goTo(similarityHref());
+      render(<App />);
+      const list = await screen.findByTestId("cluster-list");
+      fireEvent.click(within(list).getByRole("button", { name: new RegExp(settleBill.artifact_id) }));
+      expect(window.location.hash).toBe(similarityHref(settleBill.artifact_id));
+
+      // The sidebar's link, delivered as the one event a browser fires.
+      act(() => {
+        window.history.pushState(window.history.state, "", similarityHref());
+        window.dispatchEvent(new HashChangeEvent("hashchange"));
+      });
+      const pressed = (entry: { artifact_id: string }) =>
+        within(screen.getByTestId("cluster-list"))
+          .getByRole("button", { name: new RegExp(entry.artifact_id) })
+          .getAttribute("aria-pressed");
+      await waitFor(() => {
+        expect(pressed(payInvoice)).toBe("true");
+      });
+      expect(pressed(settleBill)).toBe("false");
+      expect(window.location.hash).toBe(similarityHref(payInvoice.artifact_id));
+    });
+
     it("opens on the entry the address names", async () => {
       stubRegistry({
         "/v1/ui/session": { body: posture({ public_mode: true }) },

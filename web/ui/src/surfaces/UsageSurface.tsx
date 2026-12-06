@@ -16,7 +16,8 @@ import { usageReport } from '../api';
 import { LayerLabel } from '../components/ArtifactRow';
 import { BreakdownBar, ShareBar, StatTile } from '../components/Usage';
 import { EmptyState, ErrorState, Loading, TypeBadge } from '../components/primitives';
-import { artifactHref, replaceRoute, usageHref } from '../route';
+import type { Route } from '../route';
+import { artifactHref, parseRoute, replaceRoute, usageHref } from '../route';
 import { plural } from '../similarity';
 import { breakdownParts, formatCount, relativeDay, usageHints } from '../usage';
 import { useAsync, useDebounced, useErrorReport } from '../useAsync';
@@ -45,22 +46,15 @@ function windowParams(w: UsageWindow): Pick<UsageQuery, 'days' | 'from' | 'to'> 
   return 'days' in w ? { days: w.days } : { from: w.from, to: w.to };
 }
 
-/** UsageSurface is the usage page. `query` is the artifact ID text the list
- * opens filtered by, which the artifact viewer's link sets, and `copy` the
- * layer whose copy of that artifact the list opens counting, which the link
- * sets from the copy its rail counts.
+/** UsageSurface is the usage page. The route's `query` is the artifact ID
+ * text the list opens filtered by, which the artifact viewer's link sets, and
+ * its `copy` the layer whose copy of that artifact the list opens counting,
+ * which the link sets from the copy its rail counts.
  *
  * Spec: §13.10, §8.7 */
-export function UsageSurface({
-  query,
-  copy = '',
-  onError,
-}: {
-  query: string;
-  copy?: string;
-  onError: (err: unknown) => void;
-}) {
+export function UsageSurface({ route, onError }: { route: UsageRoute; onError: (err: unknown) => void }) {
   const [range, setRange] = useState<UsageWindow>({ days: 30 });
+  const opened = useOpenedCount(route);
   const summary = useAsync(
     () => usageReport({ ...windowParams(range), granularity: 'day', limit: 1 }),
     [JSON.stringify(range)],
@@ -92,16 +86,41 @@ export function UsageSurface({
           <Summary report={report} />
           <LayerUsage report={report} />
           <ArtifactUsage
+            key={opened}
             range={range}
             layers={report.layers.map((l) => l.layer)}
-            initialQuery={query}
-            initialCopy={copy}
+            opened={route}
             today={'days' in range ? report.to : new Date().toISOString().slice(0, 10)}
           />
         </>
       )}
     </section>
   );
+}
+
+/** UsageRoute is the address the page is open on. */
+type UsageRoute = Extract<Route, { name: 'usage' }>;
+
+/** useOpenedCount counts the addresses the reader has opened while the page
+ * stays mounted, which keys the list so each one starts it over from what the
+ * address names. The shell does not remount the page per address, because
+ * the page holds its filter in the address as the reader types, and the list
+ * seeds its filter and its copy once, as it mounts. Without the key, a move
+ * from a copy's address to the sidebar's `#/usage` kept the copy and the ID,
+ * stated the copy for an address that names none, and listed nothing, and a
+ * move the other way left the list unfiltered (§13.10).
+ *
+ * The count follows the route object rather than its values. The shell parses
+ * a fresh route on every address change and on nothing else, and the page's
+ * own rewrites of the address fire none, so a reader who typed a filter and
+ * then followed the sidebar's link back to the address the page opened on
+ * opens the full list, although the route's values did not change. */
+function useOpenedCount(route: UsageRoute): number {
+  const [entered, setEntered] = useState({ route, count: 0 });
+  if (entered.route !== route) {
+    setEntered({ route, count: entered.count + 1 });
+  }
+  return entered.count;
 }
 
 /** presetRange returns the first and last UTC day of a preset window that
@@ -374,22 +393,26 @@ function useOverflows(ref: RefObject<HTMLElement | null>): boolean {
  * Opened on a copy, the list counts that layer's copy of the one artifact the
  * filter names, read with the artifact and `copy_layer`, which is how the
  * artifact viewer's rail counts the copy on screen. A change of the filter
- * or of the layer menu leaves the copy and lists by ID text again. */
+ * or of the layer menu leaves the copy and lists by ID text again.
+ *
+ * The filter and the copy are seeded at mount from the address, and the page
+ * keys the section on each address the reader opens. `opened` is the route
+ * the shell handed down, which stands where the address reads as no usage
+ * route. */
 function ArtifactUsage({
   range,
   layers,
-  initialQuery,
-  initialCopy,
+  opened,
   today,
 }: {
   range: UsageWindow;
   layers: string[];
-  initialQuery: string;
-  initialCopy: string;
+  opened: UsageRoute;
   today: string;
 }) {
-  const [filter, setFilter] = useState(initialQuery);
-  const [copy, setCopy] = useState(initialQuery === '' ? '' : initialCopy);
+  const [seed] = useState(() => addressedScope(opened));
+  const [filter, setFilter] = useState(seed.query);
+  const [copy, setCopy] = useState(seed.copy);
   const [type, setType] = useState('');
   const [layer, setLayer] = useState('');
   const [sort, setSort] = useState<SortKey>('loads');
@@ -411,7 +434,7 @@ function ArtifactUsage({
     copy !== ''
       ? {
           ...windowParams(range),
-          artifacts: [initialQuery],
+          artifacts: [seed.query],
           copy_layer: copy,
           types: type === '' ? undefined : [type],
           sort,
@@ -667,6 +690,22 @@ function ArtifactUsage({
       )}
     </section>
   );
+}
+
+/** addressedScope returns the filter and the copy the address names as the
+ * list mounts. The list writes the reader's filter, and leaving the copy,
+ * into the address with `replaceRoute`, which the shell's route does not
+ * follow. The list also mounts again after a failed summary read is retried,
+ * and a seed from the route would bring back the filter and the copy of the
+ * address the page opened on rather than the one the reader left in the
+ * address bar. A copy is counted only for a named ID, so no read names an
+ * empty artifact.
+ *
+ * Spec: §13.10 (Usage) */
+function addressedScope(opened: UsageRoute): { query: string; copy: string } {
+  const at = parseRoute(window.location.hash);
+  const scope = at !== null && at.name === 'usage' ? at : opened;
+  return { query: scope.query, copy: scope.query === '' ? '' : scope.copy };
 }
 
 /** unlisted returns the rows of a page whose artifact is not already listed.

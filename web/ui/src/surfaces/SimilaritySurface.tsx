@@ -12,6 +12,7 @@ import { MessageBox, OverlapEmpty } from '../components/MessageBox';
 import { OverlapTable } from '../components/OverlapTable';
 import { Badge, ErrorState, Loading, TypeBadge } from '../components/primitives';
 import { RangeSlider } from '../components/RangeSlider';
+import type { Route } from '../route';
 import { artifactHref, replaceRoute, similarityHref } from '../route';
 import type { ClusterEntry } from '../similarity';
 import {
@@ -26,20 +27,20 @@ import {
 import { useErrorReport } from '../useAsync';
 import { useOverlapRead } from './overlapread';
 
-/** SimilaritySurface is the similarity page. `selected` is the artifact the
- * route names, which the list opens on where the report carries an entry for
+/** SimilaritySurface is the similarity page. The route's `selected` is the
+ * artifact the address names, which the list opens on where the report carries an entry for
  * it; the first entry is selected otherwise. Selecting another entry rewrites
  * the address in place, so the page can be linked at an entry without each
  * selection adding a history step.
  *
  * Spec: §13.10 */
 export function SimilaritySurface({
-  selected,
+  route,
   onError,
   threshold,
   onThreshold,
 }: {
-  selected: string;
+  route: Extract<Route, { name: 'similarity' }>;
   onError: (err: unknown) => void;
   /** threshold is the threshold the reader chose, held by the shell so the
    * sidebar's count reads at it; null until the reader moves the control. */
@@ -57,11 +58,19 @@ export function SimilaritySurface({
   // The selection is held here and written to the address in place. A
   // selection is not a navigation: it adds no history step and enters no new
   // surface, so the shell neither announces it nor moves the reader's focus.
-  const [picked, setPicked] = useState(selected);
-  const [routed, setRouted] = useState(selected);
-  if (routed !== selected) {
-    setRouted(selected);
-    setPicked(selected);
+  //
+  // Each address the reader opens selects what it names again. The selection
+  // follows the route object rather than its value: the shell parses a fresh
+  // route on every address change and on nothing else, and a selection
+  // rewrites the address without one, so the route the shell last parsed can
+  // carry the same value as the address the reader now opens. Compared by
+  // value, following the sidebar's bare address after a selection kept the
+  // selection under an address that names none (§13.10).
+  const [picked, setPicked] = useState(route.selected);
+  const [routed, setRouted] = useState(route);
+  if (routed !== route) {
+    setRouted(route);
+    setPicked(route.selected);
   }
   const current = entries.find((entry) => entry.artifact.artifact_id === picked) ?? entries[0] ?? null;
   const select = (id: string) => {
@@ -71,12 +80,14 @@ export function SimilaritySurface({
   // The address names the entry on screen. A route naming no entry, or one
   // the report no longer carries at the chosen threshold, is corrected to
   // the entry the list fell back to, so a copied link opens what was shown.
+  // The correction runs again on each address the reader opens, because a
+  // bare address can fall back to the entry already on screen.
   const shownID = current?.artifact.artifact_id ?? '';
   useEffect(() => {
     if (shownID !== '') {
       replaceRoute(similarityHref(shownID));
     }
-  }, [shownID]);
+  }, [shownID, routed]);
 
   return (
     <section className="surface similarity" aria-label="Similarity">
