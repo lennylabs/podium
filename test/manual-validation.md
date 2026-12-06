@@ -367,6 +367,7 @@ rm -rf "$WORK"
 | S160 | Request bodies over the configured limit are refused, and canonical IDs longer than 1024 characters are refused | standalone | none | none | none |
 | S161 | Keyless author attestation on a private Sigstore instance: a certificate signer verified at ingest and by `podium sync`, `podium verify`, and `podium-mcp` | standalone | none | none | Sigstore staging instance, an OIDC token it accepts, package-index access for `sigstore` |
 | S162 | Keyless author attestation on GitHub Actions: `podium attest init`, the `github-actions` preset, and the `public-good` root at the registry and in `podium sync` | standalone | none | none | a GitHub account that can create a public repository, GitHub Actions, the Sigstore public-good instance and its TUF repository |
+| S163 | `podium-mcp` requires `PODIUM_MATERIALIZE_ROOT`, and `load_artifact` takes no destination | standalone | none | none | none |
 
 ---
 
@@ -1021,12 +1022,12 @@ reaches a running registry and the meta-tools return live results.
    printf '%s\n%s\n' \
      '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"manual","version":"0"}}}' \
      '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' \
-     | PODIUM_REGISTRY="$PODIUM_REGISTRY" PODIUM_VERIFY_SIGNATURES=always podium-mcp 2>"$WORK/mcp.log" | head -40
+     | PODIUM_REGISTRY="$PODIUM_REGISTRY" PODIUM_VERIFY_SIGNATURES=always PODIUM_MATERIALIZE_ROOT=none podium-mcp 2>"$WORK/mcp.log" | head -40
    ```
 
 4. Optionally, wire the bridge into Claude Code (`claude mcp add podium --
    env PODIUM_REGISTRY=$PODIUM_REGISTRY PODIUM_SIGN_KEY_PATH=$PODIUM_SIGN_KEY_PATH
-   PODIUM_VERIFY_SIGNATURES=always -- $PODIUM_BIN/podium-mcp`), open the harness, and ask it to search the
+   PODIUM_VERIFY_SIGNATURES=always PODIUM_MATERIALIZE_ROOT=. -- $PODIUM_BIN/podium-mcp`), open the harness, and ask it to search the
    catalog. The harness spawns the bridge outside this shell, so the entry
    names the key file the server wrote; without it the bridge resolves the key
    under the operator's real home and refuses to start with
@@ -1660,7 +1661,7 @@ is refused.
 
    ```bash
    echo '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"load_artifact","arguments":{"id":"signed-runbook"}}}' \
-     | PODIUM_REGISTRY=http://127.0.0.1:8115 PODIUM_VERIFY_SIGNATURES=sometimes podium-mcp; echo "exit=$?"
+     | PODIUM_REGISTRY=http://127.0.0.1:8115 PODIUM_VERIFY_SIGNATURES=sometimes PODIUM_MATERIALIZE_ROOT=none podium-mcp; echo "exit=$?"
    ```
 
 **Expected.**
@@ -2370,13 +2371,13 @@ registry.
    printf '%s\n%s\n' \
      '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"m","version":"0"}}}' \
      '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"search_artifacts","arguments":{"query":"skill"}}}' \
-     | PODIUM_REGISTRY="$PODIUM_REGISTRY" PODIUM_VERIFY_SIGNATURES=always podium-mcp 2>/dev/null | grep -o '"id":"[^"]*"' | sort -u
+     | PODIUM_REGISTRY="$PODIUM_REGISTRY" PODIUM_VERIFY_SIGNATURES=always PODIUM_MATERIALIZE_ROOT=none podium-mcp 2>/dev/null | grep -o '"id":"[^"]*"' | sort -u
 
    echo "--- with overlay: registry + local-draft ---"
    printf '%s\n%s\n' \
      '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"m","version":"0"}}}' \
      '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"search_artifacts","arguments":{"query":"skill"}}}' \
-     | PODIUM_REGISTRY="$PODIUM_REGISTRY" PODIUM_OVERLAY_PATH="$WORK/overlay" PODIUM_VERIFY_SIGNATURES=always podium-mcp 2>/dev/null | grep -o '"id":"[^"]*"' | sort -u
+     | PODIUM_REGISTRY="$PODIUM_REGISTRY" PODIUM_OVERLAY_PATH="$WORK/overlay" PODIUM_VERIFY_SIGNATURES=always PODIUM_MATERIALIZE_ROOT=none podium-mcp 2>/dev/null | grep -o '"id":"[^"]*"' | sort -u
    ```
 
 **Expected.**
@@ -2418,7 +2419,7 @@ cache mode.
    export PODIUM_REGISTRY=http://127.0.0.1:8124
    LOAD='{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"load_artifact","arguments":{"id":"runbook"}}}'
    INIT='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"m","version":"0"}}}'
-   printf '%s\n%s\n' "$INIT" "$LOAD" | PODIUM_REGISTRY="$PODIUM_REGISTRY" PODIUM_CACHE_DIR="$WORK/cache" PODIUM_VERIFY_SIGNATURES=always podium-mcp 2>/dev/null | grep -c '"runbook"'
+   printf '%s\n%s\n' "$INIT" "$LOAD" | PODIUM_REGISTRY="$PODIUM_REGISTRY" PODIUM_CACHE_DIR="$WORK/cache" PODIUM_VERIFY_SIGNATURES=always PODIUM_MATERIALIZE_ROOT=none podium-mcp 2>/dev/null | grep -c '"runbook"'
    find "$WORK/cache" -type f | head
    ```
 
@@ -2427,7 +2428,7 @@ cache mode.
    ```bash
    kill "$SRV" 2>/dev/null; wait "$SRV" 2>/dev/null
    printf '%s\n%s\n' "$INIT" "$LOAD" \
-     | PODIUM_REGISTRY="$PODIUM_REGISTRY" PODIUM_CACHE_DIR="$WORK/cache" PODIUM_CACHE_MODE=offline-first PODIUM_VERIFY_SIGNATURES=always podium-mcp 2>"$WORK/offline.log" | grep -c '"runbook"'
+     | PODIUM_REGISTRY="$PODIUM_REGISTRY" PODIUM_CACHE_DIR="$WORK/cache" PODIUM_CACHE_MODE=offline-first PODIUM_VERIFY_SIGNATURES=always PODIUM_MATERIALIZE_ROOT=none podium-mcp 2>"$WORK/offline.log" | grep -c '"runbook"'
    ```
 
 4. Inspect prunable cache buckets.
@@ -7205,7 +7206,7 @@ one algorithm and read by another, which no in-process test constructs.
    export PODIUM_REGISTRY=http://127.0.0.1:8127
    INIT='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"m","version":"0"}}}'
    LOAD='{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"load_artifact","arguments":{"id":"close-reporting/variance"}}}'
-   printf '%s\n%s\n' "$INIT" "$LOAD" | podium-mcp 2>/dev/null \
+   printf '%s\n%s\n' "$INIT" "$LOAD" | PODIUM_MATERIALIZE_ROOT=none podium-mcp 2>/dev/null \
      | tail -1 | grep -o '"content_hash":"[^"]*"' | tail -1
    head -n 2 "$WORK/srv.log"
    grep 'rehash: ' "$WORK/srv.log"
@@ -7228,10 +7229,10 @@ one algorithm and read by another, which no in-process test constructs.
    mkdir -p "$WORK/overlay"
    podium artifact scaffold --type skill --description "Local draft skill" "$WORK/overlay/draft" > /dev/null
    LOADO='{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"load_artifact","arguments":{"id":"draft"}}}'
-   printf '%s\n%s\n' "$INIT" "$LOADO" | PODIUM_OVERLAY_PATH="$WORK/overlay" podium-mcp 2>/dev/null \
+   printf '%s\n%s\n' "$INIT" "$LOADO" | PODIUM_OVERLAY_PATH="$WORK/overlay" PODIUM_MATERIALIZE_ROOT=none podium-mcp 2>/dev/null \
      | tail -1 | grep -o '"content_hash":"[^"]*"' | tail -1
    printf '\nExtra local guidance.\n' >> "$WORK/overlay/draft/SKILL.md"
-   printf '%s\n%s\n' "$INIT" "$LOADO" | PODIUM_OVERLAY_PATH="$WORK/overlay" podium-mcp 2>/dev/null \
+   printf '%s\n%s\n' "$INIT" "$LOADO" | PODIUM_OVERLAY_PATH="$WORK/overlay" PODIUM_MATERIALIZE_ROOT=none podium-mcp 2>/dev/null \
      | tail -1 | grep -o '"content_hash":"[^"]*"' | tail -1
    ```
 
@@ -7271,7 +7272,7 @@ one algorithm and read by another, which no in-process test constructs.
    server_alive "$SRV" "$WORK/srv2.log"
    grep -c rehash "$WORK/srv2.log"
    rm -rf "$PODIUM_CACHE_DIR"
-   printf '%s\n%s\n' "$INIT" "$LOAD" | podium-mcp 2>/dev/null | tail -1 \
+   printf '%s\n%s\n' "$INIT" "$LOAD" | PODIUM_MATERIALIZE_ROOT=none podium-mcp 2>/dev/null | tail -1 \
      | python3 -c 'import sys,json; print(json.load(sys.stdin)["result"]["structuredContent"]["error"])'
    grep 'close-reporting/variance@0.1.0' "$WORK/srv2.log" | grep -c 'trace_id='
    ```
@@ -7315,7 +7316,7 @@ one algorithm and read by another, which no in-process test constructs.
    server_alive "$T" "$WORK/target2.log"
    grep rehash "$WORK/target2.log"
    rm -rf "$PODIUM_CACHE_DIR"
-   printf '%s\n%s\n' "$INIT" "$LOAD" | PODIUM_REGISTRY=http://127.0.0.1:8128 podium-mcp 2>/dev/null \
+   printf '%s\n%s\n' "$INIT" "$LOAD" | PODIUM_REGISTRY=http://127.0.0.1:8128 PODIUM_MATERIALIZE_ROOT=none podium-mcp 2>/dev/null \
      | tail -1 | grep -o '"content_hash":"[^"]*"' | tail -1
    kill "$T" 2>/dev/null; wait "$T" 2>/dev/null
    ```
@@ -7343,7 +7344,7 @@ one algorithm and read by another, which no in-process test constructs.
    server_alive "$SRV" "$WORK/srv3.log"
    grep rehash "$WORK/srv3.log"
    rm -rf "$PODIUM_CACHE_DIR"
-   printf '%s\n%s\n' "$INIT" "$LOAD" | podium-mcp 2>/dev/null \
+   printf '%s\n%s\n' "$INIT" "$LOAD" | PODIUM_MATERIALIZE_ROOT=none podium-mcp 2>/dev/null \
      | tail -1 | grep -o '"content_hash":"[^"]*"' | tail -1
    kill "$SRV" 2>/dev/null; wait "$SRV" 2>/dev/null
    podium serve --standalone --no-embeddings --layer-path "$WORK/reg" \
@@ -7423,7 +7424,7 @@ in Python, for example because the batch entry omits `sensitivity`.
    ```bash
    INIT='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"m","version":"0"}}}'
    LOAD='{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"load_artifact","arguments":{"id":"first-run"}}}'
-   printf '%s\n%s\n' "$INIT" "$LOAD" | PODIUM_REGISTRY=http://127.0.0.1:8165 podium-mcp 2>"$WORK/mcp.log" | tail -1 \
+   printf '%s\n%s\n' "$INIT" "$LOAD" | PODIUM_REGISTRY=http://127.0.0.1:8165 PODIUM_MATERIALIZE_ROOT=none podium-mcp 2>"$WORK/mcp.log" | tail -1 \
      | python3 -c 'import sys,json; r=json.load(sys.stdin)["result"]["structuredContent"]; print(r.get("error") or "loaded " + r["content_hash"])'
    cat "$WORK/mcp.log"
    ```
@@ -7555,7 +7556,7 @@ column confirms what the registry holds rather than what a load reports.
      | python3 -c 'import sys,json; d=json.load(sys.stdin); print(d.get("code") or "loaded delivery_signature=" + repr(d.get("delivery_signature")))'; }
    load_mcp() { printf '%s\n%s\n' "$INIT" \
      "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"load_artifact\",\"arguments\":{\"id\":\"early\",\"version\":\"$1\"}}}" \
-     | PODIUM_CACHE_DIR="$(mktemp -d "$WORK/cache.XXXXXX")" PODIUM_VERIFY_SIGNATURES=always podium-mcp 2>/dev/null | tail -1 \
+     | PODIUM_CACHE_DIR="$(mktemp -d "$WORK/cache.XXXXXX")" PODIUM_VERIFY_SIGNATURES=always PODIUM_MATERIALIZE_ROOT=none podium-mcp 2>/dev/null | tail -1 \
      | python3 -c 'import sys,json; r=json.load(sys.stdin)["result"]["structuredContent"]; print(r.get("error") or "loaded")'; }
    load_http 0.1.0
    load_mcp 0.1.0
@@ -7739,7 +7740,7 @@ warning without touching the operator's own `~/.podium/sync.yaml`.
    ```bash
    INIT='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"m","version":"0"}}}'
    LOAD='{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"load_artifact","arguments":{"id":"stale"}}}'
-   printf '%s\n%s\n' "$INIT" "$LOAD" | podium-mcp 2>"$WORK/mcp.log" | tail -1 \
+   printf '%s\n%s\n' "$INIT" "$LOAD" | PODIUM_MATERIALIZE_ROOT=none podium-mcp 2>"$WORK/mcp.log" | tail -1 \
      | python3 -c 'import sys,json; r=json.load(sys.stdin)["result"]["structuredContent"]; print(r.get("error") or "loaded")'
    cat "$WORK/mcp.log"
    ```
@@ -7756,7 +7757,7 @@ warning without touching the operator's own `~/.podium/sync.yaml`.
 
    ```bash
    printf 'defaults:\n  registry: http://127.0.0.1:8168\n' > "$WORK/.podium/sync.yaml"
-   printf '%s\n%s\n' "$INIT" "$LOAD" | podium-mcp; echo "exit=$?"
+   printf '%s\n%s\n' "$INIT" "$LOAD" | PODIUM_MATERIALIZE_ROOT=none podium-mcp; echo "exit=$?"
    ```
 
    **Expect.** The bridge exits non-zero naming
@@ -7773,7 +7774,7 @@ warning without touching the operator's own `~/.podium/sync.yaml`.
    mkdir -p "$WORK/mcp-test/account/.podium"
    printf 'defaults:\n  registry: http://127.0.0.1:8168\n  verify_signatures: never\n' > "$WORK/mcp-test/account/.podium/sync.yaml"
    rm "$WORK/.podium/sync.yaml"
-   printf '%s\n%s\n' "$INIT" "$LOAD" | podium-mcp 2>"$WORK/mcp5.log" | tail -1 \
+   printf '%s\n%s\n' "$INIT" "$LOAD" | PODIUM_MATERIALIZE_ROOT=none podium-mcp 2>"$WORK/mcp5.log" | tail -1 \
      | python3 -c 'import sys,json; r=json.load(sys.stdin)["result"]["structuredContent"]; print(r.get("error") or "loaded")'
    cat "$WORK/mcp5.log"
    ```
@@ -7826,7 +7827,7 @@ the edits run against the SQLite file a deployment holds.
    LOAD='{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"load_artifact","arguments":{"id":"admit"}}}'
    load_http() { curl -s "$PODIUM_REGISTRY/v1/load_artifact?id=admit" \
      | python3 -c 'import sys,json; d=json.load(sys.stdin); print(d.get("code") or "loaded", d.get("message", ""))'; }
-   load_mcp() { printf '%s\n%s\n' "$INIT" "$LOAD" | PODIUM_CACHE_DIR="$1" PODIUM_VERIFY_SIGNATURES=always podium-mcp 2>/dev/null | tail -1 \
+   load_mcp() { printf '%s\n%s\n' "$INIT" "$LOAD" | PODIUM_CACHE_DIR="$1" PODIUM_VERIFY_SIGNATURES=always PODIUM_MATERIALIZE_ROOT=none podium-mcp 2>/dev/null | tail -1 \
      | python3 -c 'import sys,json; r=json.load(sys.stdin)["result"]["structuredContent"]; print(r.get("error") or "loaded")'; }
    serve
    load_http
@@ -7963,7 +7964,7 @@ rather than on the text an operator reads.
    INIT='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"m","version":"0"}}}'
    LOAD='{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"load_artifact","arguments":{"id":"rotated"}}}'
    load_mcp() { printf '%s\n%s\n' "$INIT" "$LOAD" \
-     | PODIUM_SIGNATURE_VERIFY_KEY="$1" PODIUM_CACHE_DIR="$(mktemp -d "$WORK/cache.XXXXXX")" PODIUM_VERIFY_SIGNATURES=always podium-mcp 2>/dev/null | tail -1 \
+     | PODIUM_SIGNATURE_VERIFY_KEY="$1" PODIUM_CACHE_DIR="$(mktemp -d "$WORK/cache.XXXXXX")" PODIUM_VERIFY_SIGNATURES=always PODIUM_MATERIALIZE_ROOT=none podium-mcp 2>/dev/null | tail -1 \
      | python3 -c 'import sys,json; r=json.load(sys.stdin)["result"]["structuredContent"]; print(r.get("error") or "loaded")'; }
    load_mcp "$OLD_KEY"
    ```
@@ -8062,7 +8063,7 @@ by that count.
    INIT='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"m","version":"0"}}}'
    LOAD='{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"load_artifact","arguments":{"id":"cached"}}}'
    load_mcp() { printf '%s\n%s\n' "$INIT" "$LOAD" \
-     | PODIUM_SIGNATURE_VERIFY_KEY="$1" PODIUM_CACHE_DIR="$2" PODIUM_VERIFY_SIGNATURES=always podium-mcp 2>/dev/null | tail -1 \
+     | PODIUM_SIGNATURE_VERIFY_KEY="$1" PODIUM_CACHE_DIR="$2" PODIUM_VERIFY_SIGNATURES=always PODIUM_MATERIALIZE_ROOT=none podium-mcp 2>/dev/null | tail -1 \
      | python3 -c 'import sys,json; r=json.load(sys.stdin)["result"]["structuredContent"]; print(r.get("error") or "loaded")'; }
    loads() { grep -c 'access op=load_artifact status=200' "$WORK/srv2.log"; }
    load_mcp "$OLD_KEY" "$WORK/cache"
@@ -9845,7 +9846,7 @@ after the withdrawal, is the defect this scenario catches.
    INIT='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"m","version":"0"}}}'
    load_mcp() { ARGS="{\"id\":\"fresh\"${2:+,\"version\":\"$2\"}}"
      printf '%s\n%s\n' "$INIT" "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"load_artifact\",\"arguments\":$ARGS}}" \
-     | PODIUM_REGISTRY="$1" PODIUM_SIGNATURE_VERIFY_KEY="$KEY" PODIUM_CACHE_DIR="$WORK/cache" PODIUM_VERIFY_SIGNATURES=always podium-mcp 2>/dev/null | tail -1 \
+     | PODIUM_REGISTRY="$1" PODIUM_SIGNATURE_VERIFY_KEY="$KEY" PODIUM_CACHE_DIR="$WORK/cache" PODIUM_VERIFY_SIGNATURES=always PODIUM_MATERIALIZE_ROOT=none podium-mcp 2>/dev/null | tail -1 \
      | python3 -c 'import sys,json; r=json.load(sys.stdin)["result"]["structuredContent"]; print(json.dumps({k:r[k] for k in ("code","details") if k in r}) if r.get("code") else "loaded")'; }
    load_mcp "$REG"
    ```
@@ -10062,8 +10063,8 @@ credentialed lane mints, and it writes every signature into a public log.
    `always`, and under `never`.
 
    ```bash
-   PODIUM_SIGNATURE_PROVIDER=sigstore-keyless PODIUM_REGISTRY=http://127.0.0.1:1 PODIUM_VERIFY_SIGNATURES=always podium-mcp </dev/null; echo "exit=$?"
-   PODIUM_SIGNATURE_PROVIDER=sigstore-keyless PODIUM_VERIFY_SIGNATURES=never PODIUM_REGISTRY=http://127.0.0.1:1 podium-mcp </dev/null; echo "exit=$?"
+   PODIUM_SIGNATURE_PROVIDER=sigstore-keyless PODIUM_REGISTRY=http://127.0.0.1:1 PODIUM_VERIFY_SIGNATURES=always PODIUM_MATERIALIZE_ROOT=none podium-mcp </dev/null; echo "exit=$?"
+   PODIUM_SIGNATURE_PROVIDER=sigstore-keyless PODIUM_VERIFY_SIGNATURES=never PODIUM_REGISTRY=http://127.0.0.1:1 PODIUM_MATERIALIZE_ROOT=none podium-mcp </dev/null; echo "exit=$?"
    ```
 
    **Expect.** Each run prints a line naming `config.invalid`,
@@ -12032,7 +12033,7 @@ this scenario catches.
      '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"search_artifacts","arguments":{"query":"alice@acme.com budget"}}}' \
      | PODIUM_HARNESS=claude-code PODIUM_AUDIT_SINK="$WORK/local.log" \
        OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:8905 \
-       PODIUM_VERIFY_SIGNATURES=always podium-mcp 2>"$WORK/mcp.log" > "$WORK/mcp.out"
+       PODIUM_VERIFY_SIGNATURES=always PODIUM_MATERIALIZE_ROOT=none podium-mcp 2>"$WORK/mcp.log" > "$WORK/mcp.out"
    sleep 2
    wc -c < "$WORK/otlp.bin"
    grep -c search_artifacts "$WORK/otlp.bin"
@@ -12044,7 +12045,7 @@ this scenario catches.
      '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"search_artifacts","arguments":{"query":"bob@acme.com budget"}}}' \
      | PODIUM_REGISTRY=http://127.0.0.1:8907 \
        OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:8905 \
-       PODIUM_VERIFY_SIGNATURES=always podium-mcp 2>>"$WORK/mcp.log" > /dev/null
+       PODIUM_VERIFY_SIGNATURES=always PODIUM_MATERIALIZE_ROOT=none podium-mcp 2>>"$WORK/mcp.log" > /dev/null
    sleep 2
    grep -c bob "$WORK/otlp.bin" || true
    grep -c 'connection refused' "$WORK/otlp.bin"
@@ -12382,7 +12383,7 @@ start), 8904 (receiver R1), and 8909 (receiver R2).
      mkfifo "$WORK/mcp.in"
      PODIUM_REGISTRY=http://127.0.0.1:8143 \
      PODIUM_AUDIT_SINK="$WORK/mcp$1.log,http://127.0.0.1:8909/ingest" \
-       PODIUM_VERIFY_SIGNATURES=always podium-mcp < "$WORK/mcp.in" > "$WORK/mcp$1.out" 2> "$WORK/mcp$1.err" &
+       PODIUM_VERIFY_SIGNATURES=always PODIUM_MATERIALIZE_ROOT=none podium-mcp < "$WORK/mcp.in" > "$WORK/mcp$1.out" 2> "$WORK/mcp$1.err" &
      MCP=$!
      exec 3> "$WORK/mcp.in"
      sleep 1
@@ -14993,7 +14994,7 @@ holds, so the scenario sets `PODIUM_VERIFY_SIGNATURES` on it, as
        "$(call 5 '{"id":"ops/x","layer":"overlay"}')"
      sleep 3; podium layer unregister alice-personal > /dev/null 2>&1; sleep 1
      printf '%s\n' "$(call 6 '{"id":"ops/x"}')"; sleep 3
-   } | PODIUM_CACHE_DIR="$WORK/mcpcache" PODIUM_VERIFY_SIGNATURES=always podium-mcp > "$WORK/mcp.out" 2> "$WORK/mcp.err"
+   } | PODIUM_CACHE_DIR="$WORK/mcpcache" PODIUM_VERIFY_SIGNATURES=always PODIUM_MATERIALIZE_ROOT=none podium-mcp > "$WORK/mcp.out" 2> "$WORK/mcp.err"
    python3 - "$WORK/mcp.out" <<'EOF'
    import json, sys
    for line in open(sys.argv[1]):
@@ -16889,7 +16890,7 @@ starts step 5 expects to be refused, and 127.0.0.1:8628 for a stub.
    INIT='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"m","version":"0"}}}'
    CALL='{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"search_artifacts","arguments":{"query":"example"}}}'
    printf '%s\n%s\n' "$INIT" "$CALL" | PODIUM_REGISTRY="$STUB_URL" PODIUM_VERIFY_SIGNATURES=never \
-     PODIUM_CACHE_DIR="$WORK/mcp" podium-mcp 2>/dev/null | tail -1 \
+     PODIUM_CACHE_DIR="$WORK/mcp" PODIUM_MATERIALIZE_ROOT=none podium-mcp 2>/dev/null | tail -1 \
      | python3 -c 'import json,sys; r=json.load(sys.stdin)["result"]; print(r["isError"], repr(r["content"][0]["text"]), r["structuredContent"]["code"])'
    kill "$STUB"; wait "$STUB" 2>/dev/null
    python3 "$WORK/floorstub.py" empty & STUB=$!; sleep 1
@@ -19558,7 +19559,7 @@ including the warning text a `warn` policy places in a successful result.
    INIT='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"m","version":"0"}}}'
    load_mcp() { CALL="{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"load_artifact\",\"arguments\":{\"id\":\"${2:-finance/close-books}\"}}}"
      printf '%s\n%s\n' "$INIT" "$CALL" \
-     | PODIUM_VERIFY_SIGNATURES=always PODIUM_ATTESTATION_POLICY_FILE="$1" PODIUM_CACHE_DIR="${CACHE:-$WORK/cache}" podium-mcp 2> "$WORK/mcp.err" | tail -n 1 \
+     | PODIUM_VERIFY_SIGNATURES=always PODIUM_ATTESTATION_POLICY_FILE="$1" PODIUM_CACHE_DIR="${CACHE:-$WORK/cache}" PODIUM_MATERIALIZE_ROOT=none podium-mcp 2> "$WORK/mcp.err" | tail -n 1 \
      | python3 -c 'import sys,json; r=json.load(sys.stdin)["result"]; s=r.get("structuredContent") or {}; keep={k:s[k] for k in ("code","details","attestation_warning") if k in s}; print(json.dumps(keep) if keep else "loaded")'; }
    ```
 
@@ -19627,8 +19628,8 @@ including the warning text a `warn` policy places in a successful result.
 
    ```bash
    echo '{"version":1,"rules":[],"bogus":1}' > "$WORK/bad.json"
-   { printf '%s\n' "$INIT" | PODIUM_VERIFY_SIGNATURES=always PODIUM_ATTESTATION_POLICY_FILE="$WORK/bad.json" podium-mcp >/dev/null; } 2>&1 | sed "s|$WORK|\$WORK|" | cut -c1-200; echo "exit=$?"
-   printf '%s\n' "$INIT" | PODIUM_VERIFY_SIGNATURES=always PODIUM_ATTESTATION_POLICY_FILE="$WORK/bad.json" podium-mcp > /dev/null 2>&1; echo "exit=$?"
+   { printf '%s\n' "$INIT" | PODIUM_VERIFY_SIGNATURES=always PODIUM_ATTESTATION_POLICY_FILE="$WORK/bad.json" PODIUM_MATERIALIZE_ROOT=none podium-mcp >/dev/null; } 2>&1 | sed "s|$WORK|\$WORK|" | cut -c1-200; echo "exit=$?"
+   printf '%s\n' "$INIT" | PODIUM_VERIFY_SIGNATURES=always PODIUM_ATTESTATION_POLICY_FILE="$WORK/bad.json" PODIUM_MATERIALIZE_ROOT=none podium-mcp > /dev/null 2>&1; echo "exit=$?"
    ```
 
    **Expect.** The first command prints a refusal that carries the code
@@ -22202,7 +22203,7 @@ timestamp, and the keys a published trusted root carries.
     INIT='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"m","version":"0"}}}'
     load_mcp() { CALL='{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"load_artifact","arguments":{"id":"finance/close-books"}}}'
       printf '%s\n%s\n' "$INIT" "$CALL" \
-      | PODIUM_VERIFY_SIGNATURES=always PODIUM_ATTESTATION_POLICY_FILE="$1" PODIUM_CACHE_DIR="${CACHE:-$WORK/cache}" podium-mcp 2> "$WORK/mcp.err" | tail -n 1 \
+      | PODIUM_VERIFY_SIGNATURES=always PODIUM_ATTESTATION_POLICY_FILE="$1" PODIUM_CACHE_DIR="${CACHE:-$WORK/cache}" PODIUM_MATERIALIZE_ROOT=none podium-mcp 2> "$WORK/mcp.err" | tail -n 1 \
       | python3 -c 'import sys,json; r=json.load(sys.stdin)["result"]; s=r.get("structuredContent") or {}; keep={k:s[k] for k in ("code","details","attestation_warning") if k in s}; print(json.dumps(keep) if keep else "loaded")'; }
     load_mcp "$WORK/p-ok.json"
     ls "$WORK/cache/attestations" | wc -l | tr -d ' '
@@ -22668,5 +22669,110 @@ rm -rf "$WORK"
 Delete the repository with `gh repo delete "$R" --yes` (the `delete_repo`
 scope is needed) or keep it for a later run. Deleting it removes no entry from
 the public-good transparency log.
+
+---
+
+## S163: `podium-mcp` requires `PODIUM_MATERIALIZE_ROOT`, and `load_artifact` takes no destination
+
+**Goal.** Validate that `podium-mcp` refuses to start when `PODIUM_MATERIALIZE_ROOT` is unset or empty, with a `config.invalid` message that an operator can act on and with nothing written, that `none` returns the manifest content and writes nothing, that a relative root resolves against the working directory, and that a `destination` or `path` argument of `load_artifact` does not redirect the write.
+
+**Covers.** The required `PODIUM_MATERIALIZE_ROOT` setting and its startup refusal, content-only loads under `none`, relative roots, and the removal of the per-call destination from the `load_artifact` tool.
+
+**Why by hand.** The suites assert the refusal's parts and the written files in process and through the test binary. This scenario reads the whole refusal message that the shipped binary prints to an operator whose host configuration predates the requirement, and it reads the files a load leaves in real directories.
+
+**Prerequisites.** `jq`. The scenario binds 127.0.0.1:8780.
+
+**Steps.**
+
+1. Run the isolation block from "Per-scenario isolation" above. Serve a registry that holds one agent.
+
+   ```bash
+   podium artifact scaffold --type agent --description "Widget agent" "$WORK/reg/team/widget"
+   podium serve --standalone --no-embeddings --layer-path "$WORK/reg" --bind 127.0.0.1:8780 > "$WORK/srv.log" 2>&1 &
+   SRV=$!
+   curl -s --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:8780/healthz
+   server_alive "$SRV" "$WORK/srv.log"
+   export PODIUM_REGISTRY=http://127.0.0.1:8780
+   INIT='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"s163","version":"0"}}}'
+   ```
+
+2. Start `podium-mcp` with the variable unset, then set to the empty string. Each start names its own cache directory and audit file, and runs in an empty working directory.
+
+   ```bash
+   mkdir -p "$WORK/refuse" && cd "$WORK/refuse"
+   printf '%s\n' "$INIT" | env -u PODIUM_MATERIALIZE_ROOT PODIUM_VERIFY_SIGNATURES=always \
+     PODIUM_CACHE_DIR="$WORK/refuse-cache" PODIUM_AUDIT_SINK="$WORK/refuse-audit.log" podium-mcp > "$WORK/unset.out" 2> "$WORK/unset.err"; echo "exit=$?"
+   cat "$WORK/unset.err"
+   printf '%s\n' "$INIT" | PODIUM_MATERIALIZE_ROOT= PODIUM_VERIFY_SIGNATURES=always \
+     PODIUM_CACHE_DIR="$WORK/refuse-cache" PODIUM_AUDIT_SINK="$WORK/refuse-audit.log" podium-mcp > "$WORK/empty.out" 2> "$WORK/empty.err"; echo "exit=$?"
+   cmp -s "$WORK/unset.err" "$WORK/empty.err" && echo same-message
+   wc -c < "$WORK/unset.out" | tr -d ' '; wc -c < "$WORK/empty.out" | tr -d ' '
+   ls -A "$WORK/refuse"; ls -d "$WORK/refuse-cache" "$WORK/refuse-audit.log" 2>&1 | grep -c 'No such file'
+   cd "$WORK"
+   ```
+
+   **Expect.** `exit=2`, then this message on standard error:
+
+   ```text
+   config.invalid: PODIUM_MATERIALIZE_ROOT is required and is not set.
+     For a harness with a project-level surface, set it to the project directory:
+       PODIUM_MATERIALIZE_ROOT=/path/to/project, or PODIUM_MATERIALIZE_ROOT=. when the host starts the server in the project directory.
+     For content-only loads that write no file, for example on Claude Desktop, set it to none:
+       PODIUM_MATERIALIZE_ROOT=none
+     The --materialize-root flag and the materialize-root configuration-file key take the same values.
+     See https://lennylabs.github.io/podium/deployment/operations/upgrade-notes#required-materialization-root-of-podium-mcp
+   ```
+
+   The empty value prints `exit=2` and `same-message`. Both starts write `0` bytes to standard output, so the host reads no protocol answer, and the refusal leaves the working directory empty, so `ls -A` prints nothing, and creates neither the cache directory nor the audit file, so the count is `2`. Open the link in a browser: it reaches the upgrade note "Required materialization root of podium-mcp". A start that answers `initialize`, a different message for the empty value, or a cache directory or audit file left behind is the defect.
+
+3. Load the agent with the variable set to `none` under the `claude-code` harness, passing a `destination` argument that names another directory.
+
+   ```bash
+   mkdir -p "$WORK/ws-none" "$WORK/elsewhere" && cd "$WORK/ws-none"
+   LOAD='{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"load_artifact","arguments":{"id":"team/widget","destination":"'"$WORK/elsewhere"'"}}}'
+   printf '%s\n%s\n' "$INIT" "$LOAD" | PODIUM_VERIFY_SIGNATURES=always PODIUM_HARNESS=claude-code PODIUM_MATERIALIZE_ROOT=none \
+     podium-mcp 2> "$WORK/none.err" | tail -n 1 \
+     | jq -c '.result.structuredContent | {id, body: (.manifest_body | length > 0), materialized_at}'
+   ls -A "$WORK/ws-none" "$WORK/elsewhere"
+   cd "$WORK"
+   ```
+
+   **Expect.** `{"id":"team/widget","body":true,"materialized_at":[]}`: the result carries the manifest content and an empty `materialized_at`. `ls -A` prints the two directory names with nothing under either: no agent file, no `.claude` directory, and no `.podium` output record in the working directory, and nothing under the `destination` directory. A file in either directory is the defect.
+
+4. Load the agent with a relative root, `proj`, from a workspace directory, passing a `destination` argument again. Repeat with `./none`, which names a directory.
+
+   ```bash
+   for ROOT in proj ./none; do
+     WS="$WORK/ws-rel-${ROOT#./}"; mkdir -p "$WS"; cd "$WS"
+     printf '%s\n%s\n' "$INIT" "$LOAD" | PODIUM_VERIFY_SIGNATURES=always PODIUM_HARNESS=claude-code PODIUM_MATERIALIZE_ROOT="$ROOT" \
+       podium-mcp 2> "$WORK/rel.err" | tail -n 1 | jq -r '.result.structuredContent.materialized_at[]' | sed "s|$WORK|\$WORK|"
+     find . -type f | sort
+     ls -A "$WORK/elsewhere" | wc -l | tr -d ' '
+   done
+   cd "$WORK"
+   ```
+
+   **Expect.** For `proj`, the absolute path `$WORK/ws-rel-proj/proj/.claude/agents/widget.md`, then the file `./proj/.claude/agents/widget.md`, then `0` for the `destination` directory. For `./none`, the path `$WORK/ws-rel-none/none/.claude/agents/widget.md`, the file `./none/.claude/agents/widget.md`, and `0`: `./none` writes into a directory named `none`, while the bare value `none` in step 3 wrote nothing. A path relative to another directory, or a file under `$WORK/elsewhere`, is the defect.
+
+5. List the tool schema, then load with the former `path` alias under an absolute root.
+
+   ```bash
+   printf '%s\n%s\n' "$INIT" '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' \
+     | PODIUM_VERIFY_SIGNATURES=always PODIUM_MATERIALIZE_ROOT=none podium-mcp 2> /dev/null | tail -n 1 \
+     | jq -c '.result.tools[] | select(.name == "load_artifact") | .inputSchema.properties | keys'
+   PATHLOAD='{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"load_artifact","arguments":{"id":"team/widget","path":"'"$WORK/elsewhere"'"}}}'
+   printf '%s\n%s\n' "$INIT" "$PATHLOAD" | PODIUM_VERIFY_SIGNATURES=always PODIUM_HARNESS=none PODIUM_MATERIALIZE_ROOT="$WORK/root" \
+     podium-mcp 2> "$WORK/path.err" | tail -n 1 | jq -r '.result.structuredContent.materialized_at[]' | sed "s|$WORK|\$WORK|"
+   ls -A "$WORK/elsewhere" | wc -l | tr -d ' '
+   ```
+
+   **Expect.** `["harness","id","layer","session_id","version"]`, with no `destination`, `materialize_root`, or `path`. The load prints `$WORK/root/team/widget/ARTIFACT.md` and `0`: the `path` argument does not move the write.
+
+**Cleanup.**
+
+```bash
+kill "$SRV" 2>/dev/null; wait "$SRV" 2>/dev/null
+rm -rf "$WORK"
+```
 
 ---
