@@ -104,7 +104,7 @@ func TestToolsList_DeclaresInputSchemaForEveryMetaTool(t *testing.T) {
 		"load_domain":      {"path", "depth", "session_id"},
 		"search_domains":   {"query", "scope", "top_k", "session_id"},
 		"search_artifacts": {"query", "type", "tags", "scope", "top_k", "session_id"},
-		"load_artifact":    {"id", "version", "harness", "session_id", "destination"},
+		"load_artifact":    {"id", "version", "layer", "harness", "session_id"},
 	}
 	for name, props := range wantProps {
 		tool, ok := tools[name]

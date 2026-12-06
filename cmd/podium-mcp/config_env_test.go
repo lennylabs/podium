@@ -7,7 +7,6 @@ import (
 	"encoding/base64"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -48,6 +47,9 @@ func hermetic(t *testing.T) {
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("PODIUM_CONFIG", "")
 	t.Setenv("PODIUM_VERIFY_SIGNATURES", "never")
+	// The materialization root is required (§6.2); none satisfies it
+	// without a directory, so a case reaches the check it is about.
+	t.Setenv("PODIUM_MATERIALIZE_ROOT", "none")
 	for _, k := range []string{"PODIUM_SIGNATURE_PROVIDER", "PODIUM_SIGNATURE_VERIFY_KEY", "PODIUM_SIGN_KEY_PATH"} {
 		t.Setenv(k, "")
 	}
@@ -579,29 +581,6 @@ func TestCallTool_EmitsAuditEvent(t *testing.T) {
 	}
 }
 
-// spec: §6.2 / §6.6 — the per-call destination is read from the
-// load_artifact arguments under destination/materialize_root/path.
-func TestDestFromArgs(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		args map[string]any
-		want string
-	}{
-		{map[string]any{"destination": "/d"}, "/d"},
-		{map[string]any{"materialize_root": "/m"}, "/m"},
-		{map[string]any{"path": "/p"}, "/p"},
-		{map[string]any{"destination": "/d", "path": "/p"}, "/d"},
-		{map[string]any{}, ""},
-		{map[string]any{"destination": ""}, ""},
-		{map[string]any{"destination": 7}, ""},
-	}
-	for _, c := range cases {
-		if got := destFromArgs(c.args); got != c.want {
-			t.Errorf("destFromArgs(%v) = %q, want %q", c.args, got, c.want)
-		}
-	}
-}
-
 // spec: §6.2 — PODIUM_PRESIGN_TTL_SECONDS is a registry-side parameter;
 // the MCP bridge neither requires nor consumes it. Setting it does not
 // affect bridge startup.
@@ -611,52 +590,6 @@ func TestLoadConfig_IgnoresPresignTTL(t *testing.T) {
 	t.Setenv("PODIUM_PRESIGN_TTL_SECONDS", "120")
 	if _, err := loadConfig(testPaths(t)); err != nil {
 		t.Fatalf("loadConfig with PODIUM_PRESIGN_TTL_SECONDS set: %v", err)
-	}
-}
-
-// spec: §6.2 / §6.6 — when PODIUM_MATERIALIZE_ROOT is unset, a per-call
-// `destination` argument drives materialization, so the host can supply
-// the destination per load_artifact call. Without either, the
-// artifact is returned but nothing is written to disk.
-func TestLoadArtifact_PerCallDestinationMaterializes(t *testing.T) {
-	t.Parallel()
-	respBody := loadArtifactJSON(t, map[string]any{
-		"id": "acme/widget", "type": "agent", "version": "1.0.0",
-		"manifest_body": "body", "frontmatter": "---\ntype: agent\n---\n",
-	})
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(respBody))
-	}))
-	defer srv.Close()
-	// materializeRoot is intentionally empty: only the per-call
-	// destination should drive the write.
-	s := newTestServer(t, &config{registry: srv.URL, harness: "none", verifyPolicy: sign.PolicyNever})
-
-	dest := t.TempDir()
-	got := s.loadArtifact(map[string]any{"id": "acme/widget", "destination": dest})
-	m, ok := got.(map[string]any)
-	if !ok {
-		t.Fatalf("type = %T (%v)", got, got)
-	}
-	paths, _ := m["materialized_at"].([]string)
-	if len(paths) == 0 {
-		t.Fatalf("materialized_at empty; per-call destination did not materialize: %v", m)
-	}
-	for _, p := range paths {
-		if !strings.HasPrefix(p, dest) {
-			t.Errorf("materialized path %q is not under per-call destination %q", p, dest)
-		}
-		if _, err := os.Stat(p); err != nil {
-			t.Errorf("materialized file missing: %v", err)
-		}
-	}
-
-	// Control: no destination and no PODIUM_MATERIALIZE_ROOT → returned
-	// but not written.
-	got2 := s.loadArtifact(map[string]any{"id": "acme/widget"})
-	m2, _ := got2.(map[string]any)
-	if paths2, _ := m2["materialized_at"].([]string); len(paths2) != 0 {
-		t.Errorf("materialized_at = %v, want empty when no destination configured", paths2)
 	}
 }
 

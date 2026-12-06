@@ -31,9 +31,9 @@ func readStr(t *testing.T, path string) string {
 
 // accDeliver loads a registry-served rule through deliverLoadArtifact and
 // fails on an error result.
-func accDeliver(t *testing.T, s *mcpServer, dest, id, fm string) {
+func accDeliver(t *testing.T, s *mcpServer, id, fm string) {
 	t.Helper()
-	out := s.deliverLoadArtifact(fixtureResp(id, fm), deliverOpts{harness: "gemini", destination: dest})
+	out := s.deliverLoadArtifact(fixtureResp(id, fm), deliverOpts{harness: "gemini"})
 	if m, ok := out.(map[string]any); !ok || m["error"] != nil {
 		t.Fatalf("deliver %s = %v", id, out)
 	}
@@ -47,9 +47,9 @@ func TestDeliver_LoadKeepsOtherArtifactsBlocks(t *testing.T) {
 	t.Parallel()
 	dest := t.TempDir()
 	s := newTestServer(t, &config{harness: "gemini", materializeRoot: dest, verifyPolicy: sign.PolicyNever})
-	accDeliver(t, s, dest, "acme/alpha", accRuleFM("1.0.0", "Alpha v1."))
-	accDeliver(t, s, dest, "acme/beta", accRuleFM("1.0.0", "Beta v1."))
-	accDeliver(t, s, dest, "acme/alpha", accRuleFM("2.0.0", "Alpha v2."))
+	accDeliver(t, s, "acme/alpha", accRuleFM("1.0.0", "Alpha v1."))
+	accDeliver(t, s, "acme/beta", accRuleFM("1.0.0", "Beta v1."))
+	accDeliver(t, s, "acme/alpha", accRuleFM("2.0.0", "Alpha v2."))
 
 	got := readStr(t, filepath.Join(dest, "GEMINI.md"))
 	if n := strings.Count(got, "<!-- podium:begin:acme/alpha -->"); n != 1 {

@@ -86,3 +86,24 @@ func TestRun_PodiumMCPReadsTheTemporaryAccountHome(t *testing.T) {
 		t.Errorf("podium-mcp = %d, stderr:\n%s\nwant exit 2 refusing %s", res.ExitCode, res.Stderr, registry)
 	}
 }
+
+// Spec: §6.2 — MCPEnv adds PODIUM_MATERIALIZE_ROOT=none when env names no
+// root, keeps a root env names, an empty one included, and leaves the
+// caller's slice unchanged.
+func TestMCPEnv_DefaultsTheRootToNone(t *testing.T) {
+	t.Parallel()
+	in := []string{"PODIUM_REGISTRY=http://127.0.0.1:1"}
+	got := MCPEnv(in)
+	if v, ok := lookupEnv(got, MaterializeRootSetting); !ok || v != "none" {
+		t.Errorf("MCPEnv(%v) root = %q, %v, want none", in, v, ok)
+	}
+	if len(in) != 1 {
+		t.Errorf("MCPEnv changed its argument: %v", in)
+	}
+	for _, root := range []string{"/work/proj", ""} {
+		env := []string{MaterializeRootSetting + "=" + root}
+		if v, _ := lookupEnv(MCPEnv(env), MaterializeRootSetting); v != root || len(MCPEnv(env)) != 1 {
+			t.Errorf("MCPEnv(%v) = %v, want the caller's root kept", env, MCPEnv(env))
+		}
+	}
+}

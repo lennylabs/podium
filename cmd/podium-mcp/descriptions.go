@@ -88,19 +88,18 @@ func metaToolDescriptors() []map[string]any {
 		{
 			"name":        "load_artifact",
 			"description": descLoadArtifact,
-			// §6.2 / §6.6: the host may supply the materialization
-			// destination per call via `destination`, overriding
-			// PODIUM_MATERIALIZE_ROOT for that call.
+			// Spec: §5, §6.6 — the arguments carry no destination: the
+			// server writes under PODIUM_MATERIALIZE_ROOT alone, so the
+			// model cannot place a file outside the configured root.
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"id":      map[string]any{"type": "string", "description": "Artifact ID to load."},
 					"version": map[string]any{"type": "string", "description": "Semver or \"latest\" (default)."},
 					// Spec: §5 (Layer in load_artifact).
-					"layer":       map[string]any{"type": "string", "description": "Layer ID to load from. Default: the highest-precedence layer you can see that holds the ID."},
-					"harness":     map[string]any{"type": "string", "description": "Harness adapter override for this call."},
-					"session_id":  sessionID,
-					"destination": map[string]any{"type": "string", "description": "Materialization root for this call (overrides PODIUM_MATERIALIZE_ROOT)."},
+					"layer":      map[string]any{"type": "string", "description": "Layer ID to load from. Default: the highest-precedence layer you can see that holds the ID."},
+					"harness":    map[string]any{"type": "string", "description": "Harness adapter override for this call."},
+					"session_id": sessionID,
 				},
 				"required": []string{"id"},
 			},

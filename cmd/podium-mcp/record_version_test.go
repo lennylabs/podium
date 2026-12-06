@@ -102,8 +102,9 @@ func TestLoadArtifact_LaterRecordVersionIsAnUpgradeNotice(t *testing.T) {
 			dir, dest := t.TempDir(), t.TempDir()
 			s := freshBridge(t, dir, ts.URL, "")
 			s.cfg.verifyPolicy, s.cfg.verifier, s.cfg.requireLayerVerification = c.policy, c.verifier, c.strict
-			wantRecordVersionRefusal(t, s.loadArtifact(map[string]any{"id": "team/x", "destination": dest}))
-			wantRecordVersionRefusal(t, s.loadArtifact(map[string]any{"id": "team/x", "layer": "team-finance", "destination": dest}))
+			s.cfg.materializeRoot = dest
+			wantRecordVersionRefusal(t, s.loadArtifact(map[string]any{"id": "team/x"}))
+			wantRecordVersionRefusal(t, s.loadArtifact(map[string]any{"id": "team/x", "layer": "team-finance"}))
 			wantRecordVersionRefusal(t, s.handleResourcesRead(json.RawMessage(`{"uri":"podium://artifact/team/x"}`)))
 			if entries, _ := os.ReadDir(dest); len(entries) != 0 {
 				t.Errorf("the refused load wrote %v", entries)

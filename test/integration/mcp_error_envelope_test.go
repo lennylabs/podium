@@ -34,6 +34,7 @@ func TestPodiumMCP_StructuredErrorEnvelopeReachesClient(t *testing.T) {
 	cmd := exec.Command(bin, cmdharness.MCPSeamArgs(t)...)
 	cmd.Dir = cmdharness.IsolatedHome(t)
 	cmd.Env = append(cmd.Env,
+		"PODIUM_MATERIALIZE_ROOT=none",
 		"PODIUM_VERIFY_SIGNATURES=never",
 		"PODIUM_REGISTRY="+reg.URL,
 		"PODIUM_CACHE_DIR="+t.TempDir(),

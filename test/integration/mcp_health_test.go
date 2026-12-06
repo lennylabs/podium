@@ -30,7 +30,7 @@ func runHealthTool(t *testing.T, registry string) healthToolResult {
 	bin := buildMCP(t)
 	cmd := exec.Command(bin, cmdharness.MCPSeamArgs(t)...)
 	cmd.Dir = cmdharness.IsolatedHome(t)
-	cmd.Env = append(cmd.Env, "PODIUM_VERIFY_SIGNATURES=never", "PODIUM_REGISTRY="+registry)
+	cmd.Env = append(cmd.Env, "PODIUM_MATERIALIZE_ROOT=none", "PODIUM_VERIFY_SIGNATURES=never", "PODIUM_REGISTRY="+registry)
 	cmd.Stdin = bytes.NewReader(newlineDelimitedRequests([]rpcCall{
 		{Method: "tools/call", ID: 1, Params: map[string]any{"name": "health"}},
 	}))

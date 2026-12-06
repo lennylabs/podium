@@ -227,7 +227,7 @@ func startMCP(t *testing.T, env []string, unset ...string) *mcpProc {
 	home := cmdharness.IsolatedHome(t)
 	cmd := exec.Command(cmdharness.Bin(t, "podium-mcp"), cmdharness.MCPSeamArgs(t)...)
 	cmd.Dir = home
-	full := isolatedEnv(t, env...)
+	full := isolatedEnv(t, cmdharness.MCPEnv(env)...)
 	for _, key := range unset {
 		full = withoutVar(full, key)
 	}
@@ -413,7 +413,7 @@ func TestAuditSink_MCPFlushesOnErrorExit(t *testing.T) {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, cmdharness.Bin(t, "podium-mcp"), cmdharness.MCPSeamArgs(t)...)
 	cmd.Dir = home
-	cmd.Env = isolatedEnv(t, mcpEnv(t, "PODIUM_AUDIT_SINK="+rcv.URL())...)
+	cmd.Env = isolatedEnv(t, cmdharness.MCPEnv(mcpEnv(t, "PODIUM_AUDIT_SINK="+rcv.URL()))...)
 	cmd.Stdin = bytes.NewReader(append(req, '\n'))
 	cmd.Stdout = stdout
 	var stderr bytes.Buffer

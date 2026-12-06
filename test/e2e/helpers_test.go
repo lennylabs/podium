@@ -178,12 +178,15 @@ func withIsolatedHome(env []string, home string) []string {
 // runBin is the generic bounded subprocess runner. A podium-mcp binary
 // gets cmdharness.MCPSeamArgs ahead of args, so its account home is the
 // test's temporary home; a caller that names another account home passes
-// its own flags in args, which the binary applies later.
+// its own flags in args, which the binary applies later. It also gets
+// PODIUM_MATERIALIZE_ROOT=none through cmdharness.MCPEnv when env names no
+// root.
 func runBin(t testing.TB, bin, cwd string, env []string, stdin []byte, timeout time.Duration, args ...string) cliResult {
 	t.Helper()
 	home := cmdharness.IsolatedHome(t)
 	if filepath.Base(bin) == "podium-mcp" {
 		args = append(cmdharness.MCPSeamArgs(t), args...)
+		env = cmdharness.MCPEnv(env)
 	}
 	if cwd == "" {
 		// Run in the isolated HOME dir so §7.5.2 workspace discovery walks up
@@ -662,6 +665,14 @@ type rpcReq struct {
 // deadline guarantees teardown.
 func mcpExec(t testing.TB, env []string, reqs ...rpcReq) cliResult {
 	t.Helper()
+	return mcpExecIn(t, "", env, reqs...)
+}
+
+// mcpExecIn is mcpExec with the working directory of the process set to cwd,
+// for a case whose subject resolves against it. An empty cwd is the test's
+// temporary home, as in runBin.
+func mcpExecIn(t testing.TB, cwd string, env []string, reqs ...rpcReq) cliResult {
+	t.Helper()
 	var in bytes.Buffer
 	for _, r := range reqs {
 		obj := map[string]any{"jsonrpc": "2.0", "id": r.ID, "method": r.Method}
@@ -672,7 +683,7 @@ func mcpExec(t testing.TB, env []string, reqs ...rpcReq) cliResult {
 		in.Write(b)
 		in.WriteByte('\n')
 	}
-	return runBin(t, cmdharness.Bin(t, "podium-mcp"), "", env, in.Bytes(), 45*time.Second)
+	return runBin(t, cmdharness.Bin(t, "podium-mcp"), cwd, env, in.Bytes(), 45*time.Second)
 }
 
 // toolCall is a convenience for a tools/call request.
