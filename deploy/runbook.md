@@ -255,3 +255,32 @@ unaffected. A `podium-mcp` that refuses to start serves nothing.
 5. Where no copy of the signing key's public half survives, or the
    key was compromised, restore the rows from a backup or ingest a
    new version of each affected artifact.
+
+## Start refused: store from a newer release
+
+**Detection.** A registry process, or a Helm pod in a restart loop,
+exits at start with `config.store_from_newer_release`. The message
+names the store and either a rollback floor above the build's floor
+level or a key migration that the build does not know. The usual
+causes are a `helm rollback`, a `--rollback-on-failure` or `--atomic`
+upgrade, an Argo CD revert, or an older binary started by hand after
+an upgrade to a release that records a higher floor.
+
+**Impact.** The refused process serves nothing and writes nothing to
+the store, the schema included. Processes of the newer release that
+are still running keep serving.
+
+**Mitigation.**
+1. Deploy a release at or above the floor that the message names, such
+   as the release that ran before the rollback. On Helm, run
+   `helm upgrade` with that image.
+2. When the rollback is intended, stop every process that uses the
+   store, restore the metadata store, a collocated vector store, and
+   the signing key from the backup taken before the upgrade to the
+   release that recorded the floor, and start the older release on the
+   restored store. The restore loses every write made after that
+   backup. The release notes of the floor release state the consumer
+   steps after a restore, such as the Rollback to 0.7.0 section of
+   `docs/deployment/operations/upgrade-notes.md`.
+3. Do not delete the floor record to force the start: a build below
+   the floor misreads rows that the newer release wrote.
