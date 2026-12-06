@@ -175,9 +175,11 @@ securityContext:
 
 # The Deployment strategy. type is RollingUpdate or Recreate. Under
 # RollingUpdate the chart renders rollingUpdate.maxSurge and
-# rollingUpdate.maxUnavailable explicitly, each 25% when unset, so the release
-# owns the field and a later switch to Recreate is accepted under server-side
-# apply. Under Recreate it renders no rollingUpdate key and ignores the values
+# rollingUpdate.maxUnavailable explicitly, so the release owns the field and a
+# later switch to Recreate is accepted under server-side apply. maxSurge is 25%
+# and maxUnavailable 0 when unset, so a rollout starts a new pod and waits for it
+# to pass its readiness probe before it stops an old one. A render that sets both
+# to zero fails, because the API server refuses such a Deployment. Under Recreate it renders no rollingUpdate key and ignores the values
 # below. Neither strategy migrates a store across a rollback floor: an upgrade
 # from below the floor, such as from 0.7.0 to 0.8.0, scales to zero, backs up
 # the store, and runs the migrate Job in the layer-keys mode before the serving
@@ -187,7 +189,7 @@ strategy:
   type: RollingUpdate
   # rollingUpdate:
   #   maxSurge: 25%
-  #   maxUnavailable: 25%
+  #   maxUnavailable: 0
 
 # Startup budget for the registry container. The kubelet holds the liveness and
 # readiness probes off until the startup probe succeeds, and the registry
@@ -200,6 +202,55 @@ strategy:
 startupProbe:
   periodSeconds: 10
   failureThreshold: 90
+
+# The readiness probe on /readyz. The timeout is longer than the registry's
+# 2-second bound on its dependency probes, so a dependency that stops answering
+# yields an answer before the kubelet gives up on the request. With the
+# defaults a replica leaves the Service's endpoints about 10 seconds after
+# /readyz starts failing.
+readinessProbe:
+  periodSeconds: 5
+  timeoutSeconds: 3
+  failureThreshold: 2
+
+# The registry's stop, in whole seconds. drainDelaySeconds reaches the pod as
+# PODIUM_SHUTDOWN_DRAIN_DELAY: after the kubelet's SIGTERM the registry answers
+# /readyz with 503 and keeps serving for this long while the pod's endpoint
+# removal reaches every node and load balancer, and only then stops accepting
+# connections. timeoutSeconds reaches it as PODIUM_SHUTDOWN_TIMEOUT, the
+# deadline of each wait of the shutdown. The pod's
+# terminationGracePeriodSeconds is drainDelaySeconds plus three times
+# timeoutSeconds plus 30, 80 with the defaults, which is longer than the
+# longest graceful stop at these settings, so the kubelet does not kill a pod
+# that is still delivering webhooks or flushing usage counts.
+#
+# The rendered variables win over the same variables in existingSecret, and a
+# render fails when extraEnv names either of them, because the grace period
+# would then not cover the stop. The chart renders no preStop hook: the drain
+# delay covers the interval a preStop wait would, and the registry image has no
+# shell or sleep binary.
+shutdown:
+  drainDelaySeconds: 5
+  timeoutSeconds: 15
+
+# A PodDisruptionBudget over the registry pods, rendered when replicaCount is 2
+# or more, so a voluntary eviction such as `kubectl drain` takes at most
+# maxUnavailable registry pods out of service at a time. A replicaCount of 0 or
+# 1 renders none, so the scale to zero of an upgrade across a rollback floor and
+# a single-replica install have no budget that holds a node drain.
+podDisruptionBudget:
+  enabled: true
+  maxUnavailable: 1
+
+# One topology spread constraint over the registry pods, with maxSkew 1 and
+# whenUnsatisfiable ScheduleAnyway, so the scheduler places the replicas on
+# different values of topologyKey (different nodes by default) when it can and
+# still schedules a replica when it cannot. Set topologyKey to
+# topology.kubernetes.io/zone to spread across zones. The migrate Job carries no
+# spread constraint.
+topologySpread:
+  enabled: true
+  topologyKey: kubernetes.io/hostname
 
 nameOverride: ""
 fullnameOverride: ""

@@ -57,6 +57,24 @@ Spec: §13.4
 {{- if and (eq $mode "run") (not (regexMatch "^sha256:[0-9a-f]{64}$" (toString .Values.migration.planDigest))) }}
 {{- fail "migration.mode=run requires migration.planDigest, the `sha256:` value on the `dry-run: plan digest` line that ends the reviewed dry run's log; run the migration.mode=dry-run step first and review its log" }}
 {{- end }}
+{{- if not (include "podium.isWholeAtLeast" (list .Values.shutdown.drainDelaySeconds 0)) }}
+{{- fail (printf "shutdown.drainDelaySeconds is %v; it takes a whole number of seconds of 0 or more" .Values.shutdown.drainDelaySeconds) }}
+{{- end }}
+{{- if not (include "podium.isWholeAtLeast" (list .Values.shutdown.timeoutSeconds 1)) }}
+{{- fail (printf "shutdown.timeoutSeconds is %v; it takes a whole number of seconds of 1 or more" .Values.shutdown.timeoutSeconds) }}
+{{- end }}
+{{- range .Values.extraEnv }}
+{{- if has (toString .name) (list "PODIUM_SHUTDOWN_DRAIN_DELAY" "PODIUM_SHUTDOWN_TIMEOUT") }}
+{{- fail (printf "extraEnv sets %s; set shutdown.drainDelaySeconds and shutdown.timeoutSeconds instead, because the pod's terminationGracePeriodSeconds is computed from them and would not cover the stop" .name) }}
+{{- end }}
+{{- end }}
+{{- if eq (toString .Values.strategy.type) "RollingUpdate" }}
+{{- $surge := toString (dig "rollingUpdate" "maxSurge" "25%" .Values.strategy) }}
+{{- $unavailable := toString (dig "rollingUpdate" "maxUnavailable" 0 .Values.strategy) }}
+{{- if and (has $surge (list "0" "0%")) (has $unavailable (list "0" "0%")) }}
+{{- fail "strategy.rollingUpdate.maxSurge and strategy.rollingUpdate.maxUnavailable are both zero: the API server refuses a Deployment that can neither add nor remove a pod during a rollout" }}
+{{- end }}
+{{- end }}
 {{- $transportKeys := .Values.audit.transportSecret.keys | default list }}
 {{- if ne (has "tls.crt" $transportKeys) (has "tls.key" $transportKeys) }}
 {{- fail "audit.transportSecret.keys lists one of tls.crt and tls.key: the registry refuses startup with config.audit_sink_unavailable when only one of PODIUM_AUDIT_TLS_CERT_FILE and PODIUM_AUDIT_TLS_KEY_FILE is set, so list both or neither" }}
@@ -254,9 +272,36 @@ env:
   {{- end }}
   {{- end }}
   {{- end }}
+  {{- /* The registry's stop, from the same values the pod's grace period is
+  computed from (§13.1.2). An env entry wins over the same name arriving
+  through envFrom. */}}
+  - name: PODIUM_SHUTDOWN_DRAIN_DELAY
+    value: {{ printf "%ds" (int64 .Values.shutdown.drainDelaySeconds) | quote }}
+  - name: PODIUM_SHUTDOWN_TIMEOUT
+    value: {{ printf "%ds" (int64 .Values.shutdown.timeoutSeconds) | quote }}
   {{- with .Values.extraEnv }}
   {{- toYaml . | nindent 2 }}
   {{- end }}
+{{- end -}}
+
+{{/*
+The registry pod's termination grace period: the drain delay plus three
+shutdown deadlines plus 30 seconds, which covers the 25 seconds of flushes
+§13.12 allows after the waits and leaves 5 seconds for the process to exit.
+
+Spec: §13.1.2, §13.12 (Shutdown)
+*/}}
+{{- define "podium.terminationGracePeriodSeconds" -}}
+{{- add (int64 .Values.shutdown.drainDelaySeconds) (mul 3 (int64 .Values.shutdown.timeoutSeconds)) 30 -}}
+{{- end -}}
+
+{{/*
+Whether v is a whole number of at least min, as YAML (float64) or --set
+(int64) supplies it. A string or a fraction is not.
+*/}}
+{{- define "podium.isWholeAtLeast" -}}
+{{- $v := index . 0 }}{{- $min := index . 1 }}
+{{- if and (or (kindIs "int64" $v) (kindIs "float64" $v) (kindIs "int" $v)) (eq (toString (int64 $v)) (toString $v)) (ge (int64 $v) (int64 $min)) }}true{{- end }}
 {{- end -}}
 
 {{/*

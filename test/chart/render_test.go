@@ -78,6 +78,7 @@ type probe struct {
 		Port string `yaml:"port"`
 	} `yaml:"httpGet"`
 	PeriodSeconds    int `yaml:"periodSeconds"`
+	TimeoutSeconds   int `yaml:"timeoutSeconds"`
 	FailureThreshold int `yaml:"failureThreshold"`
 }
 
@@ -110,6 +111,8 @@ type podSpec struct {
 	NodeSelector                 map[string]any `yaml:"nodeSelector"`
 	Tolerations                  []any          `yaml:"tolerations"`
 	Affinity                     map[string]any `yaml:"affinity"`
+	TerminationGracePeriodSecs   *int           `yaml:"terminationGracePeriodSeconds"`
+	TopologySpreadConstraints    []any          `yaml:"topologySpreadConstraints"`
 }
 
 // workload is a rendered Deployment or Job, or any other document decoded
