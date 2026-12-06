@@ -329,7 +329,9 @@ on-disk layout matches what the harness expects.
 The arguments carry no destination. The MCP server writes under its configured
 `PODIUM_MATERIALIZE_ROOT`, so the model cannot direct a write to a path of its
 choosing. When the root is `none`, the call returns the manifest body with an
-empty `materialized_at` and writes no file.
+empty `materialized_at` and writes no file to a destination. The MCP server
+still writes its content cache, its resolution index, and its local audit
+stream, as on any other load.
 
 The result carries `layer`, the layer whose copy was served, and `overrides`, the
 visible layers below it that hold a copy of the ID, highest precedence first.

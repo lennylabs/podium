@@ -449,12 +449,20 @@ entry, or the block between its `podium:begin` and `podium:end` markers, by
 hand.
 
 `PODIUM_MATERIALIZE_ROOT` is required, and `podium-mcp` refuses to start with
-`config.invalid` when it is unset or empty. The value `none` selects
-content-only loads: `load_artifact` fetches and verifies the artifact, returns
-its manifest body with an empty `materialized_at`, runs no adapter or hook, and
-writes no file and no output record. Use `none` for a host that has no project
-directory, such as Claude Desktop, or whose files the agent does not read. A
-directory that is named `none` is written `./none`. The recipes in the
+`config.invalid` when the variable, the `--materialize-root` flag, and the
+`materialize-root` config-file key are all unset or empty. An empty flag or
+key counts as unset, so it does not hide the variable. The value `none`
+selects content-only loads: `load_artifact` fetches and verifies the artifact,
+returns its manifest body with an empty `materialized_at`, runs no adapter or
+hook, writes no file to a destination, and touches no output record. The
+content cache, the resolution index, and the local audit stream are written as
+on any other load. Use `none` for a host that has no project directory, such as
+Claude Desktop, or whose files the agent does not read. Only the lowercase
+value `none` selects content-only loads, and a directory that is named `none`
+is written `./none`. A value with leading or trailing whitespace, and a value
+such as `NONE` or `None`, refuse startup with `config.invalid` naming the
+value, because such a value is a typing error that would otherwise write into a
+directory of that name. The recipes in the
 [harness reference](#harness-reference) set the variable to the workspace for a
 harness with a project-level surface and to `none` for Claude Desktop.
 
@@ -464,7 +472,7 @@ harness with a project-level surface and to `none` for Claude Desktop.
 |:--|:--|
 | `PODIUM_REGISTRY` | Registry source. The MCP server requires a server URL (`http://` or `https://`) and aborts startup with `config.filesystem_registry_unsupported` when given a filesystem path. `podium sync` accepts a URL or a filesystem path. |
 | `PODIUM_HARNESS` | Harness adapter to use. Pass `none` for canonical raw output. |
-| `PODIUM_MATERIALIZE_ROOT` | Required. The directory every `load_artifact` call writes into, or `none` for content-only loads that write no file. A relative path resolves against the working directory at startup, and `./none` names a directory called `none`. An unset or empty value refuses startup with `config.invalid`. The `--materialize-root` flag and the `materialize-root` config-file key take the same values. |
+| `PODIUM_MATERIALIZE_ROOT` | Required. The directory every `load_artifact` call writes into, or `none` for content-only loads that write no file to a destination. A relative path resolves against the working directory at startup, and `./none` names a directory called `none`. An unset or empty value refuses startup with `config.invalid`, and so does a value with leading or trailing whitespace or a miscased `none` such as `NONE`. The `--materialize-root` flag and the `materialize-root` config-file key take the same values, and an empty flag or key counts as unset. |
 | `PODIUM_OVERLAY_PATH` | Optional. Workspace local-overlay path. Falls back to `<workspace>/.podium/overlay/` when MCP roots resolve. |
 | `PODIUM_IDENTITY_PROVIDER` | `oauth-device-code` (developer hosts, default) or `injected-session-token` (managed runtimes). |
 | `PODIUM_OAUTH_AUTHORIZATION_ENDPOINT`, `PODIUM_OAUTH_TOKEN_URL` | Optional. The identity provider's device-authorization and token endpoints. Under `oauth-device-code`, the MCP server uses a cached `podium login` token, or runs the device-code flow, only when the authorization endpoint is set. The token endpoint defaults to the authorization endpoint followed by `/token`. |
@@ -618,7 +626,7 @@ the equivalent file on Windows or Linux.
 
 Claude Desktop has no project directory, so the entry sets
 `PODIUM_MATERIALIZE_ROOT` to `none`. Each `load_artifact` call returns the
-manifest body to the conversation and writes no file.
+manifest body to the conversation and writes no file to a destination.
 
 **Workspace sync.** `podium sync` has no project-level surface for Claude
 Desktop. Claude Desktop is a chat application with two on-disk install points:
@@ -710,7 +718,7 @@ names a directory with that literal name under the working directory, so set
 the value for the client the project uses. The user-level
 `~/.cursor/mcp.json` applies to every project, so keep a workspace root in the
 project-level file. An entry in the user-level file sets the variable to
-`none`, which returns the manifest body and writes no file.
+`none`, which returns the manifest body and writes no file to a destination.
 
 **Workspace sync.**
 

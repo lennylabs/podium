@@ -22674,7 +22674,7 @@ the public-good transparency log.
 
 ## S163: `podium-mcp` requires `PODIUM_MATERIALIZE_ROOT`, and `load_artifact` takes no destination
 
-**Goal.** Validate that `podium-mcp` refuses to start when `PODIUM_MATERIALIZE_ROOT` is unset or empty, with a `config.invalid` message that an operator can act on and with nothing written, that `none` returns the manifest content and writes nothing, that a relative root resolves against the working directory, and that a `destination` or `path` argument of `load_artifact` does not redirect the write.
+**Goal.** Validate that `podium-mcp` refuses to start when `PODIUM_MATERIALIZE_ROOT` is unset or empty, with a `config.invalid` message that an operator can act on and with nothing written, that it refuses a value with leading or trailing whitespace and a miscased `none`, that an empty flag does not hide the variable, that `none` returns the manifest content and writes nothing, that a relative root resolves against the working directory, and that a `destination` or `path` argument of `load_artifact` does not redirect the write.
 
 **Covers.** The required `PODIUM_MATERIALIZE_ROOT` setting and its startup refusal, content-only loads under `none`, relative roots, and the removal of the per-call destination from the `load_artifact` tool.
 
@@ -22714,10 +22714,10 @@ the public-good transparency log.
    **Expect.** `exit=2`, then this message on standard error:
 
    ```text
-   config.invalid: PODIUM_MATERIALIZE_ROOT is required and is not set.
+   config.invalid: PODIUM_MATERIALIZE_ROOT is required, and the variable, the --materialize-root flag, and the materialize-root configuration-file key are all unset or empty.
      For a harness with a project-level surface, set it to the project directory:
        PODIUM_MATERIALIZE_ROOT=/path/to/project, or PODIUM_MATERIALIZE_ROOT=. when the host starts the server in the project directory.
-     For content-only loads that write no file, for example on Claude Desktop, set it to none:
+     For content-only loads that write no file to a destination, for example on Claude Desktop, set it to none:
        PODIUM_MATERIALIZE_ROOT=none
      The --materialize-root flag and the materialize-root configuration-file key take the same values.
      See https://lennylabs.github.io/podium/deployment/operations/upgrade-notes#required-materialization-root-of-podium-mcp
@@ -22725,7 +22725,20 @@ the public-good transparency log.
 
    The empty value prints `exit=2` and `same-message`. Both starts write `0` bytes to standard output, so the host reads no protocol answer, and the refusal leaves the working directory empty, so `ls -A` prints nothing, and creates neither the cache directory nor the audit file, so the count is `2`. Open the link in a browser: it reaches the upgrade note "Required materialization root of podium-mcp". A start that answers `initialize`, a different message for the empty value, or a cache directory or audit file left behind is the defect.
 
-3. Load the agent with the variable set to `none` under the `claude-code` harness, passing a `destination` argument that names another directory.
+3. Start `podium-mcp` with values that are typing errors: whitespace alone, `none` with a trailing or a leading space, and `none` in other cases. Then set the variable to `none` and pass an empty `--materialize-root=` flag.
+
+   ```bash
+   for V in ' ' 'none ' ' none' NONE None; do
+     printf '%s\n' "$INIT" | PODIUM_MATERIALIZE_ROOT="$V" PODIUM_VERIFY_SIGNATURES=always podium-mcp > /dev/null 2> "$WORK/typo.err"; echo "exit=$?"
+     grep -o 'config.invalid: PODIUM_MATERIALIZE_ROOT "[^"]*" [a-z]* [a-z]*' "$WORK/typo.err"
+   done
+   printf '%s\n' "$INIT" | PODIUM_MATERIALIZE_ROOT=none PODIUM_VERIFY_SIGNATURES=always podium-mcp --materialize-root= 2> /dev/null | grep -c '"serverInfo"'
+   ls -A "$WORK" | grep -c -i -x -e ' ' -e 'none ' -e ' none' -e none
+   ```
+
+   **Expect.** Five pairs of lines. Each pair is `exit=2` and the start of a `config.invalid` line that quotes the value: `config.invalid: PODIUM_MATERIALIZE_ROOT " " has leading`, then the same for `"none "` and `" none"`, then `config.invalid: PODIUM_MATERIALIZE_ROOT "NONE" is not` and the same for `"None"`. The start with the empty flag prints `1`: the empty flag counts as unset, so the variable's `none` applies and the server answers `initialize`. The last count is `0`, because no refused start created a directory named after its value. A start for any of the five values, or a refusal of the empty flag, is the defect.
+
+4. Load the agent with the variable set to `none` under the `claude-code` harness, passing a `destination` argument that names another directory.
 
    ```bash
    mkdir -p "$WORK/ws-none" "$WORK/elsewhere" && cd "$WORK/ws-none"
@@ -22739,7 +22752,7 @@ the public-good transparency log.
 
    **Expect.** `{"id":"team/widget","body":true,"materialized_at":[]}`: the result carries the manifest content and an empty `materialized_at`. `ls -A` prints the two directory names with nothing under either: no agent file, no `.claude` directory, and no `.podium` output record in the working directory, and nothing under the `destination` directory. A file in either directory is the defect.
 
-4. Load the agent with a relative root, `proj`, from a workspace directory, passing a `destination` argument again. Repeat with `./none`, which names a directory.
+5. Load the agent with a relative root, `proj`, from a workspace directory, passing a `destination` argument again. Repeat with `./none`, which names a directory.
 
    ```bash
    for ROOT in proj ./none; do
@@ -22752,9 +22765,9 @@ the public-good transparency log.
    cd "$WORK"
    ```
 
-   **Expect.** For `proj`, the absolute path `$WORK/ws-rel-proj/proj/.claude/agents/widget.md`, then the file `./proj/.claude/agents/widget.md`, then `0` for the `destination` directory. For `./none`, the path `$WORK/ws-rel-none/none/.claude/agents/widget.md`, the file `./none/.claude/agents/widget.md`, and `0`: `./none` writes into a directory named `none`, while the bare value `none` in step 3 wrote nothing. A path relative to another directory, or a file under `$WORK/elsewhere`, is the defect.
+   **Expect.** For `proj`, the absolute path `$WORK/ws-rel-proj/proj/.claude/agents/widget.md`, then the file `./proj/.claude/agents/widget.md`, then `0` for the `destination` directory. For `./none`, the path `$WORK/ws-rel-none/none/.claude/agents/widget.md`, the file `./none/.claude/agents/widget.md`, and `0`: `./none` writes into a directory named `none`, while the bare value `none` in step 4 wrote nothing. A path relative to another directory, or a file under `$WORK/elsewhere`, is the defect.
 
-5. List the tool schema, then load with the former `path` alias under an absolute root.
+6. List the tool schema, then load with the former `path` alias under an absolute root.
 
    ```bash
    printf '%s\n%s\n' "$INIT" '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' \
