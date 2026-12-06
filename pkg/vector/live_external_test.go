@@ -103,7 +103,8 @@ func (n *nsProvider) Put(ctx context.Context, tenantID, layerID, artifactID, ver
 	if scoped == "" {
 		return nil
 	}
-	deadline := time.Now().Add(liveConsistencyDeadline)
+	ctx, cancel := context.WithTimeout(ctx, liveConsistencyDeadline)
+	defer cancel()
 	for {
 		// Require the just-written vector to be the near-zero-distance self-match,
 		// not merely present by id. On an upsert (same id, new vector) the prior
@@ -118,7 +119,7 @@ func (n *nsProvider) Put(ctx context.Context, tenantID, layerID, artifactID, ver
 				}
 			}
 		}
-		if time.Now().After(deadline) {
+		if ctx.Err() != nil {
 			// Do not fail the Put: return success and let the suite's own Query
 			// assertion report the precise mismatch, preserving its messages.
 			return nil
@@ -148,40 +149,40 @@ func (n *nsProvider) DeleteLayer(ctx context.Context, tenantID, layerID string) 
 	return nil
 }
 
-// settleAbsent polls until no row of layerID that match selects is queryable
-// in the scoped tenant, or the deadline elapses. A managed backend applies a
-// delete asynchronously (Pinecone serverless applies writes and deletes with
-// eventual consistency), and the conformance suite queries right after a
-// delete. The probes are unit vectors on the first axes, which is where the
-// suite's fixtures lie. On the deadline the poll returns and lets the suite's
-// own assertion report the mismatch.
+// settleAbsent polls until no row of layerID that the match predicate selects
+// remains queryable in the scoped tenant, or the deadline elapses. A managed
+// backend applies a delete asynchronously (Pinecone serverless applies writes
+// and deletes with eventual consistency), and the conformance suite queries
+// right after a delete. One probe suffices: the query filters to layerID with
+// topK 20 and no score threshold, so it returns every row of the suite's small
+// fixtures. A query error counts as "still present", and the suite's next
+// Query reports it. On the deadline the poll returns and lets the suite's own
+// assertion report the mismatch.
+//
+// The poll confirms that the intended rows are gone. It cannot confirm that a
+// delete left other layers' rows alone: on a backend that applies deletes late,
+// a delete that also removed another layer's row is still in flight when the
+// suite reads that row.
 func (n *nsProvider) settleAbsent(ctx context.Context, scoped, layerID string, match func(vector.Match) bool) {
 	if scoped == "" || layerID == "" {
 		return
 	}
-	dim := n.inner.Dimensions()
-	probes := [][]float32{}
-	for axis := 0; axis < dim && axis < 4; axis++ {
-		v := make([]float32, dim)
-		v[axis] = 1
-		probes = append(probes, v)
-	}
-	deadline := time.Now().Add(liveConsistencyDeadline)
+	ctx, cancel := context.WithTimeout(ctx, liveConsistencyDeadline)
+	defer cancel()
+	probe := make([]float32, n.inner.Dimensions())
+	probe[0] = 1
 	for {
 		present := false
-		for _, v := range probes {
-			matches, err := n.inner.Query(ctx, scoped, v, 20, vector.Layers(layerID))
-			if err != nil {
+		matches, err := n.inner.Query(ctx, scoped, probe, 20, vector.Layers(layerID))
+		if err != nil {
+			present = true
+		}
+		for _, m := range matches {
+			if m.Layer == layerID && match(m) {
 				present = true
-				break
-			}
-			for _, m := range matches {
-				if m.Layer == layerID && match(m) {
-					present = true
-				}
 			}
 		}
-		if !present || time.Now().After(deadline) {
+		if !present || ctx.Err() != nil {
 			return
 		}
 		time.Sleep(liveConsistencyInterval)
