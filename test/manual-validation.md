@@ -1201,10 +1201,10 @@ scenario creates its own database in the `make services-up` Postgres container.
    the record that a previous start installed a request-time identity verifier
    (S87 does, with `trusted-headers`). A strict start without one against that
    database is refused with `config.identity_provider_removed` (§13.10,
-   §13.2.3). Create a throwaway database for this run, as S15 does. The
-   pgvector backend follows `PODIUM_POSTGRES_DSN`, so the block unsets
-   `PODIUM_PGVECTOR_DSN` to keep the run's vectors in the same database. The server creates the per-org schema inside it but
-   does not create the database itself.
+   §13.2.3). Create a throwaway database for this run, as S15 does. The server
+   creates the per-org schema inside it but does not create the database
+   itself. The pgvector backend follows `PODIUM_POSTGRES_DSN`, so the block
+   unsets `PODIUM_PGVECTOR_DSN` to keep the run's vectors in the same database.
 
    ```bash
    (cd "$PODIUM_REPO" && make services-up)
@@ -1865,6 +1865,7 @@ the single-Postgres stack.
    set -a; source $PODIUM_REPO/test.env; set +a
    export PODIUM_REGISTRY_STORE=postgres
    export PODIUM_OBJECT_STORE=s3
+   export PODIUM_NO_EMBEDDINGS=true
    export PGDB="podium_s21_$$"
    docker exec podium-postgres createdb -U podium "$PGDB"
    export PODIUM_POSTGRES_DSN="postgres://podium:podium@localhost:5432/$PGDB?sslmode=disable"
@@ -1872,6 +1873,12 @@ the single-Postgres stack.
    git -C "$WORK" init -q repo
    git -C "$WORK/repo" -c user.email=alice@acme.com -c user.name=alice commit -q --allow-empty -m init
    git -C "$WORK/repo" branch -M main
+   podium serve --strict --layer-path "$WORK/reg" --bind 127.0.0.1:8118 > "$WORK/srv.log" 2>&1 &
+   SRV=$!
+   curl -s --retry 60 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:8118/healthz
+   server_alive "$SRV" "$WORK/srv.log"
+   export PODIUM_REGISTRY=http://127.0.0.1:8118
+   podium search --registry "$PODIUM_REGISTRY" "report"
    ```
 
 2. Stop the Postgres container (`docker stop` the database service), wait for the
