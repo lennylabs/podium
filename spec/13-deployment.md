@@ -149,7 +149,7 @@ Each build carries its release's floor and floor level as versions written `MAJO
 
 A process records its build's floor as a record named `rollback-floor/` followed by the floor, such as `rollback-floor/0.8.0`, in the store's table of completed data migrations. A record that is already present is left as it is, and no process removes one, so the store keeps the floor of every release that recorded one. Each run records the floor before it makes a change that a build below the floor could misread:
 
-- A start, a `layer-keys migrate` run, and a `podium admin migrate-to-standard` run on its target store record it in the transaction of the first key-migration part they commit.
+- A start, a `layer-keys migrate` run, and a `podium admin migrate-to-standard` run on its target store record it in the transaction of the first key-migration part they commit. A `vector-keys-1` part that runs in a vector database separate from the metadata store cannot share a transaction with it, so the run records the floor in the metadata store, in a transaction of its own, before that part commits.
 - A start that commits no key-migration part records it after the checks of this section and of §13.2.3 that refuse a start before any rewrite runs, and before the first row or record that a rewrite or a fill of this section writes, so it records the floor before it ingests or serves.
 - A `sign-stored-rows` run records it before the first row or completion record it writes.
 
