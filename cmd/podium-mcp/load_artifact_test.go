@@ -287,7 +287,7 @@ func prependMember(body, member string) string {
 func loadFresh(t *testing.T, body, dest string) any {
 	t.Helper()
 	s := newTestServer(t, &config{registry: rawRegistry(t, body), harness: "none", materializeRoot: dest, verifyPolicy: sign.PolicyNever})
-	return s.loadArtifact(map[string]any{"id": "team/x", "destination": dest})
+	return s.loadArtifact(map[string]any{"id": "team/x"})
 }
 
 // Spec: §4.7.10 — deliverFreshLoad decodes every 2xx body through

@@ -69,7 +69,7 @@ func TestLoadArtifact_RefusesMCPServer(t *testing.T) {
 	resp := fixtureResp("acme/db", fm)
 	resp.Type = "mcp-server"
 	resp = sealDelivery(resp)
-	out, _ := s.deliverLoadArtifact(resp, deliverOpts{harness: "codex", destination: dest}).(map[string]any)
+	out, _ := s.deliverLoadArtifact(resp, deliverOpts{harness: "codex"}).(map[string]any)
 	if out["code"] != "registry.not_found" {
 		t.Errorf("deliver = %v, want registry.not_found", out)
 	}

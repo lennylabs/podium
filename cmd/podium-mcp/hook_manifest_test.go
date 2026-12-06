@@ -61,7 +61,7 @@ func TestDeliver_HookManifestThatDoesNotDecode(t *testing.T) {
 		s := newTestServer(t, &config{harness: "none", materializeRoot: dest, verifyPolicy: sign.PolicyNever})
 		calls := 0
 		s.hooks = []hook.Hook{countHook{calls: &calls}}
-		out := s.deliverLoadArtifact(fixtureResp("team/x", undecodableFrontmatter), deliverOpts{harness: "none", destination: dest})
+		out := s.deliverLoadArtifact(fixtureResp("team/x", undecodableFrontmatter), deliverOpts{harness: "none"})
 		wantHookManifestRefusal(t, out, calls, dest)
 	})
 	t.Run("overlay", func(t *testing.T) {
@@ -82,7 +82,7 @@ func TestDeliver_HookManifestThatDoesNotDecode(t *testing.T) {
 		t.Parallel()
 		dest := t.TempDir()
 		s := newTestServer(t, &config{harness: "none", materializeRoot: dest, verifyPolicy: sign.PolicyNever})
-		out := s.deliverLoadArtifact(fixtureResp("team/x", undecodableFrontmatter), deliverOpts{harness: "none", destination: dest})
+		out := s.deliverLoadArtifact(fixtureResp("team/x", undecodableFrontmatter), deliverOpts{harness: "none"})
 		if m, _ := out.(map[string]any); m["code"] != nil {
 			t.Fatalf("result = %v, want the load to materialize", out)
 		}
@@ -113,7 +113,7 @@ func TestDeliver_HookReceivesTheResolvedSkillFields(t *testing.T) {
 			ID: "team/s", Type: "skill", Version: "1.0.0", Frontmatter: fm, SkillRaw: skillWithMetadataSensitivity,
 			ContentHash: "sha256:" + version.CanonicalContentHash([]byte(fm), []byte(skillWithMetadataSensitivity), nil),
 		})
-		if m, _ := s.deliverLoadArtifact(resp, deliverOpts{harness: "none", destination: dest}).(map[string]any); m["code"] != nil {
+		if m, _ := s.deliverLoadArtifact(resp, deliverOpts{harness: "none"}).(map[string]any); m["code"] != nil {
 			t.Fatalf("result = %v", m)
 		}
 		if seen["sensitivity"] != "high" || seen["type"] != "skill" {
@@ -169,7 +169,7 @@ func TestDeliver_HookManifestMatchesTheAdapterSource(t *testing.T) {
 		s.hooks = []hook.Hook{ctxHook{seen: &seen}}
 		fm := "---\nname: s\ndescription: d\ntype: skill\nversion: 1.0.0\nmetadata:\n  tags: a, b\n---\n"
 		resp := skillResp("team/s", "1.0.0", fm, "", "\nbody\n")
-		if m, _ := s.deliverLoadArtifact(resp, deliverOpts{harness: "none", destination: dest}).(map[string]any); m["code"] != nil {
+		if m, _ := s.deliverLoadArtifact(resp, deliverOpts{harness: "none"}).(map[string]any); m["code"] != nil {
 			t.Fatalf("result = %v", m)
 		}
 		if tags, _ := seen["tags"].([]any); len(tags) != 2 || tags[0] != "a" {
@@ -183,7 +183,7 @@ func TestDeliver_HookManifestMatchesTheAdapterSource(t *testing.T) {
 		var seen map[string]any
 		s.hooks = []hook.Hook{ctxHook{seen: &seen}}
 		resp := skillResp("team/s", "0.0.0-auto.2", "---\ntype: skill\n---\n", skillWithMetadataSensitivity, "")
-		if m, _ := s.deliverLoadArtifact(resp, deliverOpts{harness: "none", destination: dest}).(map[string]any); m["code"] != nil {
+		if m, _ := s.deliverLoadArtifact(resp, deliverOpts{harness: "none"}).(map[string]any); m["code"] != nil {
 			t.Fatalf("result = %v", m)
 		}
 		if seen["version"] != "0.0.0-auto.2" {

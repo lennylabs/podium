@@ -36,9 +36,15 @@ func applyFlagsAndConfig(c *config, args []string) error {
 		for k, v := range kv {
 			applyConfigKV(c, k, v)
 		}
+		if kv["materialize-root"] != "" {
+			c.materializeRootSource = "the materialize-root configuration-file key (" + configPath + ")"
+		}
 	}
 	for k, v := range flags {
 		applyConfigKV(c, k, v)
+	}
+	if flags["materialize-root"] != "" {
+		c.materializeRootSource = "the --materialize-root flag"
 	}
 	return nil
 }
@@ -119,7 +125,11 @@ func applyConfigKV(c *config, key, val string) {
 	case "cache-resolution-ttl-seconds":
 		c.resolutionTTL = parseTTLSeconds(val)
 	case "materialize-root":
-		c.materializeRoot = val
+		// Spec: §6.2 — an empty flag or key counts as unset, so it does
+		// not hide a root that a lower-precedence source sets.
+		if val != "" {
+			c.materializeRoot = val
+		}
 	case "overlay-path":
 		c.overlayPath = val
 	case "audit-sink":

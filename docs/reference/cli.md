@@ -2198,7 +2198,7 @@ The tables below list the variables that client processes read: the CLI, `podium
 | `PODIUM_OVERLAY_PATH` | Workspace local-overlay path. |
 | `PODIUM_CACHE_DIR` | Content-addressed cache directory. Default `~/.podium/cache/`. `podium-mcp` keeps its resolutions there per registry and credential identity. |
 | `PODIUM_CACHE_MODE` | `always-revalidate` (default), `offline-first`, or `offline-only`. |
-| `PODIUM_MATERIALIZE_ROOT` | Default destination for `load_artifact` materialization. |
+| `PODIUM_MATERIALIZE_ROOT` | Required by `podium-mcp`. The directory every `load_artifact` call writes into, or `none` for content-only loads that write no file to a destination. A relative path resolves against the working directory at startup. Unset or empty refuses startup with `config.invalid`, and so does a value with leading or trailing whitespace or a miscased `none` such as `NONE`. See [Where `load_artifact` writes](../consuming/configure-your-harness#where-load_artifact-writes). |
 | `PODIUM_SYNC_ON_UNPARSEABLE` | `keep` (default) or `remove`: what a filesystem-source `podium sync` does with the previous output of an artifact whose manifest does not parse. `--on-unparseable` overrides it. |
 
 ### Lint

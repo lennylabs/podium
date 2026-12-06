@@ -410,9 +410,9 @@ func TestPodiumMCP_LoadArtifactPopulatesContentCache(t *testing.T) {
 	}
 }
 
-// Spec: §6.6 — when PODIUM_MATERIALIZE_ROOT is unset, load_artifact
-// returns the manifest body without materializing (read-only flow).
-func TestPodiumMCP_NoMaterializeRootReturnsManifestOnly(t *testing.T) {
+// Spec: §6.2, §6.6 — when PODIUM_MATERIALIZE_ROOT is none, load_artifact
+// returns the manifest body without materializing (content-only flow).
+func TestPodiumMCP_NoneMaterializeRootReturnsManifestOnly(t *testing.T) {
 	t.Parallel()
 
 	h := registryharness.New(t,
@@ -425,6 +425,7 @@ func TestPodiumMCP_NoMaterializeRootReturnsManifestOnly(t *testing.T) {
 	cmd := exec.Command(bin, cmdharness.MCPSeamArgs(t)...)
 	cmd.Dir = cmdharness.IsolatedHome(t)
 	cmd.Env = append(cmd.Env,
+		"PODIUM_MATERIALIZE_ROOT=none",
 		"PODIUM_VERIFY_SIGNATURES=never",
 		"PODIUM_REGISTRY="+h.URL,
 		"PODIUM_CACHE_DIR="+t.TempDir(),

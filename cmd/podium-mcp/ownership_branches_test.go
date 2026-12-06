@@ -109,10 +109,10 @@ func TestLoadArtifact_RefusedByTheOutputRecord(t *testing.T) {
 		_, _ = w.Write([]byte(respBody))
 	}))
 	defer srv.Close()
-	s := newTestServer(t, &config{registry: srv.URL, harness: "none", verifyPolicy: sign.PolicyNever})
 	dest := t.TempDir()
+	s := newTestServer(t, &config{registry: srv.URL, harness: "none", materializeRoot: dest, verifyPolicy: sign.PolicyNever})
 	plantRecord(t, dest, `{"version":1,"units":[{"kind":"directory","path":"acme/widget","id":"acme/widget","reserved":true}]}`)
-	got := s.loadArtifact(map[string]any{"id": "acme/widget", "destination": dest})
+	got := s.loadArtifact(map[string]any{"id": "acme/widget"})
 	m, _ := got.(map[string]any)
 	if m["code"] != attest.CodeOutputConflict {
 		t.Fatalf("load = %v", got)

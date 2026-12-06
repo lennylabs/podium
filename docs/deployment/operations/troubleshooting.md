@@ -26,6 +26,7 @@ This page indexes registry problems by symptom and by error code, and links each
 | The audit queue keeps growing, or the integrity pass reports a gap. | [Audit and observability](observability#troubleshooting) |
 | A receiver registration is refused, or a receiver gets no deliveries. | [Outbound webhooks](outbound-webhooks#receiver-url-policy) |
 | `/healthz` reports `mode: public` on a deployment that should authenticate callers. | [Public-mode misconfiguration](#public-mode-misconfiguration) |
+| `podium-mcp` refuses to start with `config.invalid` and names `PODIUM_MATERIALIZE_ROOT`. | [Required materialization root of podium-mcp](upgrade-notes#required-materialization-root-of-podium-mcp) |
 
 ## By error code
 

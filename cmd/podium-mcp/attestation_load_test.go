@@ -118,7 +118,8 @@ func TestAttestMCP_UntrustedSignerRequireAndWarn(t *testing.T) {
 	cacheDir := t.TempDir()
 	s := attestServer(t, r, e.mustLoad(t), cacheDir, "always-revalidate")
 	dest := t.TempDir()
-	out := s.loadArtifact(map[string]any{"id": "finance/pay", "destination": dest})
+	s.cfg.materializeRoot = dest
+	out := s.loadArtifact(map[string]any{"id": "finance/pay"})
 	wantRefusal(t, out, attest.CodeAttestationUntrusted, attest.ConstraintSigner)
 	if d, _ := envelope(t, out)["details"].(map[string]any); d["artifact_id"] != "finance/pay" {
 		t.Errorf("details = %v, want the requested ID", d)

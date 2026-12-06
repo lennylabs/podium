@@ -91,7 +91,7 @@ func TestDeliver_HookChainRunsInOrder(t *testing.T) {
 		tagHook{tag: "B", order: &order},
 	}
 	fm := "---\ntype: agent\n---\nbody"
-	out := s.deliverLoadArtifact(fixtureResp("team/x", fm), deliverOpts{harness: "none", destination: dest})
+	out := s.deliverLoadArtifact(fixtureResp("team/x", fm), deliverOpts{harness: "none"})
 	m, ok := out.(map[string]any)
 	if !ok {
 		t.Fatalf("deliver returned %T: %v", out, out)
@@ -115,7 +115,7 @@ func TestDeliver_HookDropsFile(t *testing.T) {
 	s := newTestServer(t, &config{harness: "none", materializeRoot: dest, verifyPolicy: sign.PolicyNever})
 	s.hooks = []hook.Hook{dropHook{match: "ARTIFACT.md"}}
 	fm := "---\ntype: agent\n---\nbody"
-	out := s.deliverLoadArtifact(fixtureResp("team/x", fm), deliverOpts{harness: "none", destination: dest})
+	out := s.deliverLoadArtifact(fixtureResp("team/x", fm), deliverOpts{harness: "none"})
 	m := out.(map[string]any)
 	paths, _ := m["materialized_at"].([]string)
 	if len(paths) != 0 {
@@ -133,7 +133,7 @@ func TestDeliver_HookErrorAbortsWrite(t *testing.T) {
 	s := newTestServer(t, &config{harness: "none", materializeRoot: dest, verifyPolicy: sign.PolicyNever})
 	s.hooks = []hook.Hook{errHook{}}
 	fm := "---\ntype: agent\n---\nbody"
-	out := s.deliverLoadArtifact(fixtureResp("team/x", fm), deliverOpts{harness: "none", destination: dest})
+	out := s.deliverLoadArtifact(fixtureResp("team/x", fm), deliverOpts{harness: "none"})
 	m := out.(map[string]any)
 	if code, _ := m["code"].(string); code != "materialize.hook_failed" {
 		t.Errorf("code = %v, want materialize.hook_failed (result=%v)", m["code"], m)
@@ -150,7 +150,7 @@ func TestDeliver_NoHooksIsNoOp(t *testing.T) {
 	dest := t.TempDir()
 	s := newTestServer(t, &config{harness: "none", materializeRoot: dest, verifyPolicy: sign.PolicyNever})
 	fm := "---\ntype: agent\n---\nbody"
-	s.deliverLoadArtifact(fixtureResp("team/x", fm), deliverOpts{harness: "none", destination: dest})
+	s.deliverLoadArtifact(fixtureResp("team/x", fm), deliverOpts{harness: "none"})
 	got, err := os.ReadFile(filepath.Join(dest, "team/x", "ARTIFACT.md"))
 	if err != nil {
 		t.Fatalf("read: %v", err)
@@ -168,7 +168,7 @@ func TestDeliver_HookWarningsSurface(t *testing.T) {
 	s := newTestServer(t, &config{harness: "none", materializeRoot: dest, verifyPolicy: sign.PolicyNever})
 	s.hooks = []hook.Hook{warnHook{msg: "heads up"}}
 	fm := "---\ntype: agent\n---\nbody"
-	out := s.deliverLoadArtifact(fixtureResp("team/x", fm), deliverOpts{harness: "none", destination: dest})
+	out := s.deliverLoadArtifact(fixtureResp("team/x", fm), deliverOpts{harness: "none"})
 	m := out.(map[string]any)
 	warns, _ := m["warnings"].([]string)
 	if len(warns) != 1 || warns[0] != "heads up" {
@@ -184,7 +184,7 @@ func TestDeliver_HookReceivesManifestContext(t *testing.T) {
 	var seen map[string]any
 	s.hooks = []hook.Hook{ctxHook{seen: &seen}}
 	fm := "---\ntype: agent\ndescription: hi\n---\nbody"
-	s.deliverLoadArtifact(fixtureResp("team/x", fm), deliverOpts{harness: "none", destination: dest})
+	s.deliverLoadArtifact(fixtureResp("team/x", fm), deliverOpts{harness: "none"})
 	if seen["type"] != "agent" || seen["description"] != "hi" {
 		t.Errorf("manifest context = %v, want type/description populated", seen)
 	}
@@ -200,7 +200,7 @@ func TestDeliver_HookRunsForHarnessNone(t *testing.T) {
 	var order []string
 	s.hooks = []hook.Hook{tagHook{tag: "H", order: &order}}
 	fm := "---\ntype: agent\n---\nbody"
-	s.deliverLoadArtifact(fixtureResp("team/x", fm), deliverOpts{harness: "none", destination: dest})
+	s.deliverLoadArtifact(fixtureResp("team/x", fm), deliverOpts{harness: "none"})
 	if len(order) != 1 {
 		t.Errorf("hook did not run for harness none: order=%v", order)
 	}
@@ -216,7 +216,7 @@ func TestDeliver_ContentHashMismatchRejected(t *testing.T) {
 	s := newTestServer(t, &config{harness: "none", materializeRoot: dest, verifyPolicy: sign.PolicyNever})
 	resp := fixtureResp("team/x", "---\ntype: agent\n---\nbody")
 	resp.ContentHash = "sha256:" + strings.Repeat("0", 64) // tampered
-	out := s.deliverLoadArtifact(resp, deliverOpts{harness: "none", destination: dest})
+	out := s.deliverLoadArtifact(resp, deliverOpts{harness: "none"})
 	m := out.(map[string]any)
 	if code, _ := m["code"].(string); code != "materialize.content_hash_mismatch" {
 		t.Errorf("code = %v, want materialize.content_hash_mismatch", m["code"])
@@ -241,7 +241,7 @@ func TestDeliver_TamperedInlineResourceRejected(t *testing.T) {
 	resp = sealDelivery(resp)
 	// Tamper the resource after the hash was fixed.
 	resp.Resources["data/a.txt"] = "tampered"
-	out := s.deliverLoadArtifact(resp, deliverOpts{harness: "none", destination: dest})
+	out := s.deliverLoadArtifact(resp, deliverOpts{harness: "none"})
 	m := out.(map[string]any)
 	if code, _ := m["code"].(string); code != "materialize.content_hash_mismatch" {
 		t.Errorf("code = %v, want materialize.content_hash_mismatch", m["code"])
@@ -260,7 +260,7 @@ func TestDeliver_ContentHashMatchAccepts(t *testing.T) {
 		Resources: map[string]string{"data/a.txt": "hello"},
 	}
 	resp.ContentHash = "sha256:" + version.CanonicalContentHash([]byte(fm), nil, map[string][]byte{"data/a.txt": []byte("hello")})
-	out := s.deliverLoadArtifact(sealDelivery(resp), deliverOpts{harness: "none", destination: dest})
+	out := s.deliverLoadArtifact(sealDelivery(resp), deliverOpts{harness: "none"})
 	m := out.(map[string]any)
 	if _, isErr := m["error"]; isErr {
 		t.Fatalf("matching hash rejected: %v", m)
@@ -286,7 +286,7 @@ func TestDeliver_SkillVerifiesContentHash(t *testing.T) {
 		ManifestBody: "skill prose",
 		ContentHash:  "sha256:" + version.CanonicalContentHash([]byte(fm), []byte(skillRaw), nil),
 	}
-	out := s.deliverLoadArtifact(sealDelivery(resp), deliverOpts{harness: "none", destination: dest})
+	out := s.deliverLoadArtifact(sealDelivery(resp), deliverOpts{harness: "none"})
 	m := out.(map[string]any)
 	if _, isErr := m["error"]; isErr {
 		t.Fatalf("valid skill rejected by the delivery check: %v", m)
@@ -315,7 +315,7 @@ func TestDeliver_SkillTamperedSkillRawRejected(t *testing.T) {
 	resp = sealDelivery(resp)
 	// Tamper the SKILL.md after the hash was fixed.
 	resp.SkillRaw = skillRaw + "\ninjected"
-	out := s.deliverLoadArtifact(resp, deliverOpts{harness: "none", destination: dest})
+	out := s.deliverLoadArtifact(resp, deliverOpts{harness: "none"})
 	m := out.(map[string]any)
 	if code, _ := m["code"].(string); code != "materialize.content_hash_mismatch" {
 		t.Errorf("code = %v, want materialize.content_hash_mismatch", m["code"])
@@ -351,7 +351,7 @@ func TestDeliver_SynthesizedSkillVerifiesDeliveryHash(t *testing.T) {
 	dest := t.TempDir()
 	s := newTestServer(t, &config{harness: "none", materializeRoot: dest, verifyPolicy: sign.PolicyNever})
 	resp := synthesizedSkillResponse(t)
-	out := s.deliverLoadArtifact(resp, deliverOpts{harness: "none", destination: dest})
+	out := s.deliverLoadArtifact(resp, deliverOpts{harness: "none"})
 	m := out.(map[string]any)
 	if _, isErr := m["error"]; isErr {
 		t.Fatalf("valid synthesized skill rejected by the delivery check: %v", m)
@@ -372,7 +372,7 @@ func TestDeliver_SynthesizedSkillTamperedRejected(t *testing.T) {
 	resp := synthesizedSkillResponse(t)
 	// Tamper the served synthesized document after the hash was fixed.
 	resp.Frontmatter += "\ninjected: true"
-	out := s.deliverLoadArtifact(resp, deliverOpts{harness: "none", destination: dest})
+	out := s.deliverLoadArtifact(resp, deliverOpts{harness: "none"})
 	m := out.(map[string]any)
 	if code, _ := m["code"].(string); code != "materialize.content_hash_mismatch" {
 		t.Errorf("code = %v, want materialize.content_hash_mismatch", m["code"])
@@ -384,15 +384,21 @@ func TestDeliver_SynthesizedSkillTamperedRejected(t *testing.T) {
 
 // ----- §5.1 materialized_at absolute paths --------------------------------
 
-// Spec: §5.1 — "The returned materialized_at paths are absolute and ready to
-// use." Even when the destination is supplied relative (per-call argument or
-// PODIUM_MATERIALIZE_ROOT), every returned path is absolute so a host that
-// resolves them against its own working directory lands on the correct location.
-func TestDeliver_MaterializedAtAbsoluteForRelativeDest(t *testing.T) {
-	t.Chdir(t.TempDir()) // relative dest resolves against this dir; not parallel-safe
-	s := newTestServer(t, &config{harness: "none", verifyPolicy: sign.PolicyNever})
+// Spec: §5.1, §6.2 — "The returned materialized_at paths are absolute and
+// ready to use." A relative PODIUM_MATERIALIZE_ROOT resolves against the
+// working directory at the start, so every returned path is absolute and lies
+// under that directory, and a host that resolves the paths against its own
+// working directory lands on the files.
+func TestDeliver_MaterializedAtAbsoluteForRelativeRoot(t *testing.T) {
+	wd := t.TempDir()
+	t.Chdir(wd) // the relative root resolves against this dir; not parallel-safe
+	root, err := resolveMaterializeRoot("out/dir", materializeRootEnvSource)
+	if err != nil {
+		t.Fatalf("resolveMaterializeRoot: %v", err)
+	}
+	s := newTestServer(t, &config{harness: "none", materializeRoot: root, verifyPolicy: sign.PolicyNever})
 	resp := fixtureResp("team/x", "---\ntype: agent\n---\nbody")
-	out := s.deliverLoadArtifact(resp, deliverOpts{harness: "none", destination: "out/dir"})
+	out := s.deliverLoadArtifact(resp, deliverOpts{harness: "none"})
 	m := out.(map[string]any)
 	paths, _ := m["materialized_at"].([]string)
 	if len(paths) == 0 {
@@ -403,22 +409,8 @@ func TestDeliver_MaterializedAtAbsoluteForRelativeDest(t *testing.T) {
 			t.Errorf("materialized_at entry %q is not absolute", p)
 		}
 	}
-}
-
-// Spec: §5.1 — absMaterializeRoot returns an absolute path; an empty root
-// (materialization disabled) passes through, and an already-absolute root is
-// returned unchanged.
-func TestAbsMaterializeRoot(t *testing.T) {
-	t.Parallel()
-	if got := absMaterializeRoot(""); got != "" {
-		t.Errorf(`absMaterializeRoot("") = %q, want ""`, got)
-	}
-	if got := absMaterializeRoot("rel/sub"); !filepath.IsAbs(got) {
-		t.Errorf("absMaterializeRoot(rel/sub) = %q, want absolute", got)
-	}
-	abs := filepath.Join(t.TempDir(), "x")
-	if got := absMaterializeRoot(abs); got != abs {
-		t.Errorf("absMaterializeRoot(%q) = %q, want unchanged", abs, got)
+	if _, err := os.Stat(filepath.Join(wd, "out", "dir", "team", "x", "ARTIFACT.md")); err != nil {
+		t.Errorf("the load did not write under the working directory: %v", err)
 	}
 }
 
@@ -433,7 +425,7 @@ func TestDeliver_Base64InlineResourceDecoded(t *testing.T) {
 	s := newTestServer(t, &config{harness: "none", materializeRoot: dest, verifyPolicy: sign.PolicyNever})
 	raw := []byte{0x00, 0x01, 0x02, 0xff} // binary payload
 	body := base64Body(t, raw, base64.StdEncoding.EncodeToString(raw), nil)
-	out := s.deliverFreshLoad([]byte(body), "", callScope{}, map[string]any{"id": "team/x", "destination": dest}, time.Now())
+	out := s.deliverFreshLoad([]byte(body), "", callScope{}, map[string]any{"id": "team/x"}, time.Now())
 	m := out.(map[string]any)
 	if _, isErr := m["error"]; isErr {
 		t.Fatalf("base64 delivery failed: %v", m)
@@ -480,7 +472,7 @@ func TestDeliver_MultiResourceContentHashRoundTrip(t *testing.T) {
 
 	dest := t.TempDir()
 	s := newTestServer(t, &config{harness: "none", materializeRoot: dest, verifyPolicy: sign.PolicyNever})
-	out := s.deliverLoadArtifact(newResp(), deliverOpts{harness: "none", destination: dest})
+	out := s.deliverLoadArtifact(newResp(), deliverOpts{harness: "none"})
 	m := out.(map[string]any)
 	if _, isErr := m["error"]; isErr {
 		t.Fatalf("untampered bundle rejected: %v", m)
@@ -493,7 +485,7 @@ func TestDeliver_MultiResourceContentHashRoundTrip(t *testing.T) {
 	ts := newTestServer(t, &config{harness: "none", materializeRoot: tamperedDest, verifyPolicy: sign.PolicyNever})
 	tampered := newResp()
 	tampered.Resources["docs/c.md"] = "thirD" // one byte altered after the hash was fixed
-	out = ts.deliverLoadArtifact(tampered, deliverOpts{harness: "none", destination: tamperedDest})
+	out = ts.deliverLoadArtifact(tampered, deliverOpts{harness: "none"})
 	m = out.(map[string]any)
 	if code, _ := m["code"].(string); code != "materialize.content_hash_mismatch" {
 		t.Errorf("code = %v, want materialize.content_hash_mismatch", m["code"])

@@ -254,9 +254,9 @@ func TestLoadArtifactFromOverlay_ExtendsKeyIsServedAsAuthored(t *testing.T) {
 		t.Fatalf("overlay did not resolve team/child: %+v", records)
 	}
 	cache, _ := newContentCache(t.TempDir())
-	s := &mcpServer{cfg: &config{harness: "none", verifyPolicy: sign.PolicyNever}, cache: cache, adapters: adapter.DefaultRegistry()}
 	dest := t.TempDir()
-	m, ok := s.loadArtifactFromOverlay(rec, map[string]any{"destination": dest}).(map[string]any)
+	s := &mcpServer{cfg: &config{harness: "none", materializeRoot: dest, verifyPolicy: sign.PolicyNever}, cache: cache, adapters: adapter.DefaultRegistry()}
+	m, ok := s.loadArtifactFromOverlay(rec, map[string]any{}).(map[string]any)
 	if !ok {
 		t.Fatal("overlay load returned no result map")
 	}

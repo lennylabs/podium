@@ -354,9 +354,8 @@ func TestFreshness_StaleLatestRefusedAndWritesNothing(t *testing.T) {
 	stale := revRecord("team/x", "1.0.0", 100)
 	stub.set(stale)
 	dest := t.TempDir()
-	args := loadArgs("team/x", "S")
-	args["destination"] = dest
-	out := s.loadArtifact(args)
+	s.cfg.materializeRoot = dest
+	out := s.loadArtifact(loadArgs("team/x", "S"))
 	d := wantStale(t, out, 200)
 	m := out.(map[string]any)
 	retryable, suggested := bridgeCodeMeta("materialize.stale_resolution")

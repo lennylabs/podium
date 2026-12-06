@@ -24,7 +24,7 @@ func runMCPSession(t *testing.T, registryURL string, stdin []byte) string {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, cmdharness.MCPSeamArgs(t)...)
 	cmd.Dir = cmdharness.IsolatedHome(t)
-	cmd.Env = append(cmd.Env, "PODIUM_VERIFY_SIGNATURES=never", "PODIUM_REGISTRY="+registryURL)
+	cmd.Env = append(cmd.Env, "PODIUM_MATERIALIZE_ROOT=none", "PODIUM_VERIFY_SIGNATURES=never", "PODIUM_REGISTRY="+registryURL)
 	cmd.Stdin = bytes.NewReader(stdin)
 	var stdout bytes.Buffer
 	cmd.Stdout = &stdout
