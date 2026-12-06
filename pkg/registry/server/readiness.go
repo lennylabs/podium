@@ -29,8 +29,9 @@ type ReadinessCheck func(ctx context.Context) error
 // namedReadinessCheck is a §13.9 probe of a dependency the registry
 // serves through, with the name the degraded list reports for it.
 type namedReadinessCheck struct {
-	name  string
-	check ReadinessCheck
+	name   string
+	check  ReadinessCheck
+	flight *flight[error]
 }
 
 // WithStoreReadiness installs the §13.9 metadata-store probe. Its
@@ -46,7 +47,7 @@ func WithStoreReadiness(check ReadinessCheck) Option {
 // in rotation, and adds name to the body's degraded list.
 func WithDegradingReadiness(name string, check ReadinessCheck) Option {
 	return func(s *Server) {
-		s.degradingReadiness = append(s.degradingReadiness, namedReadinessCheck{name: name, check: check})
+		s.degradingReadiness = append(s.degradingReadiness, namedReadinessCheck{name: name, check: check, flight: &flight[error]{}})
 	}
 }
 
@@ -76,6 +77,8 @@ func (s *Server) handleReady(w http.ResponseWriter, r *http.Request) {
 // store fails, then read_only when the §13.2.1 tracker has flipped, then
 // degraded when a dependency the registry serves through fails, then
 // ready. Public mode is a /healthz signal and never a readiness mode.
+// Each probe and the lag read go through their flight, so a dependency
+// that never answers holds at most one call however often /readyz runs.
 func (s *Server) readyState(ctx context.Context) ReadyResponse {
 	var (
 		wg          sync.WaitGroup
@@ -87,7 +90,7 @@ func (s *Server) readyState(ctx context.Context) ReadyResponse {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			storeFailed = probeFails(ctx, s.storeReadiness)
+			storeFailed = s.storeFlight.do(ctx, s.storeReadiness, errProbeDeadline) != nil
 		}()
 	}
 	for i, p := range s.degradingReadiness {
@@ -97,13 +100,15 @@ func (s *Server) readyState(ctx context.Context) ReadyResponse {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			failed[i] = probeFails(ctx, p.check)
+			failed[i] = p.flight.do(ctx, p.check, errProbeDeadline) != nil
 		}()
 	}
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		lag = s.boundedReplicationLag(ctx)
+		// A lag read that does not finish in time reports 0, so a hung
+		// replica query cannot delay /readyz past the deadline.
+		lag = s.lagFlight.do(ctx, s.replicationLagSeconds, 0)
 	}()
 	wg.Wait()
 
@@ -125,39 +130,4 @@ func (s *Server) readyState(ctx context.Context) ReadyResponse {
 		resp.Mode = ModeReady.String()
 	}
 	return resp
-}
-
-// probeFails runs one §13.9 probe under its own readyProbeTimeout
-// deadline and reports whether it failed. A probe that has not answered
-// when the deadline passes has failed, so a dependency that stops
-// answering fails only its own probe. The goroutine running a check that
-// ignores ctx exits when the check returns; the buffered channel keeps it
-// from blocking after probeFails has given up on it.
-func probeFails(parent context.Context, check ReadinessCheck) bool {
-	ctx, cancel := context.WithTimeout(parent, readyProbeTimeout)
-	defer cancel()
-	done := make(chan error, 1)
-	go func() { done <- check(ctx) }()
-	select {
-	case err := <-done:
-		return err != nil
-	case <-ctx.Done():
-		return true
-	}
-}
-
-// boundedReplicationLag reads the §13.2.1 replication lag under the same
-// deadline as the probes, reporting 0 when the read does not finish in
-// time, so a hung replica query cannot delay /readyz past the deadline.
-func (s *Server) boundedReplicationLag(parent context.Context) int {
-	ctx, cancel := context.WithTimeout(parent, readyProbeTimeout)
-	defer cancel()
-	done := make(chan int, 1)
-	go func() { done <- s.replicationLagSeconds(ctx) }()
-	select {
-	case n := <-done:
-		return n
-	case <-ctx.Done():
-		return 0
-	}
 }

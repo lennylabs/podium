@@ -2707,7 +2707,7 @@ GET /readyz
 
 **Response.** `{ "mode": "ready" | "read_only" | "degraded" | "not_ready", "replication_lag_seconds": <n>, "degraded": ["object_store"] }`.
 
-Each request runs two probes concurrently: a read of the metadata store, and, when an object store is configured, a read of an object that need not exist. Each probe has its own deadline of 2 seconds. A probe that returns an error, or that has not answered when the deadline passes, has failed, so the endpoint answers within about 2 seconds whatever a dependency does. The first row of the table below that applies selects the mode.
+Each request runs two probes concurrently: a read of the metadata store, and, when an object store is configured, a read of an object that need not exist. Each probe has its own deadline of 2 seconds. A probe that returns an error, or that has not answered when the deadline passes, has failed, so the endpoint answers within about 2 seconds whatever a dependency does. A probe runs at most once at a time: a request that arrives while a probe is still running waits for that run until its own deadline rather than starting another, so a dependency that never answers holds one connection however often the endpoint is checked. The first row of the table below that applies selects the mode.
 
 | `mode` | Status | Condition | Meaning |
 |:--|:--|:--|:--|

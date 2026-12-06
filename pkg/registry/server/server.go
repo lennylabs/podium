@@ -127,6 +127,10 @@ type Server struct {
 	// registry serves through (the object store); a failure reports
 	// degraded (200) and names the dependency in the body's degraded list.
 	degradingReadiness []namedReadinessCheck
+	// storeFlight and lagFlight hold the metadata-store probe and the
+	// replication-lag read to one call in flight each (readiness_flight.go).
+	storeFlight flight[error]
+	lagFlight   flight[int]
 	// lag reports the §13.2.1 observed replication lag in seconds for
 	// /readyz and the X-Podium-Read-Only-Lag-Seconds header. Nil
 	// reports 0 (the genuine value for a standalone deployment with
