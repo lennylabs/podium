@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -437,5 +438,131 @@ func TestChangeEvents_VisibilityOnBacklogAndOtherReplica(t *testing.T) {
 	got := takeLines(t, "bob", bob, 1)[0]
 	if got["event"] != "layer.config_changed" {
 		t.Fatalf("bob got %v, want the withdrawing layer.config_changed", got)
+	}
+}
+
+// listFaults fails ListChangeEvents while armed.
+type listFaults struct {
+	store.Store
+	failing atomic.Bool
+	calls   atomic.Int64
+}
+
+func (l *listFaults) ListChangeEvents(ctx context.Context, tenant string, after int64, limit int) ([]store.ChangeEvent, error) {
+	l.calls.Add(1)
+	if l.failing.Load() {
+		return nil, errors.New("log unreadable")
+	}
+	return l.Store.ListChangeEvents(ctx, tenant, after, limit)
+}
+
+// Spec: §7.6 (Store reads) — a failed read of the log delays delivery and
+// loses no retained event: a resumed stream whose backlog read fails, and a
+// feed whose read fails, deliver every event once the reads succeed, and the
+// feed logs the failure once.
+//
+// Not parallel: it redirects the standard logger.
+func TestChangeEvents_FailedReadsDelayDelivery(t *testing.T) {
+	logs := captureLog(t)
+	f := &listFaults{Store: seedEventsStore(t)}
+	reps := newEventReplicas(t, f, 1)
+	_, anchorCh := streamLines(t, reps[0].ts.URL, "bob", "")
+	publishArtifact(reps[0].srv, pubScope, "anchor")
+	anchor := asString(takeLines(t, "anchor", anchorCh, 1)[0]["id"])
+
+	f.failing.Store(true)
+	publishArtifact(reps[0].srv, pubScope, "while-failing")
+	_, resumed := streamLines(t, reps[0].ts.URL, "bob", "?after="+anchor)
+	before := f.calls.Load()
+	deadline := time.Now().Add(2 * time.Second)
+	for f.calls.Load() < before+3 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	expectQuiet(t, "resumed while the log fails", resumed, 50*time.Millisecond)
+	f.failing.Store(false)
+	if s := summarize(takeLines(t, "resumed", resumed, 1)); s != "artifact.published:while-failing" {
+		t.Fatalf("resumed after the failure = %s", s)
+	}
+	if s := summarize(takeLines(t, "live", anchorCh, 1)); s != "artifact.published:while-failing" {
+		t.Fatalf("live after the failure = %s", s)
+	}
+	if n := strings.Count(logs.String(), "change events: read the log: log unreadable"); n != 1 {
+		t.Fatalf("feed logged the failure %d times, want once:\n%s", n, logs.String())
+	}
+}
+
+// Spec: §7.6 (Slow subscribers) — when retention deletes an event before a
+// slow stream delivered it, the stream sends _resync and continues with the
+// events recorded later.
+func TestChangeEvents_SlowSubscriberResyncsAfterRetention(t *testing.T) {
+	t.Parallel()
+	mem := seedEventsStore(t)
+	reps := newEventReplicas(t, mem, 1)
+	srv := reps[0].srv
+	srv.SetEventBufferForTesting(1)
+	w := &blockingWriter{header: http.Header{}, release: make(chan struct{}), wrote: make(chan struct{})}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/v1/events", nil)
+	req.Header.Set(eventsUserHeader, "bob")
+	done := make(chan struct{})
+	go func() { defer close(done); srv.Handler().ServeHTTP(w, req) }()
+	time.Sleep(50 * time.Millisecond)
+	publishArtifact(srv, pubScope, "held")
+	<-w.wrote
+	for _, id := range []string{"lost-1", "lost-2", "lost-3"} {
+		publishArtifact(srv, pubScope, id)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if _, err := mem.DeleteChangeEventsBefore(context.Background(), time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	close(w.release)
+	time.Sleep(200 * time.Millisecond)
+	publishArtifact(srv, pubScope, "after")
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		w.mu.Lock()
+		ok := strings.Contains(w.body.String(), `"after"`)
+		w.mu.Unlock()
+		if ok {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	<-done
+	var got []string
+	for _, line := range strings.Split(strings.TrimSpace(w.body.String()), "\n") {
+		var ev map[string]any
+		if json.Unmarshal([]byte(line), &ev) != nil || ev["event"] == "_heartbeat" {
+			continue
+		}
+		if ev["event"] == "_resync" {
+			got = append(got, "_resync")
+			continue
+		}
+		got = append(got, asString(ev["data"].(map[string]any)["id"]))
+	}
+	// The stream may deliver the live events its buffer held before it
+	// notices the deletion, depending on which it reads first; the events the
+	// buffer could not hold are gone, and _resync precedes the next event.
+	joined := strings.Join(got, ",")
+	if !strings.HasSuffix(joined, "_resync,after") || strings.Contains(joined, "lost-2") || strings.Contains(joined, "lost-3") {
+		t.Fatalf("slow stream after retention = %v, want _resync then after, and none of the events retention deleted unread", got)
+	}
+}
+
+// Spec: §7.6 — /v1/events answers only GET.
+func TestChangeEvents_MethodNotAllowed(t *testing.T) {
+	t.Parallel()
+	reps := newEventReplicas(t, seedEventsStore(t), 1)
+	resp, err := http.Post(reps[0].ts.URL+"/v1/events", "application/json", strings.NewReader("{}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusMethodNotAllowed {
+		t.Fatalf("POST /v1/events = %d, want 405", resp.StatusCode)
 	}
 }
