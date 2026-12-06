@@ -2711,7 +2711,9 @@ GET /readyz
 |:--|:--|:--|
 | `ready` | `200` | The registry stays in rotation. |
 | `read_only` | `200` | The registry stays in rotation. |
-| `not_ready` | `503` | A dependency probe is failing. |
+| `not_ready` | `503` | A dependency probe is failing, or the registry is draining for a stop. |
+
+After its first stop signal, the registry answers `not_ready` with `503` for `PODIUM_SHUTDOWN_DRAIN_DELAY` whatever its dependency probes report, keeps serving every other request, and sends `Connection: close` on each response, so a load balancer takes it out of rotation before it stops accepting connections. `/healthz` answers as before during the delay. [Shutdown](configuration#shutdown) describes the stop.
 
 ---
 

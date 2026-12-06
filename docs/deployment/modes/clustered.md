@@ -14,7 +14,7 @@ The clustered deployment mode runs the standard stack: Podium registry replicas 
 
 ## Reference topology
 
-- **Stateless registry replicas.** Three or more replicas behind an HTTP load balancer.
+- **Stateless registry replicas.** Three or more replicas behind an HTTP load balancer that checks `/readyz`. [Stopping a replica behind a load balancer](#stopping-a-replica-behind-a-load-balancer) gives the check settings.
 - **Postgres.** Managed (RDS, Cloud SQL, or Aurora) or self-run, with a primary and read replicas. It holds manifest metadata, dependency edges, layer config, and admin grants. It also holds embeddings when the default vector backend, pgvector, is in use.
 - **Object storage.** S3-compatible: S3, GCS, MinIO, or R2.
 - **Vector backend.** `pgvector` by default, collocated in the Postgres deployment with no separate service to run. The built-in `pinecone`, `weaviate-cloud`, and `qdrant-cloud` backends are selectable per deployment. [Vector backends](../services/vector-backends) has the per-backend recipes.
@@ -42,6 +42,8 @@ The governance features below run on a clustered deployment. Each of them also r
 | [Signing](#signing) | Every replica signs at ingest under one key mounted from one Secret. |
 | [SCIM 2.0](#scim-20) | Group membership pushed from the IdP for layer visibility to reference. |
 | [GDPR erasure](#gdpr-erasure) | One command that unregisters a user's layers and redacts the user's identity in the audit records. |
+| [Stopping a replica behind a load balancer](#stopping-a-replica-behind-a-load-balancer) | A stopping replica leaves the load balancer's rotation before it stops accepting connections, so a rolling restart refuses no connection. |
+| [Session pins across replicas](#session-pins-across-replicas) | What a session's consistent `latest` snapshot needs from the load balancer. |
 
 ### Multi-tenancy and quotas
 
@@ -92,6 +94,18 @@ What the erase rewrites depends on the destination list of the replica that serv
 - With a list that names no file destination, such as the chart's `stdout` default, the erase rewrites no record. The receiving system redacts the records already delivered to it.
 
 In both cases, every destination of that replica's stream receives `user.erased`.
+
+### Stopping a replica behind a load balancer
+
+A replica that receives SIGTERM or SIGINT keeps serving for `PODIUM_SHUTDOWN_DRAIN_DELAY`, 5 seconds by default, while `/readyz` answers `503` with `mode: not_ready` and every response carries `Connection: close`. Only when the delay ends does it stop accepting connections and drain its requests in flight for up to `PODIUM_SHUTDOWN_TIMEOUT`. A load balancer that checks `/readyz` takes the replica out of rotation during the delay when its check interval times its failure threshold is shorter than the delay. For example, HAProxy with `option httpchk GET /readyz`, `inter 1s`, and `fall 2` marks a stopping replica down within 2 seconds. Give each check a timeout longer than 2 seconds, which is the registry's bound on its dependency probes. Raise the drain delay when the load balancer needs longer. On Kubernetes, a pod's endpoint is removed when the pod begins terminating, and the drain delay covers the time that removal takes to reach every node and load balancer. [Stopping and rolling out](helm-chart#stopping-and-rolling-out) gives the chart's settings.
+
+A rolling restart or a rolling upgrade that stops one replica at a time behind such a load balancer refuses no connection. A request can still fail on the stopping replica in two cases: a request still running when the drain reaches `PODIUM_SHUTDOWN_TIMEOUT`, such as an open `/v1/events` stream, and a request a client sends on a kept-alive connection that carried nothing during the delay at the moment the registry closes it. HTTP clients resend such a request on a new connection when it is idempotent, as `GET` and `HEAD` requests are.
+
+### Session pins across replicas
+
+A `load_artifact` call that carries a `session_id` records the `latest` version it resolved as a session pin, so later calls in the session see the same version. Each replica keeps its own pins in memory. A session keeps one snapshot only while its calls reach one replica: a call that reaches another replica resolves `latest` there and records that replica's answer, so after a new version is ingested the session can see the new version on one replica and the old one on another. A restart drops the replica's pins, so a rolling restart ends every session's snapshot.
+
+A load balancer that routes by `session_id` keeps each session on one replica. A `GET` carries `session_id` in its query string, which HAProxy hashes with `balance url_param session_id` and the NGINX ingress controller with the `nginx.ingress.kubernetes.io/upstream-hash-by: "$arg_session_id"` annotation. A bulk load carries it in the request body, which these balancers do not read. The chart's Service has no session affinity, so without such routing a session's calls spread across the replicas. `PODIUM_SESSION_PIN_LIMIT` applies to each replica separately ([Session pins](../../reference/configuration#session-pins)).
 
 On a registry started with `PODIUM_MULTI_TENANT=true`, the erase acts in the tenant the caller's organization selects and redacts only the audit records labeled with that tenant. Records that carry no tenant, such as those written before the `tenant` attribute existed, are left unchanged, and the response reports nothing about them. Operator `tenant.managed` records also carry no tenant. When the replica's list names a file destination, `podium admin erase --local --audit-path` redacts the records that carry no tenant in that file while the replica is stopped. With a list that names no file destination, the receiving system owns their redaction.
 
