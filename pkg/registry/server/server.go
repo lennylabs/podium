@@ -125,6 +125,10 @@ type Server struct {
 	// downgrades /readyz to not_ready (503). Empty leaves /readyz
 	// reporting ready / read_only from the mode tracker alone.
 	readiness []ReadinessCheck
+	// draining reports the §13.12 drain delay that precedes a shutdown.
+	// While it reports true, /readyz answers not_ready (503) whatever the
+	// readiness probes report. Nil never drains.
+	draining func() bool
 	// lag reports the §13.2.1 observed replication lag in seconds for
 	// /readyz and the X-Podium-Read-Only-Lag-Seconds header. Nil
 	// reports 0 (the genuine value for a standalone deployment with
@@ -154,6 +158,15 @@ const readyProbeTimeout = 2 * time.Second
 // the outage otherwise. Checks must honor ctx cancellation so /readyz
 // stays bounded.
 type ReadinessCheck func(ctx context.Context) error
+
+// WithDraining installs the §13.12 drain state /readyz consults. While
+// draining reports true, /readyz answers not_ready with 503 so a load balancer
+// takes the registry out of rotation before it stops accepting connections.
+//
+// Spec: §13.9, §13.12 (PODIUM_SHUTDOWN_DRAIN_DELAY)
+func WithDraining(draining func() bool) Option {
+	return func(s *Server) { s.draining = draining }
+}
 
 // LagReporter returns the §13.2.1 observed replication lag in seconds.
 // A standalone deployment with no replica reports 0; a standard
@@ -870,6 +883,10 @@ func (s *Server) handleReady(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), readyProbeTimeout)
 	defer cancel()
 	mode := s.readyMode(ctx)
+	// §13.9: a draining registry is not_ready whatever its probes report.
+	if s.draining != nil && s.draining() {
+		mode = ModeNotReady.String()
+	}
 	resp := ReadyResponse{Mode: mode, ReplicationLagSecs: s.replicationLagSeconds(ctx)}
 	status := http.StatusOK
 	if mode == "not_ready" {

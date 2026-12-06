@@ -44,7 +44,7 @@ func TestServeUntilShutdown_DeadlineLogsRequestsInFlight(t *testing.T) {
 	srv := &http.Server{Handler: mux}
 	ctx, cancel := context.WithCancel(context.Background())
 	errc := make(chan error, 1)
-	go func() { errc <- serveUntilShutdown(ctx, func() {}, srv, ln, 300*time.Millisecond) }()
+	go func() { errc <- serveUntilShutdown(ctx, func() {}, srv, ln, 300*time.Millisecond, nil) }()
 
 	client := &http.Client{Timeout: 10 * time.Second}
 	for i := 0; i < 2; i++ {
