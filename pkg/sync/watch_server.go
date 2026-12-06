@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	neturl "net/url"
 	"strings"
 	"time"
 
@@ -88,6 +89,15 @@ func runServerWatch(ctx context.Context, opts WatchOptions, events chan<- WatchE
 // requested server-side so every delivered line (apart from heartbeats) is
 // relevant to the watcher. clientHeader is the §7.2.2 X-Podium-Client value
 // each subscription sends.
+//
+// A reconnect resumes after the last event the watcher received (§7.6
+// Resume), so a reconnect that a load balancer routes to another replica
+// misses no event the registry's log retains. A reconnect before any event
+// arrived has nothing to resume from, so it re-resolves once after the stream
+// opens, which covers whatever the registry recorded while the watcher was
+// disconnected.
+//
+// Spec: §7.5.4, §7.6 (Resume)
 func streamServerEvents(ctx context.Context, registry string, client *http.Client, token, clientHeader string, trigger chan<- struct{}) {
 	defer close(trigger)
 
@@ -99,10 +109,15 @@ func streamServerEvents(ctx context.Context, registry string, client *http.Clien
 		stream = &http.Client{Transport: client.Transport}
 	}
 	base := strings.TrimRight(registry, "/")
-	url := base + "/v1/events?type=artifact.published&type=artifact.deprecated&type=layer.config_changed"
+	sub := &serverSubscription{
+		url:          base + "/v1/events?type=artifact.published&type=artifact.deprecated&type=layer.config_changed",
+		token:        token,
+		clientHeader: clientHeader,
+		trigger:      trigger,
+	}
 
-	for ctx.Err() == nil {
-		readServerEventStream(ctx, stream, url, token, clientHeader, trigger)
+	for reopen := false; ctx.Err() == nil; reopen = true {
+		sub.read(ctx, stream, reopen)
 		if ctx.Err() != nil {
 			return
 		}
@@ -114,9 +129,31 @@ func streamServerEvents(ctx context.Context, registry string, client *http.Clien
 	}
 }
 
-// readServerEventStream opens one /v1/events connection and signals trigger
-// for every non-heartbeat NDJSON line until the stream ends or ctx is done.
-func readServerEventStream(ctx context.Context, client *http.Client, url, token, clientHeader string, trigger chan<- struct{}) {
+// serverSubscription is the watcher's subscription across reconnects.
+type serverSubscription struct {
+	url, token, clientHeader string
+	trigger                  chan<- struct{}
+	// lastID is the id of the last change event received, which the next
+	// connection resumes after.
+	lastID string
+}
+
+// fire signals a rerun; a full trigger buffer already has one pending.
+func (sub *serverSubscription) fire() {
+	select {
+	case sub.trigger <- struct{}{}:
+	default:
+	}
+}
+
+// read opens one /v1/events connection and signals trigger for every change
+// event and for a _resync line, until the stream ends or ctx is done. reopen
+// marks a connection that follows a dropped one.
+func (sub *serverSubscription) read(ctx context.Context, client *http.Client, reopen bool) {
+	url := sub.url
+	if sub.lastID != "" {
+		url += "&after=" + neturl.QueryEscape(sub.lastID)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return
@@ -125,11 +162,11 @@ func readServerEventStream(ctx context.Context, client *http.Client, url, token,
 	// subscription carries the same credential the one-shot sync fetch sends. A
 	// registry with an identity provider configured rejects it otherwise, and the
 	// watcher would reconnect forever without ever triggering a run.
-	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
+	if sub.token != "" {
+		req.Header.Set("Authorization", "Bearer "+sub.token)
 	}
-	if clientHeader != "" {
-		req.Header.Set(audit.ClientHeader, clientHeader)
+	if sub.clientHeader != "" {
+		req.Header.Set(audit.ClientHeader, sub.clientHeader)
 	}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -142,6 +179,9 @@ func readServerEventStream(ctx context.Context, client *http.Client, url, token,
 		// presents as a watcher that never triggers rather than as an error.
 		log.Printf("watch: /v1/events subscription rejected: HTTP %d; retrying in %s", resp.StatusCode, serverWatchReconnectDelay)
 		return
+	}
+	if reopen && sub.lastID == "" {
+		sub.fire()
 	}
 
 	scanner := bufio.NewScanner(resp.Body)
@@ -156,14 +196,14 @@ func readServerEventStream(ctx context.Context, client *http.Client, url, token,
 		}
 		var ev struct {
 			Event string `json:"event"`
+			ID    string `json:"id"`
 		}
 		if json.Unmarshal([]byte(line), &ev) != nil || ev.Event == "" || ev.Event == "_heartbeat" {
 			continue
 		}
-		// Coalesce: a full trigger buffer already has a pending rerun.
-		select {
-		case trigger <- struct{}{}:
-		default:
+		if ev.ID != "" {
+			sub.lastID = ev.ID
 		}
+		sub.fire()
 	}
 }
