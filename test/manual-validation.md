@@ -1189,8 +1189,8 @@ through an S3 presigned URL.
 resources.
 
 **Prerequisites.** Local Postgres and MinIO from `make services-up`, plus
-`test.env` (Postgres DSN, S3 settings) and `OPENAI_API_KEY`. Skip if any is
-absent.
+`test.env` (S3 settings) and `OPENAI_API_KEY`. Skip if any is absent. The
+scenario creates its own database in the `make services-up` Postgres container.
 
 **Steps.**
 
@@ -1198,10 +1198,12 @@ absent.
 2. Start services and load the environment. The Postgres registry store keeps a
    persistent volume across `make services-up` and `make services-down`, so the
    default database carries state from earlier scenarios: their artifacts, and
-   the record that a previous start ran with an identity provider. A strict
-   start without an identity provider against that database is refused with
-   `config.identity_provider_removed` (§13.2.3). Create a throwaway database for
-   this run, as S15 does. The server creates the per-org schema inside it but
+   the record that a previous start installed a request-time identity verifier
+   (S87 does, with `trusted-headers`). A strict start without one against that
+   database is refused with `config.identity_provider_removed` (§13.10,
+   §13.2.3). Create a throwaway database for this run, as S15 does. The
+   pgvector backend follows `PODIUM_POSTGRES_DSN`, so the block unsets
+   `PODIUM_PGVECTOR_DSN` to keep the run's vectors in the same database. The server creates the per-org schema inside it but
    does not create the database itself.
 
    ```bash
@@ -1216,6 +1218,7 @@ absent.
    export PGDB="podium_s14_$$"
    docker exec podium-postgres createdb -U podium "$PGDB"
    export PODIUM_POSTGRES_DSN="postgres://podium:podium@localhost:5432/$PGDB?sslmode=disable"
+   unset PODIUM_PGVECTOR_DSN
    ```
 
 3. Author a registry that includes a large resource file, then serve in strict
@@ -1265,7 +1268,7 @@ embeddings, with Postgres and S3 as the registry and object stores.
 **Covers.** Standard deployment, Pinecone (or Weaviate or Qdrant) as the vector
 backend with external embeddings.
 
-**Prerequisites.** `make services-up`, `test.env` (Postgres, S3, `OPENAI_API_KEY`,
+**Prerequisites.** `make services-up`, `test.env` (S3, `OPENAI_API_KEY`,
 and the `PODIUM_PINECONE_*` settings for a dense index sized to the embedding
 model). Skip if absent. The same scenario runs against Weaviate
 (`PODIUM_WEAVIATE_*`) or Qdrant (`PODIUM_QDRANT_*`) by changing the backend
@@ -1852,11 +1855,19 @@ the single-Postgres stack.
 **Steps.**
 
 1. Run the isolation block, start services, load `test.env`, and serve in strict
-   mode with Postgres and S3 (as in S14, on `127.0.0.1:8118`). Author the
+   mode with Postgres and S3 (as in S14, on `127.0.0.1:8118`). Create this
+   run's own throwaway database, for the reason S14 step 2 gives. Author the
    `report` skill from S14 and create the Git repository the write in step 2
    registers. Confirm a search works.
 
    ```bash
+   (cd "$PODIUM_REPO" && make services-up)
+   set -a; source $PODIUM_REPO/test.env; set +a
+   export PODIUM_REGISTRY_STORE=postgres
+   export PODIUM_OBJECT_STORE=s3
+   export PGDB="podium_s21_$$"
+   docker exec podium-postgres createdb -U podium "$PGDB"
+   export PODIUM_POSTGRES_DSN="postgres://podium:podium@localhost:5432/$PGDB?sslmode=disable"
    podium artifact scaffold --type skill --description "Generate a quarterly report" "$WORK/reg/report"
    git -C "$WORK" init -q repo
    git -C "$WORK/repo" -c user.email=alice@acme.com -c user.name=alice commit -q --allow-empty -m init
@@ -1891,7 +1902,9 @@ the single-Postgres stack.
   `registry exited read_only mode` and the audit log records a
   `registry.read_only_exited` event.
 
-**Cleanup.** Stop the server, `rm -rf "$WORK"`, and `(cd "$PODIUM_REPO" && make services-down)`.
+**Cleanup.** Stop the server, `rm -rf "$WORK"`, drop the throwaway database with
+`docker exec podium-postgres dropdb -U podium "$PGDB"` after Postgres is back,
+and run `(cd "$PODIUM_REPO" && make services-down)`.
 
 ---
 
