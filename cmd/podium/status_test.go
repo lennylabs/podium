@@ -50,6 +50,73 @@ func TestStatus_SurfacesReadOnlyMode(t *testing.T) {
 	}
 }
 
+// statusAgainst runs `podium status` against a stub whose /healthz answers
+// ready and whose /readyz answers readyStatus with readyBody.
+func statusAgainst(t *testing.T, readyStatus int, readyBody string) string {
+	t.Helper()
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/healthz":
+			_, _ = w.Write([]byte(`{"mode":"ready"}`))
+		case "/readyz":
+			w.WriteHeader(readyStatus)
+			_, _ = w.Write([]byte(readyBody))
+		default:
+			_, _ = w.Write([]byte(`{}`))
+		}
+	}))
+	defer ts.Close()
+	t.Setenv("PODIUM_REGISTRY", ts.URL)
+	return captureStdout(t, func() {
+		if rc := statusCmd(nil); rc != 0 {
+			t.Errorf("rc = %d, want 0", rc)
+		}
+	})
+}
+
+// Spec: §13.9 — `podium status` prints the /readyz mode followed by the
+// names in its degraded list, beside the /healthz mode.
+func TestStatus_PrintsDegradedReadiness(t *testing.T) {
+	out := statusAgainst(t, http.StatusOK, `{"mode":"degraded","replication_lag_seconds":0,"degraded":["object_store"]}`)
+	if !strings.Contains(out, "readiness:          degraded (object_store)\n") {
+		t.Errorf("status output missing the degraded readiness line:\n%s", out)
+	}
+	if !strings.Contains(out, "registry mode:      ready") {
+		t.Errorf("status output missing the /healthz mode:\n%s", out)
+	}
+}
+
+// Spec: §13.9 — a ready registry prints its readiness mode with no list,
+// and a not_ready answer prints not_ready.
+func TestStatus_PrintsReadyAndNotReadyReadiness(t *testing.T) {
+	if out := statusAgainst(t, http.StatusOK, `{"mode":"ready","replication_lag_seconds":0}`); !strings.Contains(out, "readiness:          ready\n") {
+		t.Errorf("ready: status output missing readiness line:\n%s", out)
+	}
+	if out := statusAgainst(t, http.StatusServiceUnavailable, `{"mode":"not_ready","replication_lag_seconds":0}`); !strings.Contains(out, "readiness:          not_ready\n") {
+		t.Errorf("not_ready: status output missing readiness line:\n%s", out)
+	}
+}
+
+// Spec: §13.9 — a /readyz answer without a body the command can read
+// prints the HTTP status in place of the mode.
+func TestStatus_PrintsReadinessStatusWithoutABody(t *testing.T) {
+	out := statusAgainst(t, http.StatusBadGateway, `<html>bad gateway</html>`)
+	if !strings.Contains(out, "readiness:          HTTP 502\n") {
+		t.Errorf("status output missing the HTTP status readiness line:\n%s", out)
+	}
+}
+
+// Spec: §13.9 — an unreachable registry prints no readiness line; the
+// reachability line reports the failure.
+func TestStatus_UnreachableRegistryPrintsNoReadiness(t *testing.T) {
+	t.Setenv("PODIUM_REGISTRY", "http://127.0.0.1:1")
+	out := captureStdout(t, func() { _ = statusCmd(nil) })
+	if strings.Contains(out, "readiness:") {
+		t.Errorf("status output carries a readiness line for an unreachable registry:\n%s", out)
+	}
+}
+
 // Spec: §13.10 — when the registry is unreachable, status
 // reports the failure cleanly without a panic.
 func TestStatus_UnreachableRegistry(t *testing.T) {
