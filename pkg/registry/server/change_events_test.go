@@ -1036,3 +1036,84 @@ func TestChangeEvents_StopCutsAHangingVisibilityRead(t *testing.T) {
 		t.Fatal("a stream inside a hanging visibility read did not end at the stop")
 	}
 }
+
+// hangingLog makes ListChangeEvents block, ignoring its context, while armed,
+// as a read that lib/pq holds on an unresponsive Postgres does.
+type hangingLog struct {
+	store.Store
+	armed   atomic.Bool
+	entered chan struct{}
+	once    sync.Once
+	release chan struct{}
+}
+
+func (h *hangingLog) ListChangeEvents(ctx context.Context, tenant string, after int64, limit int) ([]store.ChangeEvent, error) {
+	if h.armed.Load() {
+		h.once.Do(func() { close(h.entered) })
+		<-h.release
+	}
+	return h.Store.ListChangeEvents(ctx, tenant, after, limit)
+}
+
+// Spec: §7.6 (Stop), §13.12 (Shutdown) — the stop returns at once although
+// the feed is blocked in a read that ignores its cancellation, and the feed's
+// exit is reported once the read returns, so the shutdown can wait for it
+// within its deadline.
+func TestChangeEvents_StopDoesNotWaitForABlockedFeed(t *testing.T) {
+	t.Parallel()
+	h := &hangingLog{Store: seedEventsStore(t), entered: make(chan struct{}), release: make(chan struct{})}
+	reps := newEventReplicas(t, h, 1)
+	if done := reps[0].srv.EventFeedExited(); done == nil {
+		t.Fatal("no feed channel before any stream")
+	} else {
+		select {
+		case <-done:
+		default:
+			t.Fatal("the feed channel is open although no feed ran")
+		}
+	}
+	_, live := streamLines(t, reps[0].ts.URL, "bob", "")
+	h.armed.Store(true)
+	publishArtifact(reps[0].srv, pubScope, "x")
+	select {
+	case <-h.entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the feed never read the log")
+	}
+	start := time.Now()
+	reps[0].srv.EndEventStreams()
+	if took := time.Since(start); took > 100*time.Millisecond {
+		t.Fatalf("the stop took %v with the feed blocked, want it to return at once", took)
+	}
+	exited := reps[0].srv.EventFeedExited()
+	select {
+	case <-exited:
+		t.Fatal("the feed reported its exit while its read was still blocked")
+	default:
+	}
+	for range live {
+	}
+	close(h.release)
+	select {
+	case <-exited:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the feed did not exit after its read returned")
+	}
+}
+
+// Spec: §7.6 (Stop) — a subscription that races the stop does not start the
+// feed again, and its request is refused with 503.
+func TestChangeEvents_SubscribeAfterTheStopStartsNoFeed(t *testing.T) {
+	t.Parallel()
+	f := &listFaults{Store: seedEventsStore(t)}
+	reps := newEventReplicas(t, f, 1)
+	reps[0].srv.EndEventStreams()
+	status, ch := streamLines(t, reps[0].ts.URL, "bob", "")
+	if env := <-ch; status != http.StatusServiceUnavailable || env["code"] != "registry.unavailable" {
+		t.Fatalf("stream after the stop = %d %v", status, env)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if n := f.calls.Load(); n != 0 {
+		t.Fatalf("the feed read the log %d times after the stop", n)
+	}
+}

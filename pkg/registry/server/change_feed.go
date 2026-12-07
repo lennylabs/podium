@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"log"
 	"sync"
 	"time"
@@ -20,6 +21,9 @@ const (
 	// changeEventPage bounds one read of the change-event log.
 	changeEventPage = 256
 )
+
+// errEventsStopped refuses a subscription once the registry has stopped.
+var errEventsStopped = errors.New("change events: the registry is stopping")
 
 // feedEvent is one logged event the replica's feed dispatches, with its store
 // order.
@@ -105,6 +109,11 @@ func newEventBus(log store.ChangeEventLog) *eventBus {
 func (b *eventBus) subscribe(ctx context.Context, tenant string, filter map[string]bool) (*eventSubscription, int64, func(), error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	// A request that passed the handler's check while the registry stopped
+	// must not start the feed again: stop and this check share mu.
+	if b.isStopped() {
+		return nil, 0, nil, errEventsStopped
+	}
 	if !b.running {
 		head, _, err := b.log.ChangeEventBounds(ctx)
 		if err != nil {
@@ -148,23 +157,35 @@ func (b *eventBus) startFeedLocked(head int64) {
 	}()
 }
 
-// stop ends every open stream, makes the bus refuse new ones, and stops the
-// feed and waits for it, so no read of the log outlives the stop: the registry
-// closes its store later in the shutdown. It is safe to call more than once.
+// stop ends every open stream, makes the bus refuse new ones, and cancels the
+// feed. It does not wait for the feed: a read blocked on an unresponsive
+// store can ignore its cancellation, and the stop runs at the signal, before
+// the drain delay and the second-signal escape. The shutdown waits for the
+// feed through feedExited, within its deadline, before it closes the store.
+// It is safe to call more than once.
 func (b *eventBus) stop() {
 	b.stopOnce.Do(func() {
-		close(b.stopped)
 		b.mu.Lock()
-		done := b.feedDone
+		defer b.mu.Unlock()
+		close(b.stopped)
 		if b.running {
 			b.running = false
 			b.stopFeed()
 		}
-		b.mu.Unlock()
-		if done != nil {
-			<-done
-		}
 	})
+}
+
+// feedExited returns a channel that closes when the last feed goroutine has
+// returned, closed already when no feed ran.
+func (b *eventBus) feedExited() <-chan struct{} {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.feedDone == nil {
+		done := make(chan struct{})
+		close(done)
+		return done
+	}
+	return b.feedDone
 }
 
 // isStopped reports whether stop has run.

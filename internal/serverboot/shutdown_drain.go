@@ -138,14 +138,16 @@ func (d *drainer) watch(sig, life context.Context, done <-chan struct{}, cancel 
 	d.active.Store(drain)
 	onStop := d.onStop
 	d.mu.Unlock()
+	d.escapeOnSecondSignal(done)
+	stop()
 	// Spec: §7.6 (Stop), §13.12 (Shutdown) — the change-event streams end
 	// when the delay begins, so their subscribers move to another replica
-	// while this one still serves; with no delay that is the signal.
+	// while this one still serves; with no delay that is the signal. It runs
+	// after the escape is armed, so a second signal ends the process even
+	// if onStop were slow.
 	if onStop != nil {
 		onStop()
 	}
-	d.escapeOnSecondSignal(done)
-	stop()
 	if !drain {
 		cancel()
 		return

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/lennylabs/podium/internal/duration"
+	"github.com/lennylabs/podium/pkg/registry/server"
 	"github.com/lennylabs/podium/pkg/store"
 )
 
@@ -136,5 +137,21 @@ func runChangeEventRetention(ctx context.Context, st store.ChangeEventLog, reten
 	}
 	if n > 0 {
 		log.Printf("change events: retention sweep removed %d events recorded more than %s ago", n, retention)
+	}
+}
+
+// endEventStreamsOnStop returns the drainer's stop action: it ends the
+// replica's change-event streams and cancels its feed at once, and waits for
+// the feed as a background store writer, so the shutdown waits for it within
+// PODIUM_SHUTDOWN_TIMEOUT before the store closes and never longer. Nothing
+// here blocks: a feed read that an unresponsive store holds past its
+// cancellation must not delay the drain delay or the second-signal escape.
+//
+// Spec: §7.6 (Stop), §13.12 (Shutdown)
+func endEventStreamsOnStop(srv *server.Server, writers *backgroundWriters) func() {
+	return func() {
+		srv.EndEventStreams()
+		feed := srv.EventFeedExited()
+		writers.Go("change-event feed", func() { <-feed })
 	}
 }

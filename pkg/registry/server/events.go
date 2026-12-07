@@ -70,6 +70,14 @@ func WithChangeEventPollInterval(d time.Duration) Option {
 // Spec: §7.6 (Stop), §13.12 (Shutdown)
 func (s *Server) EndEventStreams() { s.events.stop() }
 
+// EventFeedExited returns a channel that closes when the replica's
+// change-event feed has returned. The shutdown waits on it, within its
+// deadline, before it closes the store, so no read of the log outlives the
+// store while the registry is within its time.
+//
+// Spec: §13.12 (Shutdown)
+func (s *Server) EventFeedExited() <-chan struct{} { return s.events.feedExited() }
+
 // handleEvents serves §7.6 GET /v1/events?type=...&after=... as a JSON Lines
 // stream delivered from the change-event log. The connection stays open until
 // the client disconnects or the writer fails.
@@ -88,9 +96,7 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.events.isStopped() {
-		// Spec: §7.6 (Stop) — a stopping registry opens no stream.
-		writeError(w, http.StatusServiceUnavailable, "registry.unavailable",
-			"the registry is stopping; reconnect to another replica and resume with after")
+		writeStopping(w)
 		return
 	}
 	q := r.URL.Query()
@@ -124,6 +130,10 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	// The subscription is registered before the starting point is read, so
 	// every event the feed dispatches after the starting point reaches it.
 	sub, pos, cancel, err := s.events.subscribe(ctx, st.tenant, st.filter)
+	if errors.Is(err, errEventsStopped) {
+		writeStopping(w)
+		return
+	}
 	if err != nil {
 		writeLogUnavailable(w, r, err)
 		return
@@ -149,6 +159,14 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	st.serve(ctx, sub)
+}
+
+// writeStopping refuses a stream request once the registry has stopped.
+//
+// Spec: §7.6 (Stop)
+func writeStopping(w http.ResponseWriter) {
+	writeError(w, http.StatusServiceUnavailable, "registry.unavailable",
+		"the registry is stopping; reconnect to another replica and resume with after")
 }
 
 // writeLogUnavailable answers a stream whose starting point the change-event

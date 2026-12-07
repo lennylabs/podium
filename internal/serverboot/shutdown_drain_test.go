@@ -497,3 +497,41 @@ func TestServeUntilShutdown_RequestInFlightAcrossTheDelayCompletes(t *testing.T)
 		t.Errorf("serveUntilShutdown = %v; want nil after the drain", err)
 	}
 }
+
+// Spec: §13.12 (Shutdown) — the drainer arms the second-signal escape and
+// starts the drain delay before it runs its stop action, so a stop action
+// that hangs neither delays the readiness drop nor keeps a second signal from
+// ending the process.
+func TestDrainer_EscapeArmedBeforeTheStopAction(t *testing.T) {
+	registered := make(chan chan<- os.Signal, 1)
+	exited := make(chan int, 1)
+	d := &drainer{delay: time.Hour,
+		notify: func(c chan<- os.Signal) { registered <- c },
+		exit:   func(code int) { exited <- code }}
+	hang := make(chan struct{})
+	t.Cleanup(func() { close(hang) })
+	d.setOnStop(func() { <-hang })
+	sig, fire := context.WithCancel(context.Background())
+	_, release := d.lifecycle(sig, func() {})
+	defer release()
+	d.arm(func() {})
+	fire()
+	var c chan<- os.Signal
+	select {
+	case c = <-registered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the escape was not armed while the stop action hung")
+	}
+	if !d.draining() {
+		t.Fatal("the drain delay did not start while the stop action hung")
+	}
+	c <- syscall.SIGTERM
+	select {
+	case code := <-exited:
+		if code != 143 {
+			t.Fatalf("exit status %d, want 143", code)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("a second signal did not end the process while the stop action hung")
+	}
+}
