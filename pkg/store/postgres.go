@@ -620,6 +620,14 @@ func (p *Postgres) DropOrg(ctx context.Context, orgID string) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM public.vector_rekey WHERE tenant_id = $1`, orgID); err != nil {
 		return err
 	}
+	// Spec: §7.3.2, §4.7.1 — the org's webhook event and delivery records
+	// leave with it, so no replica expands or claims a record of an org
+	// that no longer exists, which would provision its schema again.
+	for _, table := range []string{"public.webhook_events", "public.webhook_deliveries"} {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE tenant_id = $1`, orgID); err != nil {
+			return err
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
