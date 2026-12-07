@@ -22336,16 +22336,23 @@ trusted root that TUF serves.
 
 1. Run the isolation block. Name the throwaway repository, point `gh` at the
    operator's own configuration, which the isolation block moved away with
-   `HOME`, and define the helpers: `gitp` runs `git` in the working tree with
-   `gh` as the credential helper, `waitrun <sha>` waits for the workflow run of
-   a commit, and `rec` prints the layer's attestation record.
+   `HOME`, and define the helpers. The `gh` function runs `gh` with the
+   operator's own `HOME`, because on macOS `gh` reads its token from the login
+   keychain, which it does not find under the isolated `HOME`. `gitgh <dir>`
+   runs `git` in a directory with `gh` as the credential helper under the same
+   `HOME`, `gitp` runs `gitgh` in the working tree, `waitrun <sha>` waits for
+   the workflow run of a commit, and `rec` prints the layer's attestation
+   record.
 
    ```bash
    export R='<owner>/<repo>'
    export PODIUM_RC=''   # a prerelease tag such as v0.8.0-rc.1 before the release; empty after it
    export GH_CONFIG_DIR="$REAL_HOME/.config/gh"
+   gh() { HOME="$REAL_HOME" command gh "$@"; }
    gh auth status --hostname github.com > /dev/null 2>&1; echo "gh exit=$?"
-   gitp() { git -C "$WORK/repo" -c credential.helper= -c 'credential.helper=!gh auth git-credential' "$@"; }
+   gitgh() { local dir="$1"; shift
+       git -C "$dir" -c credential.helper= -c 'credential.helper=!HOME="$REAL_HOME" gh auth git-credential' "$@"; }
+   gitp() { gitgh "$WORK/repo" "$@"; }
    waitrun() { RUN=""; i=0; until [ -n "$RUN" ] || [ "$i" -ge 60 ]; do sleep 5; i=$((i + 1))
        RUN="$(gh run list --repo "$R" --workflow podium-attest.yml --branch main --json databaseId,headSha --jq ".[] | select(.headSha == \"$1\") | .databaseId" | head -n 1)"; done
      gh run watch "$RUN" --repo "$R" --exit-status > /dev/null 2>&1; echo "run exit=$?"; }
@@ -22443,7 +22450,14 @@ trusted root that TUF serves.
    podium attest "$WORK/repo" --root skills --commit "$MAIN" --out "$WORK/sub" > /dev/null
    diff "$WORK/sub/podium-subjects-1.sha256" "$BUNDLE.subjects" && echo "subjects equal"
    openssl x509 -inform DER -in "$BUNDLE.leaf.der" -noout -ext subjectAltName
-   openssl x509 -inform DER -in "$BUNDLE.leaf.der" -noout -text | grep -A1 -E '57264\.1\.(8|12|13|14|15|17):' | grep -v -- '^--' | paste - - | sed "s/$MAIN/<MAIN>/; s/$RID/<RID>/; s/$OID/<OID>/"
+   openssl x509 -inform DER -in "$BUNDLE.leaf.der" -noout -text | awk '
+     function out() { if (o != "") print o ": " v; o = "" }
+     /57264\.1\.(8|12|13|14|15|17):/ { out(); o = $1; sub(/:$/, "", o); v = ""; n = 0; next }
+     o != "" && match($0, /^ +/) && RLENGTH < 16 { out(); next }
+     o != "" { l = $0; sub(/^ +/, "", l)
+       if (n++ == 0) l = (l == ".") ? "" : substr(l, 3)
+       gsub(/\r/, "", l); v = v l }
+     END { out() }' | sed "s/$MAIN/<MAIN>/; s/$RID/<RID>/; s/$OID/<OID>/"
    ```
 
    **Expect.** `application/vnd.dev.sigstore.bundle.v0.3+json
@@ -22456,10 +22470,13 @@ trusted root that TUF serves.
    equal`: the workflow signed the digests that `podium attest` computes. The
    subject alternative name is
    `URI:https://github.com/<owner>/<repo>/.github/workflows/podium-attest.yml@refs/heads/main`,
-   and each extension line pairs an OID with its value: `1.8` with
-   `https://token.actions.githubusercontent.com`, `1.12` with
-   `https://github.com/<owner>/<repo>`, `1.13` with `<MAIN>`, `1.14` with
-   `refs/heads/main`, `1.15` with `<RID>`, and `1.17` with `<OID>`.
+   and each extension line prints an OID and its value without the DER tag
+   and length byte, which holds for every value under 128 bytes: `1.8` with `https://token.actions.githubusercontent.com`,
+   `1.12` with `https://github.com/<owner>/<repo>`, `1.13` with `<MAIN>`,
+   `1.14` with `refs/heads/main`, `1.15` with `<RID>`, and `1.17` with
+   `<OID>`. A value of 10 characters, such as a 10-digit repository ID, has
+   the newline character as its length byte, which `openssl` prints as a line
+   break, and the line still prints the whole value.
 
 6. Start a registry with no `public-good` root file, register the layer with
    the preset under `warn`, and read the policy the preset resolved.
@@ -22591,7 +22608,7 @@ trusted root that TUF serves.
     podium layer reingest finance > /dev/null 2>&1; echo "exit=$?"; outcome
     printf '\nAn unreviewed step.\n' >> "$WORK/signed/skills/finance/close-books/SKILL.md"
     git -C "$WORK/signed" -c user.email=alice@acme.com -c user.name=alice commit -qam "push around the workflow"
-    git -C "$WORK/signed" -c credential.helper= -c 'credential.helper=!gh auth git-credential' push -q origin HEAD:refs/heads/podium/signed; echo "push exit=$?"
+    gitgh "$WORK/signed" push -q origin HEAD:refs/heads/podium/signed; echo "push exit=$?"
     podium layer reingest finance > "$WORK/r11.out" 2>&1; echo "exit=$?"
     python3 -c 'import json,sys; t=open(sys.argv[1]).read(); e=json.loads(t[t.index("{"):]); print(e["code"], e["details"]["constraint"], e["details"]["layer_subject"])' "$WORK/r11.out"
     outcome
