@@ -1890,6 +1890,7 @@ func run(ctx context.Context, stop func()) error {
 	}
 
 	srv := server.New(registry, bootOpts...)
+	drain.setOnStop(srv.EndEventStreams)
 
 	// §7.3.1 layer-management endpoint: mounted alongside the meta-
 	// tools so admin operators can register/list/unregister layers

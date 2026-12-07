@@ -46,6 +46,10 @@ type eventBus struct {
 	// wakeCh asks the running feed to read the log now. It holds one
 	// pending wake, so a burst of records costs one read.
 	wakeCh chan struct{}
+	// stopped closes when the registry's drain delay begins; every open
+	// stream then ends, and a new stream request is refused (§13.12).
+	stopped  chan struct{}
+	stopOnce sync.Once
 
 	// mu guards the fields below. The feed holds it while it dispatches one
 	// event, so a stream that registers sees either the whole dispatch of an
@@ -87,6 +91,7 @@ func newEventBus(log store.ChangeEventLog) *eventBus {
 		pollInterval: defaultChangeEventPoll,
 		buffer:       defaultEventBuffer,
 		wakeCh:       make(chan struct{}, 1),
+		stopped:      make(chan struct{}),
 		subs:         map[uint64]*eventSubscription{},
 	}
 }
@@ -134,6 +139,20 @@ func (b *eventBus) startFeedLocked(head int64) {
 	b.running = true
 	b.stopFeed = cancel
 	go b.runFeed(ctx, b.gen)
+}
+
+// stop ends every open stream and makes the bus refuse new ones. It is safe
+// to call more than once.
+func (b *eventBus) stop() { b.stopOnce.Do(func() { close(b.stopped) }) }
+
+// isStopped reports whether stop has run.
+func (b *eventBus) isStopped() bool {
+	select {
+	case <-b.stopped:
+		return true
+	default:
+		return false
+	}
 }
 
 // wake asks the running feed to read the log now. Without a running feed it

@@ -886,3 +886,36 @@ func TestChangeEvents_QuietStreamFollowsTheFeed(t *testing.T) {
 		t.Fatalf("quiet stream wrote %s, want own-1 to own-3 and no _resync", body)
 	}
 }
+
+// Spec: §7.6 (Stop) — EndEventStreams ends every open stream, including one
+// that waits on a failing read of the log, and refuses a stream request from
+// then on with 503 registry.unavailable.
+func TestChangeEvents_EndEventStreams(t *testing.T) {
+	t.Parallel()
+	f := &listFaults{Store: seedEventsStore(t)}
+	reps := newEventReplicas(t, f, 1)
+	_, anchorCh := streamLines(t, reps[0].ts.URL, "bob", "")
+	publishArtifact(reps[0].srv, pubScope, "anchor")
+	anchor := asString(takeLines(t, "anchor", anchorCh, 1)[0]["id"])
+	publishArtifact(reps[0].srv, pubScope, "unread")
+	takeLines(t, "unread", anchorCh, 1)
+	f.failing.Store(true)
+	_, waiting := streamLines(t, reps[0].ts.URL, "bob", "?after="+anchor)
+	time.Sleep(50 * time.Millisecond)
+	reps[0].srv.EndEventStreams()
+	reps[0].srv.EndEventStreams()
+	for name, ch := range map[string]<-chan map[string]any{"live": anchorCh, "waiting": waiting} {
+		select {
+		case ev, ok := <-ch:
+			if ok {
+				t.Fatalf("%s stream delivered %v after the stop, want it to end", name, ev)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("%s stream did not end after the stop", name)
+		}
+	}
+	status, ch := streamLines(t, reps[0].ts.URL, "bob", "")
+	if env := <-ch; status != http.StatusServiceUnavailable || env["code"] != "registry.unavailable" {
+		t.Fatalf("stream request after the stop = %d %v, want 503 registry.unavailable", status, env)
+	}
+}

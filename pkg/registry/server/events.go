@@ -61,6 +61,15 @@ func WithChangeEventPollInterval(d time.Duration) Option {
 	}
 }
 
+// EndEventStreams ends every open §7.6 change-event stream after the line it
+// is writing, and from then on refuses a stream request with 503
+// registry.unavailable. The registry calls it when its drain delay begins, so
+// subscribers reconnect through the load balancer to another replica and
+// resume with after while this one is still serving other requests.
+//
+// Spec: §7.6 (Stop), §13.12 (Shutdown)
+func (s *Server) EndEventStreams() { s.events.stop() }
+
 // handleEvents serves §7.6 GET /v1/events?type=...&after=... as a JSON Lines
 // stream delivered from the change-event log. The connection stays open until
 // the client disconnects or the writer fails.
@@ -76,6 +85,12 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		writeError(w, http.StatusInternalServerError, "registry.unavailable",
 			"streaming not supported")
+		return
+	}
+	if s.events.isStopped() {
+		// Spec: §7.6 (Stop) — a stopping registry opens no stream.
+		writeError(w, http.StatusServiceUnavailable, "registry.unavailable",
+			"the registry is stopping; reconnect to another replica and resume with after")
 		return
 	}
 	q := r.URL.Query()
@@ -198,6 +213,8 @@ func (st *eventStream) serve(ctx context.Context, sub *eventSubscription) {
 		select {
 		case <-ctx.Done():
 			return
+		case <-st.s.events.stopped:
+			return
 		case fe := <-sub.ch:
 			ok = st.live(ctx, fe)
 		case <-sub.lag:
@@ -291,9 +308,12 @@ func (st *eventStream) wait(ctx context.Context) bool {
 	defer t.Stop()
 	select {
 	case <-ctx.Done():
+		return false
+	case <-st.s.events.stopped:
+		return false
 	case <-t.C:
+		return true
 	}
-	return ctx.Err() == nil
 }
 
 // deliver writes ev when the §7.6 visibility rule admits it for this
