@@ -186,8 +186,43 @@ function appendInclude(
     return body;
   }
 
-  const contents = transformInclude(readFileSync(source, "utf8"), include);
+  const contents = rebaseLinks(transformInclude(readFileSync(source, "utf8"), include), include.file, file);
   return `${body.trimEnd()}\n\n${contents}`;
+}
+
+/**
+ * Re-expresses an included file's links to documentation pages relative to the
+ * page that includes it.
+ *
+ * CHANGELOG.md sits at the repository root, so it links a documentation page as
+ * docs/deployment/operations/upgrade-notes.md, which resolves on github.com. On
+ * the site the same markdown becomes part of docs/about/changelog.md, where that
+ * link would resolve under docs/about/docs/. Rewriting each link that points
+ * into docs/ relative to the including page keeps one source that works in both
+ * places, and the rewritten link still goes through the link check. Links in
+ * fenced blocks, absolute URLs, anchors, and links outside docs/ are left alone.
+ */
+function rebaseLinks(contents: string, includeFile: string, pageFile: string): string {
+  const fromDir = posix.dirname(includeFile);
+  const pageDir = posix.dirname(pageFile);
+  let fenced = false;
+
+  return contents
+    .split("\n")
+    .map((line) => {
+      if (/^\s{0,3}(```|~~~)/.test(line)) {
+        fenced = !fenced;
+        return line;
+      }
+      if (fenced) return line;
+      return line.replace(/\]\(([^)\s]+)\)/g, (match, target: string) => {
+        if (/^[a-z][a-z0-9+.-]*:/i.test(target) || target.startsWith("#") || target.startsWith("/")) return match;
+        const resolved = posix.normalize(posix.join(fromDir, target));
+        if (!resolved.startsWith("docs/")) return match;
+        return `](${posix.relative(pageDir, resolved)})`;
+      });
+    })
+    .join("\n");
 }
 
 /**

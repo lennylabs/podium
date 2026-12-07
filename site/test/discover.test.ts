@@ -229,6 +229,31 @@ describe("include options", () => {
     expect(body).toContain("### Added");
   });
 
+  it("rebases the included file's links to documentation pages onto the including page", () => {
+    const corpus = makeCorpus({ "about/changelog.md": pageWith("include: NOTES.md") });
+    writeFileSync(
+      join(corpus.repoRoot, "NOTES.md"),
+      [
+        "# Notes",
+        "",
+        "See the [upgrade notes](docs/deployment/upgrade.md#steps), the [spec](spec/01.md), and [the site](https://example.test/x).",
+        "",
+        "```text",
+        "[kept](docs/deployment/upgrade.md)",
+        "```",
+        "",
+      ].join("\n"),
+    );
+    const { pages } = discover(corpus.config);
+    const body = pages.find((entry) => entry.source === "about/changelog.md")?.body ?? "";
+    corpus.dispose();
+
+    expect(body).toContain("[upgrade notes](../deployment/upgrade.md#steps)");
+    expect(body).toContain("[spec](spec/01.md)");
+    expect(body).toContain("[the site](https://example.test/x)");
+    expect(body).toContain("[kept](docs/deployment/upgrade.md)");
+  });
+
   it("does not read a hash inside a fenced block as a heading", () => {
     const corpus = makeCorpus({
       "about/changelog.md": pageWith("include:\n  file: NOTES.md\n  demote: 1"),
