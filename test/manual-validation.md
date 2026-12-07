@@ -368,6 +368,7 @@ rm -rf "$WORK"
 | S161 | Keyless author attestation on a private Sigstore instance: a certificate signer verified at ingest and by `podium sync`, `podium verify`, and `podium-mcp` | standalone | none | none | Sigstore staging instance, an OIDC token it accepts, package-index access for `sigstore` |
 | S162 | Keyless author attestation on GitHub Actions: `podium attest init`, the `github-actions` preset, and the `public-good` root at the registry and in `podium sync` | standalone | none | none | a GitHub account that can create a public repository, GitHub Actions, the Sigstore public-good instance and its TUF repository |
 | S163 | `podium-mcp` requires `PODIUM_MATERIALIZE_ROOT`, and `load_artifact` takes no destination | standalone | none | none | none |
+| S173 | Three registries on one store share webhook receivers, deliver each other's events, finish a killed registry's deliveries, and close a debounce window once | standard | none | none | Docker: the `make services-up` Postgres and an HAProxy container |
 | S175 | An object-store outage keeps every replica in rotation | standard | none | pgvector | Docker: dedicated Postgres, MinIO, and HAProxy containers |
 
 ---
@@ -22786,6 +22787,360 @@ the public-good transparency log.
 
 ```bash
 kill "$SRV" 2>/dev/null; wait "$SRV" 2>/dev/null
+rm -rf "$WORK"
+```
+
+---
+
+## S173: Three registries on one store share webhook receivers, deliver each other's events, finish a killed registry's deliveries, and close a debounce window once
+
+**Goal.** Validate that outbound webhook receivers and their deliveries
+belong to the deployment rather than to one registry process. Three
+registries on one Postgres database list and update the same receivers
+before and after a rolling restart. An event recorded by any registry is
+delivered once to each matching receiver, with an `X-Podium-Delivery-Id`.
+A registry killed after a receiver refused a delivery, and one killed while
+a receiver was still answering, leave the delivery to the others, which send
+it with the same delivery ID. A debounce window opened on a registry that is
+then killed, or stopped, is delivered once at its close time by a survivor.
+
+**Covers.** Receiver storage, event records, expansion, delivery, the
+delivery guarantee, and the per-receiver debounce window of outbound
+webhooks; the removal of `PODIUM_WEBHOOK_STORE_PATH`; and the webhook part
+of the shutdown sequence.
+
+**Why by hand.** The integration tests run two registries in one test
+process over one store and drive their dispatchers step by step. Only a run
+of separate processes behind a load balancer shows what an operator sees
+when a registry is killed between a receiver's answer and the record of it,
+and when a window's registry is gone at its close time.
+
+**Prerequisites.** Docker with the `make services-up` stack (Postgres on
+5432), the `haproxy` image the steps name by digest, `git`, `jq`, `openssl`,
+`python3`, and `curl`. Skip if any is absent. The scenario creates its own
+database in that stack and drops it at the end. The registries bind
+127.0.0.1:8717, 127.0.0.1:8718, and 127.0.0.1:8719, and HAProxy binds
+127.0.0.1:8700. Two TLS webhook listeners bind 127.0.0.1:8720 and
+127.0.0.1:8721, and the registries trust their self-signed certificate
+through `SSL_CERT_FILE`. The scenario runs for about 15 minutes.
+
+**Steps.**
+
+1. Run the isolation block. Create the database, export the shared store,
+   identity, and webhook settings, and write one signing key file that every
+   registry signs under.
+
+   ```bash
+   (cd "$PODIUM_REPO" && make services-up)
+   until docker exec podium-postgres pg_isready -U podium -d podium -q; do sleep 1; done
+   export SFX="$$"
+   export PGDB="podium_s173_$SFX" LB="podium-s173-lb-$SFX"
+   docker exec podium-postgres createdb -U podium "$PGDB"
+   unset PODIUM_SQLITE_PATH
+   export PODIUM_REGISTRY_STORE=postgres PODIUM_OBJECT_STORE=filesystem PODIUM_NO_EMBEDDINGS=true
+   export PODIUM_POSTGRES_DSN="postgres://podium:podium@127.0.0.1:5432/$PGDB?sslmode=disable"
+   export PODIUM_IDENTITY_PROVIDER=trusted-headers PODIUM_TRUSTED_PROXY_SECRET="s173-proxy-$SFX" \
+     PODIUM_BOOTSTRAP_ADMINS=alice@acme.com PODIUM_WEBHOOK_ALLOWED_TARGETS=127.0.0.1/32 \
+     PODIUM_WEBHOOK_ATTEMPT_TIMEOUT=5s PODIUM_WEBHOOK_POLL_INTERVAL=1s PODIUM_WEBHOOK_RETRY_BACKOFF=2s,2s,2s \
+     PODIUM_SHUTDOWN_TIMEOUT=5s
+   podium admin signing-key generate --key-file "$PODIUM_SIGN_KEY_PATH" > /dev/null
+   echo "database $PGDB ready"
+   ```
+
+   **Expect.** `database podium_s173_<pid> ready`. A claim on a delivery
+   lasts twice the attempt timeout, 10 seconds.
+
+2. Start the two webhook listeners. Each verifies the `X-Podium-Signature`
+   of every delivery with its receiver's secret and prints one line per
+   request: the time, the `X-Podium-Delivery-Id`, the signature check, the
+   event, the number of events it carries, and the status it answers. It
+   reads its answer from a mode file before each request: `ok` answers
+   `200`, `503` answers `503`, and `slow` waits 3 seconds and then answers
+   `200`.
+
+   ```bash
+   openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=127.0.0.1" \
+     -addext "subjectAltName=IP:127.0.0.1" -keyout "$WORK/sink.key" -out "$WORK/sink.pem" 2> /dev/null
+   cat > "$WORK/sink.py" <<'EOF'
+   import hashlib, hmac, http.server, json, ssl, sys, time
+   port, cert, key, secret, modefile = int(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4].encode(), sys.argv[5]
+   class H(http.server.BaseHTTPRequestHandler):
+       def do_POST(self):
+           body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+           want = "sha256=" + hmac.new(secret, body, hashlib.sha256).hexdigest()
+           sig = "ok" if hmac.compare_digest(want, self.headers.get("X-Podium-Signature", "")) else "BAD"
+           mode = open(modefile).read().strip()
+           code = 503 if mode == "503" else 200
+           d = json.loads(body)
+           evs = d.get("events", [d])
+           print(int(time.time()), "DELIVERY", self.headers.get("X-Podium-Delivery-Id", "-"), "sig=" + sig,
+                 d["event"], "count=%d" % len(evs), " ".join(sorted(e["event"] for e in evs)),
+                 "mode=" + mode, flush=True)
+           if mode == "slow":
+               time.sleep(3)
+           try:
+               self.send_response(code); self.end_headers()
+           except OSError:
+               pass
+       def log_message(self, *args):
+           pass
+   srv = http.server.HTTPServer(("127.0.0.1", port), H)
+   ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+   ctx.load_cert_chain(cert, key)
+   srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
+   srv.serve_forever()
+   EOF
+   echo ok > "$WORK/r1.mode"; echo ok > "$WORK/r2.mode"
+   python3 "$WORK/sink.py" 8720 "$WORK/sink.pem" "$WORK/sink.key" r1-secret "$WORK/r1.mode" > "$WORK/r1.log" 2>&1 &
+   SINK1=$!
+   python3 "$WORK/sink.py" 8721 "$WORK/sink.pem" "$WORK/sink.key" r2-secret "$WORK/r2.mode" > "$WORK/r2.log" 2>&1 &
+   SINK2=$!
+   ```
+
+   **Expect.** Both listeners are running, and both log files are empty.
+
+3. Define the helpers, write a receiver file in the format a release before
+   0.8.0 wrote, and start registry A alone with `PODIUM_WEBHOOK_STORE_PATH`
+   naming it. Read A's log and its receiver list, and stop A.
+
+   ```bash
+   start() {  # start <name> <port> [VAR=value ...]
+     n="$1" p="$2"; shift 2
+     mkdir -p "$WORK/home-$n"
+     if [ -f "$WORK/$n.log" ]; then cat "$WORK/$n.log" >> "$WORK/$n.prev.log"; rm "$WORK/$n.log"; fi
+     env HOME="$WORK/home-$n" PODIUM_AUDIT_LOG_PATH="$WORK/audit-$n.log" SSL_CERT_FILE="$WORK/sink.pem" "$@" \
+       podium serve --strict --bind "127.0.0.1:$p" > "$WORK/$n.log" 2>&1 &
+     eval "PID_$n=\$!"
+     eval "server_alive \"\$PID_$n\" \"$WORK/$n.log\""
+   }
+   A=http://127.0.0.1:8717 B=http://127.0.0.1:8718 C=http://127.0.0.1:8719 LBURL=http://127.0.0.1:8700
+   CT="Content-Type: application/json"
+   SEC="X-Podium-Proxy-Secret: $PODIUM_TRUSTED_PROXY_SECRET"
+   as_alice() { curl -s -H "$SEC" -H "X-Podium-User-Sub: alice@acme.com" "$@"; }
+   lines() { grep -c "$2" "$WORK/$1.log"; }
+   wait_lines() {  # wait_lines <sink> <pattern> <count> <seconds>
+     i=0; while [ "$(lines "$1" "$2")" -lt "$3" ] && [ "$i" -lt "$4" ]; do sleep 1; i=$((i + 1)); done
+     lines "$1" "$2"
+   }
+   echo '[{"ID":"wh-legacy","TenantID":"default","URL":"https://127.0.0.1:8720/legacy","Secret":"legacy-secret"}]' > "$WORK/webhooks.json"
+   start a 8717 PODIUM_WEBHOOK_STORE_PATH="$WORK/webhooks.json"
+   grep -c 'PODIUM_WEBHOOK_STORE_PATH is set, but the registry keeps webhook receivers in its metadata store' "$WORK/a.log"
+   as_alice "$A/v1/webhooks" | jq -c '{receivers: (.receivers | length)}'
+   kill "$PID_a"; wait "$PID_a" 2> /dev/null
+   ```
+
+   **Expect.** `server_alive` reports A running, the `grep` prints `1`, and
+   the list prints `{"receivers":0}`: A neither imported nor listed the
+   file's receiver.
+
+4. Author the `team` repository with three skills, start the three
+   registries and HAProxy, register and ingest the layer through A, and
+   register two receivers through HAProxy. R1 matches `layer.ingested`. R2
+   matches `layer.ingested` and `artifact.published` and holds a 20-second
+   debounce window. List the receivers through each registry.
+
+   ```bash
+   skill() {  # skill <dir> <description> <version>
+     mkdir -p "$1"
+     printf -- '---\nname: %s\ndescription: "%s"\nmetadata:\n  version: "%s"\n---\n\n# %s\n\nFollow the steps in order.\n' \
+       "${1##*/}" "$2" "$3" "${1##*/}" > "$1/SKILL.md"
+   }
+   bump() {  # bump <version>
+     for i in 1 2 3; do skill "$WORK/team/ops/s$i" "Runbook step $i for the operations team." "$1"; done
+     git -C "$WORK/team" add -A && git -C "$WORK/team" -c user.email=alice@acme.com -c user.name=alice commit -q -m "skills $1"
+   }
+   git init -q -b main "$WORK/team"
+   bump 0.1.0
+   start a 8717; start b 8718; start c 8719
+   if [ "$(uname)" = Linux ]; then HOSTADDR=127.0.0.1 LBBIND=127.0.0.1; else HOSTADDR=host.docker.internal LBBIND=; fi
+   cat > "$WORK/haproxy.cfg" <<EOF
+   defaults
+     mode http
+     timeout connect 2s
+     timeout client 60s
+     timeout server 60s
+     retries 0
+     option httpchk GET /readyz
+     http-check expect status 200
+     default-server inter 1s fall 2 rise 2
+   frontend plain
+     bind ${LBBIND}:8700
+     default_backend replicas
+   backend replicas
+     balance roundrobin
+     server a $HOSTADDR:8717 check
+     server b $HOSTADDR:8718 check
+     server c $HOSTADDR:8719 check
+   EOF
+   HAPROXY_IMAGE=haproxy:3.0@sha256:ed8cd8bb21e0ee0a5196aa97c5c3077f57a9213a4fd2d3a1b196486e25a65c1c
+   if [ "$(uname)" = Linux ]; then
+     docker run -d --name "$LB" --network host -v "$WORK/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro" "$HAPROXY_IMAGE" > /dev/null
+   else
+     docker run -d --name "$LB" -p 127.0.0.1:8700:8700 -v "$WORK/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro" "$HAPROXY_IMAGE" > /dev/null
+   fi
+   as_alice -H "$CT" -X POST "$A/v1/layers" \
+     -d "{\"id\":\"team\",\"source_type\":\"git\",\"repo\":\"file://$WORK/team\",\"ref\":\"main\",\"public\":true}" | jq -c '{id: .layer.id, code}'
+   as_alice -X POST "$A/v1/layers/reingest?id=team" | jq -c '{superseded, code}'
+   sleep 3
+   R1=$(as_alice -H "$CT" -X POST "$LBURL/v1/webhooks" \
+     -d '{"url":"https://127.0.0.1:8720/r1","secret":"r1-secret","event_filter":["layer.ingested"]}' | jq -r .id)
+   R2=$(as_alice -H "$CT" -X POST "$LBURL/v1/webhooks" \
+     -d '{"url":"https://127.0.0.1:8721/r2","secret":"r2-secret","event_filter":["layer.ingested","artifact.published"],"debounce":"20s"}' | jq -r .id)
+   echo "R1=$R1 R2=$R2"
+   for u in "$A" "$B" "$C"; do as_alice "$u/v1/webhooks" | jq -c '[.receivers[] | {id, secret, debounce}] | sort_by(.id)'; done
+   ```
+
+   **Expect.** The registration and the ingest print `"code":null`, and the
+   two IDs are set. The three list lines are identical: each names R1 and R2,
+   with `"secret":"***"`, and R2 with `"debounce":"20s"`.
+
+5. Restart the three registries one after the other, and list the
+   receivers through each again.
+
+   ```bash
+   for n in a b c; do
+     eval "kill \"\$PID_$n\"; wait \"\$PID_$n\" 2> /dev/null"
+     case "$n" in a) start a 8717 ;; b) start b 8718 ;; c) start c 8719 ;; esac
+   done
+   for u in "$A" "$B" "$C"; do as_alice "$u/v1/webhooks" | jq -c '[.receivers[].id] | sort'; done
+   ```
+
+   **Expect.** Each restart reports its registry running, and the three
+   list lines each name both receiver IDs.
+
+6. Commit a new version of the skills, then reingest through A, B, and C,
+   3 seconds apart. Wait for R1's three deliveries and for R2's batch.
+
+   ```bash
+   bump 0.2.0
+   for u in "$A" "$B" "$C"; do as_alice -X POST "$u/v1/layers/reingest?id=team" | jq -c '{superseded, code}'; sleep 3; done
+   wait_lines r1 "DELIVERY" 3 15
+   wait_lines r2 "DELIVERY" 1 30
+   cat "$WORK/r1.log" "$WORK/r2.log"
+   awk '{print $3}' "$WORK/r1.log" | sort | uniq -d | wc -l
+   ```
+
+   **Expect.** Each reingest prints `"code":null`. The first count prints
+   `3` and the second `1`. `r1.log` holds three `layer.ingested` lines with
+   `sig=ok`, `count=1`, and three different delivery IDs, which the last
+   command confirms by printing `0`. `r2.log` holds one `batch` line with
+   `sig=ok` and `count=4`, carrying three `artifact.published` events and one
+   `layer.ingested`, about 20 seconds after the first reingest: the three
+   cycles' `layer.ingested` events share one key and collapse to the last
+   one, and the three skills' new versions keep one event each.
+
+7. Disable R2 through C until step 10, so its windows stay out of steps 7
+   to 9. Disable R1 through B, reingest through C, and read R1 through A.
+   Then enable R1 again through A.
+
+   ```bash
+   as_alice -H "$CT" -X PUT "$C/v1/webhooks/$R2" -d '{"disabled":true}' | jq -c '{disabled}'
+   as_alice -H "$CT" -X PUT "$B/v1/webhooks/$R1" -d '{"disabled":true}' | jq -c '{disabled}'
+   as_alice -X POST "$C/v1/layers/reingest?id=team" | jq -c '{code}'
+   sleep 5
+   lines r1 DELIVERY
+   as_alice "$A/v1/webhooks/$R1" | jq -c '{disabled, failure_count}'
+   as_alice -H "$CT" -X PUT "$A/v1/webhooks/$R1" -d '{"disabled":false}' | jq -c '{disabled}'
+   ```
+
+   **Expect.** `{"disabled":true}` twice, `{"code":null}`, `3` (no delivery
+   after the disable), `{"disabled":true,"failure_count":0}`, and
+   `{"disabled":false}`.
+
+8. Set R1's listener to refuse with `503`, reingest through C, and kill C
+   as soon as the refused attempt reaches the listener. Set the listener to
+   answer `200`, and wait for the retry.
+
+   ```bash
+   echo 503 > "$WORK/r1.mode"
+   as_alice -X POST "$C/v1/layers/reingest?id=team" | jq -c '{code}'
+   wait_lines r1 "mode=503" 1 10
+   kill -9 "$PID_c"; echo ok > "$WORK/r1.mode"
+   wait_lines r1 "mode=ok" 4 15
+   grep DELIVERY "$WORK/r1.log" | tail -n 2
+   ```
+
+   **Expect.** The wait prints `1`, then `4`. The last two lines of
+   `r1.log` carry the same delivery ID: the `503` attempt, and an `ok`
+   attempt about 2 seconds later that A or B made on the backoff schedule
+   after C was killed.
+
+9. Start C again. Set R1's listener to `slow`, reingest through A, and kill
+   A while the listener holds the request. Set the listener back to `ok`,
+   and start A again.
+
+   ```bash
+   start c 8719
+   echo slow > "$WORK/r1.mode"
+   as_alice -X POST "$A/v1/layers/reingest?id=team" | jq -c '{code}'
+   wait_lines r1 "mode=slow" 1 10
+   kill -9 "$PID_a"; echo ok > "$WORK/r1.mode"
+   wait_lines r1 "mode=ok" 5 20
+   grep DELIVERY "$WORK/r1.log" | tail -n 2
+   start a 8717
+   as_alice "$B/v1/webhooks/$R1" | jq -c '{failure_count, last_delivery}'
+   ```
+
+   **Expect.** The waits print `1` and `5`. The last two lines of `r1.log`
+   carry the same delivery ID: the request A's death left unanswered, which
+   the listener processed, and the resend by B or C about 10 seconds after
+   A claimed it, once the claim lapsed. This is the duplicate that
+   at-least-once delivery allows, and a receiver drops it by its delivery ID.
+   R1 reports `"failure_count":0` and a `last_delivery` time.
+
+10. Enable R2 again through A. Reingest through B and kill B within 5
+    seconds, while R2's window is open. Wait for the window's batch, and
+    start B again.
+
+    ```bash
+    as_alice -H "$CT" -X PUT "$A/v1/webhooks/$R2" -d '{"disabled":false}' | jq -c '{disabled}'
+    before=$(lines r2 DELIVERY)
+    bump 0.3.0
+    as_alice -X POST "$B/v1/layers/reingest?id=team" | jq -c '{code}'
+    sleep 2; kill -9 "$PID_b"
+    wait_lines r2 DELIVERY $((before + 1)) 40
+    tail -n 1 "$WORK/r2.log"
+    start b 8718
+    ```
+
+    **Expect.** `{"disabled":false}`. The wait prints one more than
+    `before`, and the last line of `r2.log` is one `batch` with `count=4`
+    about 20 seconds after the reingest, which A or C sent while B was down.
+
+11. Reingest through A and stop A at once with SIGTERM. Wait for R2's
+    batch, and start A again.
+
+    ```bash
+    before=$(lines r2 DELIVERY)
+    bump 0.4.0
+    as_alice -X POST "$A/v1/layers/reingest?id=team" | jq -c '{code}'
+    kill "$PID_a"; wait "$PID_a" 2> /dev/null
+    sleep 2; lines r2 DELIVERY
+    wait_lines r2 DELIVERY $((before + 1)) 40
+    start a 8717
+    ```
+
+    **Expect.** Right after A stops, the count still equals `before`: the
+    stop sent no batch early. The wait then prints one more than `before`,
+    from B or C at the window's close time, about 20 seconds after the
+    reingest.
+
+12. Read both receivers through HAProxy, and count the signature failures.
+
+    ```bash
+    as_alice "$LBURL/v1/webhooks" | jq -c '[.receivers[] | {id, failure_count, disabled}] | sort_by(.id)'
+    grep -c 'sig=BAD' "$WORK/r1.log" "$WORK/r2.log"
+    ```
+
+    **Expect.** Both receivers report `"failure_count":0` and
+    `"disabled":false`, and both logs report `0` signature failures.
+
+**Cleanup.**
+
+```bash
+kill "$PID_a" "$PID_b" "$PID_c" "$SINK1" "$SINK2" 2> /dev/null; wait "$PID_a" "$PID_b" "$PID_c" "$SINK1" "$SINK2" 2> /dev/null
+docker rm -f "$LB" > /dev/null
+docker exec podium-postgres dropdb -U podium "$PGDB"
 rm -rf "$WORK"
 ```
 
