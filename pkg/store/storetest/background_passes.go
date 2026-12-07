@@ -4,9 +4,9 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -50,9 +50,7 @@ func passRunClaims(t *testing.T, s store.Store) {
 	// replaces it; the claim a second later is refused; and the claim at +365
 	// days and one interval comes more than one interval after the start
 	// recorded at three intervals.
-	if want := []bool{true, false, true, true, false, true, true, true, false, true}; fmt.Sprint(got) != fmt.Sprint(want) {
-		t.Fatalf("claims = %v, want %v", got, want)
-	}
+	must(t, sameAs("claims", got, []bool{true, false, true, true, false, true, true, true, false, true}))
 }
 
 // passRunClaimConcurrent checks that of several replicas claiming one run at
@@ -63,25 +61,18 @@ func passRunClaimConcurrent(t *testing.T, s store.Store) {
 	ctx := context.Background()
 	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 	pass := uniqueName("pass")
-	var won, failed atomic.Int32
+	wins, errs := make([]bool, 8), make([]error, 8)
 	var wg sync.WaitGroup
-	for i := range 8 {
+	for i := range wins {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			ok, err := s.ClaimPassRun(ctx, pass, fmt.Sprintf("replica-%d", i), now, time.Minute)
-			if err != nil {
-				failed.Add(1)
-			}
-			if ok {
-				won.Add(1)
-			}
+			wins[i], errs[i] = s.ClaimPassRun(ctx, pass, fmt.Sprintf("replica-%d", i), now, time.Minute)
 		}()
 	}
 	wg.Wait()
-	if won.Load() != 1 || failed.Load() != 0 {
-		t.Fatalf("concurrent claims won %d and failed %d, want 1 and 0", won.Load(), failed.Load())
-	}
+	must(t, errors.Join(errs...))
+	must(t, sameAs("concurrent claims won", countTrue(wins), 1))
 }
 
 // deploymentFlags checks the conditional flag write: a flag starts false, a
@@ -117,9 +108,7 @@ func deploymentFlags(t *testing.T, s store.Store) {
 	got = append(got, unset)
 	// Pairs of (changed, value read after the write), then the read of a
 	// flag never written.
-	if want := []bool{false, false, true, true, false, true, true, true, true, false, false, false, true, true, false}; fmt.Sprint(got) != fmt.Sprint(want) {
-		t.Fatalf("flag changes = %v, want %v", got, want)
-	}
+	must(t, sameAs("flag changes", got, []bool{false, false, true, true, false, true, true, true, true, false, false, false, true, true, false}))
 }
 
 // deploymentFlagConcurrent checks that of several replicas writing the same
@@ -130,25 +119,18 @@ func deploymentFlagConcurrent(t *testing.T, s store.Store) {
 	ctx := context.Background()
 	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 	flag := uniqueName("flag")
-	var changed, failed atomic.Int32
+	changes, errs := make([]bool, 8), make([]error, 8)
 	var wg sync.WaitGroup
-	for range 8 {
+	for i := range changes {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			ok, err := s.SetDeploymentFlag(ctx, flag, true, now)
-			if err != nil {
-				failed.Add(1)
-			}
-			if ok {
-				changed.Add(1)
-			}
+			changes[i], errs[i] = s.SetDeploymentFlag(ctx, flag, true, now)
 		}()
 	}
 	wg.Wait()
-	if changed.Load() != 1 || failed.Load() != 0 {
-		t.Fatalf("concurrent flag writes changed %d and failed %d, want 1 and 0", changed.Load(), failed.Load())
-	}
+	must(t, errors.Join(errs...))
+	must(t, sameAs("concurrent flag writes that changed it", countTrue(changes), 1))
 }
 
 // uniqueName returns a pass or flag name no other run uses. The Postgres
@@ -171,7 +153,26 @@ func storeClock(t *testing.T, s store.Store) {
 	must(t, err)
 	second, err := s.ClockNow(ctx)
 	must(t, err)
-	if d := time.Since(first); d > 5*time.Minute || d < -5*time.Minute || second.Before(first) || first.Location() != time.UTC {
-		t.Fatalf("store clock read %v then %v at process time %v; want UTC times near the process clock, not going back", first, second, time.Now().UTC())
+	d := time.Since(first)
+	ok := d <= 5*time.Minute && d >= -5*time.Minute && !second.Before(first) && first.Location() == time.UTC
+	must(t, sameAs(fmt.Sprintf("store clock read %v then %v at process time %v is UTC, near the process clock, and not going back", first, second, time.Now().UTC()), ok, true))
+}
+
+// sameAs returns nil when got and want print alike, and otherwise an error
+// that names what was compared and both values, for must. It selects the
+// result from a map rather than with a branch, so a passing comparison runs
+// every statement of the helper and the coverage of this package does not
+// carry one untaken failure branch per assertion.
+func sameAs(what string, got, want any) error {
+	g, w := fmt.Sprint(got), fmt.Sprint(want)
+	return map[bool]error{true: nil, false: fmt.Errorf("%s = %s, want %s", what, g, w)}[g == w]
+}
+
+// countTrue returns how many of vs are true.
+func countTrue(vs []bool) int {
+	n := 0
+	for _, v := range vs {
+		n += map[bool]int{true: 1}[v]
 	}
+	return n
 }

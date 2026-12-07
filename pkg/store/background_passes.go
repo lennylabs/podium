@@ -161,10 +161,16 @@ func (p *Postgres) SetDeploymentFlag(ctx context.Context, name string, value boo
 	return setDeploymentFlag(ctx, p.db, `$`, `public.deployment_flags`, name, value, now)
 }
 
+// execer runs one statement. *sql.DB implements it, and an internal test
+// substitutes one whose statement or affected-row count fails.
+type execer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
 // claimPassRun runs the claim as one upsert whose update applies only when
 // the stored start is at least interval before now, or more than interval
 // after it, so the affected-row count says whether this claim won.
-func claimPassRun(ctx context.Context, db *sql.DB, dialect, table, pass, holder string, now time.Time, interval time.Duration) (bool, error) {
+func claimPassRun(ctx context.Context, db execer, dialect, table, pass, holder string, now time.Time, interval time.Duration) (bool, error) {
 	// Postgres keeps microseconds, so the start and the bound are taken at
 	// that precision on every SQL store and compare as the stored values do.
 	now = now.Truncate(time.Microsecond)
@@ -206,7 +212,7 @@ func deploymentFlag(ctx context.Context, db *sql.DB, dialect, table, name string
 // setDeploymentFlag creates the flag as false when absent and then writes
 // value only where the stored value differs, so the affected-row count says
 // whether this write changed it.
-func setDeploymentFlag(ctx context.Context, db *sql.DB, dialect, table, name string, value bool, now time.Time) (bool, error) {
+func setDeploymentFlag(ctx context.Context, db execer, dialect, table, name string, value bool, now time.Time) (bool, error) {
 	at := storedTime(dialect, now)
 	if _, err := db.ExecContext(ctx, `INSERT INTO `+table+` (name, value, changed_at) VALUES (`+ph(dialect, 1)+`, `+ph(dialect, 2)+`, `+ph(dialect, 3)+`)
 		ON CONFLICT (name) DO NOTHING`, name, false, at); err != nil {

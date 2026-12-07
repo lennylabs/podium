@@ -78,7 +78,7 @@ func (c replicaNameConfig) resolve() string {
 	if c.name != "" {
 		return c.name
 	}
-	return newReplicaID()
+	return newReplicaID(os.Hostname)
 }
 
 // newReplicaID returns the default replica name: the host name and an
@@ -86,8 +86,8 @@ func (c replicaNameConfig) resolve() string {
 // differ. A host name the system cannot report reads as "unknown".
 //
 // Spec: §13.1.3
-func newReplicaID() string {
-	host, err := os.Hostname()
+func newReplicaID(hostname func() (string, error)) string {
+	host, err := hostname()
 	if err != nil || host == "" {
 		host = "unknown"
 	}

@@ -483,6 +483,9 @@ func TestReplicaName_FromEnv(t *testing.T) {
 		(host != "" && !strings.HasPrefix(unset.resolve(), host+"/")) || unset.display() != "(host name and a generated identifier)" {
 		t.Errorf("unset: %+v, resolve %q, display %q; want the host name and a generated identifier", unset, unset.resolve(), unset.display())
 	}
+	if got := newReplicaID(func() (string, error) { return "", errors.New("no host name") }); !strings.HasPrefix(got, "unknown/") {
+		t.Errorf("a host name the system cannot report gave %q, want unknown/<id>", got)
+	}
 	if a, b := unset.resolve(), unset.resolve(); a == b {
 		t.Errorf("two default names are equal (%q); want a generated identifier per call", a)
 	}
@@ -490,6 +493,17 @@ func TestReplicaName_FromEnv(t *testing.T) {
 		c := replicaNameFromEnv(env(bad))
 		if c.err == nil || !strings.Contains(c.err.Error(), "config.invalid") || !strings.Contains(c.err.Error(), replicaNameEnv) || c.display() != "(invalid)" {
 			t.Errorf("value %q: %+v; want config.invalid naming %s and an invalid display", bad, c, replicaNameEnv)
+		}
+		cfg := &Config{replicaName: c}
+		if err := cfg.validate(); err == nil || !strings.Contains(err.Error(), replicaNameEnv) {
+			t.Errorf("value %q: validate = %v, want the replica name refusal", bad, err)
+		}
+		found := false
+		for _, err := range cfg.SettingErrors() {
+			found = found || err == c.err
+		}
+		if !found {
+			t.Errorf("value %q: SettingErrors does not carry the refusal", bad)
 		}
 	}
 	for _, good := range []string{strings.Repeat("r", 128), "réplica-ä"} {
