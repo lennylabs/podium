@@ -183,8 +183,7 @@ func (s *Server) handleWebhookOne(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
 		rec, err := s.webhooks.Store.GetWebhookReceiver(r.Context(), tenant, id)
-		if err != nil {
-			writeError(w, http.StatusNotFound, "registry.not_found", "no such webhook")
+		if !s.receiverFound(w, r, err) {
 			return
 		}
 		rec.Secret = maskedSecret
@@ -195,8 +194,7 @@ func (s *Server) handleWebhookOne(w http.ResponseWriter, r *http.Request) {
 		if rejectIfReadOnly(w, s.mode) {
 			return
 		}
-		if _, err := s.webhooks.Store.GetWebhookReceiver(r.Context(), tenant, id); err != nil {
-			writeError(w, http.StatusNotFound, "registry.not_found", "no such webhook")
+		if _, err := s.webhooks.Store.GetWebhookReceiver(r.Context(), tenant, id); !s.receiverFound(w, r, err) {
 			return
 		}
 		var body struct {
@@ -254,6 +252,24 @@ func (s *Server) handleWebhookOne(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusMethodNotAllowed, "registry.invalid_argument",
 			"method not allowed: "+r.Method)
 	}
+}
+
+// receiverFound reports whether a receiver read succeeded. It answers a
+// missing receiver with 404 registry.not_found and any other store failure
+// with registry.unavailable, so a store outage never tells a client that
+// its receiver does not exist.
+//
+// Spec: §7.3.2, §6.10
+func (s *Server) receiverFound(w http.ResponseWriter, r *http.Request, err error) bool {
+	switch {
+	case err == nil:
+		return true
+	case errors.Is(err, store.ErrNotFound):
+		writeError(w, http.StatusNotFound, "registry.not_found", "no such webhook")
+	default:
+		writeUnavailable(w, r, err)
+	}
+	return false
 }
 
 // newWebhookID returns a short opaque identifier; the format is not

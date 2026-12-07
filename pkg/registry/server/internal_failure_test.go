@@ -344,7 +344,8 @@ func (failingWebhookStore) DeleteWebhookReceiver(context.Context, string, string
 
 // Spec: §6.10 (Internal failures), §4.7.2, §7.3.2 — the admin-grant and
 // webhook routes answer a failed store with the fixed message and a trace ID,
-// and a webhook lookup that fails answers 404 without the store's error.
+// a receiver read included, so a store outage never reads as a missing
+// receiver.
 func TestInternalFailure_AdminAndWebhookRoutesHideTheStore(t *testing.T) {
 	logs := captureLog(t)
 	mem := store.NewMemory()
@@ -367,6 +368,10 @@ func TestInternalFailure_AdminAndWebhookRoutesHideTheStore(t *testing.T) {
 		{http.MethodPost, "/v1/admin/grants", `{"user_id":"bob@acme.com"}`},
 		{http.MethodDelete, "/v1/admin/grants?user_id=bob@acme.com", ""},
 		{http.MethodGet, "/v1/webhooks", ""},
+		// A receiver read that fails is a store failure, never a missing
+		// receiver, on the read and on the update's existence check.
+		{http.MethodGet, "/v1/webhooks/wh-1", ""},
+		{http.MethodPut, "/v1/webhooks/wh-1", `{"disabled":true}`},
 	} {
 		label := c.method + " " + c.path
 		status, raw := call(t, c.method, ts.URL+c.path, c.body, nil)
@@ -376,12 +381,6 @@ func TestInternalFailure_AdminAndWebhookRoutesHideTheStore(t *testing.T) {
 		assertNoLeak(t, label, raw)
 		assertInternalFailure(t, label, decodeError(t, label, raw), "registry.unavailable", fixedUnavailable, logs, "127.0.0.1:55440")
 	}
-	label := "GET /v1/webhooks/wh-1"
-	status, raw := call(t, http.MethodGet, ts.URL+"/v1/webhooks/wh-1", "", nil)
-	if status != http.StatusNotFound {
-		t.Errorf("%s: status = %d, want 404: %s", label, status, raw)
-	}
-	assertNoLeak(t, label, raw)
 }
 
 // failStore fails the store methods named in fail with errDriver and forwards
