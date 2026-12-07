@@ -93,7 +93,7 @@ git push origin release/0.2.x
 git push origin v0.2.1
 ```
 
-The `main` line continues toward `0.3.0` independently. Merge the fix back into `main` if it isn't already there.
+The `main` line continues toward `0.3.0` independently. Merge the fix back into `main` if it isn't already there. When the patch release is its own rollback floor, the merge back raises `RollbackFloor` and `FloorLevel` in `pkg/store/rollback_floor.go` on `main` to at least the patch version, so the next release does not refuse the stores the patch release wrote.
 
 A patch release reviews the built-in client minimums in `pkg/clientfloor/builtin.go` and the rollback floor in `pkg/store/rollback_floor.go` as step 3 describes. A fix normally leaves both unchanged, and the release's upgrade notes still state them. A fix that adds a key migration or a stored-value rewrite makes the patch release its own rollback floor.
 
