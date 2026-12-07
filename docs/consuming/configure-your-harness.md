@@ -764,8 +764,9 @@ podium sync
 **Marketplace.** Cursor has a team marketplace. A `kind: marketplace` sync target
 writes `.cursor-plugin/marketplace.json` at the repository root and a per-plugin
 `.cursor-plugin/plugin.json` with `skills/`, `rules/*.mdc`, and `mcp.json`
-components. Import a GitHub, GitLab, or Bitbucket repository from the Cursor
-dashboard.
+components. Import a GitHub, GitLab, Bitbucket, or Azure DevOps repository from
+the Cursor dashboard. Cursor became Grok Build in November 2026, and Grok Build
+reads the same `.cursor-plugin/` manifests and `.cursor/` project files.
 
 ### OpenCode
 

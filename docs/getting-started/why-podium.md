@@ -252,7 +252,7 @@ The coding agents below offer plugin bundles and an admin-managed private market
 
 **Where Podium applies.** Podium applies when an organization sanctions more than one coding agent and wants one source and one visibility policy across them, or when the catalog must be deployed on-prem.
 
-Podium renders marketplace repositories for Claude, Codex, Cursor, Gemini, Pi, and Hermes from the same catalog. The Claude, Codex, and Cursor marketplaces coexist in one repository. A Gemini extension occupies a repository of its own. A Hermes tap defaults to a root `skills/` directory and usually takes its own repository. Podium has no GitHub Copilot adapter, so it writes no Copilot custom agents, hooks, or plugin marketplaces.
+Podium renders marketplace repositories for Claude, Codex, Cursor, Gemini, Pi, and Hermes from the same catalog. The Claude, Codex, and Cursor marketplaces coexist in one repository. Grok Build, which Cursor became, reads the same `.cursor-plugin/` manifests and `.cursor/` project files, so the `cursor` harness serves it. A Gemini extension occupies a repository of its own. A Hermes tap defaults to a root `skills/` directory and usually takes its own repository. Podium has no GitHub Copilot adapter, so it writes no Copilot custom agents, hooks, or plugin marketplaces.
 
 ### Gateways and MCP server registries
 
