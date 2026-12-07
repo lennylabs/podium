@@ -66,17 +66,52 @@ func auditEmitterFor(sink audit.Sink, scrubber *audit.PIIScrubber, sampler *audi
 
 // wrapAuditVolume wraps next so every emitted audit event counts against the
 // §4.7.8 daily audit-volume budget of the emitting request's tenant, which
-// tenantOf resolves from the call's context. It records first, then delegates
-// to next (which may be nil when no sink is configured, in which case the event
-// is counted and dropped). The recorded count is what the §7.3.1 reingest path
-// consults to refuse new writes with quota.audit_volume_exceeded.
+// tenantOf resolves from the call's context. It records first, before the
+// §8.4 sampler in next can drop the event, then delegates to next (which may
+// be nil when no sink is configured, in which case the event is counted and
+// dropped). A request that resolves to no tenant, which a multi-tenant
+// registry binds to the never-provisioned multiTenantUnrouted, counts against
+// none.
 //
 // Spec: §4.7.8
 func wrapAuditVolume(meter *server.AuditVolumeMeter, tenantOf func(context.Context) string, next core.AuditEmitter) core.AuditEmitter {
 	return func(ctx context.Context, e core.AuditEvent) {
-		meter.Record(tenantOf(ctx))
+		if t := tenantOf(ctx); t != multiTenantUnrouted {
+			meter.Record(t)
+		}
 		if next != nil {
 			next(ctx, e)
 		}
 	}
+}
+
+// auditVolumeSink counts every event appended through it against the §4.7.8
+// daily audit-volume budget of the event's tenant, then appends it to the
+// wrapped sink. The registry hands it to the paths that emit an event for a
+// request outside the core emitter: the HTTP-boundary events (admin grants,
+// tenant management, layer writes) and the ingest events of a reingest and of
+// a trust policy or trust floor change. Those events carry their tenant in
+// Tenant, which is empty for a request that resolves to no tenant, and an
+// empty tenant counts against none. A refused append still counts, because
+// the event was emitted.
+//
+// Spec: §4.7.8
+type auditVolumeSink struct {
+	audit.Sink
+	meter *server.AuditVolumeMeter
+}
+
+// Append counts e against its tenant and appends it to the wrapped sink.
+func (s auditVolumeSink) Append(ctx context.Context, e audit.Event) error {
+	s.meter.Record(e.Tenant)
+	return s.Sink.Append(ctx, e)
+}
+
+// countAuditVolume returns sink wrapped in an auditVolumeSink, or nil for a
+// nil sink, so a path with no configured sink still emits nothing.
+func countAuditVolume(sink audit.Sink, meter *server.AuditVolumeMeter) audit.Sink {
+	if sink == nil {
+		return nil
+	}
+	return auditVolumeSink{Sink: sink, meter: meter}
 }

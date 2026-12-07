@@ -288,6 +288,7 @@ var exemptEnvs = map[string]string{
 	"PODIUM_CHANGE_EVENT_POLL_INTERVAL":          exemptOwnResolver,
 	"PODIUM_CHANGE_EVENT_RETENTION":              exemptOwnResolver,
 	"PODIUM_USAGE_FLUSH_INTERVAL":                exemptOwnResolver,
+	"PODIUM_AUDIT_VOLUME_FLUSH_INTERVAL":         exemptOwnResolver,
 	"PODIUM_USAGE_MAX_CLIENT_KEYS":               exemptOwnResolver,
 	"PODIUM_USAGE_RETENTION_DAYS":                exemptOwnResolver,
 	"PODIUM_GIT_FETCH_TIMEOUT":                   exemptOwnResolver,

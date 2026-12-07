@@ -229,6 +229,7 @@ func TestWriteReingestError_SentinelMapping(t *testing.T) {
 		{"invalid_artifact", ingest.ErrInvalidArtifact, http.StatusUnprocessableEntity, "ingest.lint_failed"},
 		{"quota_exceeded", ingest.ErrQuotaExceeded, http.StatusTooManyRequests, "quota.storage_exceeded"},
 		{"audit_volume", ingest.ErrAuditVolumeExceeded, http.StatusTooManyRequests, "quota.audit_volume_exceeded"},
+		{"audit_volume_unavailable", ingest.ErrAuditVolumeUnavailable, http.StatusServiceUnavailable, "registry.unavailable"},
 		{"public_mode_sensitive", ingest.ErrPublicModeSensitive, http.StatusUnprocessableEntity, "ingest.public_mode_rejects_sensitive"},
 		{"source_unreachable", source.ErrSourceUnreachable, http.StatusBadGateway, "ingest.source_unreachable"},
 		{"invalid_config", source.ErrInvalidConfig, http.StatusBadRequest, "registry.invalid_argument"},

@@ -14,10 +14,10 @@ on:
 
 permissions:
   contents: read
-  # codecov-action@v5 uses GitHub Actions OIDC to authenticate with
-  # the Codecov GitHub App. Without id-token: write, the upload
-  # silently falls back to a tokenless rate-limited path and the
-  # badge stays empty.
+  # The Codecov upload authenticates with the CODECOV_TOKEN secret.
+  # codecov-action@v7 uses GitHub Actions OIDC instead only when the
+  # step sets use_oidc: true, which needs id-token: write; the
+  # permission is kept so that switch needs no permission change.
   id-token: write
 
 jobs:

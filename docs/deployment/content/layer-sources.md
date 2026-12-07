@@ -117,7 +117,7 @@ The same options are available in a declaration and on the command line, with th
 |:--|:--|:--|
 | `repo` | `--repo` | The repository URL. An `ssh://` or scp-like remote keeps its login name in the URL. |
 | `ref` | `--ref` | The tracked ref. |
-| `root` | `--root` | A subdirectory of the repository that holds the layer, written without a trailing slash. |
+| `root` | `--root` | A subdirectory of the repository that holds the layer. Leading and trailing `/` characters are ignored, so `artifacts/` and `artifacts` name the same directory. |
 | `force_push_policy` | `--force-push-policy` | `tolerant` (the default) keeps previously ingested commits and emits `layer.history_rewritten`. `strict` rejects an ingest whose history was rewritten. |
 | `git_provider` | None | The Git host whose webhook signature scheme the registry applies. See [Choosing the Git provider](#choosing-the-git-provider). |
 | `username`, `token` | `--repo-username`, `--repo-token-file` | The repository credential. See [Private repositories](#private-repositories). |
@@ -343,7 +343,7 @@ registry:
           root: skills
 ```
 
-`root` names a subtree path inside the repository and is written without a trailing slash.
+`root` names a subtree path inside the repository. Ingest ignores its leading and trailing `/` characters and applies no other normalization, so a `root` with an empty, a `.`, or a `..` segment, such as `skills//x`, `./skills`, or `skills/../x`, names no directory and every ingest of it fails with `ingest.source_unreachable`.
 
 Discovery skips every directory below the layer root whose name begins with a dot. A repository whose skills sit under `.claude/skills/` or `.agents/skills/` names the dot directory in `root`. With `root: .claude/skills` the canonical IDs are `<name>`, and with `root: .claude` they are `skills/<name>`.
 

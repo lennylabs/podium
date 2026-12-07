@@ -367,8 +367,8 @@ func TestClientIdentification_NoHeaderOnLinksAndProbes(t *testing.T) {
 			t.Fatalf("getLargeResource %s: status=%d err=%v", link, status, err)
 		}
 	}
-	if connected, mode := s.probeReadyMode(); !connected || mode != "ready" {
-		t.Fatalf("probeReadyMode = %v, %q", connected, mode)
+	if probe := s.probeReadyMode(); !probe.connected || probe.mode != "ready" {
+		t.Fatalf("probeReadyMode = %v, %q", probe.connected, probe.mode)
 	}
 	_ = s.probeHealthzPublic()
 	if _, err := s.fetchJSON("/v1/search_artifacts", map[string]any{"query": "x"}); err != nil {

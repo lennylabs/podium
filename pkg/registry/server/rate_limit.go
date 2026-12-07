@@ -15,9 +15,10 @@ import (
 // as the deployment defaults, and EffectiveLimits resolves a tenant's enforced
 // values from its store record against them. The storage-bytes quota is
 // enforced at ingest (quota.storage_exceeded). The audit-volume quota is
-// enforced by AuditVolumeMeter: the audit emitter records every event against
-// the emitting request's tenant and the §7.3.1 reingest path refuses new
-// writes with quota.audit_volume_exceeded once that tenant's budget is spent.
+// enforced by AuditVolumeMeter against the daily counts the metadata store
+// shares across replicas: the audit emitters record every event against the
+// emitting request's tenant and the §7.3.1 reingest path refuses new writes
+// with quota.audit_volume_exceeded once that tenant's budget is spent.
 type QuotaLimits struct {
 	SearchQPS         int
 	MaterializeRate   int
@@ -136,6 +137,12 @@ func (b *rateBucket) allow(rate int) bool {
 // that handlers consult before doing work. Each charge resolves the tenant's
 // rate from the tenant record routing carried on the request and the
 // deployment defaults; the limiter reads no tenant record itself.
+//
+// The buckets live in this process alone, as §4.7.8 specifies: each replica
+// enforces the rates on the requests it serves, so a deployment of N replicas
+// admits up to N times each rate. A store-backed limiter would put a store
+// round trip on every search and load; a deployment that needs one global
+// rate enforces it at its gateway.
 type QuotaLimiter struct {
 	// mu guards which buckets are in searchBuckets and matBuckets. An entry is
 	// inserted once, on the tenant's first positive-rate charge, and is never

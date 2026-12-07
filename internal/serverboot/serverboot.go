@@ -1285,6 +1285,15 @@ func run(ctx context.Context, stop func()) error {
 	// HTTP drain, so the records drained requests chain are delivered.
 	defer stream.Shutdown()
 	auditSink := audit.AsSink(stream)
+	// §4.7.8 audit-volume quota: every audit event a request emits counts
+	// against the request's tenant. The meter buffers the events, and
+	// startAuditVolume below adds them to the daily counts the metadata
+	// store shares across replicas, which the §7.3.1 reingest gate reads. It
+	// is installed whatever the deployment default is, because a tenant
+	// record can carry its own cap. countedSink is the stream for the
+	// request paths outside the core emitter, which counts on its own.
+	auditMeter := server.NewAuditVolumeMeter(clock.Real{})
+	countedSink := countAuditVolume(auditSink, auditMeter)
 	// §8.6, §13.12: with anchoring on, an anchor key that cannot be read,
 	// parsed, or generated, and an anchor key the registry key file also
 	// carries each refuse the start here, before the §13.4 rewrite and the
@@ -1667,18 +1676,17 @@ func run(ctx context.Context, stop func()) error {
 	// provider (signing mode none) serves an empty delivery signature.
 	bootOpts = append(bootOpts, server.WithDeliverySigner(signProvider))
 
-	// §13.9 /readyz reachability probes, run at request time and
-	// bounded by the handler's deadline. The metadata-store probe
-	// pings the read path (GetTenant); the object-store probe (when an
-	// object store is configured) confirms the backend answers. A
-	// failing probe makes /readyz report not_ready (503) so a load
-	// balancer pulls the registry out of rotation, distinct from the
-	// §13.2.1 read_only replication-fallback state (200, in rotation).
-	readyChecks := []server.ReadinessCheck{storeReadinessCheck(st, tenantID)}
+	// §13.9 /readyz probes, run concurrently at request time, each under
+	// its own deadline. A metadata-store failure reports not_ready (503)
+	// so a load balancer pulls the replica out of rotation. An object-store
+	// failure reports degraded (200): the replica still answers searches,
+	// inline loads, HEAD revalidations, and matching conditional GETs, and
+	// a shared object-store outage fails every replica at once, so taking
+	// them out of rotation would leave the balancer with none.
+	bootOpts = append(bootOpts, server.WithStoreReadiness(storeReadinessCheck(st, tenantID)))
 	if objStore != nil {
-		readyChecks = append(readyChecks, objectStoreReadinessCheck(objStore))
+		bootOpts = append(bootOpts, server.WithDegradingReadiness(server.DependencyObjectStore, objectStoreReadinessCheck(objStore)))
 	}
-	bootOpts = append(bootOpts, server.WithReadinessChecks(readyChecks...))
 	// §13.2.1 replication lag: the Postgres store reports the replica's
 	// replay lag; every other backend (and a primary with no replica)
 	// reports 0. Threaded into the /readyz body and the
@@ -1836,7 +1844,7 @@ func run(ctx context.Context, stop func()) error {
 			// §4.7.11 (Tenant trust floor): a floor entry names a configured
 			// instance, and a floor change re-evaluates the tenant's layers.
 			server.WithTrustFloorInstances(cfg.trustInstanceKnown),
-			server.WithTenantFloorChange(tenantFloorChangeHook(st, cfg.ingestAttest, auditSink, scrubber, clock.Real{})))
+			server.WithTenantFloorChange(tenantFloorChangeHook(st, cfg.ingestAttest, countedSink, scrubber, clock.Real{})))
 		log.Printf("multi-tenant mode: routing requests by organization")
 	}
 
@@ -2080,12 +2088,8 @@ func run(ctx context.Context, stop func()) error {
 	if auditSink != nil {
 		baseEmitter = auditEmitterFor(auditSink, scrubber, auditSampler)
 	}
-	// §4.7.8 audit-volume quota: count every emitted audit event against the
-	// emitting request's tenant so the §7.3.1 reingest path can refuse new
-	// writes to that tenant's layers once its daily budget is spent. The
-	// recorder is installed whatever the deployment default is, because a
-	// tenant record can carry its own cap.
-	auditMeter := server.NewAuditVolumeMeter()
+	// §4.7.8: the core emitter counts each meta-tool event before the §8.4
+	// sampler can drop it.
 	emitter := wrapAuditVolume(auditMeter, registry.TenantFor, baseEmitter)
 	// §13.8 Metric content: no metric reads the audit stream. The
 	// visibility.denied event is emitted only for an ID that exists, so a
@@ -2097,8 +2101,8 @@ func run(ctx context.Context, stop func()) error {
 		// admin.granted (grants handler) and layer.config_changed /
 		// layer.user_registered (layer endpoint) — so every audit stream
 		// shares one §8.6 hash chain.
-		server.WithAudit(auditSink)(srv)
-		layers.WithAudit(auditSink)
+		server.WithAudit(countedSink)(srv)
+		layers.WithAudit(countedSink)
 		// §8.5 erasure rewrites the file destination's chain in place, so the
 		// layer endpoint also takes the stream when its list names a file;
 		// nil otherwise, so the endpoint appends user.erased through the
@@ -2113,11 +2117,18 @@ func run(ctx context.Context, stop func()) error {
 	// lint, hash, store, publish events) instead of only recording intent.
 	// It carries the §4.7.2 freeze windows so an active window blocks ingest
 	// unless the manual reingest passes break-glass.
-	runner := buildReingestRunner(st, srv, cfg, resourcePut, auditSink, scrubber, ingestSigner, mreg, auditMeter, useVectorOutbox, collocatedVec)
+	runner := buildReingestRunner(st, srv, cfg, resourcePut, countedSink, scrubber, ingestSigner, mreg, auditMeter, useVectorOutbox, collocatedVec)
 	layers.WithReingestRunner(runner)
 	// Spec: §4.7.11 (Re-evaluation) — a register or an update that changes a
 	// layer's trust policy re-evaluates the layer's links and requests an
 	// ingest cycle of the layer under the new policy.
+	// §4.7.8: the final audit-volume flush is deferred before the wait for
+	// the requested ingest cycles below, so it runs after that wait and
+	// after the HTTP drain, and stores the events those cycles and the
+	// drained requests emitted; the writers wait and the store closes,
+	// deferred earlier, run after it.
+	finalAuditVolumeFlush := startAuditVolume(writersCtx, cfg.auditVolume, st, auditMeter, clock.Real{}, writers)
+	defer finalAuditVolumeFlush()
 	requested := newReingestQueue(ctx, func(ctx context.Context, lc store.LayerConfig) error {
 		_, err := runner(ctx, lc, nil)
 		return err
@@ -2125,7 +2136,7 @@ func run(ctx context.Context, stop func()) error {
 	// The requested cycles end with ctx; the shutdown waits for them within
 	// the drain deadline, before the store closes.
 	defer requested.wait(cfg.shutdown.deadline())
-	layers.WithTrustPolicyChange(trustPolicyChangeHook(st, cfg.ingestAttest, auditSink, scrubber, requested.request))
+	layers.WithTrustPolicyChange(trustPolicyChangeHook(st, cfg.ingestAttest, countedSink, scrubber, requested.request))
 
 	// §9: fire a §9.1 operational notification when the reingest path above fails
 	// to ingest a layer. Reuses the same NotificationProvider wired into the
@@ -2630,6 +2641,9 @@ type Config struct {
 	// changeEvents is the §7.6 change-event log configuration from
 	// PODIUM_CHANGE_EVENT_POLL_INTERVAL and PODIUM_CHANGE_EVENT_RETENTION.
 	changeEvents changeEventConfig
+	// auditVolume is the §4.7.8 audit-volume flush configuration from
+	// PODIUM_AUDIT_VOLUME_FLUSH_INTERVAL.
+	auditVolume auditVolumeConfig
 	// clientFloor is the §7.2.3 client version floor resolved from the
 	// built-in minimums, PODIUM_CLIENT_MIN_VERSIONS or client_min_versions,
 	// and PODIUM_CLIENT_UPGRADE_MESSAGE or client_upgrade_message.
@@ -2890,7 +2904,7 @@ func (c *Config) Settings() []Setting {
 		{"cohere_api_key", redact(c.cohereAPIKey), source("cohere_api_key", "COHERE_API_KEY")},
 		{"ollama_url", c.ollamaURL, source("ollama_url", "PODIUM_OLLAMA_URL")},
 		{"pii_redaction.enabled", boolStr(c.piiRedaction.Active()), source("pii_redaction.enabled", "PODIUM_PII_REDACTION")},
-	}, append(append(c.usage.settings(), c.changeEvents.settings()...), c.attestationSettings(source)...)...)
+	}, append(append(append(c.usage.settings(), c.changeEvents.settings()...), c.auditVolume.settings()...), c.attestationSettings(source)...)...)
 }
 
 // settingName names the setting a value came from for a refusal message:
@@ -3153,6 +3167,7 @@ func LoadConfig() *Config {
 		semanticOverlap: lint.SemanticConfigFromEnv(envValue, log.Printf),
 		usage:           usageConfigFromEnv(envValue),
 		changeEvents:    changeEventConfigFromEnv(envValue),
+		auditVolume:     auditVolumeConfigFromEnv(envValue),
 		shutdown:        shutdownConfigFromEnv(envValue),
 		sessionPins:     sessionPinConfigFromEnv(envValue),
 		// §13.12 self-embedding model (parsed/surfaced).
@@ -3427,6 +3442,9 @@ func (c *Config) SettingErrors() []error {
 	errs = append(errs, c.clientFloor.errs()...)
 	errs = append(errs, c.usage.errs()...)
 	errs = append(errs, c.changeEvents.errs()...)
+	if c.auditVolume.setting.err != nil {
+		errs = append(errs, c.auditVolume.setting.err)
+	}
 	return append(errs, c.attestation.errs...)
 }
 
@@ -3581,6 +3599,9 @@ func (c *Config) validate() error {
 	}
 	if c.changeEvents.err != nil {
 		return c.changeEvents.err
+	}
+	if c.auditVolume.setting.err != nil {
+		return c.auditVolume.setting.err
 	}
 	if err := c.clientFloor.err(); err != nil {
 		return err

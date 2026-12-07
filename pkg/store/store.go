@@ -1048,6 +1048,22 @@ type Store interface {
 	// DeleteUsageBefore removes the rows of every tenant whose day is before
 	// day, a YYYY-MM-DD date, and returns the number removed.
 	DeleteUsageBefore(ctx context.Context, day string) (int, error)
+
+	// Audit volume (§4.7.8): one count of emitted audit events per tenant
+	// and UTC day, shared by every replica.
+	//
+	// AddAuditVolume adds each day's events to the tenant's stored row of
+	// that day, creating the row when none exists, in one transaction.
+	// Adding is commutative, so replicas that flush to one store produce the
+	// count across every replica. A day that is not a YYYY-MM-DD date or a
+	// negative count returns ErrInvalidAuditVolume and changes nothing.
+	AddAuditVolume(ctx context.Context, tenantID string, days []AuditVolumeDay) error
+	// AuditVolume returns the tenant's stored count for day, a YYYY-MM-DD
+	// date, or 0 when no row exists.
+	AuditVolume(ctx context.Context, tenantID, day string) (int64, error)
+	// DeleteAuditVolumeBefore removes the rows of every tenant whose day is
+	// before day, a YYYY-MM-DD date, and returns the number removed.
+	DeleteAuditVolumeBefore(ctx context.Context, day string) (int, error)
 }
 
 // DataMigrationContentHashFraming names the one-time rewrite of every stored
