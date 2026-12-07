@@ -24,12 +24,13 @@ func storeReadinessCheck(st store.Store, tenantID string) server.ReadinessCheck 
 // objectStoreReadinessSentinel is the key the §13.9 object-store probe
 // reads to confirm the backend answers. The object never has to exist:
 // ErrNotFound means the store responded (reachable); any other error is
-// an outage that downgrades /readyz to not_ready.
+// an outage that makes /readyz report degraded.
 const objectStoreReadinessSentinel = "_podium_readiness_probe"
 
 // objectStoreReadinessCheck returns the §13.9 object-store probe
 // consulted by /readyz. A read that returns ErrNotFound counts as
-// reachable; a transport / credentials error counts as an outage.
+// reachable; a transport / credentials error counts as an outage, which
+// /readyz reports as degraded with object_store in its degraded list.
 func objectStoreReadinessCheck(p objectstore.Provider) server.ReadinessCheck {
 	return func(ctx context.Context) error {
 		_, err := p.Get(ctx, objectStoreReadinessSentinel)

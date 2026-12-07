@@ -62,13 +62,28 @@ high` is rejected.
 
 ## Object-storage outage
 
-**Detection.** Sustained `materialize.*` errors in audit;
-`registry.unavailable` on `load_artifact` and on `artifacts:batchLoad`
-items; `materialize.fetch_failed` on a consumer's fetch of a manifest
-body or a large resource; the object-storage SLA dashboard shows
-degradation.
+**Detection.** `/readyz` returns HTTP 200 with
+`{"mode":"degraded","degraded":["object_store"]}` on every replica that
+cannot read the object store, and the MCP `health` tool and
+`podium status` report `degraded`. Sustained `materialize.*` errors in
+audit; `registry.unavailable` on `load_artifact` and on
+`artifacts:batchLoad` items; `materialize.fetch_failed` on a consumer's
+fetch of a manifest body or a large resource; the object-storage SLA
+dashboard shows degradation.
 
-**Impact.** The registry admits each stored row before it serves the
+**Impact.** Each replica stays in load-balancer rotation, because
+`degraded` answers 200, so the requests below that read no object
+storage keep reaching the registry. A load balancer or readiness probe
+whose timeout is 2 seconds or less gives up on `/readyz` before the
+object-store probe fails, which can take its whole 2-second deadline, and
+every replica leaves rotation together; the Helm chart's readiness probe
+allows 3 seconds.
+A replica whose own path to the object store fails while the other
+replicas reach it reports `degraded` as well and refuses the loads that
+need object storage; take it out of rotation by hand, or match the
+`/readyz` body at the load balancer.
+
+The registry admits each stored row before it serves the
 row's content, and admission reads the object-held bundled-resource
 bodies of the requested row. A full `load_artifact` of an artifact whose
 row holds any object-held bundled-resource body is refused with `registry.unavailable`. A full

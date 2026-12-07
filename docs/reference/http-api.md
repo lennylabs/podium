@@ -2708,13 +2708,24 @@ Reports readiness for load-balancer rotation.
 GET /readyz
 ```
 
-**Response.** `{ "mode": "ready" | "read_only" | "not_ready", "replication_lag_seconds": <n> }`.
+**Response.** `{ "mode": "ready" | "read_only" | "degraded" | "not_ready", "replication_lag_seconds": <n>, "degraded": ["object_store"] }`.
 
-| `mode` | Status | Meaning |
-|:--|:--|:--|
-| `ready` | `200` | The registry stays in rotation. |
-| `read_only` | `200` | The registry stays in rotation. |
-| `not_ready` | `503` | A dependency probe is failing. |
+Each request runs two probes concurrently: a read of the metadata store, and, when an object store is configured, a read of an object that need not exist. Each probe has its own deadline of 2 seconds. A probe that returns an error, or that has not answered when the deadline passes, has failed, so the endpoint answers within about 2 seconds whatever a dependency does. A probe runs at most once at a time: a request that arrives while a probe is still running waits for that run until its own deadline rather than starting another, so a dependency that never answers holds one connection however often the endpoint is checked. The first row of the table below that applies selects the mode.
+
+| `mode` | Status | Condition | Meaning |
+|:--|:--|:--|:--|
+| `not_ready` | `503` | The metadata-store probe failed. | The registry cannot answer catalog requests, and a load balancer takes it out of rotation. |
+| `read_only` | `200` | The registry is in [read-only mode](#read-only-mode). | The registry stays in rotation to serve reads and refuses writes. |
+| `degraded` | `200` | The object-store probe failed. | The registry stays in rotation. Searches, full loads of artifacts whose bundled resources are all inline and whose manifest document is within the 256 KiB inline cutoff, HEAD revalidations, and conditional GETs whose `If-None-Match` matches succeed. A load that needs object storage fails with `registry.unavailable`. |
+| `ready` | `200` | Otherwise. | The registry stays in rotation. |
+
+`replication_lag_seconds` is the observed replication lag, `0` with no read replica. `degraded` names each failed dependency that the registry serves through. `object_store` is the only such dependency. The list appears in every mode, so a `read_only` or `not_ready` body names a failed object store as well, and the body carries no `degraded` member when the object-store probe succeeded or no object store is configured.
+
+The endpoint probes no other dependency. A failure of the vector backend, the embedding provider, the identity provider, an audit destination, an outbound webhook receiver, or a Git provider leaves the mode unchanged.
+
+A replica whose own path to the object store fails while other replicas reach it also reports `degraded` and stays in rotation, and it refuses the loads that need object storage. The registry cannot tell that case from an outage of the shared object store, which fails every replica at once. A load balancer that matches the response body can take a `degraded` replica out of rotation.
+
+Give the health check of a load balancer or a Kubernetes readiness probe a timeout above 2 seconds. A failing object-store probe can take the whole deadline, because the S3 client retries a refused connection and an object store that stops answering never replies, so a shorter timeout gives up on the request and every replica leaves rotation together. The Helm chart's readiness probe allows 3 seconds.
 
 ---
 

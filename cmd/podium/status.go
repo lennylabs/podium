@@ -95,6 +95,9 @@ func statusCmd(args []string) int {
 		if resp != nil {
 			_ = resp.Body.Close()
 		}
+		if line, ok := readinessLine(registry); ok {
+			fmt.Printf("readiness:          %s\n", line)
+		}
 
 		// §3.5: podium status surfaces the same scope-preview aggregate
 		// counts the MCP server, SDK, and podium sync expose, for human
@@ -148,6 +151,46 @@ func decodeHealthMode(resp *http.Response) string {
 		return ""
 	}
 	return body.Mode
+}
+
+// readinessProbeTimeout bounds the /readyz probe of `podium status`. It
+// exceeds the registry's 2-second §13.9 probe deadline, as the Helm chart's
+// readiness probe timeout does.
+const readinessProbeTimeout = 3 * time.Second
+
+// readinessLine probes <registry>/readyz and renders its mode followed by
+// the names in its degraded list, such as "degraded (object_store)", or
+// the HTTP status when the answer carries no readable mode. Spec: §13.9.
+// It reports false when the registry did not answer, which the
+// reachability line already shows. Like /healthz, the probe sends no
+// client header.
+//
+// The probe has its own readinessProbeTimeout rather than the remainder of
+// the /healthz budget: a degraded registry takes the whole 2-second probe
+// deadline to answer, which is the state this line exists to show.
+func readinessLine(registry string) (string, bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), readinessProbeTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, registry+"/readyz", nil)
+	if err != nil {
+		return "", false
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return "", false
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var body struct {
+		Mode     string   `json:"mode"`
+		Degraded []string `json:"degraded"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil || body.Mode == "" {
+		return fmt.Sprintf("HTTP %d", resp.StatusCode), true
+	}
+	if len(body.Degraded) == 0 {
+		return body.Mode, true
+	}
+	return fmt.Sprintf("%s (%s)", body.Mode, strings.Join(body.Degraded, ", ")), true
 }
 
 // maskedToken returns the first eight chars of a JWT followed by

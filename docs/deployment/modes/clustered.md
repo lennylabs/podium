@@ -29,7 +29,7 @@ The clustered deployment mode runs the standard stack: Podium registry replicas 
 
 ## What clustered adds over single node
 
-A clustered deployment runs several registry replicas against one Postgres store and one object store, so the registry stays available when a replica fails. On Postgres, each org has its own schema, and cross-org tables use row-level security. A single node runs one process, and its SQLite store scopes each row by its tenant without schema-per-org isolation.
+A clustered deployment runs several registry replicas against one Postgres store and one object store, so the registry stays available when a replica fails. During an object-store outage each replica's `/readyz` answers `200` with `mode: degraded`, so the load balancer keeps every replica in rotation for searches, inline loads, and cache revalidations, and only the loads that need object storage fail. A load balancer's health-check timeout must exceed 2 seconds for this, as [the `/readyz` reference](../../reference/http-api#readyz) describes. On Postgres, each org has its own schema, and cross-org tables use row-level security. A single node runs one process, and its SQLite store scopes each row by its tenant without schema-per-org isolation.
 
 The governance features below run on a clustered deployment. Each of them also runs on a single-node deployment once it is configured for it.
 
