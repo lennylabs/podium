@@ -285,6 +285,7 @@ func TestClientFloor_StandaloneAndStandardAgree(t *testing.T) {
 		{"/v1/search_artifacts?query=welcome", "name=sdk&version=0.8.0-rc.2"},
 		{"/v1/search_artifacts?query=welcome", "name=cli&version=0.8.0"},
 		{"/v1/search_artifacts?query=welcome", "name=mcp&version=0.1.0"},
+		{"/v1/search_artifacts?query=welcome", "name=mcp&version=v0.7.0"},
 		{"/v1/search_artifacts?query=welcome", ""},
 		{"/v1/load_domain", "name=cli&version=0.1.0"},
 		{"/healthz", "name=cli&version=0.1.0"},
@@ -306,7 +307,7 @@ func TestClientFloor_StandaloneAndStandardAgree(t *testing.T) {
 		// A release from 0.8.0 on carries a built-in mcp minimum, which
 		// refuses the 0.1.0 MCP server on both registries.
 		builtinMCP := clientfloor.BuiltinMinimums()["mcp"] != ""
-		wantRefused := r.client == "name=cli&version=0.7.0" || r.client == "name=sdk&version=0.8.0-rc.1" || (r.path == "/v1/load_domain") || (builtinMCP && r.client == "name=mcp&version=0.1.0")
+		wantRefused := r.client == "name=cli&version=0.7.0" || r.client == "name=sdk&version=0.8.0-rc.1" || (r.path == "/v1/load_domain") || (builtinMCP && (r.client == "name=mcp&version=0.1.0" || r.client == "name=mcp&version=v0.7.0"))
 		if refused != wantRefused {
 			t.Errorf("%s %q: refused = %v, want %v (%d %s)", r.path, r.client, refused, wantRefused, s1, b1)
 		}

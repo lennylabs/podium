@@ -198,7 +198,7 @@ The registry refuses a request when each of the following holds:
 
 - The `X-Podium-Client` value is not ignored or treated as absent under the rules above.
 - The sanitized `name` is `cli`, `mcp`, or `sdk`, and that name has a minimum.
-- The sanitized `version` is a Semantic Versioning 2.0.0 version with no leading `v`.
+- The sanitized `version`, read without one leading `v` or `V`, is a Semantic Versioning 2.0.0 version. A release binary reports the name of its tag, such as `v0.7.0`, which the registry reads as `0.7.0`.
 - That version is lower than the minimum by Semantic Versioning precedence. A pre-release is lower than its release, so `0.8.0-rc.1` is lower than `0.8.0`.
 
 Every other request is admitted, including one with no header, another client name, no `version`, or a version that does not parse. `/healthz`, `/readyz`, `/metrics`, the web UI under `/app/`, the redirect from `/`, and the routes under `/v1/ui/` are admitted whatever the header carries.

@@ -197,7 +197,7 @@ func (p *Policy) Check(header string) (Refusal, bool) {
 	if !ok {
 		return Refusal{}, false
 	}
-	v, err := version.ParseSemver(c.Version)
+	v, err := version.ParseSemver(reportedVersion(c.Version))
 	if err != nil || version.ComparePrecedence(v, m.parsed) >= 0 {
 		return Refusal{}, false
 	}
@@ -207,6 +207,20 @@ func (p *Policy) Check(header string) (Refusal, bool) {
 		Minimum: m.text,
 		Message: p.render(c.Version, m.text),
 	}, true
+}
+
+// reportedVersion returns a client's reported version without one leading
+// v or V. A release binary's buildinfo.Version is the name of its tag, such
+// as v0.7.0, so without this a minimum would never refuse a released
+// podium-mcp or podium CLI: the floor admits a version that does not parse.
+// Only one prefix is removed, so vv0.7.0 still does not parse.
+//
+// Spec: §7.2.3
+func reportedVersion(v string) string {
+	if strings.HasPrefix(v, "v") || strings.HasPrefix(v, "V") {
+		return v[1:]
+	}
+	return v
 }
 
 // render substitutes the reported version and the effective minimum into
