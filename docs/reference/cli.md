@@ -1947,6 +1947,7 @@ podium admin erase <user-id> --salt <salt> --local --operator <admin-id> [--audi
 
 Registry form:
 
+- The registry form also replaces the user's identity in the change events the registry keeps for the tenant and removes their groups. It matches the user ID and the identities the tenant's audit records pair with it. The local form does not reach the change events.
 - On a registry started with `PODIUM_MULTI_TENANT=true`, the registry form acts in the tenant the caller's organization selects and redacts only that tenant's audit records.
 - A registry in public mode admits the request only with its operator token. The command sends `PODIUM_OPERATOR_TOKEN` from its environment in the `X-Podium-Operator-Token` header, and the registry answers `403 auth.forbidden` when the variable is unset or holds another value.
 - Records that carry no tenant are left unchanged, and the response reports nothing about them. When the list names a file destination, the local form redacts them in that file. Otherwise the receiving system owns their redaction (see [Retention and erasure](audit-events#retention-and-erasure)).

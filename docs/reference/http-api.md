@@ -2231,7 +2231,7 @@ GET /v1/events?type={event}&type={event}&after={id}
 
 A caller that reconnects, to any replica, passes the `id` of the last event it received as `after`. The stream then delivers the events recorded after that event, oldest first, followed by the events recorded later, and repeats none up to and including the named one.
 
-The registry keeps each event for `PODIUM_CHANGE_EVENT_RETENTION`, 24 hours by default. When it no longer holds the named event, because the retention passed or the `id` is not an event of the caller's tenant, the stream's first line is `{"event":"_resync"}`, and the stream continues with the events recorded after it opened. A caller that receives `_resync` re-reads the state it follows, because events after its last `id` can be missing. The registry also sends `_resync` to a caller whose unread events expired before it read them.
+The registry keeps each event for `PODIUM_CHANGE_EVENT_RETENTION`, 24 hours by default. When it no longer holds the named event, because the retention passed or the `id` is not an event of the caller's tenant, the stream's first line is `{"event":"_resync"}`, and the stream continues with the events recorded after it opened. A caller that receives `_resync` re-reads the state it follows, because events after its last `id` can be missing. The registry also sends `_resync` to an open stream whose unread events expired before it read them, for example because its replica could not read the record for longer than the retention.
 
 **Visibility.**
 

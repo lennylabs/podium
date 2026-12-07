@@ -480,7 +480,7 @@ The registry records each change event in its metadata store, and every replica 
 | Variable | Type | Default | Description |
 |:--|:--|:--|:--|
 | `PODIUM_CHANGE_EVENT_POLL_INTERVAL` | duration | `1s` | Interval at which each registry replica reads the events that other replicas recorded, at least `100ms`. A replica delivers the events it records itself without waiting for the next read. Read by the registry only. |
-| `PODIUM_CHANGE_EVENT_RETENTION` | duration | `24h` | How long the registry keeps a recorded event, at least `1m`. A stream resumes after an event only while the registry keeps it. Every replica deletes older events at startup and every minute. Read by the registry only. |
+| `PODIUM_CHANGE_EVENT_RETENTION` | duration | `24h` | How long the registry keeps a recorded event, at least `1m`. A stream resumes after an event only while the registry keeps it. Every replica deletes older events at startup and every minute. The record time and the deletion cutoff come from the metadata store's clock, the database clock on Postgres and the registry host's clock on SQLite, so a replica whose own clock is off deletes no event early. Read by the registry only. |
 
 ## Client versions
 

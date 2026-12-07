@@ -23016,8 +23016,8 @@ container `ha-F-s179-haproxy`.
    ```
 
    **Expect.** The resume prints `{"event":"_resync"}`, and a replica log
-   holds a `change events: retention sweep removed <n> events recorded before
-   <time>` line. The last start prints a refusal that names
+   holds a `change events: retention sweep removed <n> events recorded more
+   than 1m0s ago` line. The last start prints a refusal that names
    `config.invalid: PODIUM_CHANGE_EVENT_RETENTION must be a duration of at
    least 1m` and `exit=1`, without binding 8795.
 
