@@ -2,6 +2,7 @@ package server_test
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"sync/atomic"
 	"testing"
@@ -19,16 +20,17 @@ func TestReadyz_DrainingIsNotReadyWhateverTheProbes(t *testing.T) {
 	t.Parallel()
 	var draining atomic.Bool
 	ts, mode := newHealthFixture(t,
-		server.WithReadinessChecks(func(context.Context) error { return nil }),
+		server.WithStoreReadiness(func(context.Context) error { return nil }),
+		server.WithDegradingReadiness(server.DependencyObjectStore, func(context.Context) error { return errors.New("object store down") }),
 		server.WithDraining(draining.Load))
-	if status, body := readReadyz(t, ts.URL); status != http.StatusOK || body.Mode != "ready" {
-		t.Fatalf("/readyz before the drain = %d %q; want 200 ready", status, body.Mode)
+	if status, body := readReadyz(t, ts.URL); status != http.StatusOK || body.Mode != "degraded" {
+		t.Fatalf("/readyz before the drain = %d %q; want 200 degraded", status, body.Mode)
 	}
 	draining.Store(true)
 	for _, m := range []server.Mode{server.ModeReady, server.ModeReadOnly} {
 		mode.Set(m)
-		if status, body := readReadyz(t, ts.URL); status != http.StatusServiceUnavailable || body.Mode != "not_ready" {
-			t.Errorf("/readyz while draining in %s = %d %q; want 503 not_ready", m, status, body.Mode)
+		if status, body := readReadyz(t, ts.URL); status != http.StatusServiceUnavailable || body.Mode != "not_ready" || len(body.Degraded) != 0 {
+			t.Errorf("/readyz while draining in %s = %d %q degraded %v; want 503 not_ready with no degraded list", m, status, body.Mode, body.Degraded)
 		}
 	}
 	mode.Set(server.ModeReady)
@@ -41,8 +43,8 @@ func TestReadyz_DrainingIsNotReadyWhateverTheProbes(t *testing.T) {
 		t.Errorf("/healthz while draining = %d; want 200", resp.StatusCode)
 	}
 	draining.Store(false)
-	if status, body := readReadyz(t, ts.URL); status != http.StatusOK || body.Mode != "ready" {
-		t.Errorf("/readyz after the drain state clears = %d %q; want 200 ready", status, body.Mode)
+	if status, body := readReadyz(t, ts.URL); status != http.StatusOK || body.Mode != "degraded" {
+		t.Errorf("/readyz after the drain state clears = %d %q; want the probes' 200 degraded", status, body.Mode)
 	}
 }
 
@@ -54,7 +56,12 @@ func TestReadyz_DrainingRunsNoProbe(t *testing.T) {
 	var draining atomic.Bool
 	draining.Store(true)
 	ts, _ := newHealthFixture(t,
-		server.WithReadinessChecks(func(ctx context.Context) error {
+		server.WithStoreReadiness(func(ctx context.Context) error {
+			probes.Add(1)
+			<-ctx.Done()
+			return ctx.Err()
+		}),
+		server.WithDegradingReadiness(server.DependencyObjectStore, func(ctx context.Context) error {
 			probes.Add(1)
 			<-ctx.Done()
 			return ctx.Err()

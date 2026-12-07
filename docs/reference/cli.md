@@ -211,10 +211,11 @@ podium status [--registry <url>]
 |:--|:--|
 | `--registry <url>` | Registry for this run. When unset, the registry resolves from `PODIUM_REGISTRY` and then the merged `sync.yaml`. |
 
-The summary covers the resolved registry, harness, cache directory, cache mode, overlay path, identity provider, masked session token, and tenant. For a server-source registry, the command also probes `/healthz` and prints the following:
+The summary covers the resolved registry, harness, cache directory, cache mode, overlay path, identity provider, masked session token, and tenant. For a server-source registry, the command also probes `/healthz` and `/readyz` and prints the following:
 
 - reachability;
 - the registry mode the health response reports;
+- the readiness mode `/readyz` reports, followed by the dependencies it names as degraded, such as `readiness:          degraded (object_store)`, or the HTTP status when the response carries no mode;
 - the scope-preview aggregate counts;
 - whether a keychain token is present.
 

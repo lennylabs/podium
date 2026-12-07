@@ -370,6 +370,7 @@ rm -rf "$WORK"
 | S163 | `podium-mcp` requires `PODIUM_MATERIALIZE_ROOT`, and `load_artifact` takes no destination | standalone | none | none | none |
 | S171 | A stopping replica drops out of readiness before it closes its listener, so a rolling restart and a rolling binary replacement behind a load balancer fail no request | standard | none | none | Postgres (Docker), HAProxy (Docker) |
 | S172 | The Helm chart's disruption controls keep a rollout, an image upgrade, a concurrent node drain, and a pod deletion request-clean | standard | none | none | kind, Helm, Docker |
+| S175 | An object-store outage keeps every replica in rotation | standard | none | pgvector | Docker: dedicated Postgres, MinIO, and HAProxy containers |
 
 ---
 
@@ -23321,6 +23322,248 @@ version.
 ```bash
 kind delete cluster --name ha-a --kubeconfig "$KUBECONFIG"
 docker rmi podium-ha-a:a podium-ha-a:b > /dev/null
+rm -rf "$WORK"
+```
+
+---
+
+## S175: An object-store outage keeps every replica in rotation
+
+**Goal.** Validate that two replicas behind a health-checking load balancer
+stay in rotation while their shared object store is down, answer the requests
+that need no object storage, refuse the loads that do, and report the
+`degraded` readiness mode on `/readyz`, in `podium status`, and in the MCP
+`health` tool.
+
+**Covers.** The `degraded` mode of `/readyz` and its `degraded` list, the
+2-second probe deadline against an object store that stops answering, the
+readiness line of `podium status`, the `degraded` mode of the MCP `health`
+tool, and recovery without a restart.
+
+**Prerequisites.** Docker with the `pgvector/pgvector:pg16` image, the
+`pgsty/minio` and `pgsty/mc` images that `docker-compose.yml` pins by digest,
+and the `haproxy:3.0.5` image. Skip if Docker is absent. The scenario starts
+its own containers, named from `S175P` (default `podium-s175`) and the shell's
+PID: Postgres on 127.0.0.1:8740, MinIO on 127.0.0.1:8741, and HAProxy on
+127.0.0.1:8730 with its statistics page on 127.0.0.1:8731. The HAProxy
+container reaches the registries through `host.docker.internal`, which Docker
+Desktop forwards to services bound on the host's loopback interface. The
+registries bind 127.0.0.1:8735 and 127.0.0.1:8736. It never runs `docker
+compose` and never stops `podium-postgres` or `podium-minio`. Step 5 needs
+the `podiumtest` build of `podium-mcp` from the isolation section.
+
+**Steps.**
+
+1. Run the isolation block and the `podiumtest` block for `podium-mcp`.
+2. Start the stores and the load balancer. HAProxy checks `/readyz` every
+   second, marks a backend down after two failed checks, and allows each
+   check 3 seconds, which exceeds the registry's 2-second probe deadline.
+
+   ```bash
+   S175P="${S175P:-podium-s175}"
+   PG="$S175P-pg-$$" S3="$S175P-minio-$$" LB="$S175P-lb-$$"
+   MINIO_IMAGE=pgsty/minio:RELEASE.2026-08-04T00-00-00Z@sha256:b6bfe7239bfc83fb90d31612d9704d86039dd714f7904b3f1ad68f211e602372
+   MC_IMAGE=pgsty/mc:RELEASE.2026-09-16T00-00-00Z@sha256:cfc83108c3abb371f8fb84d99c1fdc88f8c237e022409b0081fb7c0a3be634dd
+   docker run -d --name "$PG" -e POSTGRES_USER=podium -e POSTGRES_PASSWORD=podium -e POSTGRES_DB=podium \
+     -p 127.0.0.1:8740:5432 pgvector/pgvector:pg16 > /dev/null
+   docker run -d --name "$S3" -e MINIO_ROOT_USER=minioadmin -e MINIO_ROOT_PASSWORD=minioadmin \
+     -p 127.0.0.1:8741:9000 "$MINIO_IMAGE" server /data > /dev/null
+   until docker exec "$PG" pg_isready -U podium -d podium -q; do sleep 1; done; sleep 2
+   until curl -sf -o /dev/null http://127.0.0.1:8741/minio/health/ready; do sleep 1; done
+   docker run --rm --network "container:$S3" --entrypoint /bin/sh "$MC_IMAGE" \
+     -c 'mc alias set m http://127.0.0.1:9000 minioadmin minioadmin > /dev/null && mc mb m/podium'
+   cat > "$WORK/haproxy.cfg" <<'CFG'
+   defaults
+     mode http
+     timeout connect 2s
+     timeout client 30s
+     timeout server 30s
+     timeout check 3s
+     retries 0
+   frontend fe
+     bind :8730
+     default_backend registry
+   backend registry
+     balance roundrobin
+     option httpchk GET /readyz
+     http-check expect status 200
+     default-server inter 1s fall 2 rise 2
+     server a host.docker.internal:8735 check
+     server b host.docker.internal:8736 check
+   listen stats
+     bind :8731
+     stats enable
+     stats uri /stats
+   CFG
+   docker run -d --name "$LB" -p 127.0.0.1:8730:8730 -p 127.0.0.1:8731:8731 \
+     -v "$WORK/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro" haproxy:3.0.5 > /dev/null
+   lbstate() { curl -s 'http://127.0.0.1:8731/stats;csv' | awk -F, '$1=="registry" && ($2=="a" || $2=="b") {print $2, $18}'; }
+   readyz() {
+     for p in 8735 8736; do
+       code="$(curl -s -o "$WORK/readyz.json" -w '%{http_code} %{time_total}s' "http://127.0.0.1:$p/readyz")"
+       echo "$p $code $(tr -d ' \n' < "$WORK/readyz.json")"
+     done
+   }
+   ```
+
+   **Expect.** The bucket step prints ``Bucket created successfully
+   `m/podium`.``, and `docker ps --filter "name=$S175P-"` lists the three
+   containers with a status that begins `Up`.
+
+3. Author a layer with one inline skill and one skill whose resource exceeds
+   the 256 KiB inline cutoff, and start two replicas on the same store.
+   `PODIUM_NO_EMBEDDINGS=true` keeps search BM25-only, so no embedding
+   provider is needed.
+
+   ```bash
+   export PODIUM_REGISTRY_STORE=postgres PODIUM_OBJECT_STORE=s3 PODIUM_VECTOR_BACKEND=pgvector PODIUM_NO_EMBEDDINGS=true
+   export PODIUM_POSTGRES_DSN="postgres://podium:podium@127.0.0.1:8740/podium?sslmode=disable"
+   export PODIUM_S3_ENDPOINT=http://127.0.0.1:8741 PODIUM_S3_BUCKET=podium PODIUM_S3_REGION=us-east-1 \
+     PODIUM_S3_ACCESS_KEY_ID=minioadmin PODIUM_S3_SECRET_ACCESS_KEY=minioadmin PODIUM_S3_FORCE_PATH_STYLE=true
+   unset PODIUM_PGVECTOR_DSN
+   podium artifact scaffold --type skill --description "Checklist for the month-end close" "$WORK/reg/checklist"
+   podium artifact scaffold --type skill --description "Variance analysis after the month-end close" "$WORK/reg/variance"
+   head -c 400000 /dev/urandom | base64 > "$WORK/reg/variance/big-template.txt"
+   podium serve --strict --layer-path "$WORK/reg" --bind 127.0.0.1:8735 > "$WORK/a.log" 2>&1 &
+   SRV=$!
+   curl -s --retry 60 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:8735/healthz
+   server_alive "$SRV" "$WORK/a.log"
+   podium serve --strict --layer-path "$WORK/reg" --bind 127.0.0.1:8736 > "$WORK/b.log" 2>&1 &
+   SRV2=$!
+   curl -s --retry 60 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:8736/healthz
+   server_alive "$SRV2" "$WORK/b.log"
+   sleep 3
+   readyz
+   lbstate
+   export URL=http://127.0.0.1:8730
+   ETAG="$(curl -sI "$URL/v1/load_artifact?id=variance" | tr -d '\r' | awk 'tolower($1)=="etag:" {print $2}')"
+   echo "etag=$ETAG"
+   curl -s "$URL/v1/load_artifact?id=variance" \
+     | python3 -c 'import sys,json; d=json.load(sys.stdin); print("large:", sorted((d.get("large_resources") or {}).keys()))'
+   ```
+
+   **Expect.** `readyz` prints one line per replica, such as
+   `8735 200 0.004s {"mode":"ready","replication_lag_seconds":0}`: status
+   `200`, mode `ready`, and no `degraded` member. `lbstate` prints `a UP` and
+   `b UP`. `etag=` names a quoted
+   entity tag, and the load lists `big-template.txt` under `large:`, so the
+   `variance` skill's resource lives in the object store.
+
+4. Start a load generator through HAProxy that runs a search and a load of
+   the inline skill every 200 ms and records each status code with the
+   request and the time. Then stop MinIO and read what each replica and the
+   load balancer report.
+
+   ```bash
+   touch "$WORK/load.on"
+   ( while [ -e "$WORK/load.on" ]; do
+       curl -s -o /dev/null -w "%{http_code} search $(date +%T)\n" "$URL/v1/search_artifacts?query=checklist"
+       curl -s -o /dev/null -w "%{http_code} load $(date +%T)\n" "$URL/v1/load_artifact?id=checklist"
+       sleep 0.2
+     done ) > "$WORK/load.codes" 2>&1 &
+   LOAD=$!
+   docker stop "$S3" > /dev/null
+   sleep 5
+   readyz
+   curl -s -o /dev/null -w 'healthz %{http_code}\n' http://127.0.0.1:8735/healthz
+   lbstate
+   curl -s -o /dev/null -w 'search %{http_code}\n' "$URL/v1/search_artifacts?query=variance"
+   curl -s -o /dev/null -w 'inline load %{http_code}\n' "$URL/v1/load_artifact?id=checklist"
+   curl -sI -o /dev/null -w 'HEAD %{http_code}\n' "$URL/v1/load_artifact?id=variance"
+   curl -s -o /dev/null -w 'conditional GET %{http_code}\n' -H "If-None-Match: $ETAG" "$URL/v1/load_artifact?id=variance"
+   curl -s -o "$WORK/held.json" -w 'object-held load %{http_code} ' "$URL/v1/load_artifact?id=variance"
+   python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["code"])' "$WORK/held.json"
+   podium status --registry "$URL" | grep -E '^(reachability|registry mode|readiness):'
+   ```
+
+   **Expect.**
+   - Each `readyz` line shows status `200` and
+     `{"mode":"degraded","replication_lag_seconds":0,"degraded":["object_store"]}`,
+     and `/healthz` answers `healthz 200`.
+   - `lbstate` prints `a UP` and `b UP`: both replicas stay in rotation.
+   - `search 200`, `inline load 200`, `HEAD 200`, and `conditional GET 304`,
+     because these requests read no object storage.
+   - The full load of `variance` prints `object-held load 500
+     registry.unavailable`, because the load needs the object store.
+   - Each `readyz` line takes at most about 2 seconds. The object-store
+     probe of the S3 client retries a refused connection until the probe's
+     2-second deadline, and a request that arrives while a probe call is in
+     flight, such as one an HAProxy check started, waits for that call and
+     answers sooner. The 3-second check timeout outlasts the deadline.
+   - `podium status` prints `reachability:       OK`,
+     `registry mode:      ready`, and
+     `readiness:          degraded (object_store)`.
+
+5. Read the MCP `health` tool against one replica. `podium-mcp` refuses to
+   start without `PODIUM_MATERIALIZE_ROOT`, and `none` selects content-only
+   loads that write no file, which a `health` call does not need.
+
+   ```bash
+   printf '%s\n%s\n' \
+     '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"m","version":"0"}}}' \
+     '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"health","arguments":{}}}' \
+     | PODIUM_REGISTRY=http://127.0.0.1:8735 PODIUM_VERIFY_SIGNATURES=always PODIUM_MATERIALIZE_ROOT=none podium-mcp 2>/dev/null \
+     | python3 -c 'import sys,json
+   for line in sys.stdin:
+       m = json.loads(line)
+       if m.get("id") == 2:
+           r = m["result"]["structuredContent"]
+           print(r["connected"], r["mode"], r.get("degraded"))'
+   ```
+
+   **Expect.** `True degraded ['object_store']`.
+
+6. Start MinIO again and confirm both replicas recover with no restart.
+
+   ```bash
+   docker start "$S3" > /dev/null
+   until curl -sf -o /dev/null http://127.0.0.1:8741/minio/health/ready; do sleep 1; done
+   sleep 2
+   readyz
+   curl -s -o /dev/null -w 'object-held load %{http_code}\n' "$URL/v1/load_artifact?id=variance"
+   podium status --registry "$URL" | grep '^readiness:'
+   ```
+
+   **Expect.** Each `readyz` line shows status `200` and
+   `{"mode":"ready","replication_lag_seconds":0}` with no `degraded` member,
+   then `object-held load 200` and `readiness:          ready`.
+
+7. Pause MinIO, which keeps its port open and answers nothing, and time
+   `/readyz` on each replica.
+
+   ```bash
+   docker pause "$S3" > /dev/null
+   sleep 3
+   readyz
+   lbstate
+   docker unpause "$S3" > /dev/null
+   rm -f "$WORK/load.on"; wait "$LOAD" 2>/dev/null
+   echo "requests=$(wc -l < "$WORK/load.codes" | tr -d ' ') non-2xx=$(grep -vc '^2' "$WORK/load.codes")"
+   grep -v '^2' "$WORK/load.codes"
+   ```
+
+   **Expect.** Each `readyz` line shows status `200`, a time of at most about
+   2 seconds (shorter when the request joins a probe call an HAProxy check
+   started), and
+   `{"mode":"degraded","replication_lag_seconds":0,"degraded":["object_store"]}`,
+   because the object-store probe fails at its 2-second deadline. `lbstate` prints `a UP`
+   and `b UP`, because the check timeout of 3 seconds outlasts the probe. The
+   load generator reports a `requests=` count above 0 and `non-2xx=0`, and
+   the last command prints nothing. A non-2xx line names the status, the
+   request, and the time; compare the time with the server logs `a.log` and
+   `b.log` before the cleanup removes them.
+
+Sources: the `/readyz` section of `docs/reference/http-api.md`, the
+object-storage outage entry of `deploy/runbook.md`, the `podium status`
+section of `docs/reference/cli.md`, and the `health` entry of
+`docs/getting-started/concepts.md`.
+
+**Cleanup.**
+
+```bash
+rm -f "$WORK/load.on"
+kill "$SRV" "$SRV2" 2>/dev/null; wait "$SRV" "$SRV2" 2>/dev/null
+docker rm -f "$PG" "$S3" "$LB" > /dev/null
 rm -rf "$WORK"
 ```
 

@@ -39,7 +39,7 @@ The following values select what the registry runs. The defaults are those in `v
 | `strategy.type` | `RollingUpdate` | The Deployment strategy, `RollingUpdate` or `Recreate`. |
 | `strategy.rollingUpdate.maxSurge` and `strategy.rollingUpdate.maxUnavailable` | `25%` and `0` | The rolling update's surge and unavailability. A render that sets both to zero fails. |
 | `startupProbe.periodSeconds` and `startupProbe.failureThreshold` | `10` and `90` | The startup budget, fifteen minutes by default. |
-| `readinessProbe.periodSeconds`, `readinessProbe.timeoutSeconds`, and `readinessProbe.failureThreshold` | `5`, `3`, and `2` | The readiness probe on `/readyz`. |
+| `readinessProbe.periodSeconds`, `readinessProbe.timeoutSeconds`, and `readinessProbe.failureThreshold` | `5`, `3`, and `2` | The readiness probe on `/readyz`. The registry answers within its 2-second probe deadline, with `200` and `mode: degraded` while the object store is down, so a timeout above 2 keeps each pod in the Service through an object-store outage. |
 | `shutdown.drainDelaySeconds` and `shutdown.timeoutSeconds` | `5` and `15` | The registry's drain delay and shutdown deadline in whole seconds, which also set the pod's grace period. [Stopping and rolling out](#stopping-and-rolling-out) describes them. |
 | `podDisruptionBudget.enabled` and `podDisruptionBudget.maxUnavailable` | `true` and `1` | A PodDisruptionBudget over the registry pods when `replicaCount` is 2 or more. |
 | `topologySpread.enabled` and `topologySpread.topologyKey` | `true` and `kubernetes.io/hostname` | A topology spread constraint that asks the scheduler to prefer different nodes for the registry pods. |

@@ -204,11 +204,14 @@ startupProbe:
   periodSeconds: 10
   failureThreshold: 90
 
-# The readiness probe on /readyz. The timeout is longer than the registry's
-# 2-second bound on its dependency probes, so a dependency that stops answering
-# yields an answer before the kubelet gives up on the request. With the
-# defaults a replica leaves the Service's endpoints about 10 seconds after
-# /readyz starts failing.
+# Readiness probe on /readyz. The registry runs each readiness probe under a
+# 2-second deadline and answers 200 degraded when the object store fails, so a
+# pod stays in the Service for the requests that need no object storage. The
+# timeout has to exceed that deadline: a failing object-store probe can take
+# the whole 2 seconds, so with the kubelet's 1-second default the probe would
+# time out and take every pod out of the Service. With the period and the
+# failure threshold below, a replica leaves the Service's endpoints about 10
+# seconds after /readyz starts answering 503.
 readinessProbe:
   periodSeconds: 5
   timeoutSeconds: 3
