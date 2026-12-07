@@ -233,15 +233,16 @@ func TestChangeEvents_ResyncAndMalformedAfter(t *testing.T) {
 	mem := seedEventsStore(t)
 	reps := newEventReplicas(t, mem, 1)
 	ctx := context.Background()
-	other := store.ChangeEvent{ID: store.NewChangeEventID(), TenantID: "B", Type: "artifact.published", RecordedAt: time.Now()}
-	if _, err := mem.RecordChangeEvent(ctx, other); err != nil {
-		t.Fatal(err)
-	}
-	old := store.ChangeEvent{ID: store.NewChangeEventID(), TenantID: "t", Type: "artifact.published", RecordedAt: time.Now().Add(-48 * time.Hour)}
+	old := store.ChangeEvent{ID: store.NewChangeEventID(), TenantID: "t", Type: "artifact.published"}
 	if _, err := mem.RecordChangeEvent(ctx, old); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := mem.DeleteChangeEventsBefore(ctx, time.Now().Add(-24*time.Hour)); err != nil {
+	time.Sleep(2 * time.Millisecond)
+	if _, err := mem.DeleteExpiredChangeEvents(ctx, time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	other := store.ChangeEvent{ID: store.NewChangeEventID(), TenantID: "B", Type: "artifact.published"}
+	if _, err := mem.RecordChangeEvent(ctx, other); err != nil {
 		t.Fatal(err)
 	}
 	for name, after := range map[string]string{
@@ -271,19 +272,37 @@ func TestChangeEvents_ResyncAndMalformedAfter(t *testing.T) {
 // faultLog fails the change-event log methods it is armed for.
 type faultLog struct {
 	store.Store
-	mu       sync.Mutex
-	failHead bool
-	failRec  bool
+	mu         sync.Mutex
+	failHead   bool
+	failRec    bool
+	failLookup bool
 }
 
-func (f *faultLog) ChangeEventHead(ctx context.Context) (int64, error) {
+func (f *faultLog) ChangeEventBounds(ctx context.Context) (int64, int64, error) {
 	f.mu.Lock()
 	fail := f.failHead
 	f.mu.Unlock()
 	if fail {
-		return 0, errors.New("head unreadable")
+		return 0, 0, errors.New("head unreadable")
 	}
-	return f.Store.ChangeEventHead(ctx)
+	return f.Store.ChangeEventBounds(ctx)
+}
+
+func (f *faultLog) LookupChangeEvent(ctx context.Context, tenant, id string) (int64, bool, error) {
+	f.mu.Lock()
+	fail := f.failLookup
+	f.mu.Unlock()
+	if fail {
+		return 0, false, errors.New("lookup failed")
+	}
+	return f.Store.LookupChangeEvent(ctx, tenant, id)
+}
+
+// arm sets the faults under the mutex.
+func (f *faultLog) arm(head, rec, lookup bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.failHead, f.failRec, f.failLookup = head, rec, lookup
 }
 
 func (f *faultLog) RecordChangeEvent(ctx context.Context, ev store.ChangeEvent) (int64, error) {
@@ -514,7 +533,7 @@ func TestChangeEvents_SlowSubscriberResyncsAfterRetention(t *testing.T) {
 		publishArtifact(srv, pubScope, id)
 	}
 	time.Sleep(100 * time.Millisecond)
-	if _, err := mem.DeleteChangeEventsBefore(context.Background(), time.Now().Add(time.Hour)); err != nil {
+	if _, err := mem.DeleteExpiredChangeEvents(context.Background(), 0); err != nil {
 		t.Fatal(err)
 	}
 	close(w.release)
@@ -564,5 +583,306 @@ func TestChangeEvents_MethodNotAllowed(t *testing.T) {
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusMethodNotAllowed {
 		t.Fatalf("POST /v1/events = %d, want 405", resp.StatusCode)
+	}
+}
+
+// noFlushWriter is a ResponseWriter that cannot stream.
+type noFlushWriter struct {
+	header http.Header
+	status int
+	body   bytes.Buffer
+}
+
+func (w *noFlushWriter) Header() http.Header         { return w.header }
+func (w *noFlushWriter) WriteHeader(code int)        { w.status = code }
+func (w *noFlushWriter) Write(p []byte) (int, error) { return w.body.Write(p) }
+
+// Spec: §7.6 — a response writer that cannot flush cannot carry the stream,
+// so the request is refused rather than buffered without end.
+func TestChangeEvents_RefusesAWriterThatCannotStream(t *testing.T) {
+	t.Parallel()
+	reps := newEventReplicas(t, seedEventsStore(t), 1)
+	w := &noFlushWriter{header: http.Header{}}
+	reps[0].srv.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/v1/events", nil))
+	if w.status != http.StatusInternalServerError || !strings.Contains(w.body.String(), "registry.unavailable") {
+		t.Fatalf("status %d body %s, want 500 registry.unavailable", w.status, w.body.String())
+	}
+}
+
+// Spec: §7.6 (Store reads) — a stream whose starting point cannot be read is
+// refused with 503 registry.unavailable also when the replica's feed is
+// already running, and so is a resume whose after event cannot be looked up.
+func TestChangeEvents_StartFailuresAreRefused(t *testing.T) {
+	t.Parallel()
+	f := &faultLog{Store: seedEventsStore(t)}
+	reps := newEventReplicas(t, f, 1)
+	streamLines(t, reps[0].ts.URL, "bob", "") // the feed runs from here on
+	for name, arm := range map[string][3]bool{"head": {true, false, false}, "lookup": {false, false, true}} {
+		f.arm(arm[0], arm[1], arm[2])
+		status, ch := streamLines(t, reps[0].ts.URL, "bob", "?after="+store.NewChangeEventID())
+		if env := <-ch; status != http.StatusServiceUnavailable || env["code"] != "registry.unavailable" {
+			t.Errorf("%s failure: status %d body %v, want 503 registry.unavailable", name, status, env)
+		}
+	}
+}
+
+// failingWriter is a streaming ResponseWriter whose body writes fail, as the
+// writes to a client that left do.
+type failingWriter struct {
+	header http.Header
+	writes atomic.Int64
+}
+
+func (w *failingWriter) Header() http.Header { return w.header }
+func (w *failingWriter) WriteHeader(int)     {}
+func (w *failingWriter) Flush()              {}
+func (w *failingWriter) Write([]byte) (int, error) {
+	w.writes.Add(1)
+	return 0, errors.New("client gone")
+}
+
+// Spec: §7.6 — a stream ends at its first failed write, whether it was
+// writing _resync, a backlog event, a live event, or the keepalive.
+func TestChangeEvents_StreamEndsAtTheFirstFailedWrite(t *testing.T) {
+	t.Parallel()
+	reps := newEventReplicas(t, seedEventsStore(t), 1)
+	srv := reps[0].srv
+	_, anchorCh := streamLines(t, reps[0].ts.URL, "bob", "")
+	publishArtifact(srv, pubScope, "anchor")
+	anchor := asString(takeLines(t, "anchor", anchorCh, 1)[0]["id"])
+	publishArtifact(srv, pubScope, "backlog")
+	takeLines(t, "backlog", anchorCh, 1)
+
+	serve := func(name, query string, act func()) {
+		t.Helper()
+		w := &failingWriter{header: http.Header{}}
+		req := httptest.NewRequest(http.MethodGet, "/v1/events"+query, nil)
+		req.Header.Set(eventsUserHeader, "bob")
+		done := make(chan struct{})
+		go func() { defer close(done); srv.Handler().ServeHTTP(w, req) }()
+		if act != nil {
+			time.Sleep(50 * time.Millisecond)
+			act()
+		}
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("%s: the stream did not end after its write failed", name)
+		}
+		if w.writes.Load() != 1 {
+			t.Fatalf("%s: %d writes, want the stream to end at the first", name, w.writes.Load())
+		}
+	}
+	serve("_resync", "?after="+store.NewChangeEventID(), nil)
+	serve("backlog", "?after="+anchor, nil)
+	serve("live", "", func() { publishArtifact(srv, pubScope, "live") })
+	serve("heartbeat", "", nil)
+}
+
+// Spec: §7.6 (Slow subscribers) — more events than one read of the log holds
+// reach both a live stream and a stream that resumes before them, in order.
+func TestChangeEvents_MoreEventsThanOnePage(t *testing.T) {
+	t.Parallel()
+	mem := seedEventsStore(t)
+	reps := newEventReplicas(t, mem, 1)
+	_, live := streamLines(t, reps[0].ts.URL, "bob", "?type=artifact.published")
+	publishArtifact(reps[0].srv, pubScope, "first")
+	first := asString(takeLines(t, "first", live, 1)[0]["id"])
+	const n = 600
+	for i := range n {
+		publishArtifact(reps[0].srv, pubScope, "e"+strings.Repeat("x", i%3)+string(rune('0'+i%10)))
+	}
+	if got := len(takeLines(t, "live", live, n)); got != n {
+		t.Fatalf("live stream got %d events, want %d", got, n)
+	}
+	_, resumed := streamLines(t, reps[0].ts.URL, "bob", "?type=artifact.published&after="+first)
+	if got := len(takeLines(t, "resumed", resumed, n)); got != n {
+		t.Fatalf("resumed stream got %d events, want %d", got, n)
+	}
+}
+
+// Spec: §7.6 (Resume) — a stream resumed after an event of its tenant, while
+// another tenant's event is the newest the replica's feed read, delivers the
+// later events of its tenant and reads the log a bounded number of times. The
+// review reproduction of this case read the log about five million times in
+// half a second.
+func TestChangeEvents_ResumeWithAnotherTenantAtTheHead(t *testing.T) {
+	t.Parallel()
+	f := &listFaults{Store: seedEventsStore(t)}
+	reps := newEventReplicas(t, f, 1)
+	_, anchorCh := streamLines(t, reps[0].ts.URL, "bob", "")
+	publishArtifact(reps[0].srv, pubScope, "anchor")
+	anchor := asString(takeLines(t, "anchor", anchorCh, 1)[0]["id"])
+	publishArtifact(reps[0].srv, core.EventScope{TenantID: "B", Layers: []string{"pub-b"}}, "other-tenant")
+	time.Sleep(100 * time.Millisecond)
+	_, resumed := streamLines(t, reps[0].ts.URL, "bob", "?after="+anchor)
+	time.Sleep(50 * time.Millisecond)
+	before := f.calls.Load()
+	time.Sleep(500 * time.Millisecond)
+	// The feed reads every 20ms; a stream that waits reads nothing more.
+	if n := f.calls.Load() - before; n > 60 {
+		t.Fatalf("%d log reads in 500ms with one resumed stream, want about 25 from the feed", n)
+	}
+	publishArtifact(reps[0].srv, pubScope, "next")
+	if s := summarize(takeLines(t, "resumed", resumed, 1)); s != "artifact.published:next" {
+		t.Fatalf("resumed stream got %s, want next", s)
+	}
+}
+
+// Spec: §7.6 (Slow subscribers) — a stream that fell behind catches up from
+// the log and rejoins the feed although another tenant's event is the newest
+// the feed read, delivering every event of its tenant once and reading the log
+// a bounded number of times.
+func TestChangeEvents_LagWithAnotherTenantAtTheHead(t *testing.T) {
+	t.Parallel()
+	f := &listFaults{Store: seedEventsStore(t)}
+	reps := newEventReplicas(t, f, 1)
+	srv := reps[0].srv
+	srv.SetEventBufferForTesting(1)
+	w := &blockingWriter{header: http.Header{}, release: make(chan struct{}), wrote: make(chan struct{})}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/v1/events?type=artifact.published", nil)
+	req.Header.Set(eventsUserHeader, "bob")
+	done := make(chan struct{})
+	go func() { defer close(done); srv.Handler().ServeHTTP(w, req) }()
+	time.Sleep(50 * time.Millisecond)
+	publishArtifact(srv, pubScope, "t0")
+	<-w.wrote
+	for _, id := range []string{"t1", "t2", "t3"} {
+		publishArtifact(srv, pubScope, id)
+	}
+	publishArtifact(srv, core.EventScope{TenantID: "B", Layers: []string{"pub-b"}}, "other-tenant")
+	time.Sleep(100 * time.Millisecond)
+	before := f.calls.Load()
+	close(w.release)
+	time.Sleep(500 * time.Millisecond)
+	if n := f.calls.Load() - before; n > 60 {
+		t.Fatalf("%d log reads in 500ms after the lag, want about 25 from the feed", n)
+	}
+	publishArtifact(srv, pubScope, "t4")
+	time.Sleep(100 * time.Millisecond)
+	cancel()
+	<-done
+	var got []string
+	for _, line := range strings.Split(strings.TrimSpace(w.body.String()), "\n") {
+		var ev map[string]any
+		if json.Unmarshal([]byte(line), &ev) == nil && ev["event"] == "artifact.published" {
+			got = append(got, asString(ev["data"].(map[string]any)["id"]))
+		}
+	}
+	if strings.Join(got, ",") != "t0,t1,t2,t3,t4" {
+		t.Fatalf("lagging stream got %v, want t0 to t4 once each, in order", got)
+	}
+}
+
+// retentionBetween runs a retention sweep once, right before the first
+// tenant-scoped read of the log: a sweep on another replica that commits
+// while a stream reads its backlog.
+type retentionBetween struct {
+	store.Store
+	once      sync.Once
+	retention time.Duration
+}
+
+func (r *retentionBetween) ListChangeEvents(ctx context.Context, tenant string, after int64, limit int) ([]store.ChangeEvent, error) {
+	if tenant != "" {
+		r.once.Do(func() { _, _ = r.DeleteExpiredChangeEvents(ctx, r.retention) })
+	}
+	return r.Store.ListChangeEvents(ctx, tenant, after, limit)
+}
+
+// Spec: §7.6 (Retention, Resume) — a sweep that deletes an event the resumed
+// stream had not read, while the stream reads its backlog, makes the stream
+// send _resync rather than skip the event. This is the review's reproduction.
+func TestChangeEvents_RetentionDuringTheBacklogRead(t *testing.T) {
+	t.Parallel()
+	mem := seedEventsStore(t)
+	ctx := context.Background()
+	rec := func(id string) string {
+		ev := store.ChangeEvent{ID: store.NewChangeEventID(), TenantID: "t", Type: "artifact.published",
+			Scope: []byte(`{"tenant_id":"t","layers":["pub"]}`), Data: []byte(`{"id":"` + id + `"}`)}
+		if _, err := mem.RecordChangeEvent(ctx, ev); err != nil {
+			t.Fatal(err)
+		}
+		return ev.ID
+	}
+	anchor := rec("anchor")
+	rec("expired-unread")
+	time.Sleep(400 * time.Millisecond)
+	rec("kept")
+	r := &retentionBetween{Store: mem, retention: 200 * time.Millisecond}
+	reps := newEventReplicas(t, r, 1)
+	_, resumed := streamLines(t, reps[0].ts.URL, "bob", "?after="+anchor)
+	if got := takeLines(t, "resumed", resumed, 1); got[0]["event"] != "_resync" {
+		t.Fatalf("first line after the resume = %s, want _resync for the event retention deleted unread", summarize(got))
+	}
+}
+
+// Spec: §7.6 (Retention) — when the replica's feed cannot read the log while
+// retention deletes events it had not read, an open stream receives _resync
+// before the next event once the feed reads again.
+func TestChangeEvents_FeedBelowTheFloorResyncsStreams(t *testing.T) {
+	t.Parallel()
+	f := &listFaults{Store: seedEventsStore(t)}
+	reps := newEventReplicas(t, f, 1)
+	_, live := streamLines(t, reps[0].ts.URL, "bob", "")
+	f.failing.Store(true)
+	publishArtifact(reps[0].srv, pubScope, "lost")
+	time.Sleep(50 * time.Millisecond)
+	if _, err := f.DeleteExpiredChangeEvents(context.Background(), 0); err != nil {
+		t.Fatal(err)
+	}
+	f.failing.Store(false)
+	time.Sleep(100 * time.Millisecond)
+	publishArtifact(reps[0].srv, pubScope, "after")
+	got := takeLines(t, "live", live, 2)
+	if got[0]["event"] != "_resync" || summarize(got[1:]) != "artifact.published:after" {
+		t.Fatalf("live stream got %v, want _resync and then after", got)
+	}
+}
+
+// Spec: §7.6 (Retention) — a stream whose tenant is quiet moves its position
+// with the feed at each keepalive, so a sweep of another tenant's events does
+// not send it _resync when it later falls behind.
+func TestChangeEvents_QuietStreamFollowsTheFeed(t *testing.T) {
+	t.Parallel()
+	mem := seedEventsStore(t)
+	reps := newEventReplicas(t, mem, 1)
+	srv := reps[0].srv
+	srv.SetEventBufferForTesting(1)
+	w := &blockingWriter{header: http.Header{}, release: make(chan struct{}), wrote: make(chan struct{})}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/v1/events", nil)
+	req.Header.Set(eventsUserHeader, "bob")
+	done := make(chan struct{})
+	go func() { defer close(done); srv.Handler().ServeHTTP(w, req) }()
+	time.Sleep(10 * time.Millisecond)
+	publishArtifact(srv, core.EventScope{TenantID: "B", Layers: []string{"pub-b"}}, "other-tenant")
+	<-w.wrote // the first keepalive moved the position and now blocks
+	if _, err := mem.DeleteExpiredChangeEvents(context.Background(), 0); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"own-1", "own-2", "own-3"} {
+		publishArtifact(srv, pubScope, id)
+	}
+	time.Sleep(100 * time.Millisecond)
+	close(w.release)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		w.mu.Lock()
+		ok := strings.Contains(w.body.String(), "own-3")
+		w.mu.Unlock()
+		if ok {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	<-done
+	body := w.body.String()
+	if strings.Contains(body, "_resync") || !strings.Contains(body, "own-1") || !strings.Contains(body, "own-3") {
+		t.Fatalf("quiet stream wrote %s, want own-1 to own-3 and no _resync", body)
 	}
 }

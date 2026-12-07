@@ -99,7 +99,7 @@ func (b *eventBus) subscribe(ctx context.Context, tenant string, filter map[stri
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if !b.running {
-		head, err := b.log.ChangeEventHead(ctx)
+		head, _, err := b.log.ChangeEventBounds(ctx)
 		if err != nil {
 			return nil, 0, nil, err
 		}
@@ -107,14 +107,10 @@ func (b *eventBus) subscribe(ctx context.Context, tenant string, filter map[stri
 	}
 	b.nextID++
 	id := b.nextID
-	size := b.buffer
-	if size <= 0 {
-		size = defaultEventBuffer
-	}
 	sub := &eventSubscription{
 		tenant: tenant,
 		filter: filter,
-		ch:     make(chan feedEvent, size),
+		ch:     make(chan feedEvent, b.buffer),
 		lag:    make(chan struct{}, 1),
 	}
 	b.subs[id] = sub
@@ -142,9 +138,13 @@ func (b *eventBus) startFeedLocked(head int64) {
 
 // wake asks the running feed to read the log now. Without a running feed it
 // does nothing: no stream is open to deliver to.
-func (b *eventBus) wake() {
+func (b *eventBus) wake() { notify(b.wakeCh) }
+
+// notify leaves one pending signal on ch, a channel with a buffer of one. A
+// signal already pending covers this one.
+func notify(ch chan struct{}) {
 	select {
-	case b.wakeCh <- struct{}{}:
+	case ch <- struct{}{}:
 	default:
 	}
 }
@@ -169,12 +169,24 @@ func (b *eventBus) runFeed(ctx context.Context, gen uint64) {
 }
 
 // readOnce reads one page after pos and dispatches it, and reports whether
-// the page was full, so the feed reads again at once.
+// the feed should read again at once: after a full page, and after it found
+// that retention deleted events it had not read.
+//
+// The floor is read after the page. It only rises, and it rises in the
+// transaction that deletes, so a floor at or below pos means the page holds
+// every retained event after pos. A floor above pos means events after pos
+// were deleted before the feed read them: the page is discarded, pos moves to
+// the floor, and every stream catches up from the log, where it finds the
+// floor above its position and sends _resync (§7.6 Retention).
 func (b *eventBus) readOnce(ctx context.Context, gen uint64) bool {
 	b.mu.Lock()
 	pos := b.pos
 	b.mu.Unlock()
 	page, err := b.log.ListChangeEvents(ctx, "", pos, changeEventPage)
+	var floor int64
+	if err == nil {
+		_, floor, err = b.log.ChangeEventBounds(ctx)
+	}
 	if err != nil {
 		if ctx.Err() == nil {
 			b.logReadFailure(err)
@@ -184,10 +196,28 @@ func (b *eventBus) readOnce(ctx context.Context, gen uint64) bool {
 	b.mu.Lock()
 	b.feedLogged = false
 	b.mu.Unlock()
+	if floor > pos {
+		b.skipTo(gen, floor)
+		return true
+	}
 	for _, rec := range page {
 		b.dispatch(gen, rec)
 	}
 	return len(page) == changeEventPage
+}
+
+// skipTo moves pos to floor and sends every stream to the log, because the
+// events between pos and floor are gone.
+func (b *eventBus) skipTo(gen uint64, floor int64) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if gen == b.gen && floor > b.pos {
+		b.pos = floor
+		for _, sub := range b.subs {
+			sub.lagging = true
+			notify(sub.lag)
+		}
+	}
 }
 
 // logReadFailure logs the first failure of a streak of failed reads.
@@ -202,7 +232,7 @@ func (b *eventBus) logReadFailure(err error) {
 
 // decoder builds the wire event of one record. The Server sets it; the bus
 // keeps no reference to the registry otherwise.
-type changeEventDecoder func(store.ChangeEvent) (registryEvent, bool)
+type changeEventDecoder func(store.ChangeEvent) registryEvent
 
 // dispatch hands one record to every matching stream of its tenant and moves
 // pos past it. All streams of the replica share one decoded event, and so one
@@ -210,47 +240,53 @@ type changeEventDecoder func(store.ChangeEvent) (registryEvent, bool)
 func (b *eventBus) dispatch(gen uint64, rec store.ChangeEvent) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if gen != b.gen || rec.Seq <= b.pos {
-		return
+	// A feed that a newer one replaced, or a record at or below pos, which a
+	// replaced feed dispatched first, is skipped.
+	if gen == b.gen && rec.Seq > b.pos {
+		b.pos = rec.Seq
+		b.dispatchLocked(rec)
 	}
-	b.pos = rec.Seq
-	var ev registryEvent
-	decoded := false
+}
+
+// dispatchLocked hands rec to the streams that take it. The caller holds mu.
+func (b *eventBus) dispatchLocked(rec store.ChangeEvent) {
+	var ev *registryEvent
 	for _, sub := range b.subs {
-		if sub.tenant != rec.TenantID || (len(sub.filter) > 0 && !sub.filter[rec.Type]) {
+		if sub.lagging || sub.tenant != rec.TenantID || (len(sub.filter) > 0 && !sub.filter[rec.Type]) {
 			continue
 		}
-		if sub.lagging {
-			continue
-		}
-		if !decoded {
-			var ok bool
-			if ev, ok = b.decode(rec); !ok {
-				return
-			}
-			decoded = true
+		if ev == nil {
+			decoded := b.decode(rec)
+			ev = &decoded
 		}
 		select {
-		case sub.ch <- feedEvent{seq: rec.Seq, ev: ev}:
+		case sub.ch <- feedEvent{seq: rec.Seq, ev: *ev}:
 		default:
 			sub.lagging = true
-			select {
-			case sub.lag <- struct{}{}:
-			default:
-			}
+			notify(sub.lag)
 		}
 	}
 }
 
-// caughtUp reports whether a stream whose last passed event is last has read
-// everything the feed dispatched, and if so lets the feed send to it again.
-// A stream that is not caught up reads the log again.
-func (b *eventBus) caughtUp(sub *eventSubscription, last int64) bool {
+// rejoin lets the feed send to a lagging stream again and returns the feed's
+// position. The stream then reads the log from its own position: the feed has
+// read every event up to the returned position, so the log holds them all,
+// and the feed sends the stream every event after it.
+func (b *eventBus) rejoin(sub *eventSubscription) int64 {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if last < b.pos {
-		return false
-	}
 	sub.lagging = false
-	return true
+	return b.pos
+}
+
+// position returns the feed's position when the stream has taken every event
+// the feed sent it, so its position can move there although no event of its
+// tenant arrived, and last otherwise.
+func (b *eventBus) position(sub *eventSubscription, last int64) int64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if sub.lagging || len(sub.ch) > 0 {
+		return last
+	}
+	return max(last, b.pos)
 }

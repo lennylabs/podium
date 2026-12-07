@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
 	"maps"
 	"net/http"
@@ -34,7 +35,7 @@ type registryEvent struct {
 // SetHeartbeatForTesting overrides the per-connection heartbeat
 // interval. Test-only: production code uses the 30s default.
 func (s *Server) SetHeartbeatForTesting(d time.Duration) {
-	if s.events != nil {
+	if d > 0 {
 		s.events.heartbeat = d
 	}
 }
@@ -43,9 +44,7 @@ func (s *Server) SetHeartbeatForTesting(d time.Duration) {
 // holds before it falls behind and reads from the change-event log. Test-only:
 // production code uses defaultEventBuffer.
 func (s *Server) SetEventBufferForTesting(n int) {
-	if s.events != nil {
-		s.events.buffer = n
-	}
+	s.events.buffer = max(n, 0)
 }
 
 // WithChangeEventPollInterval sets how often the replica reads the §7.6
@@ -182,100 +181,108 @@ func (st *eventStream) start(ctx context.Context, after string, pos int64) (back
 		}
 		resync = true
 	}
-	head, err := logs.ChangeEventHead(ctx)
-	if err != nil {
-		return false, false, err
-	}
+	head, _, err := logs.ChangeEventBounds(ctx)
 	st.last = max(head, pos)
-	return false, resync, nil
+	return false, resync, err
 }
 
 // serve delivers live events, catches up from the log when the stream fell
-// behind, and sends the keepalive, until the client leaves.
+// behind, and sends the keepalive, until the client leaves or a write fails.
+// At each keepalive a stream that has taken every event the feed sent it moves
+// its position to the feed's, so a stream whose tenant is quiet does not fall
+// below the floor while it is open.
 func (st *eventStream) serve(ctx context.Context, sub *eventSubscription) {
-	hb := st.s.events.heartbeat
-	if hb <= 0 {
-		hb = defaultEventHeartbeat
-	}
-	heartbeat := time.NewTicker(hb)
+	heartbeat := time.NewTicker(st.s.events.heartbeat)
 	defer heartbeat.Stop()
-	for {
+	for ok := true; ok; {
 		select {
 		case <-ctx.Done():
 			return
-		case fe, ok := <-sub.ch:
-			if !ok {
-				return
-			}
-			if fe.seq <= st.last {
-				continue
-			}
-			st.last = fe.seq
-			if !st.deliver(ctx, fe.ev) {
-				return
-			}
+		case fe := <-sub.ch:
+			ok = st.live(ctx, fe)
 		case <-sub.lag:
-			if !st.catchUp(ctx, sub) {
-				return
-			}
+			ok = st.catchUp(ctx, sub)
 		case <-heartbeat.C:
-			if !st.write(registryEvent{Event: "_heartbeat"}) {
-				return
-			}
+			st.last = st.s.events.position(sub, st.last)
+			ok = st.write(registryEvent{Event: "_heartbeat"})
 		}
 	}
 }
 
-// catchUp reads the tenant's events after the stream's position from the log
-// and delivers them, each evaluated for this subscriber at its delivery. It
-// returns false when the client is gone. When retention deleted an event the
-// stream had not passed, it sends _resync and continues from the head.
+// live delivers one dispatched event unless the stream has already passed it.
+// It returns false only when the write failed.
+func (st *eventStream) live(ctx context.Context, fe feedEvent) bool {
+	if fe.seq <= st.last {
+		return true
+	}
+	st.last = fe.seq
+	return st.deliver(ctx, fe.ev)
+}
+
+// catchUp rejoins the feed and reads the tenant's events after the stream's
+// position from the log, each evaluated for this subscriber at its delivery.
+// It reads until a page is short, and then the stream has every event of its
+// tenant up to the feed's position at the rejoin, so its position moves
+// there; the events after it reach the stream live, or a later catch-up when
+// the stream falls behind again. It returns false when a write failed or the
+// client left. A failed read of the log waits one poll interval and reads
+// again (§7.6 Store reads).
 //
 // Spec: §7.6 (Resume, Slow subscribers)
 func (st *eventStream) catchUp(ctx context.Context, sub *eventSubscription) bool {
-	logs := st.s.events.log
+	target := st.s.events.rejoin(sub)
 	for {
-		floor, err := logs.ChangeEventFloor(ctx)
-		if err == nil && floor > st.last {
-			head, herr := logs.ChangeEventHead(ctx)
-			if herr == nil {
-				st.last = max(head, st.last)
-				if !st.write(registryEvent{Event: "_resync"}) {
-					return false
-				}
-				continue
-			}
-			err = herr
-		}
-		var page []store.ChangeEvent
-		if err == nil {
-			page, err = logs.ListChangeEvents(ctx, st.tenant, st.last, changeEventPage)
-		}
-		if err != nil {
-			// Spec: §7.6 (Store reads) — a failed read delays delivery and
-			// loses no retained event: wait one poll interval and read again.
-			if !st.wait(ctx) {
-				return false
-			}
-			continue
-		}
-		for _, rec := range page {
-			st.last = rec.Seq
-			if !st.filter[rec.Type] && len(st.filter) > 0 {
-				continue
-			}
-			ev, ok := st.s.decodeChangeEvent(rec)
-			if !ok {
-				continue
-			}
-			if !st.deliver(ctx, ev) {
-				return false
+		page, resync, err := st.readBacklog(ctx)
+		var ok bool
+		switch {
+		case err != nil:
+			ok = st.wait(ctx)
+		case resync:
+			ok = st.write(registryEvent{Event: "_resync"})
+		default:
+			ok = st.deliverPage(ctx, page)
+			if ok && len(page) < changeEventPage {
+				st.last = max(st.last, target)
+				return true
 			}
 		}
-		if len(page) < changeEventPage && st.s.events.caughtUp(sub, st.last) {
-			return true
+		if !ok {
+			return false
 		}
 	}
+}
+
+// readBacklog reads the next page of the tenant's events after the stream's
+// position. It reads the floor after the page: the floor only rises, and it
+// rises in the transaction that deletes, so a floor above the position means
+// retention deleted an event the stream had not passed, before or during the
+// read. The page is then discarded, resync is reported, and the position
+// moves to the head.
+func (st *eventStream) readBacklog(ctx context.Context) (page []store.ChangeEvent, resync bool, err error) {
+	logs := st.s.events.log
+	page, err = logs.ListChangeEvents(ctx, st.tenant, st.last, changeEventPage)
+	if err != nil {
+		return nil, false, err
+	}
+	head, floor, err := logs.ChangeEventBounds(ctx)
+	if err == nil && floor > st.last {
+		st.last = max(head, st.last)
+		return nil, true, nil
+	}
+	return page, false, err
+}
+
+// deliverPage delivers the page's events the stream's filter takes and moves
+// the stream past every event of the page.
+func (st *eventStream) deliverPage(ctx context.Context, page []store.ChangeEvent) bool {
+	ok := true
+	for _, rec := range page {
+		st.last = rec.Seq
+		if ok && (len(st.filter) == 0 || st.filter[rec.Type]) {
+			ok = st.deliver(ctx, st.s.decodeChangeEvent(rec))
+		}
+	}
+	return ok
 }
 
 // wait pauses one poll interval, or returns false when ctx ends first.
@@ -284,10 +291,9 @@ func (st *eventStream) wait(ctx context.Context) bool {
 	defer t.Stop()
 	select {
 	case <-ctx.Done():
-		return false
 	case <-t.C:
-		return true
 	}
+	return ctx.Err() == nil
 }
 
 // deliver writes ev when the §7.6 visibility rule admits it for this
@@ -302,11 +308,9 @@ func (st *eventStream) deliver(ctx context.Context, ev registryEvent) bool {
 
 // write encodes one line and flushes it.
 func (st *eventStream) write(ev registryEvent) bool {
-	if err := st.enc.Encode(ev); err != nil {
-		return false
-	}
+	err := st.enc.Encode(ev)
 	st.flush()
-	return true
+	return err == nil
 }
 
 // deliverable applies the §7.6 visibility rule to one dequeued event for
@@ -341,26 +345,25 @@ func (s *Server) deliverable(ctx context.Context, ev registryEvent, id layer.Ide
 }
 
 // decodeChangeEvent turns a logged event into the wire event with a fresh
-// audience built from the recorded scope. A record that does not decode is
-// withheld, as an event the registry cannot evaluate is (§7.6).
-func (s *Server) decodeChangeEvent(rec store.ChangeEvent) (registryEvent, bool) {
-	var scope core.EventScope
-	actor, aerr := decodeJSONObject(rec.Actor)
-	data, derr := decodeJSONObject(rec.Data)
-	serr := json.Unmarshal(rec.Scope, &scope)
-	if aerr != nil || derr != nil || serr != nil {
-		log.Printf("change events: decode event %s: withheld", rec.ID)
-		return registryEvent{}, false
-	}
-	return registryEvent{
+// audience built from the recorded scope. A record that does not decode gets
+// no audience, so deliverable withholds it from every subscriber, as an event
+// the registry cannot evaluate is withheld (§7.6).
+func (s *Server) decodeChangeEvent(rec store.ChangeEvent) registryEvent {
+	ev := registryEvent{
 		Event:     rec.Type,
 		ID:        rec.ID,
 		TraceID:   rec.TraceID,
 		Timestamp: rec.RecordedAt.UTC().Format(time.RFC3339Nano),
-		Actor:     actor,
-		Data:      data,
-		audience:  s.core.NewEventAudience(scope),
-	}, true
+	}
+	var scope core.EventScope
+	actor, aerr := decodeJSONObject(rec.Actor)
+	data, derr := decodeJSONObject(rec.Data)
+	if err := errors.Join(aerr, derr, json.Unmarshal(rec.Scope, &scope)); err != nil {
+		log.Printf("change events: decode event %s: withheld: %v", rec.ID, err)
+		return ev
+	}
+	ev.Actor, ev.Data, ev.audience = actor, data, s.core.NewEventAudience(scope)
+	return ev
 }
 
 // decodeJSONObject decodes a JSON object, keeping numbers as json.Number so a
@@ -369,10 +372,8 @@ func decodeJSONObject(raw json.RawMessage) (map[string]any, error) {
 	dec := json.NewDecoder(strings.NewReader(string(raw)))
 	dec.UseNumber()
 	var m map[string]any
-	if err := dec.Decode(&m); err != nil {
-		return nil, err
-	}
-	return m, nil
+	err := dec.Decode(&m)
+	return m, err
 }
 
 // PublishEvent records a change event in the §7.6 change-event log, from
@@ -438,27 +439,22 @@ func (s *Server) PublishEvent(ctx context.Context, scope core.EventScope, eventT
 	s.events.wake()
 }
 
-// changeEventRecord builds the log record of one published event.
+// changeEventRecord builds the log record of one published event. A payload
+// that does not encode, such as one holding a function value, is an error and
+// the event is not recorded.
 func changeEventRecord(scope core.EventScope, eventType, traceID string, actor, data map[string]any) (store.ChangeEvent, error) {
 	if data == nil {
 		data = map[string]any{}
 	}
-	a, err := json.Marshal(actor)
-	if err != nil {
-		return store.ChangeEvent{}, err
-	}
-	d, err := json.Marshal(data)
-	if err != nil {
-		return store.ChangeEvent{}, err
-	}
-	sc, err := json.Marshal(scope)
-	if err != nil {
-		return store.ChangeEvent{}, err
+	var docs [3]json.RawMessage
+	var errs [3]error
+	for i, v := range []any{actor, data, scope} {
+		docs[i], errs[i] = json.Marshal(v)
 	}
 	return store.ChangeEvent{
 		ID: store.NewChangeEventID(), TenantID: scope.TenantID, Type: eventType, TraceID: traceID,
-		RecordedAt: time.Now().UTC(), Actor: a, Data: d, Scope: sc,
-	}, nil
+		RecordedAt: time.Now().UTC(), Actor: docs[0], Data: docs[1], Scope: docs[2],
+	}, errors.Join(errs[:]...)
 }
 
 // actorFromMeta renders the §7.3.2 webhook `actor` object from the
