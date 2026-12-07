@@ -365,7 +365,7 @@ export const landing: LandingContent = {
         number: "07",
         title: "End-to-end tamper protection",
         body: [
-          "Every artifact and delivery is signed, and the MCP server and `podium sync` verify it before use. Optionally, your own CI can sign skills too.",
+          "By default, every artifact and delivery is signed, and the MCP server and `podium sync` verify it before use. Optionally, your own CI can sign skills too.",
         ],
         diagram: "security",
       },

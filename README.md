@@ -145,7 +145,7 @@ cd podium && go build -o ~/.local/bin/podium ./cmd/podium
   [Finding overlapping artifacts](https://lennylabs.github.io/podium/managing/overlap).
 - **End-to-end tamper protection.** A Podium server signs every record it
   serves with its own key, and signing is on by default. The MCP server and
-  `podium sync` verify that signature before they write anything, and an SDK
+  `podium sync` against a server verify that signature before they write anything, and an SDK
   verifies it when it holds the registry's public key. A layer can also require author attestations. The layer
   repository's CI signs a digest of each artifact and of the whole layer, with
   Sigstore keyless signing or an ECDSA key, and `podium attest init` writes the

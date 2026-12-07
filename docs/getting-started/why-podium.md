@@ -157,11 +157,11 @@ Covered in [Finding overlapping artifacts](../managing/overlap).
 
 ### End-to-end tamper protection
 
-Two kinds of signature protect what an agent receives:
+The following signatures protect what an agent receives:
 
 - **Delivery signature.** The registry signs every record it serves with its
   registry-managed key, and signing is on by default. The MCP server and
-  `podium sync` verify the signature before they write anything, and an SDK
+  server-source `podium sync` verify the signature before they write anything, and an SDK
   verifies it when it holds the registry's public key, so a record that a proxy, cache, or network path changed is
   refused. The delivery signature shows that the record came from the registry
   unchanged. It says nothing about who wrote the content.
@@ -176,8 +176,8 @@ Two kinds of signature protect what an agent receives:
 
 A layer can require more than one signer, such as the build workflow and a
 scanner that signs only a passing result. A tenant trust floor sets the
-minimum policy that every layer of a tenant meets. Neither signature judges the
-content: a signature states who signed the digests.
+minimum policy that every layer of a tenant meets. A signature identifies who
+signed the digests. It does not assess the content.
 
 Covered in [Signing and attestation](../signing-and-attestation/) and the
 tutorial [Sign a layer and require it](../signing-and-attestation/tutorial).

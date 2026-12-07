@@ -17,7 +17,7 @@ This section covers the signatures that protect what an agent receives from a Po
 
 ## Threat coverage
 
-The registry signs every record it serves with its own Ed25519 key, and signing is on by default. A consumer that verifies the signature confirms that the record came from a registry that holds the key, and that no proxy, cache, or network path between the registry and the consumer changed it. The delivery signature does not identify who wrote the content. A party that can push to a layer's tracked Git ref, write a local layer's directory, or change the registry's store can change what the registry serves, and the registry signs the changed record.
+The registry signs every record it serves with its own Ed25519 key, and signing is on by default. A consumer that verifies the signature confirms that the record came from a registry that holds the key, and that nothing between the registry and the consumer, such as a proxy, a cache, or a network path, changed it. The delivery signature does not identify who wrote the content. A party that can push to a layer's tracked Git ref, write a local layer's directory, or change the registry's store can change what the registry serves, and the registry signs the changed record.
 
 A layer that uses author attestation is signed in its repository's CI, which computes a digest of each artifact and of the whole layer and signs those digests. Each time the registry ingests the layer, it verifies the signatures against the layer's trust policy, and it can refuse content that no trusted signer signed, including an older signed state that a party replays. A consumer can verify the same signatures again locally under its own policy, so its check of the signer does not depend on the registry.
 

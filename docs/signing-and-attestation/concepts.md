@@ -32,7 +32,7 @@ A signature is a value that a private key computes over some bytes, usually over
 
 With a **key pair**, the signer keeps a long-lived private key and distributes the public key to every verifier ahead of time. The signer protects the private key, rotates it, and tells verifiers when a key is retired. A verifier trusts whatever the key signs for as long as it lists the key.
 
-With **keyless signing**, the signer holds no long-lived key. For each signing run it creates a key pair, proves its identity to a certificate authority, and receives a short-lived certificate that binds the public key to that identity. It signs, and then discards the private key. A verifier trusts the identity that the certificate names.
+With **keyless signing**, the signer holds no long-lived key. For each signing run it creates a key pair, proves its identity to a certificate authority, and receives a short-lived certificate that binds the public key to that identity. It signs, and then discards the private key. A verifier trusts the identity that the certificate names, where with a key pair it trusts the key.
 
 - **Proves:** with a key pair, that the key holder signed. With keyless signing, that a party who could prove the identity in the certificate signed, at a time when the certificate was valid.
 - **Does not prove:** with a key pair, when the signature was made, because a key carries no clock. With keyless signing, anything about the identity provider's own security.

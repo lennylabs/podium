@@ -292,7 +292,7 @@ hash while their delivery records differ. The MCP server keeps each copy apart:
   mark remains. A mark is used when the MCP server accepts a `latest` load
   under its account, from a full response or from a cached record after a
   revalidation, and it records a use at most once a minute, so the recorded
-  use can lag the last use by up to a minute. An account that keeps loading
+  use can lag the actual use by up to a minute. An account that keeps loading
   the artifact keeps its mark unless every other mark of the artifact was
   written or used within the minute before its recorded use: a burst of 64
   new accounts loading the artifact within that minute evicts the mark of a

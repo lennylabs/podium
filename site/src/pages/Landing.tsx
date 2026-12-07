@@ -367,13 +367,21 @@ export function Landing(props: { config: SiteConfig }): React.ReactElement {
   );
 }
 
-/** Turns a content link target into an href for this build. */
 /**
  * codeRuns splits a feature card paragraph on backticks and sets each quoted
- * run, such as a command name, as inline code.
+ * run, such as a command name, as inline code. A backtick without a closing
+ * one is kept as plain text, so a stray backtick never turns the rest of the
+ * paragraph into code.
  */
-function codeRuns(paragraph: string): React.ReactNode[] {
-  return paragraph.split("`").map((run, index) =>
+export function codeRuns(paragraph: string): React.ReactNode[] {
+  const runs = paragraph.split("`");
+  // An even count of runs means an odd count of backticks: the last run has no
+  // closing backtick, so it joins the plain text before it.
+  if (runs.length % 2 === 0) {
+    const open = runs.pop() ?? "";
+    runs[runs.length - 1] += `\`${open}`;
+  }
+  return runs.map((run, index) =>
     index % 2 === 1 ? (
       <code key={index}>{run}</code>
     ) : (
@@ -382,6 +390,7 @@ function codeRuns(paragraph: string): React.ReactNode[] {
   );
 }
 
+/** Turns a content link target into an href for this build. */
 function resolve(config: SiteConfig, target: LinkTarget): string {
   switch (target.kind) {
     case "doc":
