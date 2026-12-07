@@ -27,9 +27,9 @@ documentation home and names the page that covers each feature, deployment
 mode, and task.
 
 An author writes an artifact once in the canonical format. A harness adapter
-produces the Claude Code layout, the Cursor layout, or a published marketplace
-repository from it. An artifact is a directory, so a script bundled beside a
-`SKILL.md` reaches every layout the manifest reaches.
+produces the Claude Code layout, the Grok Build (formerly Cursor) layout, or a
+published marketplace repository from it. An artifact is a directory, so a
+script bundled beside a `SKILL.md` reaches every layout the manifest reaches.
 
 > [!NOTE]
 > **Status: early release.** The CLI, server, MCP bridge, and SDKs
@@ -45,13 +45,13 @@ repository from it. An artifact is a directory, so a script bundled beside a
 | Page | What it covers |
 |:--|:--|
 | [Why Podium](getting-started/why-podium) | The features, when Podium applies, when a simpler alternative is enough, and how Podium compares to adjacent products. |
-| [Quickstart](getting-started/quickstart) | Installing the CLI, writing one skill in a local catalog, materializing it into Claude Code and Cursor, and using it. |
+| [Quickstart](getting-started/quickstart) | Installing the CLI, writing one skill in a local catalog, materializing it into Claude Code and Grok Build, and using it. |
 | [Concepts](getting-started/concepts) | The vocabulary the rest of the docs link to: registry, catalog, tenant, artifact, type, domain, layer, visibility, harness, materialization, profile, and the meta-tools. |
 | [How it works](getting-started/how-it-works) | The components, where each one runs, where state lives, and how an artifact travels from the registry to a harness. |
 
 To try Podium before reading about it, start with the
 [quickstart](getting-started/quickstart). It writes one skill into a local
-catalog and materializes it into Claude Code and Cursor with `podium init` and
+catalog and materializes it into Claude Code and Grok Build with `podium init` and
 `podium sync`, with no server.
 
 ---

@@ -319,7 +319,7 @@ covers the destinations, metrics, tracing, and notifications.
 ## Harness
 
 A **harness** is the AI runtime hosting an agent: Claude Code,
-Claude Desktop, Claude Cowork, Cursor, Codex, Gemini CLI, OpenCode,
+Claude Desktop, Claude Cowork, Grok Build (formerly Cursor), Codex, Gemini CLI, OpenCode,
 Pi, Hermes, or a custom runtime. Harnesses differ in file layouts, frontmatter
 conventions, and rule semantics. The full roster with documentation links is
 in [Configure your harness](../consuming/configure-your-harness#supported-harnesses).

@@ -8,8 +8,9 @@ description: Deliver registry artifacts into each supported harness through podi
 
 This page explains how to connect a harness to a Podium registry and where each
 artifact type lands once it arrives. A harness is the AI runtime that hosts an
-agent, such as Claude Code, Cursor, or Codex. The page is for developers and
-platform engineers who set up a workspace or a harness to consume the catalog.
+agent, such as Claude Code, Grok Build (formerly Cursor), or Codex. The page is
+for developers and platform engineers who set up a workspace or a harness to
+consume the catalog.
 
 The page covers the consumption paths and the harness roster, the setup of
 `podium sync` and its listing budget, authentication against a server registry,
@@ -25,7 +26,7 @@ Authors write each artifact once, in the canonical format. A harness adapter
 translates it into the layout one runtime expects. The
 `finance/close-reporting/run-variance-analysis` directory becomes
 `.claude/skills/run-variance-analysis/SKILL.md` for Claude Code and
-`.cursor/skills/run-variance-analysis/SKILL.md` for Cursor. The scripts and
+`.cursor/skills/run-variance-analysis/SKILL.md` for Grok Build. The scripts and
 references bundled in that directory travel with it into both layouts.
 
 Switching a workspace to another harness changes the adapter. The catalog in the
@@ -40,7 +41,7 @@ harnesses accept both filesystem materialization and runtime discovery.
 |:--|:--|:--|
 | Filesystem materialization (`podium sync`) | Writes harness-native files into a workspace ahead of the session. The harness's own filesystem discovery picks them up, and the session makes no runtime calls to Podium. | A filesystem-source registry or a running Podium server. |
 | Runtime discovery (the Podium MCP server) | The agent calls `load_domain`, `search_domains`, `search_artifacts`, and `load_artifact` mid-session and materializes only what it needs. | A running Podium server. |
-| Marketplace publishing (a `kind: marketplace` sync target) | Renders the catalog into a git-repo plugin marketplace, extension, package, or tap that the harness imports. | Either source. Available for Claude Code, Claude Desktop, Claude Cowork, Codex, Cursor, Gemini, Pi, and Hermes. |
+| Marketplace publishing (a `kind: marketplace` sync target) | Renders the catalog into a git-repo plugin marketplace, extension, package, or tap that the harness imports. | Either source. Available for Claude Code, Claude Desktop, Claude Cowork, Codex, Grok Build, Gemini, Pi, and Hermes. |
 
 [Browsing the catalog](browsing-the-catalog) covers the runtime discovery calls,
 and [Publishing marketplace repositories](../deployment/content/publishing)
@@ -86,7 +87,7 @@ documentation is the source of truth.
 | `claude-code`    | Anthropic Claude Code (CLI). | Claude marketplace (`.claude-plugin/marketplace.json`) | [code.claude.com/docs](https://code.claude.com/docs/) |
 | `claude-desktop` | Anthropic Claude Desktop (desktop chat app). | Claude marketplace (`.claude-plugin/marketplace.json`) | [claude.com/download](https://claude.com/download), [Skills in Claude](https://support.claude.com/en/articles/12512180-use-skills-in-claude) |
 | `claude-cowork`  | Anthropic Claude Cowork (web product for organizations, claude.ai). | Claude marketplace (`.claude-plugin/marketplace.json`) | [claude.com/plugins](https://claude.com/plugins), [Manage Cowork plugins](https://support.claude.com/en/articles/13837433-manage-claude-cowork-plugins-for-your-organization) |
-| `cursor`         | Cursor IDE, now the Grok Build desktop app. | Cursor team marketplace (`.cursor-plugin/marketplace.json`) | [cursor.com/docs](https://cursor.com/docs) |
+| `cursor`         | Grok Build desktop app (formerly the Cursor IDE). | Grok Build team marketplace (`.cursor-plugin/marketplace.json`) | [docs.grok.com/build](https://docs.grok.com/build) |
 | `codex`          | OpenAI Codex (CLI and IDE). | Codex marketplace (`.agents/plugins/marketplace.json`) | [developers.openai.com/codex](https://developers.openai.com/codex) |
 | `gemini`         | Google Gemini CLI. | Gemini extension (`gemini-extension.json`; one extension per repository) | [geminicli.com/docs](https://geminicli.com/docs) |
 | `opencode`       | OpenCode. | none (npm packages only) | [opencode.ai/docs](https://opencode.ai/docs) |
@@ -111,7 +112,7 @@ The following table shows which of the other two paths each harness accepts. The
 
 Claude Code, Claude Desktop, and Claude Cowork read the same
 `.claude-plugin/marketplace.json`, so one Claude marketplace serves each of them.
-The Claude, Codex, and Cursor manifests sit at distinct fixed locations and
+The Claude, Codex, and Grok Build manifests sit at distinct fixed locations and
 coexist in one repository. A `kind: marketplace` sync target produces these
 distributions, and
 [Publishing marketplace repositories](../deployment/content/publishing) covers
@@ -686,11 +687,12 @@ published Claude marketplace.
 - Organization admins control which plugins reach which users through Cowork's
   per-user provisioning.
 
-### Cursor
+### Grok Build (formerly Cursor)
 
-Cursor became the Grok Build desktop app in November 2026. Grok Build reads the
-`.cursor-plugin/` manifests that the `cursor` harness writes, and its vendor states that the app keeps
-Cursor's `.cursor/` paths, so the `cursor` harness serves it.
+The Cursor IDE became the Grok Build desktop app on 30 November 2026. The app
+reads the `.cursor-plugin/` manifests that the `cursor` harness writes, and its
+vendor states that it keeps the `.cursor/` paths, so the `cursor` harness
+serves it.
 
 **MCP server.** Add the entry to the project-level `.cursor/mcp.json`, or under
 Settings → MCP or in `~/.cursor/mcp.json` for every project.
@@ -712,7 +714,7 @@ Settings → MCP or in `~/.cursor/mcp.json` for every project.
 }
 ```
 
-In the Cursor editor, Cursor replaces `${workspaceFolder}` in the project-level
+In the Grok Build editor, Grok Build replaces `${workspaceFolder}` in the project-level
 `.cursor/mcp.json` with the project root. The `cursor-agent` CLI leaves
 `${workspaceFolder}` as literal text and starts the server in the directory
 where it runs, so an entry that the CLI reads sets `PODIUM_MATERIALIZE_ROOT` to
@@ -755,17 +757,17 @@ podium sync
 - The adapter rewrites the resource reference only for a `hook`, whose
   `hook_action` points at the `.podium/resources/` bucket. An `agent` is written
   verbatim.
-- Cursor's native hook system covers a subset of the canonical hook events. The
+- Grok Build's native hook system covers a subset of the canonical hook events. The
   adapter maps `user_prompt_submit`, `pre_shell_execution`,
   `pre_mcp_execution`, `pre_read_file`, `post_file_edit`, and `stop` onto
-  Cursor's per-category hook events.
-- Cursor has no native event for the remaining canonical events, including
+  Grok Build's per-category hook events.
+- Grok Build has no native event for the remaining canonical events, including
   `session_start`, `session_end`, `pre_tool_use`, and `post_tool_use`. A `hook`
-  artifact declaring one of them writes no file on Cursor, and its bundled
+  artifact declaring one of them writes no file on Grok Build, and its bundled
   scripts are dropped. Ingest warns for any `hook` artifact whose
   `target_harnesses:` names cursor.
 
-**Marketplace.** Cursor has a team marketplace. A `kind: marketplace` sync target
+**Marketplace.** Grok Build has a team marketplace. A `kind: marketplace` sync target
 writes `.cursor-plugin/marketplace.json` at the repository root and a per-plugin
 `.cursor-plugin/plugin.json` with `skills/`, `rules/*.mdc`, and `mcp.json`
 components. Import a GitHub, GitLab, Bitbucket, or Azure DevOps repository from
@@ -1056,12 +1058,12 @@ for sync.
 
 | Type | Location |
 |:--|:--|
-| `rule` | `.cursor/rules/<name>.mdc`, reusing the Cursor format. |
+| `rule` | `.cursor/rules/<name>.mdc`, reusing the `.mdc` format of Grok Build. |
 | `skill`, `hook`, `mcp-server` | User-scope only (`~/.hermes/skills/`, `~/.hermes/config.yaml`, and similar). Not materialized at project level; exclude Hermes with `target_harnesses:` or configure these out of band. |
 
 **Behavior notes.**
 
-- Hermes reads the Cursor `.mdc` format, so every `rule_mode` value maps
+- Hermes reads the `.mdc` format of Grok Build, so every `rule_mode` value maps
   natively.
 - A workspace sync or `load_artifact` of a skill onto `hermes` fails with
   `materialize.untranslatable`. For a skill whose `invocation` is `user`, the

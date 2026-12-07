@@ -54,7 +54,7 @@ A harness with a git-repo distribution is a publish target.
 |:--|:--|
 | Claude (Code, Desktop, Cowork) | Yes. |
 | Codex | Yes. |
-| Cursor | Yes. |
+| Grok Build (formerly Cursor) | Yes. |
 | Gemini | Yes. |
 | Pi | Yes. |
 | Hermes | Yes. |
@@ -400,29 +400,29 @@ Each vendor manifest lists the same plugin set and points its entries at that ve
 |:--|:--|:--|:--|
 | Claude (Code, Desktop, Cowork) | `.claude-plugin/marketplace.json` | `.claude-plugin/plugin.json` | `skills/`, `agents/`, `hooks/hooks.json`, `.mcp.json` |
 | Codex | `.agents/plugins/marketplace.json` | `.codex-plugin/plugin.json` | `skills/`, `hooks/hooks.json`, `.mcp.json` |
-| Cursor | `.cursor-plugin/marketplace.json` | `.cursor-plugin/plugin.json` | `skills/`, `rules/*.mdc`, `mcp.json` |
+| Grok Build | `.cursor-plugin/marketplace.json` | `.cursor-plugin/plugin.json` | `skills/`, `rules/*.mdc`, `mcp.json` |
 | Gemini | `gemini-extension.json` (one per repository) | n/a | `commands/*.toml` for user-invoked skills, context file, `mcpServers` |
 | Pi | root `package.json` (`pi-package` keyword, `pi.skills` array) | n/a | `skills/<name>/SKILL.md` |
 | Hermes | none (skills discovered under root `skills/`) | n/a | `skills/<name>/SKILL.md` with `references/`, `scripts/`, `assets/` |
 
 A skill whose `invocation` is `user` ([User-invoked skills](../../authoring/artifact-types#user-invoked-skills)) is emitted with each format's user-only control:
 
-- The Claude, Cursor, and Pi emitters write `disable-model-invocation: true` in the skill's `SKILL.md`.
+- The Claude, Grok Build, and Pi emitters write `disable-model-invocation: true` in the skill's `SKILL.md`.
 - The Codex emitter writes `skills/<name>/agents/openai.yaml` with `policy.allow_implicit_invocation: false` beside the skill.
 - The Gemini emitter writes the skill as `commands/<name>.toml` and omits its bundled resources, which have no extension location. A skill whose `invocation` is `any` has no Gemini extension component.
 - The Hermes emitter omits the skill, because the tap's skills are model-invocable.
 
 ### Sharing a repository between formats
 
-The Claude, Codex, and Cursor manifests sit at distinct fixed locations and coexist in one repository. Each harness reads only its own manifest. A Gemini target occupies the whole repository, because Gemini allows one extension per repository. A Hermes tap defaults to a root `skills/` directory. Gemini and Hermes therefore each take their own target.
+The Claude, Codex, and Grok Build manifests sit at distinct fixed locations and coexist in one repository. Each harness reads only its own manifest. A Gemini target occupies the whole repository, because Gemini allows one extension per repository. A Hermes tap defaults to a root `skills/` directory. Gemini and Hermes therefore each take their own target.
 
 ### How manifests merge
 
-The Claude, Codex, and Cursor JSON manifests merge with the Podium-owned merge tag, so a stale plugin entry drops out on re-render. The Hermes tap and the Pi skills subtree carry no merged manifest, and they reconcile through the sync lock file.
+The Claude, Codex, and Grok Build JSON manifests merge with the Podium-owned merge tag, so a stale plugin entry drops out on re-render. The Hermes tap and the Pi skills subtree carry no merged manifest, and they reconcile through the sync lock file.
 
 ### The `owner` object
 
-The Claude and Cursor manifests carry the root `owner` object those formats require. Both formats describe `owner.name` as the maintainer display name the harness shows, and both vendors publish their own marketplaces with an organization name in that field. Podium sets `owner.name` from the target `id` on every render, so the identifier `acme-agents` appears where the vendor examples carry an organization name. The Codex manifest carries no `owner`, because the Codex format defines none.
+The Claude and Grok Build manifests carry the root `owner` object those formats require. Both formats describe `owner.name` as the maintainer display name the harness shows, and both vendors publish their own marketplaces with an organization name in that field. Podium sets `owner.name` from the target `id` on every render, so the identifier `acme-agents` appears where the vendor examples carry an organization name. The Codex manifest carries no `owner`, because the Codex format defines none.
 
 ---
 
