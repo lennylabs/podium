@@ -212,7 +212,7 @@ func TestOpenStoreError_Texts(t *testing.T) {
 		want []string
 	}{
 		{high, []string{"config.store_from_newer_release: the store postgres records the rollback floor 0.9.0, above this build's floor level 0.8.0 (podium ", "a release at or above 0.9.0 has written it", "run a release at or above 0.9.0, or restore the backup", "this run wrote nothing"}},
-		{bad, []string{"records the floor record rollback-floor/next, whose version does not parse", "a release this build does not know has written it", "run the release that recorded it, or restore the backup"}},
+		{bad, []string{"records the floor record rollback-floor/next, whose version does not parse as MAJOR.MINOR.PATCH; this build's floor level is 0.8.0 (podium ", "a release this build does not know has written it", "run the release that recorded it, or restore the backup"}},
 		{other, []string{"open store: dial"}},
 		{record, []string{"rollback floor: record " + store.FloorRecord() + ": store down"}},
 	} {
@@ -220,6 +220,9 @@ func TestOpenStoreError_Texts(t *testing.T) {
 			if !strings.Contains(fmt.Sprint(c.err), w) {
 				t.Errorf("%v: want %q", c.err, w)
 			}
+		}
+		if c.err == bad && strings.Contains(bad.Error(), "above") {
+			t.Errorf("%v: a record that does not parse is above nothing", bad)
 		}
 	}
 }
@@ -243,5 +246,72 @@ func TestRehashApply_FloorFailureStopsEveryWrite(t *testing.T) {
 		held, counts.recordErr, recorded, err, calls, first, second, a.held)
 	if want := "held=true recordErr=store down completion=false <nil> hook calls=2 applier=false false held=true"; got != want {
 		t.Errorf("%s, want %s", got, want)
+	}
+}
+
+// Spec: §13.4 (Rollback floors) — a start that commits no key-migration part,
+// because every part is recorded, records the floor before it serves.
+func TestRun_StartWithoutAKeyPartRecordsTheFloor(t *testing.T) {
+	f := newBootFixture(t)
+	pinIdentityEnv(t)
+	if _, err := f.boot(t); err != nil {
+		t.Fatalf("first start: %v", err)
+	}
+	f.dropRecords(t, store.FloorRecord())
+	logs, err := f.boot(t)
+	if err != nil {
+		t.Fatalf("second start: %v", err)
+	}
+	if strings.Contains(logs, "key migration part") || !f.floorRecorded(t) {
+		t.Errorf("second start committed a part or recorded no floor (recorded %v)\n%s", f.floorRecorded(t), logs)
+	}
+}
+
+// Spec: §13.4 (Rollback floors), §13.4 (stored-signature refusal) — a start
+// that the content-hash rewrite refuses during its planning, because the
+// rewrite would strand a stored signature, records no floor.
+func TestRun_StrandedSignatureRefusalRecordsNoFloor(t *testing.T) {
+	f := newBootFixture(t)
+	t.Setenv("PODIUM_SIGN", "registry-key")
+	t.Setenv("PODIUM_SIGN_KEY_PATH", f.keyPath)
+	if _, err := f.boot(t); err != nil {
+		t.Fatalf("first start: %v", err)
+	}
+	st := f.openStoreDirect(t)
+	downgradeRows(t, st, f.keyPath)
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f.dropRecords(t, store.FloorRecord())
+	t.Setenv("PODIUM_SIGN", "none")
+	_, err := f.boot(t)
+	if err == nil || !strings.Contains(err.Error(), "PODIUM_SIGN=none") {
+		t.Fatalf("run = %v, want a refusal naming PODIUM_SIGN=none", err)
+	}
+	if f.floorRecorded(t) {
+		t.Errorf("a start refused before any rewrite wrote recorded %s", store.FloorRecord())
+	}
+}
+
+// Spec: §13.4 (Rollback floors) — a start whose listener does not bind, over a
+// store outside the signing key's directory that records no completed
+// rewrite, runs no rewrite and is refused with the bind error, and it
+// records no floor.
+func TestRun_UnboundStartRecordsNoFloor(t *testing.T) {
+	f := newBootFixture(t)
+	pinIdentityEnv(t)
+	t.Setenv("PODIUM_LAYER_PATH", "")
+	if _, err := f.boot(t); err != nil {
+		t.Fatalf("first start: %v", err)
+	}
+	f.dropRecords(t, store.FloorRecord(), store.DataMigrationContentHashFraming)
+	held := f.holdBind(t)
+	_, err := f.boot(t)
+	f.releaseBind(t, held)
+	if err == nil || !strings.Contains(err.Error(), "serve: bind") {
+		t.Fatalf("run = %v, want the bind error", err)
+	}
+	if f.floorRecorded(t) {
+		t.Errorf("a start refused for its bind recorded %s", store.FloorRecord())
 	}
 }

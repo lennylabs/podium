@@ -28,8 +28,8 @@ func OpenStoreError(label, op string, err error) error {
 		remedy = "run the release that recorded it"
 		written = "a release this build does not know has written it"
 	}
-	return fmt.Errorf("config.store_from_newer_release: the store %s records %s, above this build's floor level %s (podium %s), so %s and this build cannot run on it; %s, or restore the backup taken before the upgrade to that release and run this build on the restored store; this run wrote nothing",
-		label, floor.Subject(), floor.Level, buildinfo.Version, written, remedy)
+	return fmt.Errorf("config.store_from_newer_release: the store %s records %s (podium %s), so %s and this build cannot run on it; %s, or restore the backup taken before the upgrade to that release and run this build on the restored store; this run wrote nothing",
+		label, floor.Subject(), buildinfo.Version, written, remedy)
 }
 
 // floorRecorder is the store surface recordRollbackFloor writes through.
@@ -38,10 +38,10 @@ type floorRecorder interface {
 }
 
 // recordRollbackFloor records the build's §13.4 rollback floor, leaving a
-// present record as it is. A start calls it after its refusals that precede
-// the stored-value rewrite and before that rewrite, the package digest fill,
-// and the repo form rewrite write anything, so a refused start records no
-// floor and a serving start always holds one. A key-migration part records
+// present record as it is. The stored-value rewrite calls it before its first
+// write, and a start calls it again after its last refusal and before the
+// package digest fill, the repo form rewrite, and the ingest write anything,
+// so a refused start records no floor and a serving start always holds one. A key-migration part records
 // the floor in its own transaction, which makes this call a no-op after a
 // start that committed one.
 //

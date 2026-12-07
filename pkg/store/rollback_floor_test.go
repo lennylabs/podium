@@ -81,15 +81,16 @@ func TestRollbackFloor_CheckRecords(t *testing.T) {
 }
 
 // Spec: §13.4 (Rollback floors) — the refusal names the floor or the records
-// and the build's floor level, and Floor gives the version to reach.
+// and the build's floor level, says "above" only of a floor that parsed, and
+// Floor gives the version to reach.
 func TestRollbackFloor_ErrorText(t *testing.T) {
 	both := &FloorError{Highest: "0.9.0", Unparsable: []string{"rollback-floor/next"}, Level: "0.8.0"}
 	only := &FloorError{Unparsable: []string{"rollback-floor/next"}, Level: "0.8.0"}
 	got := strings.Join([]string{both.Error(), both.Floor(), only.Subject(), only.Floor()}, "\n")
 	want := strings.Join([]string{
-		"store: the store records a key migration or a rollback floor this build does not know: the rollback floor 0.9.0 and the floor record rollback-floor/next, whose version does not parse, above this build's floor level 0.8.0",
+		"store: the store records a key migration or a rollback floor this build does not know: the rollback floor 0.9.0, above this build's floor level 0.8.0 and the floor record rollback-floor/next, whose version does not parse as MAJOR.MINOR.PATCH",
 		"0.9.0",
-		"the floor record rollback-floor/next, whose version does not parse",
+		"the floor record rollback-floor/next, whose version does not parse as MAJOR.MINOR.PATCH; this build's floor level is 0.8.0",
 		"rollback-floor/next",
 	}, "\n")
 	if got != want {

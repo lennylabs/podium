@@ -73,20 +73,26 @@ type FloorError struct {
 
 // Error names the floor or the records and the build's floor level.
 func (e *FloorError) Error() string {
-	return fmt.Sprintf("%v: %s, above this build's floor level %s", ErrStoreFromNewerRelease, e.Subject(), e.Level)
+	return fmt.Sprintf("%v: %s", ErrStoreFromNewerRelease, e.Subject())
 }
 
-// Subject names what refused the open: the highest floor, then any record
-// whose version does not parse.
+// Subject names what refused the open: the highest floor and the build's
+// floor level it exceeds, then any record whose version does not parse. A
+// record that does not parse is compared with nothing, so the floor level
+// follows it as a separate statement rather than as "above".
 func (e *FloorError) Subject() string {
 	var parts []string
 	if e.Highest != "" {
-		parts = append(parts, "the rollback floor "+e.Highest)
+		parts = append(parts, "the rollback floor "+e.Highest+", above this build's floor level "+e.Level)
 	}
 	if len(e.Unparsable) > 0 {
-		parts = append(parts, "the floor record "+strings.Join(e.Unparsable, ", ")+", whose version does not parse")
+		parts = append(parts, "the floor record "+strings.Join(e.Unparsable, ", ")+", whose version does not parse as MAJOR.MINOR.PATCH")
 	}
-	return strings.Join(parts, " and ")
+	subject := strings.Join(parts, " and ")
+	if e.Highest == "" {
+		subject += "; this build's floor level is " + e.Level
+	}
+	return subject
 }
 
 // Floor is the version a release must reach to run on the store: Highest,

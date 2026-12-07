@@ -74,9 +74,9 @@ type rehashDeps struct {
 	Summary io.Writer
 	// BeforeFirstWrite, when set, runs once before the apply step writes its
 	// first row or a completion record the store did not hold, and a failure
-	// stops every write. sign-stored-rows records the §13.4 rollback floor
-	// through it, so a run that writes nothing records none. The boot leaves
-	// it nil, because the start recorded its floor before the rewrite.
+	// stops every write. The boot and sign-stored-rows record the §13.4
+	// rollback floor through it, so a start or a run that writes nothing
+	// here, such as one the stored-signature refusal ends, records none.
 	BeforeFirstWrite func(context.Context) error
 }
 
