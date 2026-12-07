@@ -58,11 +58,16 @@ type vectorDrainWorker struct {
 	// that shares the store writes (§13.1.3), so one entry records one event
 	// however many replicas drain. Nil records no event.
 	lag lagStateWriter
+	// lagStateFailing records that the last read or write of the lagging
+	// state failed, so a store that keeps failing, such as a read-only one,
+	// logs once until a pass succeeds again rather than once per pass.
+	lagStateFailing bool
 }
 
-// lagStateWriter writes the deployment flag that holds the §4.7 outbox
-// lagging state. The store implements it.
+// lagStateWriter reads and writes the deployment flag that holds the §4.7
+// outbox lagging state. The store implements it.
 type lagStateWriter interface {
+	DeploymentFlag(ctx context.Context, name string) (bool, error)
 	SetDeploymentFlag(ctx context.Context, name string, value bool, now time.Time) (bool, error)
 }
 
@@ -315,10 +320,11 @@ func (w *vectorDrainWorker) backoff(attempts int) time.Duration {
 	return d
 }
 
-// publishStats updates the depth gauge and writes the deployment's lagging
-// state, and it fires the lagging callback only when its own conditional
-// write changed the state to lagging: a write that another replica made first,
-// a write to not lagging, and a write that failed fire nothing.
+// publishStats updates the depth gauge, reads the deployment's lagging state,
+// and writes it only when the state it computed differs from the state it
+// read. It fires the lagging callback only when its own conditional write
+// changed the state to lagging: a write that another replica made first, a
+// write to not lagging, and a read or write that failed fire nothing.
 //
 // Spec: §4.7, §13.1.3
 func (w *vectorDrainWorker) publishStats(ctx context.Context, now time.Time) {
@@ -337,14 +343,33 @@ func (w *vectorDrainWorker) publishStats(ctx context.Context, now time.Time) {
 	if w.lag == nil {
 		return
 	}
-	changed, err := w.lag.SetDeploymentFlag(ctx, store.FlagVectorOutboxLagging, lagging, now)
+	changed, err := w.writeLagState(ctx, lagging, now)
 	if err != nil {
-		log.Printf("vector outbox: record the lagging state: %v; no lagging event for this pass", err)
+		if !w.lagStateFailing {
+			log.Printf("vector outbox: record the lagging state: %v; no lagging event until a pass records it", err)
+		}
+		w.lagStateFailing = true
 		return
+	}
+	if w.lagStateFailing {
+		log.Printf("vector outbox: the lagging state is recorded again")
+		w.lagStateFailing = false
 	}
 	if changed && lagging && w.onLagging != nil {
 		w.onLagging(depth, age)
 	}
+}
+
+// writeLagState writes lagging to the deployment's lagging state when the
+// stored state differs, and reports whether its write changed it.
+//
+// Spec: §13.1.3
+func (w *vectorDrainWorker) writeLagState(ctx context.Context, lagging bool, now time.Time) (bool, error) {
+	stored, err := w.lag.DeploymentFlag(ctx, store.FlagVectorOutboxLagging)
+	if err != nil || stored == lagging {
+		return false, err
+	}
+	return w.lag.SetDeploymentFlag(ctx, store.FlagVectorOutboxLagging, lagging, now)
 }
 
 // startVectorOutboxWorker launches the §4.7.2 drain worker when the store

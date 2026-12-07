@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -62,6 +63,7 @@ func TestBackgroundPasses_TwoServersShareOneSweepPerInterval(t *testing.T) {
 		audits = append(audits, audit)
 		procs = append(procs, spawnServer(t, []string{
 			"HOME=" + t.TempDir(),
+			"PODIUM_REPLICA_NAME=replica-" + name,
 			"PODIUM_SQLITE_PATH=" + db,
 			"PODIUM_SIGN=none",
 			"PODIUM_AUDIT_LOG_PATH=" + audit,
@@ -79,7 +81,7 @@ func TestBackgroundPasses_TwoServersShareOneSweepPerInterval(t *testing.T) {
 	}
 	claims, deferrals := 0, 0
 	for i, p := range procs {
-		claims += strings.Count(p.log(), "store retention: sweep claimed by")
+		claims += strings.Count(p.log(), claimLine)
 		body, err := os.ReadFile(audits[i])
 		if err != nil {
 			t.Fatalf("read audit file: %v", err)
@@ -91,5 +93,70 @@ func TestBackgroundPasses_TwoServersShareOneSweepPerInterval(t *testing.T) {
 	if claims < 1 || claims > 5 || deferrals != claims {
 		t.Fatalf("claimed sweeps %d, layer.purge_deferred events %d; want 1 to 5 claims and one deferral per claim\nlog a:\n%s\nlog b:\n%s",
 			claims, deferrals, procs[0].log(), procs[1].log())
+	}
+	// The claim row names, by its PODIUM_REPLICA_NAME, the process whose log
+	// shows the last claim. Claims start at least one second apart, so the
+	// second-resolution log times order them.
+	holder := storedClaimHolder(t, db)
+	var lines []string
+	for _, p := range procs {
+		for _, l := range strings.Split(p.log(), "\n") {
+			if strings.Contains(l, claimLine) {
+				lines = append(lines, l)
+			}
+		}
+	}
+	sort.Strings(lines)
+	last := lines[len(lines)-1]
+	last = strings.TrimSpace(last[strings.Index(last, claimLine)+len(claimLine):])
+	if holder != last || (holder != "replica-a" && holder != "replica-b") {
+		t.Fatalf("background_passes holder %q, last claim logged by %q; want the same configured replica name", holder, last)
+	}
+}
+
+// claimLine starts the log line a replica writes when it wins a claim.
+const claimLine = "store retention: sweep claimed by "
+
+// storedClaimHolder reads the holder of the store retention sweep's claim
+// row from the SQLite store at path.
+func storedClaimHolder(t *testing.T, path string) string {
+	t.Helper()
+	db, err := sql.Open("sqlite3", path)
+	if err != nil {
+		t.Fatalf("open raw sqlite: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+	var holder string
+	if err := db.QueryRow(`SELECT holder FROM background_passes WHERE pass = 'store_retention'`).Scan(&holder); err != nil {
+		t.Fatalf("read the claim row: %v", err)
+	}
+	return holder
+}
+
+// Spec: §13.1.3, §13.12 — through the binary, `podium config show --server`
+// reports PODIUM_REPLICA_NAME with its source, the default when it is unset,
+// and a value longer than 128 bytes as invalid with the config.invalid
+// refusal, which also refuses the start.
+func TestReplicaName_ConfigShowAndRefusal(t *testing.T) {
+	t.Parallel()
+	out := runPodium(t, "", []string{"HOME=" + t.TempDir(), "PODIUM_REPLICA_NAME= replica-a "}, "config", "show", "--server")
+	cliWantExit(t, out, 0, "config show --server with PODIUM_REPLICA_NAME set")
+	cliContains(t, out.Stdout, "replica_name", "config show settings")
+	cliContains(t, out.Stdout, "replica-a", "config show settings")
+	cliContains(t, out.Stdout, "PODIUM_REPLICA_NAME", "config show source")
+
+	out = runPodium(t, "", []string{"HOME=" + t.TempDir()}, "config", "show", "--server")
+	cliWantExit(t, out, 0, "config show --server with PODIUM_REPLICA_NAME unset")
+	cliContains(t, out.Stdout, "(host name and a generated identifier)", "config show default")
+
+	long := "PODIUM_REPLICA_NAME=" + strings.Repeat("r", 129)
+	out = runPodium(t, "", []string{"HOME=" + t.TempDir(), long}, "config", "show", "--server")
+	cliWantExit(t, out, 0, "config show --server with a long PODIUM_REPLICA_NAME")
+	cliContains(t, out.Stderr, "warning: config.invalid: PODIUM_REPLICA_NAME", "config show warning")
+	cliContains(t, out.Stdout, "(invalid)", "config show settings")
+
+	out = runPodium(t, "", []string{"HOME=" + t.TempDir(), long}, "serve", "--standalone")
+	if combined := out.Stderr + out.Stdout; out.Exit == 0 || !strings.Contains(combined, "config.invalid: PODIUM_REPLICA_NAME") {
+		t.Errorf("serve with a long PODIUM_REPLICA_NAME: exit=%d\n%s", out.Exit, combined)
 	}
 }

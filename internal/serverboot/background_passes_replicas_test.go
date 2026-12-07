@@ -2,94 +2,113 @@ package serverboot
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
+	"database/sql"
 	"errors"
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/lennylabs/podium/internal/testpg"
 	"github.com/lennylabs/podium/pkg/audit"
 	"github.com/lennylabs/podium/pkg/store"
 	"github.com/lennylabs/podium/pkg/vector"
 )
 
-// replicaStores opens two handles on one store, as two replicas of one
-// deployment hold: one memory store shared by both, two SQLite handles on one
-// file, and, when PODIUM_POSTGRES_DSN is set, two Postgres handles on its
-// database.
-func replicaStores(t *testing.T) map[string][2]store.Store {
-	t.Helper()
-	out := map[string][2]store.Store{}
-	mem := store.NewMemory()
-	out["memory"] = [2]store.Store{mem, mem}
-	path := filepath.Join(t.TempDir(), "podium.db")
-	var lite [2]store.Store
-	for i := range lite {
-		s, err := store.OpenSQLite(path)
-		if err != nil {
-			t.Fatalf("OpenSQLite: %v", err)
-		}
-		t.Cleanup(func() { _ = s.Close() })
-		lite[i] = s
-	}
-	out["sqlite"] = lite
-	if dsn := os.Getenv("PODIUM_POSTGRES_DSN"); dsn != "" {
-		var pg [2]store.Store
-		for i := range pg {
-			s, err := store.OpenPostgres(dsn)
-			if err != nil {
-				t.Fatalf("OpenPostgres: %v", err)
+// replicaPair is two handles on one store, as two replicas of one deployment
+// hold, and the raw database the test reads the claim row from, nil for the
+// memory store.
+type replicaPair struct {
+	stores [2]store.Store
+	db     *sql.DB
+	table  string
+}
+
+// replicaStores returns one memory store shared by both replicas, two SQLite
+// handles on one file, and, when PODIUM_POSTGRES_DSN is set, two Postgres
+// handles on a database of the test's own, which it drops at the end. A
+// dedicated database keeps the fixtures out of the shared one, where another
+// package's tests would read them, and keeps the sweep, whose clock runs 40
+// days ahead, away from other packages' rows. The cases receive fresh handles
+// on each call.
+func replicaStores(t *testing.T) map[string]func(t *testing.T) replicaPair {
+	return map[string]func(t *testing.T) replicaPair{
+		"memory": func(*testing.T) replicaPair {
+			mem := store.NewMemory()
+			return replicaPair{stores: [2]store.Store{mem, mem}}
+		},
+		"sqlite": func(t *testing.T) replicaPair {
+			path := filepath.Join(t.TempDir(), "podium.db")
+			var p replicaPair
+			for i := range p.stores {
+				s, err := store.OpenSQLite(path)
+				if err != nil {
+					t.Fatalf("OpenSQLite: %v", err)
+				}
+				t.Cleanup(func() { _ = s.Close() })
+				p.stores[i] = s
 			}
-			t.Cleanup(func() { _ = s.Close() })
-			pg[i] = s
-		}
-		out["postgres"] = pg
+			p.db, p.table = openRaw(t, "sqlite3", path), "background_passes"
+			return p
+		},
+		"postgres": func(t *testing.T) replicaPair {
+			dsn := testpg.Database(t)
+			var p replicaPair
+			for i := range p.stores {
+				s, err := store.OpenPostgres(dsn)
+				if err != nil {
+					t.Fatalf("OpenPostgres: %v", err)
+				}
+				t.Cleanup(func() { _ = s.Close() })
+				p.stores[i] = s
+			}
+			p.db, p.table = openRaw(t, "postgres", dsn), "public.background_passes"
+			return p
+		},
 	}
-	return out
 }
 
-// renamedPasses runs every claim and flag write under a name of its own run,
-// because the claims and flags of a Postgres store live in public and outlast
-// the test.
-type renamedPasses struct {
-	store.BackgroundPasses
-	suffix string
+// openRaw opens a raw database handle the test closes at its end.
+func openRaw(t *testing.T, driver, dsn string) *sql.DB {
+	t.Helper()
+	db, err := sql.Open(driver, dsn)
+	if err != nil {
+		t.Fatalf("open %s: %v", driver, err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	return db
 }
 
-func (r renamedPasses) ClaimPassRun(ctx context.Context, pass, holder string, now time.Time, iv time.Duration) (bool, error) {
-	return r.BackgroundPasses.ClaimPassRun(ctx, pass+r.suffix, holder, now, iv)
+// storedHolder reads the holder of the pass's claim row.
+func (p replicaPair) storedHolder(t *testing.T, pass string) string {
+	t.Helper()
+	q := `SELECT holder FROM ` + p.table + ` WHERE pass = $1`
+	if p.table == "background_passes" {
+		q = `SELECT holder FROM background_passes WHERE pass = ?`
+	}
+	var holder string
+	if err := p.db.QueryRow(q, pass).Scan(&holder); err != nil {
+		t.Fatalf("read the claim row: %v", err)
+	}
+	return holder
 }
 
-func (r renamedPasses) SetDeploymentFlag(ctx context.Context, name string, value bool, now time.Time) (bool, error) {
-	return r.BackgroundPasses.SetDeploymentFlag(ctx, name+r.suffix, value, now)
-}
-
-func runSuffix() string {
-	var b [6]byte
-	_, _ = rand.Read(b[:]) // crypto/rand.Read never returns an error
-	return "_" + hex.EncodeToString(b[:])
-}
-
-// expiredUnregisteredLayer registers and unregisters layer gone in a tenant of
-// its own, and returns the tenant.
-func expiredUnregisteredLayer(t *testing.T, st store.Store) string {
+// expiredUnregisteredLayer registers and unregisters layer gone in tenant t.
+func expiredUnregisteredLayer(t *testing.T, st store.Store) {
 	t.Helper()
 	ctx := context.Background()
-	tenant := "t" + runSuffix()
-	if err := st.CreateTenant(ctx, store.Tenant{ID: tenant}); err != nil {
+	if err := st.CreateTenant(ctx, store.Tenant{ID: "t"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.PutLayerConfig(ctx, store.LayerConfig{TenantID: tenant, ID: "gone", SourceType: "local", LocalPath: "/x/gone"}); err != nil {
+	if err := st.PutLayerConfig(ctx, store.LayerConfig{TenantID: "t", ID: "gone", SourceType: "local", LocalPath: "/x/gone"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.DeleteLayerConfig(ctx, tenant, "gone"); err != nil {
+	if err := st.DeleteLayerConfig(ctx, "t", "gone"); err != nil {
 		t.Fatal(err)
 	}
-	return tenant
 }
 
 // replicaAttempt is one claim attempt of one replica on the shared timeline.
@@ -112,28 +131,29 @@ func attemptsOf(replica int, start, end, interval time.Duration) []replicaAttemp
 // sweep per interval between them: each attempts the run claim at its start
 // and every tenth of the interval, a sweep starts one interval to 1.1
 // intervals after the last, a replica that starts within one interval of the
-// last claimed run sweeps nothing at its start, and an expired layer whose
-// vectors cannot be deleted records one layer.purge_deferred per claimed run
-// across the replicas' audit streams. Before the claim every replica swept at
-// its start and at each of its ticks, and each recorded its own deferral.
+// last claimed run sweeps nothing at its start, the claim row names the
+// replica that claimed the last run, and an expired layer whose vectors
+// cannot be deleted records one layer.purge_deferred per claimed run across
+// the replicas' audit streams. Before the claim every replica swept at its
+// start and at each of its ticks, and each recorded its own deferral.
 func TestStoreRetention_ReplicasRunOneSweepPerInterval(t *testing.T) {
-	for name, pair := range replicaStores(t) {
+	for name, open := range replicaStores(t) {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
-			tenant := expiredUnregisteredLayer(t, pair[0])
+			pair := open(t)
+			expiredUnregisteredLayer(t, pair.stores[0])
 			const interval = 10 * time.Second
 			base := time.Now().UTC().Add(40 * 24 * time.Hour)
 			var cur time.Time
-			suffix := runSuffix()
+			holders := []string{"replica-a", "replica-b", "replica-c"}
 			sinks := []*recordingSink{{}, {}, {}}
 			replicas := make([]storeRetention, 3)
 			claims := make([]sweepClaim, 3)
 			for i := range replicas {
-				st := pair[i%2]
+				st := pair.stores[i%2]
 				replicas[i] = storeRetention{st: st, vecOpenFailed: true, sink: sinks[i], layerWindow: 30 * 24 * time.Hour,
 					now: func() time.Time { return cur }}
-				claims[i] = sweepClaim{passes: renamedPasses{st, suffix}, holder: []string{"a", "b", "c"}[i], interval: interval,
-					now: func() time.Time { return cur }}
+				claims[i] = sweepClaim{passes: st, holder: holders[i], interval: interval, now: func() time.Time { return cur }}
 			}
 			// Replicas a and b start together, b's attempts 400ms behind a's;
 			// replica c starts at 3.2 intervals, 0.2 intervals after a run.
@@ -142,8 +162,8 @@ func TestStoreRetention_ReplicasRunOneSweepPerInterval(t *testing.T) {
 			timeline = append(timeline, attemptsOf(2, 32*time.Second, end, interval)...)
 			sort.SliceStable(timeline, func(i, j int) bool { return timeline[i].at < timeline[j].at })
 			var runs []time.Duration
-			cFirst := true
-			cFirstClaimed := false
+			lastHolder := ""
+			cFirst, cFirstClaimed := true, false
 			for _, a := range timeline {
 				cur = base.Add(a.at)
 				won := claims[a.replica].try(ctx)
@@ -152,14 +172,14 @@ func TestStoreRetention_ReplicasRunOneSweepPerInterval(t *testing.T) {
 				}
 				if won {
 					runs = append(runs, a.at)
+					lastHolder = holders[a.replica]
 					replicas[a.replica].runOnce(ctx)
 				}
 			}
 			deferrals := 0
 			for _, s := range sinks {
 				for _, e := range s.all() {
-					// A shared Postgres database can hold other runs' tenants.
-					if e.Type == audit.EventLayerPurgeDeferred && e.Tenant == tenant {
+					if e.Type == audit.EventLayerPurgeDeferred {
 						deferrals++
 					}
 				}
@@ -172,6 +192,47 @@ func TestStoreRetention_ReplicasRunOneSweepPerInterval(t *testing.T) {
 			if len(runs) != 4 || deferrals != len(runs) || !gapsOK || cFirstClaimed {
 				t.Fatalf("runs at %v, %d layer.purge_deferred, gaps within one to 1.1 intervals %v, late replica swept at its start %v; want 4 runs, one deferral each, gaps within bounds, and no sweep at the late start",
 					runs, deferrals, gapsOK, cFirstClaimed)
+			}
+			if pair.db != nil {
+				if got := pair.storedHolder(t, store.PassStoreRetention); got != lastHolder {
+					t.Fatalf("background_passes holder = %q, want %q, the replica that claimed the last run", got, lastHolder)
+				}
+			}
+		})
+	}
+}
+
+// Spec: §13.1.3, §8.4 — an expired layer whose vectors can be deleted is
+// purged by one claimed run, and the other replica's next run finds nothing
+// of it to purge and defers nothing.
+func TestStoreRetention_ReplicasPurgeExpiredLayerOnce(t *testing.T) {
+	for name, open := range replicaStores(t) {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			pair := open(t)
+			expiredUnregisteredLayer(t, pair.stores[0])
+			const interval = 10 * time.Second
+			cur := time.Now().UTC().Add(40 * 24 * time.Hour)
+			sink := &recordingSink{}
+			purged := []int{}
+			for i := range 2 {
+				st := pair.stores[i]
+				r := storeRetention{st: st, vec: vector.NewMemory(8), sink: sink, layerWindow: 30 * 24 * time.Hour,
+					now: func() time.Time { return cur }}
+				c := sweepClaim{passes: st, holder: []string{"a", "b"}[i], interval: interval, now: func() time.Time { return cur }}
+				if !c.try(ctx) {
+					t.Fatalf("replica %d: claim refused one interval after the last run", i)
+				}
+				r.runOnce(ctx)
+				left, err := st.ListDeletedLayerConfigs(ctx, "t")
+				if err != nil {
+					t.Fatal(err)
+				}
+				purged = append(purged, len(left))
+				cur = cur.Add(interval)
+			}
+			if purged[0] != 0 || purged[1] != 0 || len(sink.all()) != 0 {
+				t.Fatalf("unregistered layers left after each run %v, events %d; want the first run to purge the layer and no deferral", purged, len(sink.all()))
 			}
 		})
 	}
@@ -232,19 +293,19 @@ func TestStoreRetention_SchedulersShareOneSweepPerInterval(t *testing.T) {
 // records one more. Before the fix each worker kept the state in its own
 // memory and recorded its own event.
 func TestVectorOutbox_ReplicasRecordOneLagEventPerEntry(t *testing.T) {
-	for name, pair := range replicaStores(t) {
+	for name, open := range replicaStores(t) {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
 			now := time.Now().UTC()
-			st := pair[0]
-			tenant := lagFixture(t, st, now)
-			suffix := runSuffix()
+			pair := open(t)
+			st := pair.stores[0]
+			lagFixture(t, st, now)
 			events := 0
 			worker := func(i int) *vectorDrainWorker {
-				return &vectorDrainWorker{outbox: pair[i%2].(store.VectorOutbox), vec: vector.NewMemory(8),
-					embedder: downEmbedder{fakeEmbedder{dim: 8}}, interval: time.Second, batch: 50, layers: pair[i%2],
-					lagDepth: 1, lag: renamedPasses{pair[i%2], suffix},
-					onLagging: func(int, time.Duration) { events++ }}
+				s := pair.stores[i%2]
+				return &vectorDrainWorker{outbox: s.(store.VectorOutbox), vec: vector.NewMemory(8),
+					embedder: downEmbedder{fakeEmbedder{dim: 8}}, interval: time.Second, batch: 50, layers: s,
+					lagDepth: 1, lag: s, onLagging: func(int, time.Duration) { events++ }}
 			}
 			a, b := worker(0), worker(1)
 			a.runOnce(ctx, now)
@@ -253,12 +314,12 @@ func TestVectorOutbox_ReplicasRecordOneLagEventPerEntry(t *testing.T) {
 			worker(2).runOnce(ctx, now) // a replica that starts while the outbox lags
 			afterStart := events
 			// An unregister holds the row, which leaves the depth at zero.
-			if err := st.DeleteLayerConfig(ctx, tenant, "team"); err != nil {
+			if err := st.DeleteLayerConfig(ctx, "t", "team"); err != nil {
 				t.Fatal(err)
 			}
 			a.runOnce(ctx, now.Add(24*time.Hour)) // past the failed attempt's backoff
 			afterHold := events
-			if err := st.RestoreLayerConfig(ctx, tenant, "team"); err != nil {
+			if err := st.RestoreLayerConfig(ctx, "t", "team"); err != nil {
 				t.Fatal(err)
 			}
 			later := now.Add(72 * time.Hour) // past the held row's backoff
@@ -272,47 +333,112 @@ func TestVectorOutbox_ReplicasRecordOneLagEventPerEntry(t *testing.T) {
 	}
 }
 
-// lagFixture stores one version of layer team, in a tenant of its own, with a
-// pending outbox row, and returns the tenant.
-func lagFixture(t *testing.T, st store.Store, now time.Time) string {
+// lagFixture stores one version of layer team, in tenant t, with a pending
+// outbox row.
+func lagFixture(t *testing.T, st store.Store, now time.Time) {
 	t.Helper()
 	ctx := context.Background()
-	tenant := "t" + runSuffix()
-	if err := st.CreateTenant(ctx, store.Tenant{ID: tenant}); err != nil {
+	if err := st.CreateTenant(ctx, store.Tenant{ID: "t"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.PutLayerConfig(ctx, store.LayerConfig{TenantID: tenant, ID: "team", SourceType: "local", LocalPath: "/x"}); err != nil {
+	if err := st.PutLayerConfig(ctx, store.LayerConfig{TenantID: "t", ID: "team", SourceType: "local", LocalPath: "/x"}); err != nil {
 		t.Fatal(err)
 	}
 	ob := st.(store.VectorOutbox)
-	rec := store.ManifestRecord{TenantID: tenant, ArtifactID: "team/a", Version: "1.0.0",
+	rec := store.ManifestRecord{TenantID: "t", ArtifactID: "team/a", Version: "1.0.0",
 		ContentHash: "sha256:x", Type: "agent", Description: "d", Layer: "team"}
-	if err := ob.PutManifestWithVectorPending(ctx, rec, store.VectorPending{TenantID: tenant, ArtifactID: "team/a",
+	if err := ob.PutManifestWithVectorPending(ctx, rec, store.VectorPending{TenantID: "t", ArtifactID: "team/a",
 		Version: "1.0.0", Layer: "team", Text: "embed", EnqueuedAt: now, NextRetryAt: now}, ""); err != nil {
 		t.Fatal(err)
 	}
-	return tenant
 }
 
-// flagFails refuses every flag write.
-type flagFails struct{}
-
-func (flagFails) SetDeploymentFlag(context.Context, string, bool, time.Time) (bool, error) {
-	return false, errors.New("store is read-only")
+// lagState is a lagging state whose read and write can fail and that counts
+// its writes.
+type lagState struct {
+	value             bool
+	readErr, writeErr error
+	writes            int
 }
 
-// Spec: §13.1.3 — a replica whose write of the lagging state fails records no
-// event for that pass.
-func TestVectorOutbox_LagStateWriteFailureRecordsNoEvent(t *testing.T) {
+func (l *lagState) DeploymentFlag(context.Context, string) (bool, error) { return l.value, l.readErr }
+
+func (l *lagState) SetDeploymentFlag(_ context.Context, _ string, v bool, _ time.Time) (bool, error) {
+	l.writes++
+	if l.writeErr != nil {
+		return false, l.writeErr
+	}
+	changed := l.value != v
+	l.value = v
+	return changed, nil
+}
+
+// Spec: §13.1.3 — a replica writes the lagging state only when the state it
+// computed differs from the state it read; a replica whose read or write of
+// the state fails records no event for that pass, and a store that keeps
+// failing, such as a read-only one, logs the failure once until a pass
+// records the state again.
+func TestVectorOutbox_LagStateWrittenOnlyOnChange(t *testing.T) {
 	ctx := context.Background()
 	now := time.Now().UTC()
 	st := drainFixture(t, now)
+	logs := captureLog(t)
+	state := &lagState{}
 	events := 0
 	w := &vectorDrainWorker{outbox: st, vec: vector.NewMemory(8), embedder: downEmbedder{fakeEmbedder{dim: 8}},
-		interval: time.Second, batch: 50, layers: st, lagDepth: 1, lag: flagFails{},
+		interval: time.Second, batch: 50, layers: st, lagDepth: 1, lag: state,
 		onLagging: func(int, time.Duration) { events++ }}
 	w.runOnce(ctx, now)
-	if events != 0 {
-		t.Fatalf("a failed write of the lagging state recorded %d event(s), want 0", events)
+	w.runOnce(ctx, now)
+	unchangedWrites := state.writes
+	state.value, state.writeErr = false, errors.New("store is read-only")
+	for range 3 {
+		w.runOnce(ctx, now)
+	}
+	state.writeErr, state.readErr = nil, errors.New("store is unreachable")
+	w.runOnce(ctx, now)
+	failLogs := strings.Count(logs.String(), "record the lagging state")
+	state.readErr = nil
+	w.runOnce(ctx, now)
+	if unchangedWrites != 1 || events != 2 || failLogs != 1 || !strings.Contains(logs.String(), "recorded again") {
+		t.Fatalf("writes while unchanged %d, events %d, failure log lines %d, log:\n%s\nwant 1 write, 2 events (one per change that applied), and one failure line before the recovery line",
+			unchangedWrites, events, failLogs, logs.String())
+	}
+}
+
+// Spec: §13.1.3, §13.12 — PODIUM_REPLICA_NAME names the replica in its
+// claims: surrounding white space is removed, an empty value counts as
+// unset, and a value longer than 128 bytes or holding a control character
+// refuses the start with config.invalid naming the variable.
+func TestReplicaName_FromEnv(t *testing.T) {
+	env := func(v string) func(string) string {
+		return func(k string) string {
+			if k == replicaNameEnv {
+				return v
+			}
+			return ""
+		}
+	}
+	set := replicaNameFromEnv(env("  replica-1  "))
+	unset := replicaNameFromEnv(env("   "))
+	if set.err != nil || set.resolve() != "replica-1" || set.display() != "replica-1" || set.source != replicaNameEnv {
+		t.Errorf("set: %+v, resolve %q, display %q; want replica-1 from %s", set, set.resolve(), set.display(), replicaNameEnv)
+	}
+	host, _ := os.Hostname()
+	if unset.err != nil || unset.source != "default" || !strings.Contains(unset.resolve(), "/") ||
+		(host != "" && !strings.HasPrefix(unset.resolve(), host+"/")) || unset.display() != "(host name and a generated identifier)" {
+		t.Errorf("unset: %+v, resolve %q, display %q; want the host name and a generated identifier", unset, unset.resolve(), unset.display())
+	}
+	if a, b := unset.resolve(), unset.resolve(); a == b {
+		t.Errorf("two default names are equal (%q); want a generated identifier per call", a)
+	}
+	for _, bad := range []string{strings.Repeat("r", 129), "replica\x00a", "replica\ta"} {
+		c := replicaNameFromEnv(env(bad))
+		if c.err == nil || !strings.Contains(c.err.Error(), "config.invalid") || !strings.Contains(c.err.Error(), replicaNameEnv) || c.display() != "(invalid)" {
+			t.Errorf("value %q: %+v; want config.invalid naming %s and an invalid display", bad, c, replicaNameEnv)
+		}
+	}
+	if c := replicaNameFromEnv(env(strings.Repeat("r", 128))); c.err != nil {
+		t.Errorf("a 128-byte name was refused: %v", c.err)
 	}
 }

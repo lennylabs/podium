@@ -96,3 +96,33 @@ func dbName() string {
 func quoteIdent(s string) string {
 	return `"` + s + `"`
 }
+
+// Database creates a database of its own for one test, from
+// PODIUM_POSTGRES_DSN, returns its connection string, and drops it when the
+// test ends. A test that writes rows other packages' tests would read, or
+// that sweeps every org schema, uses it rather than the shared database,
+// because `go test ./...` runs package binaries concurrently against one DSN.
+// It skips the test when the variable is unset or the database cannot be
+// created.
+func Database(t testing.TB) string {
+	t.Helper()
+	base := os.Getenv(dsnEnv)
+	if base == "" {
+		t.Skip(dsnEnv + " is not set")
+	}
+	u, err := url.Parse(base)
+	if err != nil {
+		t.Skipf("%s is not a URL: %v", dsnEnv, err)
+	}
+	name := dbName()
+	if err := adminExec(base, "CREATE DATABASE "+quoteIdent(name)); err != nil {
+		t.Skipf("create a database: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := adminExec(base, "DROP DATABASE IF EXISTS "+quoteIdent(name)+" WITH (FORCE)"); err != nil {
+			t.Logf("testpg: DROP DATABASE %s failed: %v", name, err)
+		}
+	})
+	u.Path = "/" + name
+	return u.String()
+}
