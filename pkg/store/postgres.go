@@ -188,7 +188,8 @@ var orgTableStmts = append([]string{
 	)`,
 	domainEmbeddingsPendingTable,
 }, append(attestationTableStmts("BYTEA", "TIMESTAMPTZ"), // Spec: §4.7.11 (Attestation storage)
-	scimTableStmts("BOOLEAN", "TIMESTAMPTZ")...)...) // Spec: §6.3.1
+	append(scimTableStmts("BOOLEAN", "TIMESTAMPTZ"), // Spec: §6.3.1
+		webhookReceiverTable("BOOLEAN", "FALSE"))...)...) // Spec: §7.3.2
 
 // orgIndexStmts create the per-org indexes after the org tables and the
 // additive column migration (idx_manifests_tenant_layer references the layer
@@ -268,13 +269,14 @@ var sharedTableStmts = append([]string{
 	// Spec: §13.4 (Key migrations) — the re-key work list of the managed
 	// vector backends.
 	pgVectorRekeyTable,
-}, rootRecordTableStmt("public.attestation_roots", "TIMESTAMPTZ")) // Spec: §4.7.11 (Root record)
+}, append([]string{rootRecordTableStmt("public.attestation_roots", "TIMESTAMPTZ")}, // Spec: §4.7.11 (Root record)
+	webhookRecordTables("public.", "BYTEA")...)...) // Spec: §7.3.2
 
 // sharedIndexStmts index the cross-org tables in public.
-var sharedIndexStmts = []string{
+var sharedIndexStmts = append([]string{
 	`CREATE INDEX IF NOT EXISTS idx_vector_pending_next_retry
 		ON public.vector_pending(next_retry_at)`,
-}
+}, webhookRecordIndexes("public.")...) // Spec: §7.3.2
 
 // rlsStmts enable §4.7.1 row-level security on the cross-org tables, keyed on
 // the org id carried in the per-request podium.org_id setting.
@@ -442,7 +444,7 @@ func applySharedSchema(ctx context.Context, ex execContexter) error {
 	if err := applyAdditivePostgresCtx(ctx, ex); err != nil {
 		return err
 	}
-	for _, stmts := range [][]string{sharedIndexStmts, rlsStmts, pgVectorRekeyRLS, pgChangeEventIndexes, pgChangeEventRLS} {
+	for _, stmts := range [][]string{sharedIndexStmts, rlsStmts, pgVectorRekeyRLS, pgChangeEventIndexes, pgChangeEventRLS, webhookRLSStmts} {
 		for _, stmt := range stmts {
 			if _, err := ex.ExecContext(ctx, stmt); err != nil {
 				return fmt.Errorf("schema: %w (statement: %s)", err, stmt)
@@ -618,6 +620,14 @@ func (p *Postgres) DropOrg(ctx context.Context, orgID string) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM public.vector_rekey WHERE tenant_id = $1`, orgID); err != nil {
 		return err
 	}
+	// Spec: §7.3.2, §4.7.1 — the org's webhook event and delivery records
+	// leave with it, so no replica expands or claims a record of an org
+	// that no longer exists, which would provision its schema again.
+	for _, table := range []string{"public.webhook_events", "public.webhook_deliveries"} {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE tenant_id = $1`, orgID); err != nil {
+			return err
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
@@ -641,7 +651,7 @@ func (p *Postgres) ResetForTest(ctx context.Context) error {
 		}
 	}
 	if _, err := p.db.ExecContext(ctx,
-		`TRUNCATE public.tenants, public.vector_pending, public.vector_rekey, public.data_migrations, public.change_events, public.change_event_floor RESTART IDENTITY`); err != nil {
+		`TRUNCATE public.tenants, public.vector_pending, public.vector_rekey, public.data_migrations, public.change_events, public.change_event_floor, public.webhook_events, public.webhook_deliveries RESTART IDENTITY`); err != nil {
 		return err
 	}
 	p.mu.Lock()
@@ -899,7 +909,7 @@ func (p *Postgres) PutManifest(ctx context.Context, rec ManifestRecord) error {
 		return err
 	}
 	defer release()
-	return postgresPlaceManifest(ctx, conn, rec, nil)
+	return postgresPlaceManifest(ctx, conn, rec, nil, nil)
 }
 
 // PutManifestClaimed puts rec as PutManifest does, in one transaction that
@@ -908,8 +918,8 @@ func (p *Postgres) PutManifest(ctx context.Context, rec ManifestRecord) error {
 // and the put. An empty claim puts unconditionally.
 //
 // Spec: §7.3.1 (Removed artifacts)
-func (p *Postgres) PutManifestClaimed(ctx context.Context, rec ManifestRecord, claim string) error {
-	if claim == "" {
+func (p *Postgres) PutManifestClaimed(ctx context.Context, rec ManifestRecord, claim string, events ...EventRecord) error {
+	if claim == "" && len(events) == 0 {
 		return p.PutManifest(ctx, rec)
 	}
 	conn, release, err := p.org(ctx, rec.TenantID)
@@ -922,10 +932,12 @@ func (p *Postgres) PutManifestClaimed(ctx context.Context, rec ManifestRecord, c
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err := postgresHoldsClaim(ctx, tx, rec.TenantID, rec.Layer, claim); err != nil {
-		return err
+	if claim != "" {
+		if err := postgresHoldsClaim(ctx, tx, rec.TenantID, rec.Layer, claim); err != nil {
+			return err
+		}
 	}
-	if err := postgresPlaceManifest(ctx, tx, rec, nil); err != nil {
+	if err := postgresPlaceManifest(ctx, tx, rec, nil, events); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -937,7 +949,7 @@ func (p *Postgres) PutManifestClaimed(ctx context.Context, rec ManifestRecord, c
 // row of rec's layer with rec's hash, or classifies the row that holds the
 // key. With pending set, it writes the public outbox row when it inserted or
 // restored the manifest, and not on an idempotent put.
-func postgresPlaceManifest(ctx context.Context, ex sqlExec, rec ManifestRecord, pending *VectorPending) error {
+func postgresPlaceManifest(ctx context.Context, ex sqlExec, rec ManifestRecord, pending *VectorPending, events []EventRecord) error {
 	ingestedAt := rec.IngestedAt
 	if ingestedAt.IsZero() {
 		ingestedAt = time.Now().UTC()
@@ -993,6 +1005,11 @@ func postgresPlaceManifest(ctx context.Context, ex sqlExec, rec ManifestRecord, 
 			return err
 		}
 		return classifyExistingManifest(rec, existing)
+	}
+	// Spec: §7.3.2 (Event records) — the events of a stored or restored
+	// version commit with it, and an idempotent put records none.
+	if err := pgWH.insertEvents(ctx, ex, events); err != nil {
+		return err
 	}
 	if pending == nil {
 		return nil
@@ -1154,23 +1171,28 @@ func (p *Postgres) ReleaseLayerIngest(ctx context.Context, tenantID, layerID, cl
 
 // RecordLayerIngest sets the ingest reference and time of the live layer that
 // holds claim (§7.3.1) with one update of those two columns.
-func (p *Postgres) RecordLayerIngest(ctx context.Context, tenantID, layerID, claim, ref string, at *time.Time) error {
+//
+// Spec: §7.3.2 (Event records) — the cycle's events commit in the same
+// transaction, and a superseded cycle records none.
+func (p *Postgres) RecordLayerIngest(ctx context.Context, tenantID, layerID, claim, ref string, at *time.Time, events ...EventRecord) error {
 	conn, release, err := p.org(ctx, tenantID)
 	if err != nil {
 		return err
 	}
 	defer release()
-	recorded, err := rowsChanged(conn.ExecContext(ctx, `
-		UPDATE layer_configs SET last_ingested_ref = $1, last_ingested_at = $2
-		WHERE tenant_id = $3 AND id = $4 AND deleted_at IS NULL AND ingest_claim = $5`,
-		ref, nullTimePG(at), tenantID, layerID, claim))
-	if err != nil {
-		return err
-	}
-	if !recorded {
-		return ErrIngestSuperseded
-	}
-	return nil
+	return inTx(ctx, conn.BeginTx, func(tx *sql.Tx) error {
+		recorded, err := rowsChanged(tx.ExecContext(ctx, `
+			UPDATE layer_configs SET last_ingested_ref = $1, last_ingested_at = $2
+			WHERE tenant_id = $3 AND id = $4 AND deleted_at IS NULL AND ingest_claim = $5`,
+			ref, nullTimePG(at), tenantID, layerID, claim))
+		if err != nil {
+			return err
+		}
+		if !recorded {
+			return ErrIngestSuperseded
+		}
+		return pgWH.insertEvents(ctx, tx, events)
+	})
 }
 
 // PutManifestWithVectorPending commits the manifest and the §4.7.2 vector
@@ -1180,7 +1202,7 @@ func (p *Postgres) RecordLayerIngest(ctx context.Context, tenantID, layerID, cla
 // without re-queuing, and a differing hash rolls back with
 // ErrImmutableViolation. The manifest lands in the org schema; the outbox row
 // in the cross-org public.vector_pending, both within the one transaction.
-func (p *Postgres) PutManifestWithVectorPending(ctx context.Context, rec ManifestRecord, pending VectorPending, claim string) error {
+func (p *Postgres) PutManifestWithVectorPending(ctx context.Context, rec ManifestRecord, pending VectorPending, claim string, events ...EventRecord) error {
 	conn, release, err := p.org(ctx, rec.TenantID)
 	if err != nil {
 		return err
@@ -1196,7 +1218,7 @@ func (p *Postgres) PutManifestWithVectorPending(ctx context.Context, rec Manifes
 			return err
 		}
 	}
-	if err := postgresPlaceManifest(ctx, tx, rec, &pending); err != nil {
+	if err := postgresPlaceManifest(ctx, tx, rec, &pending, events); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -1479,13 +1501,13 @@ func (p *Postgres) selectManifests(ctx context.Context, tenantID string, include
 }
 
 // PutDomain upserts the DOMAIN.md record for a (tenant, layer, path).
-func (p *Postgres) PutDomain(ctx context.Context, rec DomainRecord, claim string) error {
+func (p *Postgres) PutDomain(ctx context.Context, rec DomainRecord, claim string, events ...EventRecord) error {
 	conn, release, err := p.org(ctx, rec.TenantID)
 	if err != nil {
 		return err
 	}
 	defer release()
-	if claim == "" {
+	if claim == "" && len(events) == 0 {
 		return pgPutDomain(ctx, conn, rec)
 	}
 	tx, err := conn.BeginTx(ctx, nil)
@@ -1493,10 +1515,16 @@ func (p *Postgres) PutDomain(ctx context.Context, rec DomainRecord, claim string
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err := postgresHoldsClaim(ctx, tx, rec.TenantID, rec.Layer, claim); err != nil {
-		return err
+	if claim != "" {
+		if err := postgresHoldsClaim(ctx, tx, rec.TenantID, rec.Layer, claim); err != nil {
+			return err
+		}
 	}
 	if err := pgPutDomain(ctx, tx, rec); err != nil {
+		return err
+	}
+	// Spec: §7.3.2 (Event records)
+	if err := pgWH.insertEvents(ctx, tx, events); err != nil {
 		return err
 	}
 	return tx.Commit()

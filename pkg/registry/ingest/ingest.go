@@ -255,6 +255,11 @@ type Request struct {
 	// and artifact ID or domain path. The orchestrator wraps
 	// Server.PublishEvent for the production path; tests use a fake.
 	PublishEvent EventEmitter
+	// WebhookEvent builds the §7.3.2 event record that the write of a
+	// change stores in its own transaction, for artifact.published,
+	// artifact.deprecated, and domain.published. Optional: when nil, or when
+	// it reports false, the write records no event.
+	WebhookEvent WebhookEventFunc
 	// Signer signs every newly accepted manifest's content hash and
 	// stores the resulting envelope on the ManifestRecord. Optional:
 	// when nil, ingest stores no signature and downstream
@@ -379,6 +384,37 @@ func (r *Request) layerHasNonDeprecatedVersion(ctx context.Context, st store.Sto
 //
 // Spec: §7.6
 type EventEmitter func(ctx context.Context, scope core.EventScope, eventType string, data map[string]any)
+
+// WebhookEventFunc builds the §7.3.2 event record of an event, which the
+// caller passes to the store write of the change the event reports. It
+// reports false when the event is not recorded. The signature matches
+// Server.WebhookEvent.
+//
+// Spec: §7.3.2 (Event records)
+type WebhookEventFunc func(ctx context.Context, scope core.EventScope, eventType string, data map[string]any) (store.EventRecord, bool)
+
+// webhookEvents builds the event records of evs, skipping each that
+// build declines. A nil build records none.
+func webhookEvents(ctx context.Context, build WebhookEventFunc, evs ...pendingEvent) []store.EventRecord {
+	if build == nil {
+		return nil
+	}
+	var out []store.EventRecord
+	for _, e := range evs {
+		if rec, ok := build(ctx, e.scope, e.eventType, e.data); ok {
+			out = append(out, rec)
+		}
+	}
+	return out
+}
+
+// pendingEvent is one event a change reports, built before the change's
+// write so its record commits with it and published after.
+type pendingEvent struct {
+	scope     core.EventScope
+	eventType string
+	data      map[string]any
+}
 
 // EmbedderFunc converts the embedding text projection of a manifest
 // into a vector. Implementations wrap pkg/embedding.Provider.Embed
@@ -876,35 +912,15 @@ func Ingest(ctx context.Context, st store.Store, req Request) (*Result, error) {
 		res.Accepted++
 		res.Ingested = append(res.Ingested, IngestedArtifact{ArtifactID: mr.ArtifactID, Version: mr.Version, Accepted: true})
 
-		// §7.3.2 — artifact.deprecated fires only when a manifest update
-		// "flipped deprecated: true", i.e. a prior non-deprecated version
-		// of the same artifact_id existed in the ingesting layer before
-		// this ingest. A version born deprecated on first publish is not a
-		// flip and emits only artifact.published. The flip is decided per
-		// copy, so a non-deprecated version in another layer is no prior
-		// state, and the event discloses nothing of a layer the subscriber
-		// cannot see.
-		deprecatedFlip := mr.Deprecated && req.layerHasNonDeprecatedVersion(ctx, st, mr.ArtifactID)
+		deprecatedFlip := placed.deprecatedFlip
 
 		// §7.6 change events. Fire after the manifest commits so
 		// subscribers never see a published event for an ingest that
-		// rolled back. artifact.published carries the canonical
-		// metadata consumers need to look the artifact up.
+		// rolled back. The §7.3.2 records of the same events committed
+		// with the manifest (manifestPlacer.attempt).
 		if req.PublishEvent != nil {
-			scope := core.EventScope{TenantID: mr.TenantID, Layers: []string{mr.Layer}, Path: mr.ArtifactID}
-			req.PublishEvent(ctx, scope, "artifact.published", map[string]any{
-				"id":           mr.ArtifactID,
-				"version":      mr.Version,
-				"content_hash": mr.ContentHash,
-				"layer":        mr.Layer,
-				"tenant":       mr.TenantID,
-			})
-			if deprecatedFlip {
-				req.PublishEvent(ctx, scope, "artifact.deprecated", map[string]any{
-					"id":      mr.ArtifactID,
-					"version": mr.Version,
-					"layer":   mr.Layer,
-				})
+			for _, e := range placed.events {
+				req.PublishEvent(ctx, e.scope, e.eventType, e.data)
 			}
 		}
 
@@ -1081,6 +1097,11 @@ type placement struct {
 	idempotent bool
 	conflict   *ConflictReport
 	rejected   *RejectedArtifact
+	// events are the change events of a stored version, whose §7.3.2
+	// records committed with it, and deprecatedFlip reports that they
+	// include artifact.deprecated.
+	events         []pendingEvent
+	deprecatedFlip bool
 }
 
 // manifestPlacer stores one record after the per-record checks have passed.
@@ -1168,10 +1189,11 @@ func (p *manifestPlacer) attempt(ctx context.Context, rows []store.ManifestRecor
 		}
 		p.prepared = true
 	}
-	err = commitManifest(ctx, p.st, p.req, *mr)
+	events, flip := p.changeEvents(ctx)
+	err = commitManifest(ctx, p.st, p.req, *mr, webhookEvents(ctx, p.req.WebhookEvent, events...)...)
 	switch {
 	case err == nil:
-		return placement{}, false, nil
+		return placement{events: events, deprecatedFlip: flip}, false, nil
 	case errors.Is(err, store.ErrImmutableViolation):
 		return p.commitConflict(ctx, rows), true, nil
 	default:
@@ -1275,11 +1297,53 @@ func (p *manifestPlacer) prepare(ctx context.Context) (*RejectedArtifact, error)
 // unregister superseded stores nothing more and gets store.ErrIngestSuperseded.
 //
 // Spec: §7.3.1 (Removed artifacts)
-func commitManifest(ctx context.Context, st store.Store, req Request, mr store.ManifestRecord) error {
+//
+// events are the §7.3.2 records of the version's change events. The store
+// commits them with the manifest when it stores or restores the row, and an
+// idempotent or refused put records none.
+//
+// Spec: §7.3.2 (Event records)
+func commitManifest(ctx context.Context, st store.Store, req Request, mr store.ManifestRecord, events ...store.EventRecord) error {
 	if pending := outboxEntry(st, req, mr); pending != nil {
-		return st.(store.VectorOutbox).PutManifestWithVectorPending(ctx, mr, *pending, req.IngestClaim)
+		return st.(store.VectorOutbox).PutManifestWithVectorPending(ctx, mr, *pending, req.IngestClaim, events...)
 	}
-	return st.PutManifestClaimed(ctx, mr, req.IngestClaim)
+	return st.PutManifestClaimed(ctx, mr, req.IngestClaim, events...)
+}
+
+// changeEvents returns the change events of the version being placed:
+// artifact.published, and artifact.deprecated when the version flips
+// deprecated: true. They are built before the commit, so their §7.3.2
+// records commit with the manifest.
+//
+// The flip is decided per copy: it fires only when a non-deprecated version
+// of the artifact existed in the ingesting layer, so a version born
+// deprecated emits only artifact.published, and the event discloses nothing
+// of another layer. The read runs before the commit; the version being
+// placed is deprecated, so its own row would not count either way.
+//
+// Spec: §7.3.2
+func (p *manifestPlacer) changeEvents(ctx context.Context) ([]pendingEvent, bool) {
+	mr := p.mr
+	flip := mr.Deprecated && p.req.layerHasNonDeprecatedVersion(ctx, p.st, mr.ArtifactID)
+	if p.req.PublishEvent == nil && p.req.WebhookEvent == nil {
+		return nil, flip
+	}
+	scope := core.EventScope{TenantID: mr.TenantID, Layers: []string{mr.Layer}, Path: mr.ArtifactID}
+	events := []pendingEvent{{scope: scope, eventType: "artifact.published", data: map[string]any{
+		"id":           mr.ArtifactID,
+		"version":      mr.Version,
+		"content_hash": mr.ContentHash,
+		"layer":        mr.Layer,
+		"tenant":       mr.TenantID,
+	}}}
+	if flip {
+		events = append(events, pendingEvent{scope: scope, eventType: "artifact.deprecated", data: map[string]any{
+			"id":      mr.ArtifactID,
+			"version": mr.Version,
+			"layer":   mr.Layer,
+		}})
+	}
+	return events, flip
 }
 
 // outboxEntry returns the §4.7 outbox row the commit of mr writes beside the

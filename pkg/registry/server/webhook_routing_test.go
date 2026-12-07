@@ -1,11 +1,15 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -16,13 +20,16 @@ import (
 	"github.com/lennylabs/podium/pkg/webhook"
 )
 
-// routingReceiver records every delivered body keyed by nothing in particular;
-// the tests inspect the bodies channel and the count.
+// routingReceiver records every delivered body and its delivery headers.
 type routingReceiver struct {
-	srv    *httptest.Server
-	mu     sync.Mutex
-	bodies [][]byte
-	hits   atomic.Int64
+	srv     *httptest.Server
+	mu      sync.Mutex
+	bodies  [][]byte
+	ids     []string
+	sigs    []string
+	hits    atomic.Int64
+	refuse  atomic.Bool
+	refused atomic.Int64
 }
 
 func newRoutingReceiver(t *testing.T) *routingReceiver {
@@ -30,8 +37,15 @@ func newRoutingReceiver(t *testing.T) *routingReceiver {
 	rr := &routingReceiver{}
 	rr.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
+		if rr.refuse.Load() {
+			rr.refused.Add(1)
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
 		rr.mu.Lock()
 		rr.bodies = append(rr.bodies, b)
+		rr.ids = append(rr.ids, r.Header.Get("X-Podium-Delivery-Id"))
+		rr.sigs = append(rr.sigs, r.Header.Get("X-Podium-Signature"))
 		rr.mu.Unlock()
 		rr.hits.Add(1)
 		w.WriteHeader(http.StatusOK)
@@ -40,31 +54,57 @@ func newRoutingReceiver(t *testing.T) *routingReceiver {
 	return rr
 }
 
-func (rr *routingReceiver) snapshot() [][]byte {
+func (rr *routingReceiver) snapshot() ([][]byte, []string, []string) {
 	rr.mu.Lock()
 	defer rr.mu.Unlock()
-	out := make([][]byte, len(rr.bodies))
-	copy(out, rr.bodies)
-	return out
+	return append([][]byte(nil), rr.bodies...), append([]string(nil), rr.ids...), append([]string(nil), rr.sigs...)
 }
 
-// newRoutingServer wires a server with an outbound worker backed by the given
-// store. Debounced receivers in these tests use a long Debounce so the
-// wall-clock timer never fires during the test; a test expires a window
-// deterministically through worker.Flush.
-func newRoutingServer(t *testing.T, wstore *webhook.MemoryStore, client *http.Client) (*Server, *webhook.Worker) {
+// testClock is a settable clock for the worker.
+type testClock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func (c *testClock) now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.t
+}
+
+func (c *testClock) advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.t = c.t.Add(d)
+}
+
+// newRoutingServer wires a server over one memory store that holds the
+// tenant, the receivers, and the webhook records, as a registry process
+// does. The worker runs no dispatcher loop; a test drives it with Pass and
+// waits for the attempts it starts.
+func newRoutingServer(t *testing.T, client *http.Client, receivers ...store.WebhookReceiver) (*Server, *webhook.Worker, *store.Memory, *testClock) {
 	t.Helper()
-	worker := &webhook.Worker{Store: wstore, HTTPClient: client, Backoff: []time.Duration{}}
 	st := store.NewMemory()
-	if err := st.CreateTenant(context.Background(), store.Tenant{ID: "default"}); err != nil {
+	ctx := context.Background()
+	if err := st.CreateTenant(ctx, store.Tenant{ID: "default"}); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
+	for _, r := range receivers {
+		if r.TenantID == "" {
+			r.TenantID = "default"
+		}
+		if err := st.CreateWebhookReceiver(ctx, r); err != nil {
+			t.Fatalf("CreateWebhookReceiver: %v", err)
+		}
+	}
+	clk := &testClock{t: time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)}
+	worker := &webhook.Worker{Store: st, HTTPClient: client, Backoff: []time.Duration{time.Second}, Now: clk.now}
 	srv := New(core.New(st, "default", nil), WithWebhooks(worker))
-	return srv, worker
+	return srv, worker, st, clk
 }
 
-// waitFor polls cond until it holds or the deadline passes. PublishEvent fans
-// out on a goroutine, so the assertions wait for the asynchronous delivery.
+// waitFor polls cond until it holds or the deadline passes. The worker
+// starts each attempt on its own goroutine.
 func waitFor(t *testing.T, cond func() bool) bool {
 	t.Helper()
 	deadline := time.Now().Add(3 * time.Second)
@@ -77,192 +117,169 @@ func waitFor(t *testing.T, cond func() bool) bool {
 	return cond()
 }
 
-// Spec: §7.3.2 — PublishEvent routes a windowless receiver (zero Debounce)
-// through the immediate single-event path, so the receiver gets the identical
-// single-event body carrying {event, trace_id, timestamp, actor, data} and no
-// batch keys.
-func TestPublishEvent_WindowlessReceiverGetsSingleEvent(t *testing.T) {
+var configScope = core.EventScope{TenantID: "default", Layers: []string{"team-shared"}}
+
+// Spec: §7.3.2 (Event records, Expansion, Delivery guarantee) — a
+// layer.config_changed is recorded when PublishEvent runs, after its change
+// committed, and the dispatcher expands it and delivers the single-event
+// body with a delivery ID and a signature over the body.
+func TestPublishEvent_ConfigChangedRecordedAndDelivered(t *testing.T) {
 	t.Parallel()
 	rr := newRoutingReceiver(t)
-	wstore := webhook.NewMemoryStore()
-	_ = wstore.Put(context.Background(), webhook.Receiver{
-		ID: "r1", TenantID: "default", URL: rr.srv.URL, Secret: "s",
-	})
-	srv, _ := newRoutingServer(t, wstore, rr.srv.Client())
+	srv, worker, st, _ := newRoutingServer(t, rr.srv.Client(), store.WebhookReceiver{ID: "r1", URL: rr.srv.URL, Secret: "s"})
 
-	ctx := withAuditMeta(context.Background(), AuditMeta{TraceID: "trace-1", Email: "alice@acme.com"})
-	srv.PublishEvent(ctx, core.EventScope{TenantID: "default", Layers: []string{"l"}}, "artifact.published", map[string]any{"id": "finance/run"})
-
+	ctx := withAuditMeta(context.Background(), AuditMeta{TraceID: "trace-1", Email: "alice@acme.com", Groups: []string{"eng"}})
+	srv.PublishEvent(ctx, configScope, "layer.config_changed", map[string]any{"layer": "team-shared", "action": "update"})
+	if refs, _ := st.ListWebhookEvents(context.Background(), 0); len(refs) != 1 {
+		t.Fatalf("event records after PublishEvent = %d, want 1", len(refs))
+	}
+	worker.Pass(context.Background())
 	if !waitFor(t, func() bool { return rr.hits.Load() == 1 }) {
 		t.Fatalf("deliveries = %d, want 1", rr.hits.Load())
 	}
+	bodies, ids, sigs := rr.snapshot()
 	var m map[string]any
-	if err := json.Unmarshal(rr.snapshot()[0], &m); err != nil {
+	if err := json.Unmarshal(bodies[0], &m); err != nil {
 		t.Fatalf("body parse: %v", err)
 	}
-	if m["event"] != "artifact.published" {
-		t.Errorf("event = %v, want artifact.published", m["event"])
-	}
-	if m["trace_id"] != "trace-1" {
-		t.Errorf("trace_id = %v, want trace-1", m["trace_id"])
+	actor, _ := m["actor"].(map[string]any)
+	if m["event"] != "layer.config_changed" || m["trace_id"] != "trace-1" || actor["email"] != "alice@acme.com" {
+		t.Errorf("body = %v, want layer.config_changed with trace-1 and alice", m)
 	}
 	for _, k := range []string{"window", "count", "events"} {
 		if _, ok := m[k]; ok {
-			t.Errorf("windowless delivery should not carry batch key %q: %v", k, m)
+			t.Errorf("single delivery carries batch key %q", k)
+		}
+	}
+	if len(ids[0]) != 32 {
+		t.Errorf("X-Podium-Delivery-Id = %q, want 32 hex characters", ids[0])
+	}
+	if err := webhook.VerifyBody(bodies[0], sigs[0], "s"); err != nil || !strings.HasPrefix(sigs[0], "sha256=") {
+		t.Errorf("signature %q does not verify: %v", sigs[0], err)
+	}
+}
+
+// Spec: §7.3.2 (Event records) — the ingest event types commit their record
+// with their change, so PublishEvent, which the ingest paths call after the
+// commit for the change-event stream, records nothing for them.
+func TestPublishEvent_IngestEventsAreNotRecordedAgain(t *testing.T) {
+	t.Parallel()
+	srv, _, st, _ := newRoutingServer(t, http.DefaultClient, store.WebhookReceiver{ID: "r1", URL: "https://hooks.acme.com/a", Secret: "s"})
+	for _, typ := range []string{"artifact.published", "artifact.deprecated", "domain.published", "layer.ingested", "layer.history_rewritten"} {
+		srv.PublishEvent(context.Background(), configScope, typ, map[string]any{"layer": "team-shared"})
+	}
+	if refs, _ := st.ListWebhookEvents(context.Background(), 0); len(refs) != 0 {
+		t.Fatalf("event records = %d, want 0", len(refs))
+	}
+}
+
+// Spec: §7.3.2 (Event records) — WebhookEvent builds the record an ingest
+// write commits: the single-event body with the request's trace ID and
+// actor, and the event's debounce key. It declines an event with no tenant
+// and a server with no worker.
+func TestWebhookEvent_BuildsTheRecordOfAnIngestEvent(t *testing.T) {
+	t.Parallel()
+	srv, _, _, _ := newRoutingServer(t, http.DefaultClient)
+	ctx := withAuditMeta(context.Background(), AuditMeta{TraceID: "trace-pub", PublicMode: true, SourceIP: "203.0.113.7"})
+	ev, ok := srv.WebhookEvent(ctx, core.EventScope{TenantID: "default", Layers: []string{"l"}}, "artifact.published", map[string]any{"id": "finance/run", "layer": "l"})
+	if !ok {
+		t.Fatal("WebhookEvent declined a tenant event")
+	}
+	var m map[string]any
+	if err := json.Unmarshal(ev.Body, &m); err != nil {
+		t.Fatalf("body: %v", err)
+	}
+	actor, _ := m["actor"].(map[string]any)
+	if ev.TenantID != "default" || ev.Type != "artifact.published" || m["trace_id"] != "trace-pub" || actor["type"] != "public" || actor["source_ip"] != "203.0.113.7" {
+		t.Errorf("record = %+v body %v", ev, m)
+	}
+	if ev.DedupKey != "l/finance/run" {
+		t.Errorf("dedup key = %q, want the layer and the artifact ID", ev.DedupKey)
+	}
+	if _, ok := srv.WebhookEvent(context.Background(), core.EventScope{Layers: []string{"l"}}, "artifact.published", nil); ok {
+		t.Error("WebhookEvent built a record for an event with no tenant")
+	}
+	bare := New(core.New(store.NewMemory(), "default", nil))
+	if _, ok := bare.WebhookEvent(context.Background(), configScope, "artifact.published", nil); ok {
+		t.Error("WebhookEvent built a record with no webhook worker")
+	}
+	// An event published with no request metadata keeps the schema: an
+	// empty trace ID and an empty actor object.
+	ev, _ = srv.WebhookEvent(context.Background(), configScope, "layer.ingested", map[string]any{"layer": "l"})
+	m = nil
+	_ = json.Unmarshal(ev.Body, &m)
+	if a, ok := m["actor"].(map[string]any); !ok || len(a) != 0 || m["trace_id"] != "" {
+		t.Errorf("body without metadata = %v", m)
+	}
+}
+
+// refusingRecordStore refuses event record writes.
+type refusingRecordStore struct{ *store.Memory }
+
+func (refusingRecordStore) RecordWebhookEvents(context.Context, ...store.EventRecord) error {
+	return errors.New("database is locked")
+}
+
+// Spec: §7.3.2 (Event records) — a record write that the store refuses is
+// logged with the event type, the trace ID, and the tenant, and the event
+// reaches no receiver.
+func TestPublishEvent_RefusedRecordIsLogged(t *testing.T) {
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(io.Discard) })
+	mem := store.NewMemory()
+	worker := &webhook.Worker{Store: refusingRecordStore{mem}}
+	srv := New(core.New(mem, "default", nil), WithWebhooks(worker))
+	ctx := withAuditMeta(context.Background(), AuditMeta{TraceID: "trace-9"})
+	srv.PublishEvent(ctx, configScope, "layer.config_changed", map[string]any{"layer": "team-shared"})
+	got := buf.String()
+	for _, want := range []string{"layer.config_changed", "trace-9", "tenant default", "not recorded"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("log %q does not name %q", got, want)
 		}
 	}
 }
 
-// Spec: §7.3.2 — a debounced receiver (non-zero Debounce) receives no immediate
-// single-event delivery. The event opens a trailing window through the worker's
-// enqueue path; nothing is POSTed until the window expires.
-func TestPublishEvent_DebouncedReceiverNoImmediateDelivery(t *testing.T) {
+// Spec: §7.3.2 (Per-receiver debounce window) — a burst for a debounced
+// receiver is held in its stored window and delivered as one batch once the
+// window's close time passes, deduplicated by event type and key, while a
+// windowless receiver gets each event on its own.
+func TestPublishEvent_DebouncedWindowAndWindowlessReceiver(t *testing.T) {
 	t.Parallel()
-	rr := newRoutingReceiver(t)
-	wstore := webhook.NewMemoryStore()
-	_ = wstore.Put(context.Background(), webhook.Receiver{
-		ID: "r1", TenantID: "default", URL: rr.srv.URL, Secret: "s",
-		EventFilter: []string{"layer.ingested"}, Debounce: time.Minute,
-	})
-	srv, _ := newRoutingServer(t, wstore, rr.srv.Client())
-
-	srv.PublishEvent(context.Background(), core.EventScope{TenantID: "default", Layers: []string{"team-shared"}}, "layer.ingested", map[string]any{"layer": "team-shared"})
-
-	// Give the fan-out goroutine time to run; a debounced receiver must not
-	// receive an immediate single-event POST.
-	time.Sleep(150 * time.Millisecond)
-	if rr.hits.Load() != 0 {
-		t.Fatalf("deliveries = %d, want 0 (debounced receiver should not get an immediate single-event delivery)", rr.hits.Load())
+	single := newRoutingReceiver(t)
+	batched := newRoutingReceiver(t)
+	srv, worker, _, clk := newRoutingServer(t, single.srv.Client(),
+		store.WebhookReceiver{ID: "single", URL: single.srv.URL, Secret: "s"},
+		store.WebhookReceiver{ID: "batched", URL: batched.srv.URL, Secret: "s", Debounce: time.Minute})
+	for _, l := range []string{"team-shared", "platform", "team-shared"} {
+		srv.PublishEvent(context.Background(), core.EventScope{TenantID: "default", Layers: []string{l}}, "layer.config_changed", map[string]any{"layer": l})
+		clk.advance(time.Second)
+	}
+	worker.Pass(context.Background())
+	if !waitFor(t, func() bool { return single.hits.Load() == 3 }) {
+		t.Fatalf("windowless deliveries = %d, want 3", single.hits.Load())
+	}
+	if batched.hits.Load() != 0 {
+		t.Fatalf("debounced deliveries before the close = %d, want 0", batched.hits.Load())
+	}
+	clk.advance(time.Minute)
+	worker.Pass(context.Background())
+	worker.Pass(context.Background())
+	if !waitFor(t, func() bool { return batched.hits.Load() == 1 }) {
+		t.Fatalf("debounced deliveries after the close = %d, want 1", batched.hits.Load())
+	}
+	bodies, _, _ := batched.snapshot()
+	var env struct {
+		Event  string           `json:"event"`
+		Count  int              `json:"count"`
+		Events []map[string]any `json:"events"`
+	}
+	if err := json.Unmarshal(bodies[0], &env); err != nil {
+		t.Fatalf("batch body: %v", err)
+	}
+	// The key of layer.config_changed is the empty string, so the burst
+	// coalesces to the last copy.
+	if env.Event != "batch" || env.Count != 1 || len(env.Events) != 1 {
+		t.Fatalf("batch = %+v, want one coalesced event", env)
 	}
 }
-
-// Spec: §7.3.2 — a burst of matched events to a debounced receiver yields
-// exactly one batch delivery on window expiry. The events are coalesced and
-// deduplicated by (event type, key); the batch envelope carries event:"batch",
-// a count, a window, and the coalesced events array, and no single-event POST
-// is sent during the burst.
-func TestPublishEvent_DebouncedBurstYieldsOneBatch(t *testing.T) {
-	t.Parallel()
-	rr := newRoutingReceiver(t)
-	wstore := webhook.NewMemoryStore()
-	_ = wstore.Put(context.Background(), webhook.Receiver{
-		ID: "ci", TenantID: "default", URL: rr.srv.URL, Secret: "s",
-		EventFilter: []string{"layer.ingested"}, Debounce: time.Minute,
-	})
-	srv, worker := newRoutingServer(t, wstore, rr.srv.Client())
-
-	// A burst: three distinct layers plus a duplicate of the first.
-	srv.PublishEvent(context.Background(), core.EventScope{TenantID: "default", Layers: []string{"team-shared"}}, "layer.ingested", map[string]any{"layer": "team-shared"})
-	srv.PublishEvent(context.Background(), core.EventScope{TenantID: "default", Layers: []string{"platform"}}, "layer.ingested", map[string]any{"layer": "platform"})
-	srv.PublishEvent(context.Background(), core.EventScope{TenantID: "default", Layers: []string{"team-shared"}}, "layer.ingested", map[string]any{"layer": "team-shared"})
-	srv.PublishEvent(context.Background(), core.EventScope{TenantID: "default", Layers: []string{"personal"}}, "layer.ingested", map[string]any{"layer": "personal"})
-
-	// Wait until all four enqueues have opened/extended the window. The window
-	// is open once at least one event has been enqueued; give the goroutines
-	// time to drain so the batch carries every distinct layer.
-	time.Sleep(150 * time.Millisecond)
-	if rr.hits.Load() != 0 {
-		t.Fatalf("deliveries = %d during burst, want 0 (no single-event delivery for a debounced receiver)", rr.hits.Load())
-	}
-
-	// Expire the window deterministically.
-	if !worker.Flush("ci") {
-		t.Fatal("Flush reported no open window for the debounced receiver")
-	}
-	if !waitFor(t, func() bool { return rr.hits.Load() == 1 }) {
-		t.Fatalf("deliveries after flush = %d, want exactly 1 batch", rr.hits.Load())
-	}
-
-	var m map[string]any
-	if err := json.Unmarshal(rr.snapshot()[0], &m); err != nil {
-		t.Fatalf("body parse: %v", err)
-	}
-	if m["event"] != "batch" {
-		t.Errorf("event = %v, want batch", m["event"])
-	}
-	// team-shared, platform, personal: the duplicate team-shared coalesces.
-	if got := m["count"]; got != float64(3) {
-		t.Errorf("count = %v, want 3 (duplicate layer coalesces)", got)
-	}
-	arr, ok := m["events"].([]any)
-	if !ok || len(arr) != 3 {
-		t.Fatalf("events should be a 3-element array, got %v", m["events"])
-	}
-}
-
-// Spec: §7.3.2 — windowless and debounced receivers coexist for the same event.
-// A burst delivers immediately to the windowless receiver per event and
-// coalesces into one batch for the debounced receiver, so the two paths route
-// independently off the same publish.
-func TestPublishEvent_MixedReceiversRouteIndependently(t *testing.T) {
-	t.Parallel()
-	immediate := newRoutingReceiver(t)
-	debounced := newRoutingReceiver(t)
-	wstore := webhook.NewMemoryStore()
-	_ = wstore.Put(context.Background(), webhook.Receiver{
-		ID: "chat", TenantID: "default", URL: immediate.srv.URL, Secret: "s",
-		EventFilter: []string{"layer.ingested"},
-	})
-	_ = wstore.Put(context.Background(), webhook.Receiver{
-		ID: "ci", TenantID: "default", URL: debounced.srv.URL, Secret: "s",
-		EventFilter: []string{"layer.ingested"}, Debounce: time.Minute,
-	})
-	srv, worker := newRoutingServer(t, wstore, immediate.srv.Client())
-
-	srv.PublishEvent(context.Background(), core.EventScope{TenantID: "default", Layers: []string{"a"}}, "layer.ingested", map[string]any{"layer": "a"})
-	srv.PublishEvent(context.Background(), core.EventScope{TenantID: "default", Layers: []string{"b"}}, "layer.ingested", map[string]any{"layer": "b"})
-
-	// The windowless receiver gets one delivery per event.
-	if !waitFor(t, func() bool { return immediate.hits.Load() == 2 }) {
-		t.Fatalf("windowless deliveries = %d, want 2", immediate.hits.Load())
-	}
-	// The debounced receiver has received nothing yet.
-	if debounced.hits.Load() != 0 {
-		t.Fatalf("debounced deliveries before flush = %d, want 0", debounced.hits.Load())
-	}
-
-	if !worker.Flush("ci") {
-		t.Fatal("Flush reported no open window for the debounced receiver")
-	}
-	if !waitFor(t, func() bool { return debounced.hits.Load() == 1 }) {
-		t.Fatalf("debounced deliveries after flush = %d, want 1 batch", debounced.hits.Load())
-	}
-	var m map[string]any
-	if err := json.Unmarshal(debounced.snapshot()[0], &m); err != nil {
-		t.Fatalf("batch body parse: %v", err)
-	}
-	if m["event"] != "batch" {
-		t.Errorf("debounced receiver event = %v, want batch", m["event"])
-	}
-}
-
-// Spec: §7.3.2 — a Store.List failure in the fan-out skips outbound delivery for
-// the event without panicking or blocking; the bus publish is unaffected. The
-// failing store returns an error from List on every call.
-func TestPublishEvent_ListErrorSkipsOutboundDelivery(t *testing.T) {
-	t.Parallel()
-	st := store.NewMemory()
-	if err := st.CreateTenant(context.Background(), store.Tenant{ID: "default"}); err != nil {
-		t.Fatalf("CreateTenant: %v", err)
-	}
-	worker := &webhook.Worker{Store: failingWebhookStore{}, HTTPClient: http.DefaultClient, Backoff: []time.Duration{}}
-	srv := New(core.New(st, "default", nil), WithWebhooks(worker))
-
-	// Must not panic, and the bus publish proceeds.
-	srv.PublishEvent(context.Background(), core.EventScope{TenantID: "default", Layers: []string{"l"}}, "artifact.published", map[string]any{"id": "x"})
-	// Give the fan-out goroutine time to hit the List error and return.
-	time.Sleep(100 * time.Millisecond)
-}
-
-// failingWebhookStore returns an error from List so the fan-out takes its
-// list-error fallback. The other methods are unused.
-type failingWebhookStore struct{}
-
-func (failingWebhookStore) List(context.Context, string) ([]webhook.Receiver, error) {
-	return nil, context.DeadlineExceeded
-}
-func (failingWebhookStore) Get(context.Context, string, string) (webhook.Receiver, error) {
-	return webhook.Receiver{}, context.DeadlineExceeded
-}
-func (failingWebhookStore) Put(context.Context, webhook.Receiver) error  { return nil }
-func (failingWebhookStore) Delete(context.Context, string, string) error { return nil }

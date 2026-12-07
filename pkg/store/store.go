@@ -548,6 +548,9 @@ func stampDeprecation(rec *ManifestRecord) {
 type Store interface {
 	// SCIMDirectoryStore holds the §6.3.1 SCIM directory of each tenant.
 	SCIMDirectoryStore
+	// WebhookStore holds the §7.3.2 outbound webhook receivers, event
+	// records, and delivery records of each tenant.
+	WebhookStore
 	// KeyMigrations runs the §13.4 key migrations.
 	KeyMigrations
 	// ChangeEventLog holds the §7.6 change-event log.
@@ -602,7 +605,9 @@ type Store interface {
 	// unregister soft-deleted, because DeleteLayerConfig clears the claim.
 	// An empty claim puts unconditionally. An ingest cycle stores and
 	// restores every version through it (§7.3.1 Removed artifacts).
-	PutManifestClaimed(ctx context.Context, rec ManifestRecord, claim string) error
+	// The §7.3.2 events are recorded in the same write, and only when it
+	// stores a new row or restores a removed one.
+	PutManifestClaimed(ctx context.Context, rec ManifestRecord, claim string, events ...EventRecord) error
 	// GetManifest and ListManifests return the live rows only: they exclude
 	// a soft-deleted row and every row whose layer the store holds
 	// soft-deleted (§8.4). GetManifest addresses one version of one layer's
@@ -665,7 +670,8 @@ type Store interface {
 	// record. With a non-empty claim it applies only while the live layer
 	// rec.Layer holds the claim, as PutManifestClaimed does, and returns
 	// ErrIngestSuperseded, writing nothing, otherwise.
-	PutDomain(ctx context.Context, rec DomainRecord, claim string) error
+	// The §7.3.2 events are recorded in the same write.
+	PutDomain(ctx context.Context, rec DomainRecord, claim string, events ...EventRecord) error
 	// SoftDeleteDomains tombstones, at the given time, the live records of
 	// layerID at paths: the records whose DOMAIN.md a completed ingest
 	// cycle's snapshot no longer contains. With a non-empty claim it checks
@@ -892,7 +898,9 @@ type Store interface {
 	// RecordLayerIngest sets the live layer's LastIngestedRef to ref and its
 	// LastIngestedAt to at when the layer holds claim, and changes no other
 	// field. It returns ErrIngestSuperseded, changing nothing, otherwise.
-	RecordLayerIngest(ctx context.Context, tenantID, layerID, claim, ref string, at *time.Time) error
+	// The §7.3.2 events are recorded in the same transaction, and only when
+	// the record applies.
+	RecordLayerIngest(ctx context.Context, tenantID, layerID, claim, ref string, at *time.Time, events ...EventRecord) error
 	// WriteLayerAttestation writes the §4.7.11 attestation record of an ingest
 	// cycle in one store write, while the live layer holds claim. A write that
 	// advances the mark applies only while the stored mark and commit equal
@@ -1174,7 +1182,7 @@ type VectorOutbox interface {
 	// conditional on it as PutManifestClaimed is, returning
 	// ErrIngestSuperseded and writing nothing when the live layer rec.Layer
 	// does not hold it.
-	PutManifestWithVectorPending(ctx context.Context, rec ManifestRecord, pending VectorPending, claim string) error
+	PutManifestWithVectorPending(ctx context.Context, rec ManifestRecord, pending VectorPending, claim string, events ...EventRecord) error
 	// ListVectorPending returns up to limit rows eligible for a drain attempt
 	// (NextRetryAt not after now), oldest first.
 	ListVectorPending(ctx context.Context, limit int, now time.Time) ([]VectorPending, error)

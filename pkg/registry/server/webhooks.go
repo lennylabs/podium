@@ -4,13 +4,14 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/lennylabs/podium/internal/duration"
-	"github.com/lennylabs/podium/pkg/webhook"
+	"github.com/lennylabs/podium/pkg/store"
 )
 
 // maskedSecret is the sentinel the list, the single read, and the update
@@ -19,11 +20,9 @@ import (
 // sentinel in the secret member's place.
 const maskedSecret = "***"
 
-// receiverOut is the §7.3.2 receiver object. The receiver is projected
-// rather than tagged because pkg/webhook.Receiver is persisted verbatim by
-// webhook.FileStore into the operator's store file, so a JSON tag there
-// would rewrite an on-disk format. The projection also governs the two
-// value forms §7.2.1 fixes: debounce is emitted as the duration string the
+// receiverOut is the §7.3.2 receiver object. The receiver is projected from
+// the stored row, so the wire names stay independent of the store's. The
+// projection also governs the two value forms §7.2.1 fixes: debounce is emitted as the duration string the
 // request body accepts, and every timestamp is emitted in UTC.
 //
 // Spec: §7.2.1 / §7.3.2
@@ -41,18 +40,15 @@ type receiverOut struct {
 }
 
 // receiverToWire projects a stored receiver onto the §7.3.2 object. It names
-// every member the object carries, so webhook.Receiver.TenantID is withheld
+// every member the object carries, so store.WebhookReceiver.TenantID is withheld
 // by not appearing here: §7.2.1 bars a record from restating a tenant that is
 // not its own subject, and the receiver's subject is the receiver.
 //
-// The three timestamps are converted here rather than at the store write,
-// because Worker.recordResult stamps LastDelivery and LastFailure from a
-// clock that falls back to bare time.Now, and neither store normalizes on the
-// round trip, so a receiver already written by a registry process in a
-// non-UTC zone would otherwise keep emitting its stored offset.
+// The three timestamps are converted to UTC here, so the object reports UTC
+// whatever clock zone stamped them.
 //
 // Spec: §7.2.1 / §7.3.2
-func receiverToWire(r webhook.Receiver) receiverOut {
+func receiverToWire(r store.WebhookReceiver) receiverOut {
 	out := receiverOut{
 		ID:           r.ID,
 		URL:          r.URL,
@@ -92,7 +88,7 @@ func (s *Server) handleWebhooksList(w http.ResponseWriter, r *http.Request) {
 	tenant := s.core.TenantFor(r.Context())
 	switch r.Method {
 	case http.MethodGet:
-		rs, err := s.webhooks.Store.List(r.Context(), tenant)
+		rs, err := s.webhooks.Store.ListWebhookReceivers(r.Context(), tenant)
 		if err != nil {
 			writeUnavailable(w, r, err)
 			return
@@ -137,7 +133,7 @@ func (s *Server) handleWebhooksList(w http.ResponseWriter, r *http.Request) {
 		if body.Secret == "" {
 			body.Secret = generateWebhookSecret()
 		}
-		rec := webhook.Receiver{
+		rec := store.WebhookReceiver{
 			ID:          newWebhookID(),
 			TenantID:    tenant,
 			URL:         body.URL,
@@ -147,7 +143,7 @@ func (s *Server) handleWebhooksList(w http.ResponseWriter, r *http.Request) {
 			Debounce:    debounce,
 			CreatedAt:   time.Now().UTC(),
 		}
-		if err := s.webhooks.Store.Put(r.Context(), rec); err != nil {
+		if err := s.webhooks.Store.CreateWebhookReceiver(r.Context(), rec); err != nil {
 			writeUnavailable(w, r, err)
 			return
 		}
@@ -186,9 +182,8 @@ func (s *Server) handleWebhookOne(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.Method {
 	case http.MethodGet:
-		rec, err := s.webhooks.Store.Get(r.Context(), tenant, id)
-		if err != nil {
-			writeError(w, http.StatusNotFound, "registry.not_found", "no such webhook")
+		rec, err := s.webhooks.Store.GetWebhookReceiver(r.Context(), tenant, id)
+		if !s.receiverFound(w, r, err) {
 			return
 		}
 		rec.Secret = maskedSecret
@@ -199,9 +194,7 @@ func (s *Server) handleWebhookOne(w http.ResponseWriter, r *http.Request) {
 		if rejectIfReadOnly(w, s.mode) {
 			return
 		}
-		current, err := s.webhooks.Store.Get(r.Context(), tenant, id)
-		if err != nil {
-			writeError(w, http.StatusNotFound, "registry.not_found", "no such webhook")
+		if _, err := s.webhooks.Store.GetWebhookReceiver(r.Context(), tenant, id); !s.receiverFound(w, r, err) {
 			return
 		}
 		var body struct {
@@ -214,6 +207,10 @@ func (s *Server) handleWebhookOne(w http.ResponseWriter, r *http.Request) {
 		if !decodeBody(w, r, s.maxBody, &body) {
 			return
 		}
+		// Spec: §7.3.2 (Receiver storage) — the update writes only the
+		// members the body names, so a delivery outcome another replica
+		// records at the same time keeps its members.
+		patch := store.WebhookReceiverPatch{URL: body.URL, Secret: body.Secret, EventFilter: body.EventFilter, Disabled: body.Disabled}
 		if body.URL != nil {
 			// Re-validate the receiver URL against the SSRF policy when the
 			// edit changes it, so a PUT cannot move a receiver to a target
@@ -221,30 +218,20 @@ func (s *Server) handleWebhookOne(w http.ResponseWriter, r *http.Request) {
 			if !s.validateReceiverURL(r.Context(), w, *body.URL) {
 				return
 			}
-			current.URL = *body.URL
 		}
 		if body.Debounce != nil {
 			debounce, ok := parseDebounce(w, *body.Debounce)
 			if !ok {
 				return
 			}
-			current.Debounce = debounce
+			patch.Debounce = &debounce
 		}
-		if body.Secret != nil {
-			current.Secret = *body.Secret
+		current, err := s.webhooks.Store.UpdateWebhookReceiver(r.Context(), tenant, id, patch)
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "registry.not_found", "no such webhook")
+			return
 		}
-		if body.EventFilter != nil {
-			current.EventFilter = *body.EventFilter
-		}
-		if body.Disabled != nil {
-			current.Disabled = *body.Disabled
-			if !*body.Disabled {
-				// Re-enabling clears the failure counter so the worker
-				// gives the receiver a fresh budget.
-				current.FailureCount = 0
-			}
-		}
-		if err := s.webhooks.Store.Put(r.Context(), current); err != nil {
+		if err != nil {
 			writeUnavailable(w, r, err)
 			return
 		}
@@ -256,7 +243,7 @@ func (s *Server) handleWebhookOne(w http.ResponseWriter, r *http.Request) {
 		if rejectIfReadOnly(w, s.mode) {
 			return
 		}
-		if err := s.webhooks.Store.Delete(r.Context(), tenant, id); err != nil {
+		if err := s.webhooks.Store.DeleteWebhookReceiver(r.Context(), tenant, id); err != nil {
 			writeUnavailable(w, r, err)
 			return
 		}
@@ -265,6 +252,24 @@ func (s *Server) handleWebhookOne(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusMethodNotAllowed, "registry.invalid_argument",
 			"method not allowed: "+r.Method)
 	}
+}
+
+// receiverFound reports whether a receiver read succeeded. It answers a
+// missing receiver with 404 registry.not_found and any other store failure
+// with registry.unavailable, so a store outage never tells a client that
+// its receiver does not exist.
+//
+// Spec: §7.3.2, §6.10
+func (s *Server) receiverFound(w http.ResponseWriter, r *http.Request, err error) bool {
+	switch {
+	case err == nil:
+		return true
+	case errors.Is(err, store.ErrNotFound):
+		writeError(w, http.StatusNotFound, "registry.not_found", "no such webhook")
+	default:
+		writeUnavailable(w, r, err)
+	}
+	return false
 }
 
 // newWebhookID returns a short opaque identifier; the format is not

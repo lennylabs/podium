@@ -78,7 +78,7 @@ func (s *tenantHookSink) markers(path string) []string {
 type tenantWebhookFixture struct {
 	srv    *server.Server
 	ts     *httptest.Server
-	wstore *webhook.MemoryStore
+	wstore *store.Memory
 	sink   *tenantHookSink
 }
 
@@ -110,10 +110,11 @@ func newTenantWebhookFixture(t *testing.T, bound string, admins, routes map[stri
 	if err != nil {
 		t.Fatalf("NewURLPolicy: %v", err)
 	}
-	wstore := webhook.NewMemoryStore()
+	wstore := store.NewMemory()
 	worker := &webhook.Worker{
 		Store: wstore, HTTPClient: sink.srv.Client(), URLPolicy: policy, Backoff: []time.Duration{},
 	}
+	runWorker(t, worker)
 	opts := []server.Option{
 		server.WithWebhooks(worker),
 		server.WithIdentityResolver(func(r *http.Request) layer.Identity {
@@ -240,7 +241,7 @@ func (f *tenantWebhookFixture) storedCount(t *testing.T, tenants ...string) int 
 	t.Helper()
 	n := 0
 	for _, tenant := range tenants {
-		rs, err := f.wstore.List(context.Background(), tenant)
+		rs, err := f.wstore.ListWebhookReceivers(context.Background(), tenant)
 		if err != nil {
 			t.Fatalf("List(%s): %v", tenant, err)
 		}
@@ -292,14 +293,14 @@ func TestWebhookTenant_CRUDIsolation(t *testing.T) {
 	}
 	ctx := context.Background()
 	for _, c := range []struct{ tenant, id, other string }{{tenantA, ra, tenantB}, {tenantB, rb, tenantA}} {
-		rec, err := f.wstore.Get(ctx, c.tenant, c.id)
+		rec, err := f.wstore.GetWebhookReceiver(ctx, c.tenant, c.id)
 		if err != nil {
 			t.Fatalf("Get(%s, %s): %v", c.tenant, c.id, err)
 		}
 		if rec.TenantID != c.tenant {
 			t.Errorf("receiver %s TenantID = %q, want %q", c.id, rec.TenantID, c.tenant)
 		}
-		if _, err := f.wstore.Get(ctx, c.other, c.id); err == nil {
+		if _, err := f.wstore.GetWebhookReceiver(ctx, c.other, c.id); err == nil {
 			t.Errorf("receiver %s also stored under %s", c.id, c.other)
 		}
 	}
@@ -333,7 +334,7 @@ func TestWebhookTenant_CrossTenantIDIsUnknown(t *testing.T) {
 		t.Errorf("alice DELETE %s = %d, want 204: %s", rb, status, body)
 	}
 	ctx := context.Background()
-	rec, err := f.wstore.Get(ctx, tenantB, rb)
+	rec, err := f.wstore.GetWebhookReceiver(ctx, tenantB, rb)
 	if err != nil {
 		t.Fatalf("receiver %s removed by another tenant's DELETE: %v", rb, err)
 	}
@@ -353,7 +354,7 @@ func TestWebhookTenant_CrossTenantIDIsUnknown(t *testing.T) {
 	if id, disabled := f.getReceiver(t, bobAdmin, tenantB, rb); id != rb || !disabled {
 		t.Errorf("bob GET after PUT = (id %q, disabled %v), want (%s, true)", id, disabled, rb)
 	}
-	if rec, err := f.wstore.Get(ctx, tenantB, rb); err != nil || !rec.Disabled {
+	if rec, err := f.wstore.GetWebhookReceiver(ctx, tenantB, rb); err != nil || !rec.Disabled {
 		t.Errorf("bob PUT disabled:true not persisted: rec=%+v err=%v", rec, err)
 	}
 	if status, body := f.do(t, http.MethodDelete, path, bobAdmin, tenantB, nil); status != http.StatusNoContent {
@@ -365,7 +366,7 @@ func TestWebhookTenant_CrossTenantIDIsUnknown(t *testing.T) {
 	} else if code := bodyErrorCode(t, body); code != "registry.not_found" {
 		t.Errorf("bob GET after DELETE code = %q, want registry.not_found", code)
 	}
-	if _, err := f.wstore.Get(ctx, tenantB, rb); err == nil {
+	if _, err := f.wstore.GetWebhookReceiver(ctx, tenantB, rb); err == nil {
 		t.Errorf("(B, %s) row survives bob's DELETE", rb)
 	}
 }
@@ -451,7 +452,7 @@ func TestWebhookTenant_UnroutedRefused(t *testing.T) {
 			if after := f.storedCount(t, tenantA, tenantB, tenantUnrouted); after != before {
 				t.Errorf("stored receivers = %d after unrouted requests, want %d", after, before)
 			}
-			if rec, err := f.wstore.Get(context.Background(), tenantA, ra); err != nil || rec.Disabled {
+			if rec, err := f.wstore.GetWebhookReceiver(context.Background(), tenantA, ra); err != nil || rec.Disabled {
 				t.Errorf("receiver %s changed by an unrouted request: rec=%+v err=%v", ra, rec, err)
 			}
 		})
@@ -468,7 +469,7 @@ func TestWebhookTenant_SingleTenantKeysOnBoundTenant(t *testing.T) {
 	f := newTenantWebhookFixture(t, bound, map[string]string{bound: aliceAdmin}, nil, false)
 	id := f.create(t, aliceAdmin, "", "/t")
 
-	rec, err := f.wstore.Get(context.Background(), bound, id)
+	rec, err := f.wstore.GetWebhookReceiver(context.Background(), bound, id)
 	if err != nil {
 		t.Fatalf("Get(%s, %s): %v", bound, id, err)
 	}

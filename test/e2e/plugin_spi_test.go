@@ -508,18 +508,23 @@ func extWebhookHarness(t *testing.T, eventFilter ...string) (*server.Server, sto
 	}))
 	t.Cleanup(recv.Close)
 
-	wstore := webhook.NewMemoryStore()
-	if err := wstore.Put(context.Background(), webhook.Receiver{
-		ID: "r1", TenantID: "default", URL: recv.URL, Secret: "s", EventFilter: eventFilter,
-	}); err != nil {
-		t.Fatalf("seed receiver: %v", err)
-	}
-	worker := &webhook.Worker{Store: wstore, HTTPClient: recv.Client()}
-
+	// One store holds the tenant, the receiver, and the webhook records,
+	// as in a registry process, so an ingest's event records commit with
+	// its writes and the dispatcher delivers them.
 	st := store.NewMemory()
 	if err := st.CreateTenant(context.Background(), store.Tenant{ID: "default"}); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
+	if err := st.CreateWebhookReceiver(context.Background(), store.WebhookReceiver{
+		ID: "r1", TenantID: "default", URL: recv.URL, Secret: "s", EventFilter: eventFilter,
+	}); err != nil {
+		t.Fatalf("seed receiver: %v", err)
+	}
+	worker := &webhook.Worker{Store: st, HTTPClient: recv.Client(), PollInterval: 10 * time.Millisecond}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); worker.Run(ctx) }()
+	t.Cleanup(func() { cancel(); <-done })
 	srv := server.New(core.New(st, "default", nil), server.WithWebhooks(worker))
 	return srv, st, bodies
 }
@@ -543,7 +548,7 @@ func extDeprecatedArtifact(version string, deprecated bool) []byte {
 func TestPluginSPI_WebhookArtifactPublished(t *testing.T) {
 	srv, st, bodies := extWebhookHarness(t, "artifact.published")
 	_, err := ingest.Ingest(context.Background(), st, ingest.Request{
-		TenantID: "default", LayerID: "L", PublishEvent: srv.PublishEvent,
+		TenantID: "default", LayerID: "L", PublishEvent: srv.PublishEvent, WebhookEvent: srv.WebhookEvent,
 		Files: fstest.MapFS{
 			"finance/run/ARTIFACT.md": &fstest.MapFile{Data: extDeprecatedArtifact("1.0.0", false)},
 		},
@@ -579,7 +584,7 @@ func TestPluginSPI_WebhookArtifactDeprecated(t *testing.T) {
 	srv, st, bodies := extWebhookHarness(t, "artifact.deprecated")
 	// v1 is not deprecated: no artifact.deprecated delivery.
 	if _, err := ingest.Ingest(context.Background(), st, ingest.Request{
-		TenantID: "default", LayerID: "L", PublishEvent: srv.PublishEvent,
+		TenantID: "default", LayerID: "L", PublishEvent: srv.PublishEvent, WebhookEvent: srv.WebhookEvent,
 		Files: fstest.MapFS{
 			"finance/run/ARTIFACT.md": &fstest.MapFile{Data: extDeprecatedArtifact("1.0.0", false)},
 		},
@@ -593,7 +598,7 @@ func TestPluginSPI_WebhookArtifactDeprecated(t *testing.T) {
 	}
 	// v2 flips deprecated: exactly one artifact.deprecated delivery.
 	if _, err := ingest.Ingest(context.Background(), st, ingest.Request{
-		TenantID: "default", LayerID: "L", PublishEvent: srv.PublishEvent,
+		TenantID: "default", LayerID: "L", PublishEvent: srv.PublishEvent, WebhookEvent: srv.WebhookEvent,
 		Files: fstest.MapFS{
 			"finance/run/ARTIFACT.md": &fstest.MapFile{Data: extDeprecatedArtifact("2.0.0", true)},
 		},
@@ -625,7 +630,7 @@ func TestPluginSPI_WebhookArtifactDeprecated(t *testing.T) {
 func TestPluginSPI_WebhookDomainPublished(t *testing.T) {
 	srv, st, bodies := extWebhookHarness(t, "domain.published")
 	_, err := ingest.Ingest(context.Background(), st, ingest.Request{
-		TenantID: "default", LayerID: "L", PublishEvent: srv.PublishEvent,
+		TenantID: "default", LayerID: "L", PublishEvent: srv.PublishEvent, WebhookEvent: srv.WebhookEvent,
 		Files: fstest.MapFS{
 			"finance/DOMAIN.md":       &fstest.MapFile{Data: []byte("---\ndescription: Finance domain for vendor payments here.\n---\n\nFinance.\n")},
 			"finance/run/ARTIFACT.md": &fstest.MapFile{Data: extDeprecatedArtifact("1.0.0", false)},

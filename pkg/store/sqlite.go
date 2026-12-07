@@ -223,6 +223,7 @@ func (s *SQLite) applySchema() error {
 		`DROP INDEX IF EXISTS idx_vector_pending_next_retry`,
 	)
 	indexStmts = append(indexStmts, scimIndexStmts...)
+	indexStmts = append(indexStmts, webhookRecordIndexes("")...)
 	// Spec: §4.7.11 (Attestation storage, Root record).
 	// Spec: §13.4 (Key migrations) — the re-key work list of the managed
 	// vector backends.
@@ -231,6 +232,10 @@ func (s *SQLite) applySchema() error {
 	tableStmts = append(tableStmts, rootRecordTableStmt("attestation_roots", "TEXT"))
 	// Spec: §6.3.1 — the SCIM directory of each tenant.
 	tableStmts = append(tableStmts, scimTableStmts("INTEGER", "TEXT")...)
+	// Spec: §7.3.2 — the outbound webhook receivers, event records, and
+	// delivery records.
+	tableStmts = append(tableStmts, webhookReceiverTable("INTEGER", "0"))
+	tableStmts = append(tableStmts, webhookRecordTables("", "BLOB")...)
 	// Spec: §7.6 (Change-event stream) — the change-event log.
 	tableStmts = append(tableStmts, sqliteChangeEventTables...)
 	indexStmts = append(indexStmts, sqliteChangeEventIndexes...)
@@ -421,7 +426,7 @@ func (s *SQLite) DeactivateTenant(ctx context.Context, id string) error {
 // differing hash is the conflict (ErrImmutableViolation), an identical
 // hash is the idempotent retry.
 func (s *SQLite) PutManifest(ctx context.Context, rec ManifestRecord) error {
-	return sqlitePlaceManifest(ctx, s.db, rec, nil)
+	return sqlitePlaceManifest(ctx, s.db, rec, nil, nil)
 }
 
 // PutManifestClaimed puts rec as PutManifest does, in one transaction that
@@ -429,8 +434,8 @@ func (s *SQLite) PutManifest(ctx context.Context, rec ManifestRecord) error {
 // holds claim. An empty claim puts unconditionally.
 //
 // Spec: §7.3.1 (Removed artifacts)
-func (s *SQLite) PutManifestClaimed(ctx context.Context, rec ManifestRecord, claim string) error {
-	if claim == "" {
+func (s *SQLite) PutManifestClaimed(ctx context.Context, rec ManifestRecord, claim string, events ...EventRecord) error {
+	if claim == "" && len(events) == 0 {
 		return s.PutManifest(ctx, rec)
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -438,10 +443,12 @@ func (s *SQLite) PutManifestClaimed(ctx context.Context, rec ManifestRecord, cla
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err := sqliteLockClaim(ctx, tx, rec.TenantID, rec.Layer, claim); err != nil {
-		return err
+	if claim != "" {
+		if err := sqliteLockClaim(ctx, tx, rec.TenantID, rec.Layer, claim); err != nil {
+			return err
+		}
 	}
-	if err := sqlitePlaceManifest(ctx, tx, rec, nil); err != nil {
+	if err := sqlitePlaceManifest(ctx, tx, rec, nil, events); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -474,7 +481,7 @@ func sqliteLockClaim(ctx context.Context, tx *sql.Tx, tenantID, layerID, claim s
 // classifies the row that holds the key. With pending set, it writes the
 // outbox row when it inserted or restored the manifest, and not on an
 // idempotent put, so an unchanged artifact is not queued again.
-func sqlitePlaceManifest(ctx context.Context, ex sqlExec, rec ManifestRecord, pending *VectorPending) error {
+func sqlitePlaceManifest(ctx context.Context, ex sqlExec, rec ManifestRecord, pending *VectorPending, events []EventRecord) error {
 	ingestedAt := rec.IngestedAt
 	if ingestedAt.IsZero() {
 		ingestedAt = time.Now().UTC()
@@ -531,6 +538,11 @@ func sqlitePlaceManifest(ctx context.Context, ex sqlExec, rec ManifestRecord, pe
 			return err
 		}
 		return classifyExistingManifest(rec, existing)
+	}
+	// Spec: §7.3.2 (Event records) — the events of a stored or restored
+	// version commit with it, and an idempotent put records none.
+	if err := sqliteWH.insertEvents(ctx, ex, events); err != nil {
+		return err
 	}
 	if pending == nil {
 		return nil
@@ -666,18 +678,23 @@ func (s *SQLite) ReleaseLayerIngest(ctx context.Context, tenantID, layerID, clai
 
 // RecordLayerIngest sets the ingest reference and time of the live layer that
 // holds claim (§7.3.1) with one update of those two columns.
-func (s *SQLite) RecordLayerIngest(ctx context.Context, tenantID, layerID, claim, ref string, at *time.Time) error {
-	recorded, err := rowsChanged(s.db.ExecContext(ctx, `
-		UPDATE layer_configs SET last_ingested_ref = ?, last_ingested_at = ?
-		WHERE tenant_id = ? AND id = ? AND deleted_at IS NULL AND ingest_claim = ?`,
-		ref, nullTimeText(at), tenantID, layerID, claim))
-	if err != nil {
-		return err
-	}
-	if !recorded {
-		return ErrIngestSuperseded
-	}
-	return nil
+//
+// Spec: §7.3.2 (Event records) — the cycle's events commit in the same
+// transaction, and a superseded cycle records none.
+func (s *SQLite) RecordLayerIngest(ctx context.Context, tenantID, layerID, claim, ref string, at *time.Time, events ...EventRecord) error {
+	return inTx(ctx, s.db.BeginTx, func(tx *sql.Tx) error {
+		recorded, err := rowsChanged(tx.ExecContext(ctx, `
+			UPDATE layer_configs SET last_ingested_ref = ?, last_ingested_at = ?
+			WHERE tenant_id = ? AND id = ? AND deleted_at IS NULL AND ingest_claim = ?`,
+			ref, nullTimeText(at), tenantID, layerID, claim))
+		if err != nil {
+			return err
+		}
+		if !recorded {
+			return ErrIngestSuperseded
+		}
+		return sqliteWH.insertEvents(ctx, tx, events)
+	})
 }
 
 // softDeleteBatches runs the SQLite tombstoning statements in tx.
@@ -709,7 +726,7 @@ func softDeleteBatches(ctx context.Context, tx *sql.Tx, stamp, tenantID, layerID
 // the manifest is newly inserted; an idempotent re-ingest (same hash) commits
 // the manifest no-op without re-queuing, and a differing hash rolls back with
 // ErrImmutableViolation.
-func (s *SQLite) PutManifestWithVectorPending(ctx context.Context, rec ManifestRecord, pending VectorPending, claim string) error {
+func (s *SQLite) PutManifestWithVectorPending(ctx context.Context, rec ManifestRecord, pending VectorPending, claim string, events ...EventRecord) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -720,7 +737,7 @@ func (s *SQLite) PutManifestWithVectorPending(ctx context.Context, rec ManifestR
 			return err
 		}
 	}
-	if err := sqlitePlaceManifest(ctx, tx, rec, &pending); err != nil {
+	if err := sqlitePlaceManifest(ctx, tx, rec, &pending, events); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -997,8 +1014,8 @@ func (s *SQLite) selectManifests(ctx context.Context, tenantID string, includeDe
 }
 
 // PutDomain upserts the DOMAIN.md record for a (tenant, layer, path).
-func (s *SQLite) PutDomain(ctx context.Context, rec DomainRecord, claim string) error {
-	if claim == "" {
+func (s *SQLite) PutDomain(ctx context.Context, rec DomainRecord, claim string, events ...EventRecord) error {
+	if claim == "" && len(events) == 0 {
 		return sqlitePutDomain(ctx, s.db, rec)
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -1006,10 +1023,16 @@ func (s *SQLite) PutDomain(ctx context.Context, rec DomainRecord, claim string) 
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err := sqliteLockClaim(ctx, tx, rec.TenantID, rec.Layer, claim); err != nil {
-		return err
+	if claim != "" {
+		if err := sqliteLockClaim(ctx, tx, rec.TenantID, rec.Layer, claim); err != nil {
+			return err
+		}
 	}
 	if err := sqlitePutDomain(ctx, tx, rec); err != nil {
+		return err
+	}
+	// Spec: §7.3.2 (Event records)
+	if err := sqliteWH.insertEvents(ctx, tx, events); err != nil {
 		return err
 	}
 	return tx.Commit()

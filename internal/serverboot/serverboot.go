@@ -228,10 +228,37 @@ func webhookURLPolicy(raw string) (*webhook.URLPolicy, error) {
 }
 
 // newWebhookWorker builds the §7.3.2 delivery worker over st, with its
-// deliveries counted among writers and bounded by the writers' shutdown
-// phase rather than by the shutdown signal (§13.12).
-func newWebhookWorker(st webhook.Store, writers *backgroundWriters) *webhook.Worker {
-	return &webhook.Worker{Store: st, Ctx: writers.deliveryContext(), Go: writers.Go}
+// attempts counted among writers and bounded by the writers' shutdown phase
+// rather than by the shutdown signal (§13.12).
+func newWebhookWorker(st store.WebhookStore, writers *backgroundWriters) *webhook.Worker {
+	return &webhook.Worker{
+		Store:          st,
+		Ctx:            writers.deliveryContext(),
+		Go:             writers.Go,
+		AttemptTimeout: envPositiveDuration("PODIUM_WEBHOOK_ATTEMPT_TIMEOUT", webhook.DefaultAttemptTimeout),
+		PollInterval:   envPositiveDuration("PODIUM_WEBHOOK_POLL_INTERVAL", webhook.DefaultPollInterval),
+	}
+}
+
+// warnWebhookStorePath logs that a receiver file a release before 0.8.0 read
+// is no longer read, so an operator who upgraded registers its receivers
+// again rather than finding them silently gone. The registry neither opens
+// nor imports the file.
+//
+// Spec: §13.12 (Webhooks)
+func warnWebhookStorePath() {
+	if path := envValue("PODIUM_WEBHOOK_STORE_PATH"); path != "" {
+		log.Printf("warning: PODIUM_WEBHOOK_STORE_PATH is set, but the registry keeps webhook receivers in its metadata store and no longer reads a receiver file; the receivers of %s are not registered, so register them again with POST /v1/webhooks", path)
+	}
+}
+
+// startWebhookDispatcher runs the §7.3.2 dispatcher of worker as one of
+// writers until ctx, which ends when the shutdown begins, so a stopping
+// replica expands, forms, and claims nothing more (§13.12).
+func startWebhookDispatcher(ctx context.Context, worker *webhook.Worker, writers *backgroundWriters) {
+	if !writers.Go("webhook dispatcher", func() { worker.Run(ctx) }) {
+		log.Printf("webhook: dispatcher not started: the registry stopped")
+	}
 }
 
 // adaptNotifier turns a notification.Provider into the
@@ -1645,29 +1672,14 @@ func run(ctx context.Context, stop func()) error {
 	}
 
 	mode := server.NewModeTracker()
-	// §7.3.2 outbound webhook worker: when PODIUM_WEBHOOK_STORE_PATH
-	// is set, receivers persist as a JSON file at that path; the
-	// store reloads them on startup. Without the env var, receivers
-	// stay in memory (subscriptions vanish on restart).
-	var webhookStore webhook.Store = webhook.NewMemoryStore()
-	if path := envValue("PODIUM_WEBHOOK_STORE_PATH"); path != "" {
-		fs, err := webhook.LoadFileStore(path)
-		if err != nil {
-			log.Printf("warning: webhook persistence disabled: %v", err)
-		} else {
-			webhookStore = fs
-			log.Printf("webhook receivers persisted at %s", path)
-		}
-	}
-	// The deliveries write the receivers' failure state, so they run as
-	// background writers the shutdown waits for. Their context ends at the
-	// shutdown deadline rather than at the signal, so a delivery in flight,
-	// and one an event published while the registry drains starts, runs
-	// until the deadline; the open debounce windows are delivered when the
-	// wait begins (§13.12, §7.3.2). This defer runs before the writers'
-	// wait, which run deferred earlier.
-	webhookWorker := newWebhookWorker(webhookStore, writers)
-	defer webhookWorker.FlushWindows()
+	// §7.3.2 outbound webhook worker: the receivers, event records, and
+	// delivery records live in the metadata store, so every replica lists
+	// and delivers to the same receivers. The attempts write the store, so
+	// they run as background writers the shutdown waits for; their context
+	// ends at the shutdown deadline rather than at the signal, so an attempt
+	// in flight runs until the deadline (§13.12).
+	warnWebhookStorePath()
+	webhookWorker := newWebhookWorker(st, writers)
 	// §7.3.2 auto-disable threshold: a receiver auto-disables after this many
 	// consecutive delivery failures (default 32, applied by the worker when the
 	// field is zero). PODIUM_WEBHOOK_MAX_FAILURES tunes it, matching the pattern
@@ -2193,6 +2205,7 @@ func run(ctx context.Context, stop func()) error {
 	// write overlap records, so the shutdown waits for them before it closes
 	// the store (§13.12).
 	startOverlapSweep(writersCtx, cfg.semanticOverlap, st, registry, writers)
+	startWebhookDispatcher(writersCtx, webhookWorker, writers)
 	finalUsageFlush := startUsageCounts(writersCtx, cfg.usage, st, usageCounter, clock.Real{}, writers)
 	// §7.6: every replica runs the change-event retention sweep; it deletes
 	// a prefix of the log, so concurrent sweeps agree.

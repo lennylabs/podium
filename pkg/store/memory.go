@@ -63,6 +63,9 @@ type Memory struct {
 	// scim holds the §6.3.1 SCIM directory of each tenant, with its own
 	// per-tenant locks.
 	scim memSCIM
+	// hooks holds the §7.3.2 webhook receivers, event records, and delivery
+	// records.
+	hooks memWebhooks
 }
 
 // NewMemory returns a fresh in-memory Store.
@@ -83,6 +86,7 @@ func NewMemory() *Memory {
 		auditVolume:   map[string]map[string]int64{},
 		ingestClaims:  map[string]string{},
 		scim:          memSCIM{dirs: map[string]*memSCIMDir{}},
+		hooks:         newMemWebhooks(),
 	}
 }
 
@@ -223,26 +227,31 @@ func (s *Memory) PutManifest(ctx context.Context, rec ManifestRecord) error {
 // unconditionally.
 //
 // Spec: §7.3.1 (Removed artifacts)
-func (s *Memory) PutManifestClaimed(_ context.Context, rec ManifestRecord, claim string) error {
+func (s *Memory) PutManifestClaimed(_ context.Context, rec ManifestRecord, claim string, events ...EventRecord) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if claim != "" && !s.holdsClaimLocked(rec.TenantID, rec.Layer, claim) {
 		return ErrIngestSuperseded
 	}
-	return s.placeManifestLocked(rec, nil)
+	return s.placeManifestLocked(rec, nil, events)
 }
 
 // placeManifestLocked is the put PutManifest and PutManifestWithVectorPending
 // share, under the store lock. It stores rec, restores a
 // tombstoned row of rec's layer with rec's hash, or classifies the row that
 // holds the key. With pending set, it writes the outbox row when it stored or
-// restored the manifest, and not on an idempotent put.
-func (s *Memory) placeManifestLocked(rec ManifestRecord, pending *VectorPending) error {
+// restored the manifest, and not on an idempotent put; the §7.3.2 event
+// records follow the same rule.
+func (s *Memory) placeManifestLocked(rec ManifestRecord, pending *VectorPending, events []EventRecord) error {
 	write, err := s.putDecisionLocked(rec)
 	if err != nil || !write {
 		return err
 	}
+	if err := s.checkEventsLocked(events); err != nil {
+		return err
+	}
 	s.writeManifestLocked(rec, pending)
+	s.addEventsLocked(events)
 	return nil
 }
 
@@ -283,13 +292,13 @@ func (s *Memory) writeManifestLocked(rec ManifestRecord, pending *VectorPending)
 // atomically (under the single store lock). The pending row is written only
 // when the manifest is newly inserted, so an idempotent re-ingest does not
 // re-queue an unchanged artifact.
-func (s *Memory) PutManifestWithVectorPending(_ context.Context, rec ManifestRecord, pending VectorPending, claim string) error {
+func (s *Memory) PutManifestWithVectorPending(_ context.Context, rec ManifestRecord, pending VectorPending, claim string, events ...EventRecord) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if claim != "" && !s.holdsClaimLocked(rec.TenantID, rec.Layer, claim) {
 		return ErrIngestSuperseded
 	}
-	return s.placeManifestLocked(rec, &pending)
+	return s.placeManifestLocked(rec, &pending, events)
 }
 
 // ListVectorPending returns up to limit eligible outbox rows, oldest first.
@@ -538,13 +547,17 @@ type storedDomain struct {
 // PutDomain upserts the DOMAIN.md record for a (tenant, layer, path) as a
 // live record while the live layer holds claim, checked under the store lock.
 // An empty claim writes unconditionally.
-func (s *Memory) PutDomain(_ context.Context, rec DomainRecord, claim string) error {
+func (s *Memory) PutDomain(_ context.Context, rec DomainRecord, claim string, events ...EventRecord) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if claim != "" && !s.holdsClaimLocked(rec.TenantID, rec.Layer, claim) {
 		return ErrIngestSuperseded
 	}
+	if err := s.checkEventsLocked(events); err != nil {
+		return err
+	}
 	s.domains[domainKey{rec.TenantID, rec.Layer, rec.Path}] = storedDomain{rec: rec}
+	s.addEventsLocked(events)
 	return nil
 }
 
@@ -1106,11 +1119,14 @@ func (s *Memory) ReleaseLayerIngest(_ context.Context, tenantID, layerID, claim,
 
 // RecordLayerIngest sets the ingest reference and time of the live layer that
 // holds claim (§7.3.1), leaving every other field as stored.
-func (s *Memory) RecordLayerIngest(_ context.Context, tenantID, layerID, claim, ref string, at *time.Time) error {
+func (s *Memory) RecordLayerIngest(_ context.Context, tenantID, layerID, claim, ref string, at *time.Time, events ...EventRecord) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.holdsClaimLocked(tenantID, layerID, claim) {
 		return ErrIngestSuperseded
+	}
+	if err := s.checkEventsLocked(events); err != nil {
+		return err
 	}
 	key := layerKey(tenantID, layerID)
 	cfg := s.layers[key]
@@ -1121,6 +1137,7 @@ func (s *Memory) RecordLayerIngest(_ context.Context, tenantID, layerID, claim, 
 	}
 	cfg.LastIngestedAt = at
 	s.layers[key] = cfg
+	s.addEventsLocked(events)
 	return nil
 }
 

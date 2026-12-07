@@ -9,13 +9,14 @@ import (
 	"testing"
 
 	"github.com/lennylabs/podium/pkg/registry/server"
+	"github.com/lennylabs/podium/pkg/store"
 	"github.com/lennylabs/podium/pkg/webhook"
 )
 
 // POST /v1/webhooks without a secret auto-generates one.
 func TestWebhooksList_PostAutoGeneratesSecret(t *testing.T) {
 	t.Parallel()
-	wstore := webhook.NewMemoryStore()
+	wstore := store.NewMemory()
 	worker := &webhook.Worker{Store: wstore, HTTPClient: http.DefaultClient}
 	srv, ts := bootWebhookRegistry(t, server.WithWebhooks(worker))
 	_ = srv
@@ -49,7 +50,7 @@ func TestWebhooksList_PostAutoGeneratesSecret(t *testing.T) {
 
 func TestWebhooksList_PostMissingURLReturns400(t *testing.T) {
 	t.Parallel()
-	wstore := webhook.NewMemoryStore()
+	wstore := store.NewMemory()
 	worker := &webhook.Worker{Store: wstore}
 	_, ts := bootWebhookRegistry(t, server.WithWebhooks(worker))
 	t.Cleanup(ts.Close)
@@ -66,7 +67,7 @@ func TestWebhooksList_PostMissingURLReturns400(t *testing.T) {
 
 func TestWebhooksList_BadJSONReturns400(t *testing.T) {
 	t.Parallel()
-	wstore := webhook.NewMemoryStore()
+	wstore := store.NewMemory()
 	worker := &webhook.Worker{Store: wstore}
 	_, ts := bootWebhookRegistry(t, server.WithWebhooks(worker))
 	t.Cleanup(ts.Close)
@@ -82,7 +83,7 @@ func TestWebhooksList_BadJSONReturns400(t *testing.T) {
 
 func TestWebhooksList_MethodNotAllowed(t *testing.T) {
 	t.Parallel()
-	wstore := webhook.NewMemoryStore()
+	wstore := store.NewMemory()
 	worker := &webhook.Worker{Store: wstore}
 	_, ts := bootWebhookRegistry(t, server.WithWebhooks(worker))
 	t.Cleanup(ts.Close)

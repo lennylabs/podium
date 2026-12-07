@@ -83,21 +83,32 @@ func persistDomains(ctx context.Context, st store.Store, req Request, domainRecs
 				return nil, nil, fmt.Errorf("ingest: mark the DOMAIN.md embedding of %s pending deletion: %w", dr.Path, err)
 			}
 		}
-		if err := st.PutDomain(ctx, dr, req.IngestClaim); err != nil {
-			return nil, nil, err
-		}
-		if !seen || prev != string(dr.Raw) {
-			// §7.3.2 outbound webhook + §8.1 audit: a DOMAIN.md that was
-			// added or whose source changed emits domain.published. Both
-			// the change-event seam and the audit sink fire so receivers
-			// and SIEM pipelines see one event per real change.
-			if req.PublishEvent != nil {
-				scope := core.EventScope{TenantID: dr.TenantID, Layers: []string{dr.Layer}, Path: dr.Path}
-				req.PublishEvent(ctx, scope, string(audit.EventDomainPublished), map[string]any{
+		// §7.3.2 outbound webhook + §8.1 audit: a DOMAIN.md that was added
+		// or whose source changed emits domain.published. Its §7.3.2 record
+		// commits with the DOMAIN.md write; the change-event stream and the
+		// audit sink fire after it, so receivers and SIEM pipelines see one
+		// event per real change.
+		changed := !seen || prev != string(dr.Raw)
+		var events []pendingEvent
+		if changed {
+			events = append(events, pendingEvent{
+				scope:     core.EventScope{TenantID: dr.TenantID, Layers: []string{dr.Layer}, Path: dr.Path},
+				eventType: string(audit.EventDomainPublished),
+				data: map[string]any{
 					"domain": dr.Path,
 					"layer":  dr.Layer,
 					"tenant": dr.TenantID,
-				})
+				},
+			})
+		}
+		if err := st.PutDomain(ctx, dr, req.IngestClaim, webhookEvents(ctx, req.WebhookEvent, events...)...); err != nil {
+			return nil, nil, err
+		}
+		if changed {
+			if req.PublishEvent != nil {
+				for _, e := range events {
+					req.PublishEvent(ctx, e.scope, e.eventType, e.data)
+				}
 			}
 			if req.AuditEmit != nil {
 				req.AuditEmit(string(audit.EventDomainPublished), dr.Path,

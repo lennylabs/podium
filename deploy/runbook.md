@@ -201,6 +201,29 @@ registry's local disk pressure affects logs and the WAL.
 3. Set a temporary higher retention for the local sink so events
    are not lost.
 
+## Outbound webhook receiver outage
+
+**Detection.** A receiver's `failure_count` grows in `GET /v1/webhooks`;
+registry logs show lines that start with `webhook: delivery` and name the
+receiver ID; a receiver reaches `PODIUM_WEBHOOK_MAX_FAILURES` and reports
+`disabled: true`.
+
+**Impact.** Each delivery is retried on any replica on the
+`PODIUM_WEBHOOK_RETRY_BACKOFF` schedule (about two minutes by default) and
+then counted as failed. Deliveries that fail are not resent. A disabled
+receiver gets no event until it is re-enabled.
+
+**Mitigation.**
+1. Restore the receiver endpoint.
+2. Re-enable the receiver with `PUT /v1/webhooks/{id}` and
+   `{"disabled": false}`, which resets its failure count.
+3. Have the receiver read the current state, because the events of the
+   outage are not resent.
+
+Deliveries and debounce windows that are due while every replica is
+stopped stay in the metadata store and are sent after the first replica
+starts again.
+
 ## Runaway search QPS
 
 **Detection.** `search_artifacts` p99 latency rises; Prometheus

@@ -457,7 +457,7 @@ func TestEvents_WebhookReceiverIsUnfiltered(t *testing.T) {
 	}))
 	t.Cleanup(receiver.Close)
 	worker := &webhook.Worker{
-		Store:      webhook.NewMemoryStore(),
+		Store:      store.NewMemory(),
 		HTTPClient: receiver.Client(),
 		Backoff:    []time.Duration{},
 	}
@@ -467,10 +467,11 @@ func TestEvents_WebhookReceiverIsUnfiltered(t *testing.T) {
 		t.Fatalf("GrantAdmin: %v", err)
 	}
 	registerEventsReceiver(t, ts.URL, receiver.URL)
+	runWorker(t, worker)
 	bob := openEventStream(t, ts.URL, "bob")
 
-	publishArtifact(srv, engScope, "eng-only")
-	publishArtifact(srv, pubScope, "everyone")
+	publishIngest(t, context.Background(), srv, worker, engScope, "artifact.published", map[string]any{"id": "eng-only"})
+	publishIngest(t, context.Background(), srv, worker, pubScope, "artifact.published", map[string]any{"id": "everyone"})
 
 	if got := nextEventData(t, "bob", bob)["id"]; got != "everyone" {
 		t.Errorf("bob first event id = %v, want everyone", got)

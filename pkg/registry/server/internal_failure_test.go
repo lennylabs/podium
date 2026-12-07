@@ -320,23 +320,32 @@ func (grantFailStore) GrantAdmin(context.Context, store.AdminGrant) error { retu
 func (grantFailStore) RevokeAdmin(context.Context, string, string) error { return errDriver }
 
 // failingWebhookStore fails every receiver operation with errDriver.
-type failingWebhookStore struct{}
+type failingWebhookStore struct{ store.WebhookStore }
 
-func (failingWebhookStore) List(context.Context, string) ([]webhook.Receiver, error) {
+func (failingWebhookStore) ListWebhookReceivers(context.Context, string) ([]store.WebhookReceiver, error) {
 	return nil, errDriver
 }
 
-func (failingWebhookStore) Get(context.Context, string, string) (webhook.Receiver, error) {
-	return webhook.Receiver{}, errDriver
+func (failingWebhookStore) GetWebhookReceiver(context.Context, string, string) (store.WebhookReceiver, error) {
+	return store.WebhookReceiver{}, errDriver
 }
 
-func (failingWebhookStore) Put(context.Context, webhook.Receiver) error { return errDriver }
+func (failingWebhookStore) CreateWebhookReceiver(context.Context, store.WebhookReceiver) error {
+	return errDriver
+}
 
-func (failingWebhookStore) Delete(context.Context, string, string) error { return errDriver }
+func (failingWebhookStore) UpdateWebhookReceiver(context.Context, string, string, store.WebhookReceiverPatch) (store.WebhookReceiver, error) {
+	return store.WebhookReceiver{}, errDriver
+}
+
+func (failingWebhookStore) DeleteWebhookReceiver(context.Context, string, string) error {
+	return errDriver
+}
 
 // Spec: §6.10 (Internal failures), §4.7.2, §7.3.2 — the admin-grant and
 // webhook routes answer a failed store with the fixed message and a trace ID,
-// and a webhook lookup that fails answers 404 without the store's error.
+// a receiver read included, so a store outage never reads as a missing
+// receiver.
 func TestInternalFailure_AdminAndWebhookRoutesHideTheStore(t *testing.T) {
 	logs := captureLog(t)
 	mem := store.NewMemory()
@@ -359,6 +368,10 @@ func TestInternalFailure_AdminAndWebhookRoutesHideTheStore(t *testing.T) {
 		{http.MethodPost, "/v1/admin/grants", `{"user_id":"bob@acme.com"}`},
 		{http.MethodDelete, "/v1/admin/grants?user_id=bob@acme.com", ""},
 		{http.MethodGet, "/v1/webhooks", ""},
+		// A receiver read that fails is a store failure, never a missing
+		// receiver, on the read and on the update's existence check.
+		{http.MethodGet, "/v1/webhooks/wh-1", ""},
+		{http.MethodPut, "/v1/webhooks/wh-1", `{"disabled":true}`},
 	} {
 		label := c.method + " " + c.path
 		status, raw := call(t, c.method, ts.URL+c.path, c.body, nil)
@@ -368,12 +381,6 @@ func TestInternalFailure_AdminAndWebhookRoutesHideTheStore(t *testing.T) {
 		assertNoLeak(t, label, raw)
 		assertInternalFailure(t, label, decodeError(t, label, raw), "registry.unavailable", fixedUnavailable, logs, "127.0.0.1:55440")
 	}
-	label := "GET /v1/webhooks/wh-1"
-	status, raw := call(t, http.MethodGet, ts.URL+"/v1/webhooks/wh-1", "", nil)
-	if status != http.StatusNotFound {
-		t.Errorf("%s: status = %d, want 404: %s", label, status, raw)
-	}
-	assertNoLeak(t, label, raw)
 }
 
 // failStore fails the store methods named in fail with errDriver and forwards
@@ -511,18 +518,26 @@ func TestInternalFailure_LayerWritesHideTheStore(t *testing.T) {
 
 // writeFailWebhookStore holds its receivers in memory and fails every write
 // with errDriver.
-type writeFailWebhookStore struct{ *webhook.MemoryStore }
+type writeFailWebhookStore struct{ *store.Memory }
 
-func (writeFailWebhookStore) Put(context.Context, webhook.Receiver) error { return errDriver }
+func (writeFailWebhookStore) CreateWebhookReceiver(context.Context, store.WebhookReceiver) error {
+	return errDriver
+}
 
-func (writeFailWebhookStore) Delete(context.Context, string, string) error { return errDriver }
+func (writeFailWebhookStore) UpdateWebhookReceiver(context.Context, string, string, store.WebhookReceiverPatch) (store.WebhookReceiver, error) {
+	return store.WebhookReceiver{}, errDriver
+}
+
+func (writeFailWebhookStore) DeleteWebhookReceiver(context.Context, string, string) error {
+	return errDriver
+}
 
 // Spec: §6.10 (Internal failures), §7.3.2 — a webhook receiver write the
 // store fails answers the fixed message and a trace ID.
 func TestInternalFailure_WebhookWritesHideTheStore(t *testing.T) {
 	logs := captureLog(t)
-	mem := webhook.NewMemoryStore()
-	if err := mem.Put(context.Background(), webhook.Receiver{ID: "wh-1", TenantID: "default", URL: "https://hooks.acme.com/a", Secret: "s"}); err != nil {
+	mem := store.NewMemory()
+	if err := mem.CreateWebhookReceiver(context.Background(), store.WebhookReceiver{ID: "wh-1", TenantID: "default", URL: "https://hooks.acme.com/a", Secret: "s"}); err != nil {
 		t.Fatal(err)
 	}
 	_, ts := bootWebhookRegistry(t, server.WithWebhooks(&webhook.Worker{Store: writeFailWebhookStore{mem}, HTTPClient: http.DefaultClient}))

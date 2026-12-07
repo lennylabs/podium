@@ -42,6 +42,7 @@ The governance features below run on a clustered deployment. Each of them also r
 | [Freeze windows](#freeze-windows) | Ingest rejected during declared critical periods, with a two-approver override. |
 | [Signing](#signing) | Every replica signs at ingest under one key mounted from one Secret. |
 | [SCIM 2.0](#scim-20) | Group membership pushed from the IdP for layer visibility to reference. |
+| [Outbound webhooks across replicas](#outbound-webhooks-across-replicas) | One set of receivers for the deployment, with each event delivered by whichever replica is running. |
 | [GDPR erasure](#gdpr-erasure) | One command that unregisters a user's layers and redacts the user's identity in the audit records. |
 | [Stopping a replica behind a load balancer](#stopping-a-replica-behind-a-load-balancer) | A stopping replica leaves the load balancer's rotation before it stops accepting connections, so a rolling restart refuses no connection. |
 | [Session pins across replicas](#session-pins-across-replicas) | What a session's consistent `latest` snapshot needs from the load balancer. |
@@ -116,6 +117,10 @@ The registry signs every artifact at ingest with its registry-managed Ed25519 ke
 ### SCIM 2.0
 
 An IdP that supports SCIM pushes group membership to the registry for layer visibility to reference. [Groups and SCIM](../identity/groups) covers the receiver and its configuration.
+
+### Outbound webhooks across replicas
+
+The registry keeps outbound webhook receivers, their pending deliveries, and their debounce windows in the metadata store. Every replica lists and updates the same receivers, any replica delivers an event that another replica recorded, and the deliveries of a replica that fails or is replaced are made by the others. A receiver deduplicates repeated deliveries on the `X-Podium-Delivery-Id` header. [Outbound webhooks](../operations/outbound-webhooks#receivers-across-replicas-and-restarts) describes the delivery rules.
 
 ### GDPR erasure
 

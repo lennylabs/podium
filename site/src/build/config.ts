@@ -70,13 +70,17 @@ export function loadConfig(overrides: Partial<SiteConfig> = {}): SiteConfig {
     // the registry and client fix bundles, and the record version upgrade
     // notice then took the merged index to 315,532 bytes (308.1kB) under
     // Node 22, which CI also measured above 308kB, and the budget became
-    // 320kB.
+    // 320kB. The outbound webhook pages for receivers and deliveries shared
+    // across replicas (delivery IDs, retries, windows across replicas, and
+    // shutdown) then took the merged index to 328,117 bytes (320.4kB) under
+    // Node 22, and the budget became 336kB, which leaves room for the rest
+    // of the 0.8.0 high-availability pages without a raise per page.
     // Raising the limit is the remedy for growth: splitting the index per
     // section was tried in #362 and dropped, because MiniSearch scores BM25
     // over statistics of the whole collection, so every query needs every
     // section file, and the split files together were about 11% larger than
     // the single index.
-    searchIndexLimitGzipBytes: 320 * 1024,
+    searchIndexLimitGzipBytes: 336 * 1024,
     ...overrides,
   };
 }

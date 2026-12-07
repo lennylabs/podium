@@ -20,6 +20,8 @@ The registry delivers these events to a receiver whose filter matches them:
 - `layer.ingested`
 - `layer.history_rewritten`
 
+An ingest cycle sends `layer.ingested` when it records the layer's new reference. A cycle that detects a force-push sends `layer.history_rewritten` at the same point, beside its `layer.ingested`. A cycle that fails, or that a later cycle of the layer supersedes, sends neither, and the next cycle detects the force-push again.
+
 The registry signs each delivery with the receiver's HMAC secret. Read events such as `domains.searched` are recorded in the audit log and are never delivered to a receiver.
 
 ## Outbound webhook receivers
@@ -28,7 +30,42 @@ An admin registers receivers per tenant through the receiver CRUD endpoints unde
 
 The registry originates each delivery request, so a receiver URL is an outbound target that the registry reaches on a caller's behalf. The URL policy below limits those targets.
 
-A stopping registry keeps delivering until its shutdown deadline, `PODIUM_SHUTDOWN_TIMEOUT`. The shutdown begins when the drain delay that follows the stop signal, `PODIUM_SHUTDOWN_DRAIN_DELAY`, ends, and the registry delivers as usual during the delay. A delivery in flight when the shutdown begins and a delivery for an event that a request still being drained publishes run until the deadline, and the registry delivers each open `debounce` window when it begins to wait for its background work. A delivery still unfinished at the deadline is cancelled and not retried, leaves the receiver's failure count and timestamps unchanged, and is logged with a line that starts with `webhook: delivery of` and names the event type, the trace ID, and the receiver ID. A delivery the registry does not start because it has stopped is logged the same way. A registry process that ends without a graceful shutdown drops its open `debounce` windows. Delivery is best-effort, so a receiver that must not miss a change reads the current state on its next event.
+### Receivers across replicas and restarts
+
+The registry keeps each tenant's receivers in its metadata store. Every replica that shares the store lists, updates, and delivers to the same receivers, and a receiver survives a restart of every replica. A change made through one replica applies to the next event that any replica delivers. An update writes only the fields its request names, so an update and a delivery result recorded on another replica at the same time keep each other's fields.
+
+### How a delivery is made
+
+Each event that belongs to a tenant is recorded in the metadata store:
+
+- `artifact.published`, `artifact.deprecated`, `domain.published`, `layer.ingested`, and `layer.history_rewritten` are recorded in the same database transaction as the change they report, so a change of these kinds that commits always has its event recorded. The event is then delivered under the rules below.
+- `layer.config_changed` is recorded right after its change commits. A registry process that ends between that commit and the record write loses the event. A record write that the store refuses also loses the event, and the registry logs a line that starts with `webhook: event` and names the event type, the trace ID, and the tenant.
+
+Any replica then expands a recorded event into one delivery for each enabled receiver whose filter matches it, and attempts the deliveries. The receivers that an event reaches are those stored when the expansion runs, which is within one `PODIUM_WEBHOOK_POLL_INTERVAL` of the change and usually at once. Each attempt has these properties:
+
+- It waits at most `PODIUM_WEBHOOK_ATTEMPT_TIMEOUT` (30 seconds by default) for the receiver.
+- A response of 500 or above, a network error, and a timeout are retried after the next entry of `PODIUM_WEBHOOK_RETRY_BACKOFF`, on any replica.
+- Any other non-2xx response, a target that the URL policy rejects, and a retryable failure with no backoff entry left fail the delivery. The failure adds one to the receiver's `failure_count`, and the receiver is disabled when the count reaches `PODIUM_WEBHOOK_MAX_FAILURES`.
+- A delivery whose receiver is deleted or disabled before an attempt is dropped without a request.
+
+### Delivery IDs and duplicates
+
+Every request carries two headers:
+
+- `X-Podium-Delivery-Id`: a random identifier of the delivery. Every attempt of one delivery sends the same identifier and the same body bytes, whichever replica makes it.
+- `X-Podium-Signature`: `sha256=` followed by the lowercase hex HMAC-SHA256 of the body under the receiver's secret. The signature covers the body only.
+
+Delivery is at least once for a receiver that answers with a 2xx response within the retry budget. A delivery the receiver accepted is sent again when the replica that sent it ends before it records the result, and when an attempt outlives its claim, which lasts twice the attempt timeout. A receiver that must act once per delivery keeps the delivery IDs it has accepted and ignores a repeated one. Deliveries are not ordered; a receiver that needs the order of events compares their `timestamp` values.
+
+### Debounce windows across replicas
+
+A debounce window is computed from the stored deliveries, so every replica sees the same window. The window opens with the first event a debounced receiver gets, closes one `debounce` after the time that event was recorded, and any replica sends its batch then. A batch has its own delivery ID, and its retries resend the same envelope. Replica clocks set the window times, so a clock difference between replicas moves a window's close by at most that difference.
+
+### Shutdown and crashes
+
+A stopping registry first keeps serving for the drain delay that follows the stop signal, `PODIUM_SHUTDOWN_DRAIN_DELAY`, and expands, claims, and delivers as usual during the delay. The shutdown begins when the delay ends, and from then on the registry expands and claims nothing more. An attempt already running continues until the shutdown deadline, `PODIUM_SHUTDOWN_TIMEOUT`. An attempt still unfinished at the deadline is cancelled and logged with a line that starts with `webhook: delivery` and names the delivery ID, the event type, the trace ID, and the receiver ID. It leaves the receiver's failure count and timestamps unchanged. Its delivery stays stored, and another replica, or this registry after it starts again, attempts it with the same delivery ID once its claim lapses.
+
+A stop closes no debounce window early. An open window stays stored, and a replica that is running at its close time sends the batch. A process that crashes behaves the same way: its stored deliveries and open windows wait for another replica or for the next start, so a crash delays a delivery and does not lose it. On a deployment with one replica, a delivery or window that is due while the registry is stopped is sent after it starts again.
 
 ### Receiver URL policy
 
@@ -75,7 +112,7 @@ A common receiver starts a CI job from a registry event. Marketplace publishing 
 GitHub starts a workflow from an external system only through its authenticated REST API (`repository_dispatch` or `workflow_dispatch`). A Podium receiver posts an HMAC-signed event body, which GitHub's dispatch endpoint does not accept. A small operator relay bridges the two:
 
 1. The receiver posts the signed event to the relay.
-2. The relay verifies the HMAC against the receiver secret.
+2. The relay verifies the HMAC against the receiver secret, and drops a request whose `X-Podium-Delivery-Id` it has already handled.
 3. The relay calls `POST https://api.github.com/repos/<owner>/<repo>/dispatches` with `{"event_type":"podium-layer-ingested"}` and a GitHub token.
 4. The workflow, which listens on `repository_dispatch`, runs.
 

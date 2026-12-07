@@ -217,30 +217,31 @@ func (h *heldReceiver) reached() bool {
 	}
 }
 
-// webhookBootFixture boots with one receiver at h in the default tenant's
-// webhook file store, with the given debounce window, and a local layer to
-// register and reingest so the registry publishes events. It returns the
-// fixture, the store path, and the receiver.
-func webhookBootFixture(t *testing.T, h *heldReceiver, debounce time.Duration) (*bootFixture, string, webhook.Receiver) {
+// webhookBootFixture boots with one receiver at h in the default tenant,
+// seeded into the registry's SQLite store before the start, with the given
+// debounce window, and a local layer to register and reingest so the
+// registry records events. It returns the fixture and the receiver.
+func webhookBootFixture(t *testing.T, h *heldReceiver, debounce time.Duration) (*bootFixture, store.WebhookReceiver) {
 	t.Helper()
 	f := newBootFixture(t)
-	hooks := filepath.Join(f.home, "webhooks.json")
-	fs, err := webhook.LoadFileStore(hooks)
-	if err != nil {
-		t.Fatal(err)
-	}
-	receiver := webhook.Receiver{
+	receiver := store.WebhookReceiver{
 		ID: "held", TenantID: core.OrgIDForName("default"), URL: "https://" + h.ln.Addr().String() + "/hook",
 		Secret: "whsec-held-receiver", CreatedAt: time.Now().UTC(), Debounce: debounce,
 	}
-	if err := fs.Put(context.Background(), receiver); err != nil {
+	st, err := store.OpenSQLite(f.sqlitePath)
+	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PODIUM_WEBHOOK_STORE_PATH", hooks)
+	if err := st.CreateWebhookReceiver(context.Background(), receiver); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("PODIUM_WEBHOOK_ALLOWED_TARGETS", "127.0.0.1")
 	t.Setenv("PODIUM_SHUTDOWN_TIMEOUT", "1s")
 	testharness.WriteTree(t, filepath.Join(f.home, "client-layer"), testharness.WriteTreeOption{Path: "beta/ARTIFACT.md", Content: artifactBody})
-	return f, hooks, receiver
+	return f, receiver
 }
 
 // closeClientConns closes the test client's idle connections to the
@@ -264,18 +265,34 @@ func lateLogs(t *testing.T) string {
 	return late.String()
 }
 
-// assertNothingRecorded fails unless the receiver at hooks records no
-// delivery outcome.
-func assertNothingRecorded(t *testing.T, hooks string, r webhook.Receiver) {
+// storedAfterStop opens the stopped registry's store and returns the
+// receiver r and the delivery records of r, window records included.
+func storedAfterStop(t *testing.T, f *bootFixture, r store.WebhookReceiver) (store.WebhookReceiver, []store.WebhookDelivery) {
 	t.Helper()
-	after, err := webhook.LoadFileStore(hooks)
+	st, err := store.OpenSQLite(f.sqlitePath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := after.Get(context.Background(), r.TenantID, r.ID)
+	defer func() { _ = st.Close() }()
+	ctx := context.Background()
+	got, err := st.GetWebhookReceiver(ctx, r.TenantID, r.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
+	records, err := st.WebhookWindowRecords(ctx, r.TenantID, r.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	due, err := st.ClaimWebhookDeliveries(ctx, time.Now().Add(time.Hour), time.Now().Add(2*time.Hour), 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got, append(records, due...)
+}
+
+// assertNothingRecorded fails unless r records no delivery outcome.
+func assertNothingRecorded(t *testing.T, got store.WebhookReceiver) {
+	t.Helper()
 	if got.FailureCount != 0 || !got.LastFailure.IsZero() || !got.LastDelivery.IsZero() {
 		t.Errorf("receiver after the shutdown: failure_count %d, last_failure %v, last_delivery %v; want nothing recorded",
 			got.FailureCount, got.LastFailure, got.LastDelivery)
@@ -283,14 +300,13 @@ func assertNothingRecorded(t *testing.T, hooks string, r webhook.Receiver) {
 }
 
 // Spec: §7.3.2, §13.12 (PODIUM_SHUTDOWN_TIMEOUT) — the shutdown signal does
-// not cancel a webhook delivery: a delivery in flight runs until the
+// not cancel a webhook delivery attempt: an attempt in flight runs until the
 // shutdown deadline, the shutdown waits for it and names it at the deadline,
-// and the delivery the deadline cancels is logged with its receiver and
-// records nothing. A registry whose deliveries ended at the signal returned
-// at once, with no delivery to wait for.
+// and the attempt the deadline cancels is logged with its receiver, records
+// nothing, and leaves its delivery record stored for another attempt.
 func TestRun_WebhookDeliveriesRunUntilTheDeadline(t *testing.T) {
 	h := newHeldReceiver(t)
-	f, hooks, receiver := webhookBootFixture(t, h, 0)
+	f, receiver := webhookBootFixture(t, h, 0)
 	logs, err := f.bootWith(t, func() {
 		registerClientLayer(t, f.addr, filepath.Join(f.home, "client-layer"))
 		reingestClientLayer(t, f.addr)
@@ -313,99 +329,104 @@ func TestRun_WebhookDeliveriesRunUntilTheDeadline(t *testing.T) {
 	if line, _, _ := strings.Cut(logs[i+len(stopped):], "\n"); !strings.Contains(line, "webhook delivery") {
 		t.Errorf("the stopped wait names %q, want the webhook deliveries", line)
 	}
-	if want := "to receiver held stopped at the shutdown deadline before it finished; it is not retried"; !strings.Contains(logs+late, want) {
+	if want := "to receiver held stopped at the shutdown deadline before it finished; it is attempted again once its claim lapses"; !strings.Contains(logs+late, want) {
 		t.Errorf("no cancelled delivery was logged with its receiver\n%s%s", logs, late)
 	}
 	if strings.Contains(logs+late, receiver.Secret) || strings.Contains(logs+late, h.ln.Addr().String()) {
 		t.Errorf("a webhook log line carries the receiver's secret or URL\n%s%s", logs, late)
 	}
-	assertNothingRecorded(t, hooks, receiver)
+	got, records := storedAfterStop(t, f, receiver)
+	assertNothingRecorded(t, got)
+	if len(records) == 0 {
+		t.Error("the delivery the deadline cut is no longer stored")
+	}
 }
 
-// Spec: §7.3.2, §13.12 (PODIUM_SHUTDOWN_TIMEOUT) — when the shutdown begins
-// to wait for its background work, the registry delivers the batch of each
-// open debounce window instead of dropping it. The window is an hour long,
-// so nothing reaches the receiver while the registry serves; the batch
-// reaches it during the shutdown.
-func TestRun_ShutdownDeliversTheOpenDebounceWindows(t *testing.T) {
+// Spec: §7.3.2 (Per-receiver debounce window), §13.12 — a registry stop
+// closes no window early: an open window is neither delivered nor dropped
+// by the shutdown, and its records stay stored for the replica or the start
+// that closes it at its close time.
+func TestRun_ShutdownLeavesTheOpenDebounceWindowStored(t *testing.T) {
 	h := newHeldReceiver(t)
-	f, hooks, receiver := webhookBootFixture(t, h, time.Hour)
-	var reachedWhileServing bool
+	f, receiver := webhookBootFixture(t, h, time.Hour)
 	logs, err := f.bootWith(t, func() {
 		registerClientLayer(t, f.addr, filepath.Join(f.home, "client-layer"))
 		reingestClientLayer(t, f.addr)
-		reachedWhileServing = h.reached()
 		closeClientConns()
 	})
 	late := lateLogs(t)
 	if err != nil {
 		t.Fatalf("run: %v\n%s", err, logs)
 	}
-	if reachedWhileServing {
-		t.Fatal("a delivery reached the receiver while its debounce window was open")
+	if h.reached() {
+		t.Fatalf("a delivery reached the receiver while its debounce window was open\n%s%s", logs, late)
 	}
-	if !h.reached() {
-		t.Fatalf("the shutdown did not deliver the open debounce window\n%s%s", logs, late)
+	got, records := storedAfterStop(t, f, receiver)
+	assertNothingRecorded(t, got)
+	windows := 0
+	for _, r := range records {
+		if r.Kind == store.WebhookWindow {
+			windows++
+		}
 	}
-	if want := "batch of"; !strings.Contains(logs+late, want) || !strings.Contains(logs, "webhook batch delivery") {
-		t.Errorf("the batch delivery was not waited for and logged at the deadline\n%s%s", logs, late)
+	if windows == 0 {
+		t.Errorf("the open window's records are gone after the stop: %+v", records)
 	}
-	assertNothingRecorded(t, hooks, receiver)
 }
 
-// Spec: §7.3.2, §13.12 (PODIUM_SHUTDOWN_TIMEOUT) — a delivery that an event
-// published after the shutdown signal starts, as a request the registry
-// still drains publishes one, is delivered: the worker's context is the
-// writers' shutdown phase, which the signal does not end. A delivery that
-// an event starts once the shutdown has finished waiting is not started and
-// is logged with its receiver.
-func TestWebhookWorker_DeliversAnEventPublishedDuringTheDrain(t *testing.T) {
+// Spec: §7.3.2, §13.12 (PODIUM_SHUTDOWN_TIMEOUT) — a registry whose
+// shutdown has begun expands and claims nothing: the dispatcher started on
+// the ended writers' context leaves the stored event record in place, and
+// an attempt that the writers no longer start is logged and left to a later
+// claim.
+func TestWebhookDispatcher_ClaimsNothingOnceTheShutdownBegan(t *testing.T) {
 	var posts atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
 		posts.Add(1)
 	}))
 	defer srv.Close()
-	st := webhook.NewMemoryStore()
-	receiver := webhook.Receiver{ID: "r1", TenantID: "t", URL: srv.URL, Secret: "s"}
-	if err := st.Put(context.Background(), receiver); err != nil {
+	ctx := context.Background()
+	st := store.NewMemory()
+	receiver := store.WebhookReceiver{ID: "r1", TenantID: "t", URL: srv.URL, Secret: "s"}
+	if err := st.CreateWebhookReceiver(ctx, receiver); err != nil {
+		t.Fatal(err)
+	}
+	ev, err := webhook.NewEvent("t", "artifact.published", "tr-drain", nil, map[string]any{"id": "x"}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordWebhookEvents(ctx, ev); err != nil {
 		t.Fatal(err)
 	}
 	writers := &backgroundWriters{timeout: time.Minute}
 	worker := newWebhookWorker(st, writers)
-	worker.Backoff = []time.Duration{}
-	// The shutdown signal ends the writers' context, as it does in run;
-	// the worker's context is not derived from it.
-	writersCtx, signal := context.WithCancel(context.Background())
+	signalled, signal := context.WithCancel(ctx)
 	signal()
-	if writersCtx.Err() == nil || worker.Ctx.Err() != nil {
-		t.Fatal("the worker's context ended with the shutdown signal")
+	if worker.Ctx.Err() != nil {
+		t.Fatal("the worker's attempt context ended with the shutdown signal")
 	}
-	worker.DeliverAsync("t", "artifact.published", "tr-drain", nil, map[string]any{"id": "x"})
-	worker.FlushWindows()
+	startWebhookDispatcher(signalled, worker, writers)
 	if !writers.wait() {
 		t.Fatalf("the wait ended at its deadline with %v running", writers.still())
 	}
-	if posts.Load() != 1 {
-		t.Errorf("deliveries after the drain = %d, want the event delivered", posts.Load())
-	}
-	got, err := st.Get(context.Background(), "t", "r1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.LastDelivery.IsZero() || got.FailureCount != 0 {
-		t.Errorf("receiver after the delivery: last_delivery %v, failure_count %d; want a recorded success", got.LastDelivery, got.FailureCount)
+	if refs, _ := st.ListWebhookEvents(ctx, 0); len(refs) != 1 || posts.Load() != 0 {
+		t.Fatalf("after a stopped dispatcher: %d event records, %d deliveries; want 1 and 0", len(refs), posts.Load())
 	}
 
 	logged := &syncBuffer{}
 	prev := log.Writer()
 	log.SetOutput(logged)
 	defer log.SetOutput(prev)
-	worker.DeliverAsync("t", "artifact.published", "tr-late", nil, map[string]any{"id": "y"})
-	if posts.Load() != 1 {
+	worker.Pass(ctx)
+	if posts.Load() != 0 {
 		t.Errorf("a delivery started after the shutdown finished waiting")
 	}
-	if want := "webhook: delivery of artifact.published (trace tr-late) to receiver r1 not started: the registry stopped"; !strings.Contains(logged.String(), want) {
-		t.Errorf("the delivery not started was logged as %q, want %q", logged.String(), want)
+	if want := "of artifact.published (trace tr-drain) to receiver r1 not started: the registry stopped; it is attempted again once its claim lapses"; !strings.Contains(logged.String(), want) {
+		t.Errorf("the attempt not started was logged as %q, want %q", logged.String(), want)
+	}
+	startWebhookDispatcher(ctx, worker, writers)
+	if !strings.Contains(logged.String(), "webhook: dispatcher not started") {
+		t.Errorf("a dispatcher the stopped writers refused was not logged: %q", logged.String())
 	}
 }

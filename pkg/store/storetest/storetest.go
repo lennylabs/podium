@@ -134,6 +134,7 @@ func Suite(t *testing.T, factory Factory) {
 	t.Run("AuditVolumeInvalid", func(t *testing.T) { auditVolumeInvalid(t, factory(t)) })
 	t.Run("AuditVolumeConcurrentAdd", func(t *testing.T) { auditVolumeConcurrentAdd(t, factory(t)) })
 	SCIMSuite(t, factory)
+	WebhookSuite(t, factory)
 	ChangeEventSuite(t, factory)
 }
 

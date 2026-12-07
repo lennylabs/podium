@@ -280,6 +280,21 @@ type webhookBoot struct {
 	maxFailures int
 	allowHosts  []string
 	caPEMs      [][]byte
+	// home, when set, is the HOME of the server, so a restart reopens the
+	// same standalone store; extraEnv is appended to the environment.
+	home     string
+	extraEnv []string
+}
+
+// withHome boots the server with HOME set to home, so a second boot with
+// the same home reopens the first boot's standalone store.
+func withHome(home string) bootOption {
+	return func(b *webhookBoot) { b.home = home }
+}
+
+// withEnv appends KEY=VALUE entries to the server's environment.
+func withEnv(kv ...string) bootOption {
+	return func(b *webhookBoot) { b.extraEnv = append(b.extraEnv, kv...) }
 }
 
 // bootOption configures a webhookBoot.
@@ -376,8 +391,12 @@ func bootWebhookAdminServer(t *testing.T, registry string, opts ...bootOption) (
 		opt(&b)
 	}
 	priv, pemPath := injKeyPair(t)
+	home := b.home
+	if home == "" {
+		home = t.TempDir()
+	}
 	env := []string{
-		"HOME=" + t.TempDir(),
+		"HOME=" + home,
 		"PODIUM_IDENTITY_PROVIDER=injected-session-token",
 		"PODIUM_OAUTH_AUDIENCE=" + injAudience,
 		"PODIUM_RUNTIME_KEYS_PATH=" + injSeedRuntimeKeys(t, pemPath),
@@ -397,6 +416,7 @@ func bootWebhookAdminServer(t *testing.T, registry string, opts ...bootOption) (
 		env = append(env, "PODIUM_WEBHOOK_RETRY_BACKOFF=1ms")
 	}
 	env = append(env, trustEnv(t, b.allowHosts, b.caPEMs)...)
+	env = append(env, b.extraEnv...)
 	args := []string{"serve", "--standalone"}
 	if registry != "" {
 		args = append(args, "--layer-path", registry)
@@ -471,7 +491,7 @@ func joinComma(parts []string) string {
 }
 
 // webhookReceiver is the §7.3.2 receiver record the CRUD surface returns. The
-// server projects pkg/webhook.Receiver onto the receiver object, whose members
+// server projects pkg/store.WebhookReceiver onto the receiver object, whose members
 // are lower snake_case under §7.2.1, so the tags below name the wire keys
 // exactly. Case-insensitive matching does not bridge the snake_case
 // underscore, so event_filter and failure_count decode only through the tag.

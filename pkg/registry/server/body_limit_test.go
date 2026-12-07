@@ -17,6 +17,7 @@ import (
 	"github.com/lennylabs/podium/pkg/identity"
 	"github.com/lennylabs/podium/pkg/layer"
 	"github.com/lennylabs/podium/pkg/registry/server"
+	"github.com/lennylabs/podium/pkg/store"
 	"github.com/lennylabs/podium/pkg/webhook"
 )
 
@@ -223,7 +224,7 @@ func TestRequestBodyLimit_AdminEndpoints(t *testing.T) {
 	const limit = 256
 	pad := func(js string) string { return js[:len(js)-1] + strings.Repeat(" ", 2*limit) + "}" }
 
-	wstore := webhook.NewMemoryStore()
+	wstore := store.NewMemory()
 	worker := &webhook.Worker{Store: wstore, HTTPClient: http.DefaultClient}
 	_, ts := bootWebhookRegistry(t, server.WithWebhooks(worker), server.WithMaxRequestBodyBytes(limit))
 	t.Cleanup(ts.Close)
@@ -233,16 +234,16 @@ func TestRequestBodyLimit_AdminEndpoints(t *testing.T) {
 	receiver := `{"url":"https://hooks.acme.com/a","secret":"s"}`
 	status, body = sendBody(t, http.MethodPost, ts.URL+"/v1/webhooks", chunked{strings.NewReader(pad(receiver))})
 	assertTooLarge(t, "webhook receiver create", status, body, limit)
-	if rs, err := wstore.List(context.Background(), "default"); err != nil || len(rs) != 0 {
+	if rs, err := wstore.ListWebhookReceivers(context.Background(), "default"); err != nil || len(rs) != 0 {
 		t.Errorf("receivers after the refused create = %v, %v; want none", rs, err)
 	}
-	if err := wstore.Put(context.Background(), webhook.Receiver{ID: "wh-a", TenantID: "default",
+	if err := wstore.CreateWebhookReceiver(context.Background(), store.WebhookReceiver{ID: "wh-a", TenantID: "default",
 		URL: "https://hooks.acme.com/a", Secret: "s"}); err != nil {
 		t.Fatal(err)
 	}
 	status, body = sendBody(t, http.MethodPut, ts.URL+"/v1/webhooks/wh-a", strings.NewReader(pad(`{"url":"https://hooks.acme.com/b"}`)))
 	assertTooLarge(t, "webhook receiver update", status, body, limit)
-	if rec, err := wstore.Get(context.Background(), "default", "wh-a"); err != nil || rec.URL != "https://hooks.acme.com/a" {
+	if rec, err := wstore.GetWebhookReceiver(context.Background(), "default", "wh-a"); err != nil || rec.URL != "https://hooks.acme.com/a" {
 		t.Errorf("receiver after the refused update = %+v, %v; want its URL unchanged", rec, err)
 	}
 	status, body = sendBody(t, http.MethodPost, ts.URL+"/v1/admin/grants", strings.NewReader(grant))

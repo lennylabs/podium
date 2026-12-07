@@ -38,7 +38,7 @@ func TestWebhooks_EndToEndDelivery(t *testing.T) {
 	}))
 	t.Cleanup(receiver.Close)
 
-	store := webhook.NewMemoryStore()
+	store := store.NewMemory()
 	worker := &webhook.Worker{
 		Store:      store,
 		HTTPClient: receiver.Client(),
@@ -65,7 +65,8 @@ func TestWebhooks_EndToEndDelivery(t *testing.T) {
 	_ = resp.Body.Close()
 
 	// Publish an event and wait for delivery.
-	srv.PublishEvent(context.Background(), core.EventScope{TenantID: "default", Layers: []string{"l"}}, "artifact.published", map[string]any{
+	runWorker(t, worker)
+	publishIngest(t, context.Background(), srv, worker, core.EventScope{TenantID: "default", Layers: []string{"l"}}, "artifact.published", map[string]any{
 		"id": "x", "version": "1.0.0",
 	})
 	select {
@@ -88,8 +89,8 @@ func TestWebhooks_EndToEndDelivery(t *testing.T) {
 // the secret so a read does not leak the HMAC key.
 func TestWebhooks_ListMasksSecret(t *testing.T) {
 	t.Parallel()
-	wstore := webhook.NewMemoryStore()
-	_ = wstore.Put(context.Background(), webhook.Receiver{
+	wstore := store.NewMemory()
+	_ = wstore.CreateWebhookReceiver(context.Background(), store.WebhookReceiver{
 		ID: "wh-1", TenantID: "default", URL: "https://example.test/x", Secret: "real-secret",
 	})
 	worker := &webhook.Worker{Store: wstore}
@@ -123,8 +124,8 @@ func TestWebhooks_DeleteStopsDeliveries(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	}))
 	t.Cleanup(receiver.Close)
-	wstore := webhook.NewMemoryStore()
-	_ = wstore.Put(context.Background(), webhook.Receiver{
+	wstore := store.NewMemory()
+	_ = wstore.CreateWebhookReceiver(context.Background(), store.WebhookReceiver{
 		ID: "wh-1", TenantID: "default", URL: receiver.URL, Secret: "k",
 	})
 	worker := &webhook.Worker{Store: wstore, HTTPClient: receiver.Client()}

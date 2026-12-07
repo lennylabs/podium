@@ -202,7 +202,7 @@ type recordIngestFails struct {
 	err error
 }
 
-func (s recordIngestFails) RecordLayerIngest(context.Context, string, string, string, string, *time.Time) error {
+func (s recordIngestFails) RecordLayerIngest(context.Context, string, string, string, string, *time.Time, ...store.EventRecord) error {
 	return s.err
 }
 

@@ -1117,17 +1117,27 @@ func TestHTTPAPI_OutboundWebhook(t *testing.T) {
 	}))
 	t.Cleanup(recv.Close)
 
-	wstore := webhook.NewMemoryStore()
-	if err := wstore.Put(context.Background(), webhook.Receiver{
+	wstore := store.NewMemory()
+	if err := wstore.CreateWebhookReceiver(context.Background(), store.WebhookReceiver{
 		ID: "r1", TenantID: "default", URL: recv.URL, Secret: "testsecret",
 	}); err != nil {
 		t.Fatalf("seed webhook receiver: %v", err)
 	}
 	worker := &webhook.Worker{Store: wstore}
 	srv := server.New(apiInProcCore(t), server.WithWebhooks(worker))
-	srv.PublishEvent(context.Background(),
-		core.EventScope{TenantID: "default", Layers: []string{"L"}, Path: "finance/run"},
-		"artifact.published", map[string]any{"id": "finance/run"})
+	// The ingest path commits the event's record with its change and then
+	// publishes it; the dispatcher expands and delivers the record.
+	scope := core.EventScope{TenantID: "default", Layers: []string{"L"}, Path: "finance/run"}
+	data := map[string]any{"id": "finance/run"}
+	ev, ok := srv.WebhookEvent(context.Background(), scope, "artifact.published", data)
+	if !ok {
+		t.Fatal("WebhookEvent declined the event")
+	}
+	if err := wstore.RecordWebhookEvents(context.Background(), ev); err != nil {
+		t.Fatal(err)
+	}
+	srv.PublishEvent(context.Background(), scope, "artifact.published", data)
+	worker.Pass(context.Background())
 
 	select {
 	case body := <-received:

@@ -53,6 +53,9 @@ type SourceIngestOptions struct {
 	// ingest.Request.DomainVectorDelete.
 	DomainVectorDelete DomainVectorDeleteFunc
 	PublishEvent       EventEmitter
+	// WebhookEvent builds the §7.3.2 event records that the cycle's writes
+	// commit with their change. See ingest.Request.WebhookEvent.
+	WebhookEvent WebhookEventFunc
 	// AuditEmit, when non-nil, receives §8.1 audit events the
 	// orchestrator and ingest pipeline produce (artifact.published,
 	// layer.ingested, layer.history_rewritten, freeze.break_glass).
@@ -325,6 +328,7 @@ func runClaimedCycle(ctx context.Context, st store.Store, provider source.Provid
 		att.WithLineage(snap.Reference, lineageFor(provider, srcCfg, snap.Reference))
 	}
 
+	var cycleEvents []pendingEvent
 	if snap.HistoryRewritten {
 		switch cfg.ForcePushPolicy {
 		case "strict":
@@ -334,14 +338,17 @@ func runClaimedCycle(ctx context.Context, st store.Store, provider source.Provid
 			if opts.Emit != nil {
 				opts.Emit(ctx, cfg.TenantID, cfg.ID, cfg.LastIngestedRef, snap.Reference)
 			}
-			if opts.PublishEvent != nil {
-				opts.PublishEvent(ctx, layerScope(cfg), "layer.history_rewritten", map[string]any{
-					"tenant":    cfg.TenantID,
-					"layer":     cfg.ID,
-					"prior_ref": cfg.LastIngestedRef,
-					"new_ref":   snap.Reference,
-				})
-			}
+			// Spec: §7.3.2 — the event is published when the cycle records
+			// its ingested reference, beside layer.ingested, so a cycle that
+			// fails or is superseded after the detection publishes none and
+			// the next cycle detects the rewrite again. The audit record
+			// above and below stays at the detection.
+			cycleEvents = append(cycleEvents, pendingEvent{scope: layerScope(cfg), eventType: "layer.history_rewritten", data: map[string]any{
+				"tenant":    cfg.TenantID,
+				"layer":     cfg.ID,
+				"prior_ref": cfg.LastIngestedRef,
+				"new_ref":   snap.Reference,
+			}})
 			if opts.AuditEmit != nil {
 				opts.AuditEmit("layer.history_rewritten", cfg.ID, map[string]string{
 					"prior_ref": cfg.LastIngestedRef,
@@ -361,6 +368,7 @@ func runClaimedCycle(ctx context.Context, st store.Store, provider source.Provid
 		DomainVectorPut:            opts.DomainVectorPut,
 		DomainVectorDelete:         opts.DomainVectorDelete,
 		PublishEvent:               opts.PublishEvent,
+		WebhookEvent:               opts.WebhookEvent,
 		AuditEmit:                  opts.AuditEmit,
 		CallerID:                   opts.CallerID,
 		ResourcePut:                opts.ResourcePut,
@@ -395,19 +403,17 @@ func runClaimedCycle(ctx context.Context, st store.Store, provider source.Provid
 	// §7.6 layer.ingested: one event per completed layer cycle with
 	// the result summary. Useful for build pipelines that gate on
 	// "ingest of the prod layer just completed."
-	if opts.PublishEvent != nil {
-		opts.PublishEvent(ctx, layerScope(cfg), "layer.ingested", map[string]any{
-			"tenant":         cfg.TenantID,
-			"layer":          cfg.ID,
-			"reference":      snap.Reference,
-			"accepted":       res.Accepted,
-			"idempotent":     res.Idempotent,
-			"conflicts":      len(res.Conflicts),
-			"lint_failures":  len(res.LintFailures),
-			"embed_failures": len(res.EmbeddingFailures),
-			"removed":        len(res.Removed),
-		})
-	}
+	cycleEvents = append(cycleEvents, pendingEvent{scope: layerScope(cfg), eventType: "layer.ingested", data: map[string]any{
+		"tenant":         cfg.TenantID,
+		"layer":          cfg.ID,
+		"reference":      snap.Reference,
+		"accepted":       res.Accepted,
+		"idempotent":     res.Idempotent,
+		"conflicts":      len(res.Conflicts),
+		"lint_failures":  len(res.LintFailures),
+		"embed_failures": len(res.EmbeddingFailures),
+		"removed":        len(res.Removed),
+	}})
 	if opts.AuditEmit != nil {
 		opts.AuditEmit("layer.ingested", cfg.ID, map[string]string{
 			"reference": snap.Reference,
@@ -426,12 +432,26 @@ func runClaimedCycle(ctx context.Context, st store.Store, provider source.Provid
 		ts := snap.CreatedAt.UTC()
 		ingestedAt = &ts
 	}
-	switch err := st.RecordLayerIngest(ctx, cfg.TenantID, cfg.ID, claim, snap.Reference, ingestedAt); {
+	//
+	// Spec: §7.3.2 (Event records) — layer.ingested, and a detected
+	// layer.history_rewritten, commit their records with this write, so a
+	// superseded cycle records and publishes neither.
+	switch err := st.RecordLayerIngest(ctx, cfg.TenantID, cfg.ID, claim, snap.Reference, ingestedAt,
+		webhookEvents(ctx, opts.WebhookEvent, cycleEvents...)...); {
 	case errors.Is(err, store.ErrIngestSuperseded):
 		log.Printf("ingest: layer %s: a later cycle claimed the layer before this cycle recorded its reference", cfg.ID)
 		res.Superseded = true
+		return res, nil
 	case err != nil:
 		return res, fmt.Errorf("update last_ingested_ref: %w", err)
+	}
+	// §7.6: the change-event stream receives the cycle's events once the
+	// reference is recorded. layer.ingested is useful for build pipelines
+	// that gate on "ingest of the prod layer just completed."
+	if opts.PublishEvent != nil {
+		for _, e := range cycleEvents {
+			opts.PublishEvent(ctx, e.scope, e.eventType, e.data)
+		}
 	}
 	return res, nil
 }

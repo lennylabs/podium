@@ -11,6 +11,7 @@ import (
 
 	"github.com/lennylabs/podium/pkg/layer"
 	"github.com/lennylabs/podium/pkg/registry/server"
+	"github.com/lennylabs/podium/pkg/store"
 	"github.com/lennylabs/podium/pkg/webhook"
 )
 
@@ -70,9 +71,9 @@ func TestAdminGrants_RejectedInReadOnly(t *testing.T) {
 // to return.
 func newReadOnlyWebhookServer(t *testing.T) (*httptest.Server, string) {
 	t.Helper()
-	wstore := webhook.NewMemoryStore()
+	wstore := store.NewMemory()
 	const id = "wh-seed"
-	if err := wstore.Put(context.Background(), webhook.Receiver{
+	if err := wstore.CreateWebhookReceiver(context.Background(), store.WebhookReceiver{
 		ID: id, TenantID: "default",
 		URL: "https://example.test/hook", Secret: "shh",
 		EventFilter: []string{"artifact.published"},
