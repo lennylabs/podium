@@ -21,13 +21,19 @@ const FlagVectorOutboxLagging = "vector_outbox_lagging"
 //
 // Spec: §13.1.3
 type BackgroundPasses interface {
-	// ClaimPassRun claims a run of pass for holder at now, in one conditional
-	// write. It succeeds when no run of pass was claimed, when the last
-	// claimed run started at least interval before now, or when the recorded
-	// start lies more than interval after now, which a clock far ahead
-	// recorded; it then records now as the start of the run and holder as the
-	// replica that claimed it. It reports whether the claim succeeded.
+	// ClaimPassRun claims a run of pass for holder at now, a time read from
+	// ClockNow, in one conditional write. It succeeds when no run of pass was
+	// claimed, when the last claimed run started at least interval before
+	// now, or when the recorded start lies more than interval after now,
+	// which happens when the store's clock moved back; it then records now as
+	// the start of the run and holder as the replica that claimed it. It
+	// reports whether the claim succeeded.
 	ClaimPassRun(ctx context.Context, pass, holder string, now time.Time, interval time.Duration) (bool, error)
+	// ClockNow reads the current time from the store's clock: the database
+	// server's clock on Postgres, and the process clock on SQLite and in
+	// memory, where every process of the store runs on one host. A run claim
+	// takes its time from it, so the replicas' own clocks play no part.
+	ClockNow(ctx context.Context) (time.Time, error)
 	// DeploymentFlag reads the named flag, false when it was never written.
 	DeploymentFlag(ctx context.Context, name string) (bool, error)
 	// SetDeploymentFlag writes value to the named flag, which starts false,
@@ -44,6 +50,11 @@ type backgroundState struct {
 	starts map[string]time.Time
 	flags  map[string]bool
 }
+
+// ClockNow reads the memory store's clock, the process clock.
+//
+// Spec: §13.1.3
+func (s *Memory) ClockNow(context.Context) (time.Time, error) { return time.Now().UTC(), nil }
 
 // ClaimPassRun claims a run of pass in the memory store.
 //
@@ -89,6 +100,12 @@ func (s *Memory) SetDeploymentFlag(_ context.Context, name string, value bool, _
 	return true, nil
 }
 
+// ClockNow reads the SQLite store's clock, the process clock: every process
+// of a SQLite store runs on the host that holds its file.
+//
+// Spec: §13.1.3
+func (s *SQLite) ClockNow(context.Context) (time.Time, error) { return time.Now().UTC(), nil }
+
 // ClaimPassRun claims a run of pass in the SQLite store.
 //
 // Spec: §13.1.3
@@ -108,6 +125,18 @@ func (s *SQLite) DeploymentFlag(ctx context.Context, name string) (bool, error) 
 // Spec: §13.1.3
 func (s *SQLite) SetDeploymentFlag(ctx context.Context, name string, value bool, now time.Time) (bool, error) {
 	return setDeploymentFlag(ctx, s.db, `?`, `deployment_flags`, name, value, now)
+}
+
+// ClockNow reads the database server's clock, so every replica of a
+// Postgres store takes its claim times from one clock.
+//
+// Spec: §13.1.3
+func (p *Postgres) ClockNow(ctx context.Context) (time.Time, error) {
+	var now time.Time
+	if err := p.db.QueryRowContext(ctx, `SELECT clock_timestamp()`).Scan(&now); err != nil {
+		return time.Time{}, fmt.Errorf("store: read the database clock: %w", err)
+	}
+	return now.UTC(), nil
 }
 
 // ClaimPassRun claims a run of pass in the Postgres store. The claims live in

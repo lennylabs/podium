@@ -159,3 +159,19 @@ func uniqueName(prefix string) string {
 	_, _ = rand.Read(b[:]) // crypto/rand.Read never returns an error
 	return prefix + "_" + hex.EncodeToString(b[:])
 }
+
+// storeClock checks that the store's clock reads a time near the process
+// clock, in UTC, and never earlier on a later read. The process and a test
+// database run on synchronized hosts, so five minutes bounds the difference.
+//
+// Spec: §13.1.3
+func storeClock(t *testing.T, s store.Store) {
+	ctx := context.Background()
+	first, err := s.ClockNow(ctx)
+	must(t, err)
+	second, err := s.ClockNow(ctx)
+	must(t, err)
+	if d := time.Since(first); d > 5*time.Minute || d < -5*time.Minute || second.Before(first) || first.Location() != time.UTC {
+		t.Fatalf("store clock read %v then %v at process time %v; want UTC times near the process clock, not going back", first, second, time.Now().UTC())
+	}
+}

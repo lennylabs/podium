@@ -119,6 +119,7 @@ func Suite(t *testing.T, factory Factory) {
 	t.Run("PassRunClaims", func(t *testing.T) { passRunClaims(t, factory(t)) })
 	t.Run("PassRunClaimConcurrent", func(t *testing.T) { passRunClaimConcurrent(t, factory(t)) })
 	t.Run("DeploymentFlags", func(t *testing.T) { deploymentFlags(t, factory(t)) })
+	t.Run("StoreClock", func(t *testing.T) { storeClock(t, factory(t)) })
 	t.Run("DeploymentFlagConcurrent", func(t *testing.T) { deploymentFlagConcurrent(t, factory(t)) })
 	t.Run("UsageCountsAdd", func(t *testing.T) { usageCountsAdd(t, factory(t)) })
 	t.Run("UsageCountsScopedToTenant", func(t *testing.T) { usageCountsScopedToTenant(t, factory(t)) })
