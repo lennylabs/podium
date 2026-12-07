@@ -37,8 +37,12 @@ The following values select what the registry runs. The defaults are those in `v
 | `postgresql.enabled` | `false` | Runs a bundled single-replica Postgres for evaluation, with the password from `postgresql.existingSecret`. |
 | `extraEnv` | Empty | Additional container environment entries, rendered after every other entry. |
 | `strategy.type` | `RollingUpdate` | The Deployment strategy, `RollingUpdate` or `Recreate`. |
+| `strategy.rollingUpdate.maxSurge` and `strategy.rollingUpdate.maxUnavailable` | `25%` and `0` | The rolling update's surge and unavailability. A render that sets both to zero fails. |
 | `startupProbe.periodSeconds` and `startupProbe.failureThreshold` | `10` and `90` | The startup budget, fifteen minutes by default. |
-| `readinessProbe.timeoutSeconds` | `3` | The timeout of the readiness probe on `/readyz`. The registry answers within its 2-second probe deadline, with `200` and `mode: degraded` while the object store is down, so a value above 2 keeps each pod in the Service through an object-store outage. |
+| `readinessProbe.periodSeconds`, `readinessProbe.timeoutSeconds`, and `readinessProbe.failureThreshold` | `5`, `3`, and `2` | The readiness probe on `/readyz`. The registry answers within its 2-second probe deadline, with `200` and `mode: degraded` while the object store is down, so a timeout above 2 keeps each pod in the Service through an object-store outage. |
+| `shutdown.drainDelaySeconds` and `shutdown.timeoutSeconds` | `5` and `15` | The registry's drain delay and shutdown deadline in whole seconds, which also set the pod's grace period. [Stopping and rolling out](#stopping-and-rolling-out) describes them. |
+| `podDisruptionBudget.enabled` and `podDisruptionBudget.maxUnavailable` | `true` and `1` | A PodDisruptionBudget over the registry pods when `replicaCount` is 2 or more. |
+| `topologySpread.enabled` and `topologySpread.topologyKey` | `true` and `kubernetes.io/hostname` | A topology spread constraint that asks the scheduler to prefer different nodes for the registry pods. |
 
 Some registry settings have no chart value:
 
@@ -82,6 +86,31 @@ The chart runs the migration as a Job, `podium-server sign-stored-rows`, rendere
 | `migration.resources`, `migration.podAnnotations`, and `migration.podLabels` | Empty | Per-key overrides for the Job pod, such as a larger memory limit or a service mesh sidecar opt-out. |
 
 [Upgrade notes](../operations/upgrade-notes#upgrading-the-chart-from-v040) gives the procedure that sets these values step by step, including an install over a store that v0.4.0 wrote.
+
+## Stopping and rolling out
+
+The chart keeps a rollout, a pod deletion, and a node drain from taking requests down with the pods they stop.
+
+- **Drain before the shutdown.** The chart sets `PODIUM_SHUTDOWN_DRAIN_DELAY` from `shutdown.drainDelaySeconds` and `PODIUM_SHUTDOWN_TIMEOUT` from `shutdown.timeoutSeconds`. After the kubelet's SIGTERM the registry answers `/readyz` with `503` and keeps serving for the drain delay while the removal of the pod's endpoint reaches every node and load balancer, and only then stops accepting connections and drains its requests. Each replaced pod logs `podium-server draining for 5s before it stops accepting connections` and then `podium-server shutting down`. The chart renders no `preStop` hook, because the drain delay covers the interval a `preStop` wait would, and the registry image has no shell or `sleep` binary for an exec hook.
+- **Grace period.** The pod's `terminationGracePeriodSeconds` is `shutdown.drainDelaySeconds` plus three times `shutdown.timeoutSeconds` plus 40, which is 90 with the defaults. It is longer than the longest graceful stop at those settings, so the kubelet does not kill a pod while it delivers webhooks or flushes its usage counts. The rendered variables win over the same variables in the secret, and a render fails when an `extraEnv` entry names either of them, because the grace period would then not cover the stop. A render also fails when `shutdown.drainDelaySeconds` is not a whole number from 0 to 3600, or `shutdown.timeoutSeconds` is not a whole number from 1 to 3600.
+- **Disruption budget.** With `replicaCount` of 2 or more, the chart renders a PodDisruptionBudget with `maxUnavailable: 1` over the registry pods, so `kubectl drain` evicts one registry pod at a time and waits for its replacement to become ready before it evicts the next. A `replicaCount` of 0 or 1 renders no budget, so the scale to zero of an upgrade across a rollback floor and a single-replica install never hold a node drain.
+- **Placement.** A topology spread constraint with `maxSkew: 1`, `whenUnsatisfiable: ScheduleAnyway`, and `matchLabelKeys: [pod-template-hash]` asks the scheduler to prefer different nodes for the registry pods, counting only the current ReplicaSet's pods, so the old pods of a rollout do not steer the new ones. It is a preference: the scheduler weighs it beside its other scores, can still place two registry pods on one node, and never leaves a pod unscheduled for it. Set `topologySpread.topologyKey` to `topology.kubernetes.io/zone` to prefer spreading across zones. The migrate Job's pod carries no spread constraint.
+- **Single replica on a ReadWriteOnce volume.** With `replicaCount: 1` and a ReadWriteOnce `objects` claim, set `strategy.type` to `Recreate`. The rolling update starts the new pod before it stops the old one, and a new pod scheduled on another node waits for the volume the old pod still holds.
+- **Rolling update.** `maxUnavailable` defaults to `0` and `maxSurge` to `25%`, so a rollout starts a new pod and waits for it to pass its readiness probe before it stops an old one.
+- **Readiness probe.** The probe requests `/readyz` every 5 seconds with a 3-second timeout, which is longer than the registry's 2-second bound on its dependency probes, and marks the pod unready after 2 failures.
+
+A request can still fail during a roll in two cases: a request still running when the drain reaches the shutdown deadline, such as an open event stream, and a request a client sends on a kept-alive connection that carried nothing during the drain delay at the moment the registry closes it. HTTP clients resend such a request on a new connection when it is idempotent, as `GET` and `HEAD` requests are.
+
+The chart's Service has no session affinity, so consecutive requests of one session can reach different pods. [Session pins across replicas](clustered#session-pins-across-replicas) describes what a session sees then.
+
+## Rendering and GitOps
+
+The manifests depend only on the chart version, the release name, and the values. No template reads the cluster, the API versions it serves, or the release's install, upgrade, or revision state, and no template calls a random, clock, key-generation, or salted-hash function. `helm template`, `helm install`, `helm upgrade`, and a GitOps controller therefore render byte-identical manifests from the same values, and every render guard refuses the same values under each of them.
+
+The release name is part of every resource name, `<release>-podium` unless `fullnameOverride` sets one, and of the selector labels `app.kubernetes.io/name` and `app.kubernetes.io/instance`. A GitOps controller renders the chart with its own release name:
+
+- Argo CD uses the Application name as the release name unless `spec.source.helm.releaseName` sets one. An Application that takes over a release installed with `helm install` sets `releaseName` to that release's name. With another release name and the default names, the Application deploys a second Deployment, Service, PodDisruptionBudget, and migrate Job beside the release's, and both sets serve the same store. With `fullnameOverride` keeping the resource names equal, the rendered selector differs from the live Deployment's, which cannot change, and the sync is refused.
+- Argo CD's label resource tracking, the default in Argo CD 2.x and opt-in in 3.x, writes the Application name into the `app.kubernetes.io/instance` label in the metadata of every resource it manages. With label tracking, name the Application the same as the release, or switch the Application to annotation tracking, the default since Argo CD 3.0, which records ownership in the `argocd.argoproj.io/tracking-id` annotation and leaves the chart's labels as rendered.
 
 ## How values reach the pod
 

@@ -94,17 +94,54 @@ func assertNoRecordAnnotations(t *testing.T, what string, ann map[string]string)
 	}
 }
 
-// helmTemplateGuards matches every template construct that reads cluster or
-// release state. A template that matched would render differently under
-// helm template, helm install, helm upgrade, and a GitOps controller.
-var helmTemplateGuards = regexp.MustCompile(`\blookup\b|\.Release\.IsInstall|\.Release\.IsUpgrade|\.Release\.Revision`)
+// stateFields matches the fields and index forms that read cluster or release
+// state, and stateFuncs every function that reads the cluster or the network
+// or whose result differs between two renders: lookup, getHostByName, and the
+// random, clock, key-generation, encryption, and salted-hash functions. A
+// template that matched would render differently under helm template, helm
+// install, helm upgrade, and a GitOps controller.
+var (
+	stateFields = regexp.MustCompile(`\.Capabilities\b|\.Release\.(IsInstall|IsUpgrade|Revision)\b|\bindex\s+\$\s+"Capabilities"`)
+	stateFuncs  = regexp.MustCompile(`(?:^|[^.\w$])(lookup|getHostByName|now|date|dateInZone|dateModify|mustDateModify|ago|unixEpoch|htmlDate|htmlDateInZone|toDate|mustToDate|` +
+		`randAlphaNum|randAlpha|randAscii|randNumeric|randBytes|randInt|uuidv4|shuffle|` +
+		`genPrivateKey|genCA|genCAWithKey|genSelfSignedCert|genSelfSignedCertWithKey|genSignedCert|genSignedCertWithKey|` +
+		`derivePassword|bcrypt|htpasswd|encryptAES)\b`)
+)
+
+// templateComment and templateAction find a template's comments and actions,
+// and templateString the string literals inside an action. The guards apply to
+// the actions alone, so prose such as "now" in a comment or in NOTES text
+// matches nothing, and the function names apply only once the literals are
+// removed, so a fail message that says "now" matches nothing either.
+var (
+	templateComment = regexp.MustCompile(`(?s)\{\{-?\s*/\*.*?\*/\s*-?\}\}`)
+	templateAction  = regexp.MustCompile(`(?s)\{\{.*?\}\}`)
+	templateString  = regexp.MustCompile("\"(?:[^\"\\\\]|\\\\.)*\"|`[^`]*`")
+)
+
+// stateReadingAction returns the first construct of a template action in raw
+// that reads cluster or release state or varies between renders, or nil. A
+// function name counts only as a bare identifier, which is where a template
+// calls a function, and never as a field (.Values.date) or a variable ($now).
+func stateReadingAction(raw []byte) []byte {
+	for _, action := range templateAction.FindAll(templateComment.ReplaceAll(raw, nil), -1) {
+		if m := stateFields.Find(action); m != nil {
+			return m
+		}
+		if m := stateFuncs.FindSubmatch(templateString.ReplaceAll(action, []byte(`""`))); m != nil {
+			return m[1]
+		}
+	}
+	return nil
+}
 
 // GitOps support and a render that needs no cluster permission rest on the
-// chart reading nothing but its values: no template calls lookup or reads the
-// release's install, upgrade, or revision state, and a migration render is
+// chart reading nothing but its values: no template calls lookup, reads
+// .Capabilities or the release's install, upgrade, or revision state, or calls
+// a function whose result differs between renders, and a migration render is
 // byte-equal with and without --is-upgrade.
 //
-// Spec: §13.4
+// Spec: §13.1.2, §13.4
 func TestChart_ReadsNothingFromTheCluster(t *testing.T) {
 	t.Parallel()
 	dir := filepath.Join(chartDir, "templates")
@@ -120,8 +157,29 @@ func TestChart_ReadsNothingFromTheCluster(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read %s: %v", e.Name(), err)
 		}
-		if m := helmTemplateGuards.Find(raw); m != nil {
-			t.Errorf("%s reads cluster or release state through %q", e.Name(), m)
+		if m := stateReadingAction(raw); m != nil {
+			t.Errorf("%s reads cluster or release state, or a value that varies between renders, through %q", e.Name(), m)
+		}
+	}
+	for _, probe := range []string{
+		`{{ now }}`, `{{ randAlphaNum 8 }}`, `{{- if .Capabilities.APIVersions.Has "x" }}`,
+		`{{ (lookup "v1" "Secret" "" "s") }}`, `{{ getHostByName "db.acme.com" }}`,
+		`{{ (index $ "Capabilities").KubeVersion }}`, `{{ $.Capabilities.KubeVersion }}`,
+		`{{ include "x" (dict "t" now) }}`, `{{ .Values.t | date "2006" }}`, `{{- if .Release.IsUpgrade }}`,
+	} {
+		if stateReadingAction([]byte("a: "+probe)) == nil {
+			t.Errorf("the guard does not catch %s", probe)
+		}
+	}
+	for _, probe := range []string{
+		"{{/* now and lookup in a comment */}}\nThe registry is now ready.",
+		`{{- fail "set signing.secretName now, before the install" }}`,
+		"{{- fail `the date and lookup in a raw string` }}",
+		`{{ .Values.backup.date }}`, `{{ $now := .Values.x }}{{ $now }}`,
+		`{{ printf "%s \"now\"" .Values.x }}`, `{{ .Release.Name }}`,
+	} {
+		if m := stateReadingAction([]byte(probe)); m != nil {
+			t.Errorf("the guard matches %s through %q", probe, m)
 		}
 	}
 
@@ -528,8 +586,8 @@ func TestChart_StrategyRendering(t *testing.T) {
 	}
 	s := strategy()
 	ru, _ := s["rollingUpdate"].(map[string]any)
-	if s["type"] != "RollingUpdate" || ru["maxSurge"] != "25%" || ru["maxUnavailable"] != "25%" {
-		t.Errorf("the default strategy is %v; want RollingUpdate with explicit 25%% surge and unavailability", s)
+	if s["type"] != "RollingUpdate" || ru["maxSurge"] != "25%" || ru["maxUnavailable"] != 0 {
+		t.Errorf("the default strategy is %v; want RollingUpdate with an explicit 25%% surge and no unavailability (§13.1.2)", s)
 	}
 	ru, _ = strategy("strategy.rollingUpdate.maxSurge=1")["rollingUpdate"].(map[string]any)
 	if ru["maxSurge"] != 1 {

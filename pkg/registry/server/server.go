@@ -131,6 +131,10 @@ type Server struct {
 	// replication-lag read to one call in flight each (readiness_flight.go).
 	storeFlight flight[error]
 	lagFlight   flight[int]
+	// draining reports the §13.12 drain delay that precedes a shutdown.
+	// While it reports true, /readyz answers not_ready (503) and runs no
+	// probe. Nil never drains.
+	draining func() bool
 	// lag reports the §13.2.1 observed replication lag in seconds for
 	// /readyz and the X-Podium-Read-Only-Lag-Seconds header. Nil
 	// reports 0 (the genuine value for a standalone deployment with

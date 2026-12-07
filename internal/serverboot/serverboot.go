@@ -1052,6 +1052,14 @@ func run(ctx context.Context, stop func()) error {
 	if err != nil {
 		return err
 	}
+	// §13.12 PODIUM_SHUTDOWN_DRAIN_DELAY: from here on the registry runs under
+	// the drainer's lifecycle context. A signal before the registry serves
+	// cancels it at once; a signal once it serves holds it for the drain
+	// delay, so the background work and the HTTP server stop only when the
+	// delay ends.
+	drain := &drainer{delay: cfg.drainDelay.delay}
+	ctx, cancelLife := drain.lifecycle(ctx, stop)
+	defer cancelLife()
 
 	// The listener is opened here, before anything reads the bind address,
 	// because a configured port of 0 resolves to an ephemeral one and every
@@ -1687,6 +1695,9 @@ func run(ctx context.Context, stop func()) error {
 	if objStore != nil {
 		bootOpts = append(bootOpts, server.WithDegradingReadiness(server.DependencyObjectStore, objectStoreReadinessCheck(objStore)))
 	}
+	// §13.12 PODIUM_SHUTDOWN_DRAIN_DELAY: a draining registry answers
+	// /readyz not_ready ahead of every probe.
+	bootOpts = append(bootOpts, server.WithDraining(drain.draining))
 	// §13.2.1 replication lag: the Postgres store reports the replica's
 	// replay lag; every other backend (and a primary with no replica)
 	// reports 0. Threaded into the /readyz body and the
@@ -2251,7 +2262,7 @@ func run(ctx context.Context, stop func()) error {
 	if terr != nil {
 		return fmt.Errorf("tracing: %w", terr)
 	}
-	defer func() { _ = shutdownTracing(context.Background()) }()
+	defer flushTracing(shutdownTracing, tracingFlushTimeout)
 	// §6.3.4: the browser-origin gate wraps the boot mux, so every layer
 	// write, webhook ingest, and erase the mux registers ahead of the
 	// catch-all passes it once. Installed inside Server.Handler() it would
@@ -2311,8 +2322,8 @@ func run(ctx context.Context, stop func()) error {
 	// cfg.bind is the address the listener actually holds, resolved at the bind
 	// above, so this line reports an ephemeral port rather than the zero the
 	// operator configured.
-	log.Printf("podium-server listening on %s (mode=%s)", cfg.bind, cfg.modeBanner())
-	return serveUntilShutdown(ctx, stop, httpServer, ln, cfg.shutdown.deadline())
+	drain.arm(func() { log.Printf("podium-server listening on %s (mode=%s)", cfg.bind, cfg.modeBanner()) })
+	return serveUntilShutdown(ctx, stop, httpServer, ln, cfg.shutdown.deadline(), drain.draining)
 }
 
 // serveUntilShutdown runs srv until ctx is cancelled, then stops accepting
@@ -2324,15 +2335,18 @@ func run(ctx context.Context, stop func()) error {
 // opens the listener, so a bind failure is reported before this runs. It
 // wraps srv's handler to count the requests in flight, so a drain that stops
 // at the deadline logs the method and path of each request still running.
+// While draining reports true, which is the §13.12 drain delay that precedes
+// the cancellation of ctx, every response carries Connection: close; a nil
+// draining never marks one.
 //
-// Spec: §13.12 (PODIUM_SHUTDOWN_TIMEOUT)
-func serveUntilShutdown(ctx context.Context, stop func(), srv *http.Server, ln net.Listener, drain time.Duration) error {
+// Spec: §13.12 (PODIUM_SHUTDOWN_TIMEOUT, PODIUM_SHUTDOWN_DRAIN_DELAY)
+func serveUntilShutdown(ctx context.Context, stop func(), srv *http.Server, ln net.Listener, drain time.Duration, draining func() bool) error {
 	inflight := &inflightRequests{}
 	handler := srv.Handler
 	if handler == nil {
 		handler = http.DefaultServeMux
 	}
-	srv.Handler = inflight.wrap(handler)
+	srv.Handler = inflight.wrap(closeWhileDraining(draining, handler))
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- srv.Serve(ln) }()
 	select {
@@ -2644,6 +2658,9 @@ type Config struct {
 	clientFloor clientFloorConfig
 	// shutdown is the §13.12 PODIUM_SHUTDOWN_TIMEOUT shutdown deadline.
 	shutdown shutdownConfig
+	// drainDelay is the §13.12 PODIUM_SHUTDOWN_DRAIN_DELAY that precedes the
+	// shutdown.
+	drainDelay drainDelayConfig
 	// sessionPins is the §13.12 PODIUM_SESSION_PIN_LIMIT and
 	// PODIUM_SESSION_PIN_IDLE_TIMEOUT bound of the §4.7.6 session pins.
 	sessionPins sessionPinConfig
@@ -2885,6 +2902,7 @@ func (c *Config) Settings() []Setting {
 		{gitFetchDepthKey, c.gitFetchDepth.display(), c.gitFetchDepth.source},
 		{"scim.max_body_bytes", c.scimMaxBody.display(), c.scimMaxBody.source},
 		{"request.max_body_bytes", c.requestMaxBody.display(), c.requestMaxBody.source},
+		{"shutdown.drain_delay", c.drainDelay.display(), c.drainDelay.source},
 		{"shutdown.timeout", c.shutdown.display(), c.shutdown.source},
 		{"session_pins.limit", c.sessionPins.limitDisplay(), c.sessionPins.limitSource},
 		{"session_pins.idle_timeout", c.sessionPins.idleDisplay(), c.sessionPins.idleSource},
@@ -3273,6 +3291,9 @@ func LoadConfig() *Config {
 	if c.readOnlyProbeFailures < 0 {
 		c.readOnlyProbeFailures = 3
 	}
+	// §13.12 / §13.10: the drain delay's default depends on the topology, and
+	// registry.yaml can select the store, so it is resolved after the overlay.
+	c.drainDelay = resolveDrainDelay(envValue(shutdownDrainDelayEnv), c.storeType != "postgres")
 	if c.readOnlyProbeInterval <= 0 {
 		c.readOnlyProbeInterval = 5
 	}
@@ -3410,7 +3431,7 @@ func (c *Config) ConfigFileError() error { return c.configFileErr }
 // Spec: §13.12
 func (c *Config) SettingErrors() []error {
 	var errs []error
-	for _, err := range []error{c.gitFetch.err, c.gitFetchDepth.err, c.jwksStaleGrace.err, c.scimMaxBody.err, c.requestMaxBody.err, c.shutdown.err, c.sessionPins.limitErr, c.sessionPins.idleErr} {
+	for _, err := range []error{c.gitFetch.err, c.gitFetchDepth.err, c.jwksStaleGrace.err, c.scimMaxBody.err, c.requestMaxBody.err, c.shutdown.err, c.drainDelay.err, c.sessionPins.limitErr, c.sessionPins.idleErr} {
 		if err != nil {
 			errs = append(errs, err)
 		}
@@ -3579,6 +3600,9 @@ func (c *Config) validate() error {
 	}
 	if c.shutdown.err != nil {
 		return c.shutdown.err
+	}
+	if c.drainDelay.err != nil {
+		return c.drainDelay.err
 	}
 	if c.sessionPins.limitErr != nil {
 		return c.sessionPins.limitErr

@@ -368,6 +368,8 @@ rm -rf "$WORK"
 | S161 | Keyless author attestation on a private Sigstore instance: a certificate signer verified at ingest and by `podium sync`, `podium verify`, and `podium-mcp` | standalone | none | none | Sigstore staging instance, an OIDC token it accepts, package-index access for `sigstore` |
 | S162 | Keyless author attestation on GitHub Actions: `podium attest init`, the `github-actions` preset, and the `public-good` root at the registry and in `podium sync` | standalone | none | none | a GitHub account that can create a public repository, GitHub Actions, the Sigstore public-good instance and its TUF repository |
 | S163 | `podium-mcp` requires `PODIUM_MATERIALIZE_ROOT`, and `load_artifact` takes no destination | standalone | none | none | none |
+| S171 | A stopping replica drops out of readiness before it closes its listener, so a rolling restart and a rolling binary replacement behind a load balancer fail no request | standard | none | none | Postgres (Docker), HAProxy (Docker) |
+| S172 | The Helm chart's disruption controls keep a rollout, an image upgrade, a concurrent node drain, and a pod deletion request-clean | standard | none | none | kind, Helm, Docker |
 | S175 | An object-store outage keeps every replica in rotation | standard | none | pgvector | Docker: dedicated Postgres, MinIO, and HAProxy containers |
 | S176 | Rate limits apply per replica, and the daily audit-volume cap is shared by every replica and survives restarts | standard, three replicas | none | none | Postgres (Docker) |
 
@@ -21181,8 +21183,12 @@ source column, which an operator reads during an upgrade.
 
 6. Hold an event-stream request open and stop the registry, once with
    `PODIUM_SHUTDOWN_TIMEOUT=3s` and once with the default, timing each stop.
+   The step sets `PODIUM_SHUTDOWN_DRAIN_DELAY=0s`, which is a standalone
+   registry's default, so each stop times the deadline alone. S171 covers the
+   drain delay.
 
    ```bash
+   export PODIUM_SHUTDOWN_DRAIN_DELAY=0s
    for to in 3s default; do
      if [ "$to" = default ]; then unset PODIUM_SHUTDOWN_TIMEOUT; else export PODIUM_SHUTDOWN_TIMEOUT=$to; fi
      podium serve --standalone --no-embeddings --layer-path "$WORK/root" > "$WORK/stop-$to.log" 2>&1 &
@@ -21198,7 +21204,7 @@ source column, which an operator reads during an upgrade.
      echo "shutting down lines: $(grep -c 'podium-server shutting down' "$WORK/stop-$to.log")"
      tail -n 2 "$WORK/stop-$to.log"
    done
-   unset PODIUM_CONFIG_FILE PODIUM_SHUTDOWN_TIMEOUT
+   unset PODIUM_CONFIG_FILE PODIUM_SHUTDOWN_TIMEOUT PODIUM_SHUTDOWN_DRAIN_DELAY
    ```
 
    **Expect.** `3s: stop took 3s, exit 1`, and a default stop of about 15
@@ -22787,6 +22793,536 @@ the public-good transparency log.
 
 ```bash
 kill "$SRV" 2>/dev/null; wait "$SRV" 2>/dev/null
+rm -rf "$WORK"
+```
+
+---
+
+## S171: A stopping replica drops out of readiness before it closes its listener, so a rolling restart and a rolling binary replacement behind a load balancer fail no request
+
+**Goal.** Validate the drain that precedes a registry's shutdown on three
+replicas of one Postgres store behind HAProxy. After the signal each replica
+answers `/readyz` with `503` and keeps serving, the load balancer marks it down
+before its listener closes, and a rolling restart and a rolling replacement of
+the binary under steady traffic, over new connections and over kept-alive
+ones, fail no request. A control stop with no drain delay shows the refused
+connections the delay removes.
+
+**Covers.** `PODIUM_SHUTDOWN_DRAIN_DELAY` with its default on a Postgres
+registry, its `podium config show --server` row and its startup refusal, the
+`/readyz` answer while draining, the `Connection: close` responses, the drain
+log line, and the rolling-restart behavior that
+`docs/deployment/modes/clustered.md` (Stopping a replica behind a load
+balancer) and `docs/reference/configuration.md` (Shutdown) describe.
+
+**Why by hand.** The behavior appears only between a real load balancer that
+checks `/readyz` and several registry processes that stop in turn under
+traffic. The automated suites drive one process through a cancelled context or
+one signal, and run no load balancer.
+
+**Prerequisites.** Docker with the `make services-up` stack (Postgres on 5432)
+and the `haproxy:3.0` image, `jq`, and `curl`. The scenario binds 127.0.0.1:8712,
+127.0.0.1:8713, and 127.0.0.1:8714 for the replicas, and publishes the HAProxy
+statistics page on 127.0.0.1:8715 and its frontend on 127.0.0.1:8716 from a
+container named `ha-a-s171-lb`. HAProxy reaches the replicas through
+`host.docker.internal`, which Docker Desktop forwards to the host's loopback
+interface. On a Docker engine without that name, run HAProxy from a host
+package with the same configuration and `127.0.0.1` in place of
+`host.docker.internal`.
+
+**Steps.**
+
+1. Run the isolation block. Author a one-layer root, create a throwaway
+   database, generate the shared signing key, and select the Postgres store.
+
+   ```bash
+   (cd "$PODIUM_REPO" && make services-up)
+   mkdir -p "$WORK/root/team"
+   printf 'multi_layer: true\nlayer_order:\n  - team\n' > "$WORK/root/.registry-config"
+   printf 'visibility:\n  public: true\n' > "$WORK/root/team/.layer-config"
+   podium artifact scaffold --type skill --description "Greet the user at the start of a session." --force "$WORK/root/team/ops/greet" > /dev/null
+   podium admin signing-key generate --key-file "$PODIUM_SIGN_KEY_PATH" > /dev/null
+   DB="podium_s171_$$"
+   docker exec podium-postgres psql -q -U podium -d podium -c "CREATE DATABASE $DB"
+   unset PODIUM_SQLITE_PATH PODIUM_AUDIT_LOG_PATH
+   export PODIUM_REGISTRY_STORE=postgres
+   export PODIUM_POSTGRES_DSN="postgres://podium:podium@127.0.0.1:5432/$DB?sslmode=disable"
+   podium config show --server | grep -E '^shutdown\.'
+   ```
+
+   **Expect.** The last command prints a `shutdown.drain_delay` row with `5s`
+   and the source `default`, and a `shutdown.timeout` row with `15s`. A
+   registry on Postgres drains for 5 seconds by default.
+
+2. Define the helpers, start the three replicas, and start HAProxy. Each
+   replica writes its own log and its own audit file.
+
+   ```bash
+   start_replica() {   # name port binary [extra env assignment]
+     env PODIUM_AUDIT_LOG_PATH="$WORK/audit-$1.log" $4 "$3" serve --strict --no-embeddings \
+       --layer-path "$WORK/root" --bind "127.0.0.1:$2" >> "$WORK/$1.log" 2>&1 &
+     echo $! > "$WORK/$1.pid"
+   }
+   lb_state() {        # server name -> HAProxy check state of that server
+     curl -s "http://127.0.0.1:8715/stats;csv" | awk -F, -v sv="$1" '$1=="registry" && $2==sv {print $18}'
+   }
+   wait_up() {         # server name
+     n=0; until [ "$(lb_state "$1")" = UP ] || [ $n -ge 300 ]; do sleep 0.2; n=$((n+1)); done
+     echo "$1: $(lb_state "$1")"
+   }
+   start_replica a 8712 podium
+   start_replica b 8713 podium
+   start_replica c 8714 podium
+   for r in a b c; do server_alive "$(cat "$WORK/$r.pid")" "$WORK/$r.log"; done
+   cat > "$WORK/haproxy.cfg" <<'EOF'
+   global
+     log stdout format raw local0 info
+   defaults
+     mode http
+     log global
+     option httplog
+     timeout connect 1s
+     timeout client 30s
+     timeout server 30s
+     retries 3
+   frontend fe
+     bind :8716
+     default_backend registry
+   backend registry
+     balance roundrobin
+     option httpchk GET /readyz
+     http-check expect status 200
+     default-server inter 1s fall 2 rise 2
+     server a host.docker.internal:8712 check
+     server b host.docker.internal:8713 check
+     server c host.docker.internal:8714 check
+   listen stats
+     bind :8715
+     stats enable
+     stats uri /stats
+   EOF
+   docker run -d --name ha-a-s171-lb -p 127.0.0.1:8715:8715 -p 127.0.0.1:8716:8716 \
+     -v "$WORK/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro" haproxy:3.0 > /dev/null
+   for r in a b c; do wait_up "$r"; done
+   curl -s "http://127.0.0.1:8716/v1/load_artifact?id=ops/greet" | jq -r .version
+   ```
+
+   **Expect.** `a: UP`, `b: UP`, `c: UP`, and `0.1.0`. HAProxy checks
+   `/readyz` every second and marks a server down after 2 failed checks. With
+   `retries 3` and no `option redispatch`, it retries a failed connection on
+   the same server only, so a request sent to a closed listener still fails
+   after the retries and reaches the client as a `503`. The retries cover a
+   connection attempt that the Docker Desktop forwarding to
+   `host.docker.internal` drops under the connection rate of the load, which
+   otherwise ends in a connect timeout on a replica that is serving.
+
+3. Start two load generators through HAProxy for the rest of the scenario:
+   one opens a new connection for each request, and one sends 20 requests over
+   each connection.
+
+   ```bash
+   cat > "$WORK/load.sh" <<'EOF'
+   #!/bin/sh
+   # load.sh <fresh|keepalive> <output file>
+   mode="$1" out="$2" base="http://127.0.0.1:8716/v1"
+   : > "$out"
+   while [ ! -f "$WORK/stop-load" ]; do
+     if [ "$mode" = fresh ]; then
+       curl -s -o /dev/null -w '%{http_code} %{exitcode}\n' --max-time 5 "$base/load_artifact?id=ops/greet" >> "$out"
+       curl -s -o /dev/null -w '%{http_code} %{exitcode}\n' --max-time 5 "$base/search_artifacts?query=greet" >> "$out"
+     else
+       set --
+       i=0; while [ $i -lt 10 ]; do
+         set -- "$@" -o /dev/null "$base/load_artifact?id=ops/greet" -o /dev/null "$base/search_artifacts?query=greet"; i=$((i+1))
+       done
+       curl -s -w '%{http_code} %{exitcode}\n' --max-time 30 "$@" >> "$out"
+     fi
+     sleep 0.05
+   done
+   EOF
+   chmod +x "$WORK/load.sh"
+   rm -f "$WORK/stop-load"
+   "$WORK/load.sh" fresh "$WORK/load-fresh.txt" & LOADF=$!
+   "$WORK/load.sh" keepalive "$WORK/load-keepalive.txt" & LOADK=$!
+   sleep 5; wc -l < "$WORK/load-fresh.txt"; wc -l < "$WORK/load-keepalive.txt"
+   ```
+
+   **Expect.** Both counts are above 0 and grow on a second read.
+
+4. Define the stop and the drain poll, then restart each replica in turn with
+   the same binary. While a replica stops, the poll reads its `/readyz` and
+   its `/healthz` over new connections and its state in HAProxy every 100
+   milliseconds, and one request reads the `Connection` header of a response
+   during the delay.
+
+   ```bash
+   poll_drain() {      # name port output
+     i=0; : > "$3"
+     while [ $i -lt 150 ]; do
+       r=$(curl -s -o /dev/null -w '%{http_code}' --max-time 1 "http://127.0.0.1:$2/readyz")
+       h=$(curl -s -o /dev/null -w '%{http_code}' --max-time 1 "http://127.0.0.1:$2/healthz")
+       echo "$i $r $h $(lb_state "$1")" >> "$3"
+       [ "$r" = 000 ] && [ "$h" = 000 ] && break
+       i=$((i+1)); sleep 0.1
+     done
+   }
+   drain_summary() {   # output
+     awk 'NR==1 {first=$2} $2=="503" && $3=="200" {serving++}
+          $4 ~ /DOWN/ && down=="" && $3=="200" {down=$1}
+          $3=="000" && refused=="" {refused=$1}
+          END {printf "first /readyz %s; draining polls %d; down at poll %s; refused at poll %s\n", first, serving, down, refused}' "$1"
+   }
+   roll_one() {        # name port binary round
+     pid=$(cat "$WORK/$1.pid")
+     kill "$pid"; sleep 0.1
+     poll_drain "$1" "$2" "$WORK/poll-$1-$4.txt" & POLL=$!
+     sleep 1
+     curl -si "http://127.0.0.1:$2/healthz" | tr -d '\r' | grep -i '^connection:'
+     wait "$POLL"
+     while kill -0 "$pid" 2>/dev/null; do sleep 0.1; done
+     drain_summary "$WORK/poll-$1-$4.txt"
+     grep -E 'draining for|shutting down' "$WORK/$1.log" | tail -n 2 | cut -c1-80
+     start_replica "$1" "$2" "$3"
+     server_alive "$(cat "$WORK/$1.pid")" "$WORK/$1.log"
+     wait_up "$1"
+     sleep 5
+   }
+   for r in a:8712 b:8713 c:8714; do roll_one "${r%%:*}" "${r##*:}" podium 1; done
+   grep -c 'podium-server draining for 5s before it stops accepting connections (PODIUM_SHUTDOWN_DRAIN_DELAY)' "$WORK/a.log" "$WORK/b.log" "$WORK/c.log"
+   ```
+
+   **Expect.** For each replica the header line reads `Connection: close`, and
+   the summary reads `first /readyz 503`, a positive count of draining polls,
+   and a `down at poll` index lower than the `refused at poll` index: HAProxy
+   marked the replica down while the replica still served. The two log lines
+   read `podium-server draining for 5s before it stops accepting connections`
+   and `podium-server shutting down`, with timestamps 5 seconds apart. Each
+   replica then reports `UP` again, and each log counts `1` drain line. The
+   count of polls depends on the host's speed and is not checked. A `first /readyz 200`, a missing
+   header, or a `down at poll` index that is empty or at or above the refused
+   index is the defect, because the load balancer could then route a request
+   to a closed listener.
+
+5. Build a second binary that differs only in its reported version, and roll
+   the three replicas onto it.
+
+   ```bash
+   mkdir -p "$WORK/bin-b"
+   go -C "$PODIUM_REPO" build -ldflags "-X github.com/lennylabs/podium/internal/buildinfo.Version=0.8.0-s171.b" \
+     -o "$WORK/bin-b/podium" ./cmd/podium
+   "$WORK/bin-b/podium" version | head -n 1
+   for r in a:8712 b:8713 c:8714; do roll_one "${r%%:*}" "${r##*:}" "$WORK/bin-b/podium" 2; done
+   ```
+
+   **Expect.** The version line names `0.8.0-s171.b`, and each roll prints the
+   same results as step 4.
+
+6. Stop the load generators and count the outcomes.
+
+   ```bash
+   touch "$WORK/stop-load"; wait "$LOADF" "$LOADK" 2>/dev/null
+   echo "fresh:";     sort "$WORK/load-fresh.txt" | uniq -c
+   echo "keepalive:"; sort "$WORK/load-keepalive.txt" | uniq -c
+   ```
+
+   **Expect.** Each list holds the one line `200 0` with its count, and no
+   other status or curl exit code. A `503 0` is a request HAProxy routed to a
+   replica it could not reach, and a curl exit code other than 0 is a broken
+   connection; either is the defect for a request that `clustered.md` says a
+   rolling restart behind such a load balancer does not fail.
+
+7. Control: restart replica A with no drain delay, stop it under the fresh
+   load, and record the outcomes. This step records an observation and checks
+   nothing.
+
+   ```bash
+   kill "$(cat "$WORK/a.pid")"; while kill -0 "$(cat "$WORK/a.pid")" 2>/dev/null; do sleep 0.1; done
+   start_replica a 8712 podium PODIUM_SHUTDOWN_DRAIN_DELAY=0s
+   server_alive "$(cat "$WORK/a.pid")" "$WORK/a.log"; wait_up a
+   rm -f "$WORK/stop-load"; "$WORK/load.sh" fresh "$WORK/load-control.txt" & LOADF=$!
+   sleep 3; kill "$(cat "$WORK/a.pid")"; sleep 5
+   touch "$WORK/stop-load"; wait "$LOADF" 2>/dev/null
+   sort "$WORK/load-control.txt" | uniq -c
+   ```
+
+   **Record** the count of lines other than `200 0`. HAProxy keeps routing to
+   A for up to 2 seconds after its listener closes, and each retry on the same
+   server is refused, so failed requests here show what the drain delay
+   removes.
+
+8. Confirm the refusal of a value the registry cannot use.
+
+   ```bash
+   PODIUM_SHUTDOWN_DRAIN_DELAY=soon podium serve --strict --no-embeddings --layer-path "$WORK/root" --bind 127.0.0.1:8712 > "$WORK/refused.log" 2>&1; echo "exit $?"
+   grep -o 'config.invalid: PODIUM_SHUTDOWN_DRAIN_DELAY.*' "$WORK/refused.log" | head -n 1
+   ```
+
+   **Expect.** `exit 1` and `config.invalid: PODIUM_SHUTDOWN_DRAIN_DELAY must
+   be a duration of 0s or more, got "soon"`.
+
+**Cleanup.**
+
+```bash
+for r in a b c; do kill "$(cat "$WORK/$r.pid")" 2>/dev/null; done
+for r in a b c; do while kill -0 "$(cat "$WORK/$r.pid")" 2>/dev/null; do sleep 0.2; done; done
+docker rm -f ha-a-s171-lb > /dev/null
+docker exec podium-postgres psql -q -U podium -d podium -c "DROP DATABASE $DB WITH (FORCE)"
+rm -rf "$WORK"
+```
+
+---
+
+## S172: The Helm chart's disruption controls keep a rollout, an image upgrade, a concurrent node drain, and a pod deletion request-clean
+
+**Goal.** Validate the chart's stop and disruption settings on a four-node kind
+cluster under in-cluster traffic: the rendered PodDisruptionBudget, topology
+spread, grace period, shutdown variables, rolling-update strategy, and
+readiness probe; the placement of the pods under the spread preference; a
+concurrent drain of two
+workers that waits on the budget; and a rollout restart, an image upgrade, two
+node drains, and a pod deletion that fail no request over new connections or
+over kept-alive ones.
+
+**Covers.** The chart values `shutdown.drainDelaySeconds`,
+`shutdown.timeoutSeconds`, `podDisruptionBudget.*`, `topologySpread.*`,
+`readinessProbe.*`, and the `strategy.rollingUpdate.maxUnavailable` default,
+their render guards, byte-identical renders, and the behavior that
+`docs/deployment/modes/helm-chart.md` (Stopping and rolling out, Rendering and
+GitOps) describes.
+
+**Why by hand.** `test/chart` asserts what `helm template` renders. Whether the
+rendered settings keep traffic flowing appears only when a cluster schedules,
+evicts, and replaces the pods while a client sends requests.
+
+**Prerequisites.** `helm`, `kubectl`, `kind`, `jq`, and a working Docker daemon
+with about 6 GB free. When any is absent, skip and record the skip. The
+scenario creates the kind cluster `ha-a` with one control-plane node and three
+workers, keeps its kubeconfig under `$WORK`, and deletes the cluster at the
+end. It binds no host port: the load runs in pods inside the cluster, because
+a `kubectl port-forward` pins one pod and ends with it. The images it builds
+are `podium-ha-a:a` and `podium-ha-a:b`, which differ only in their reported
+version.
+
+**Steps.**
+
+1. Run the isolation block. Check the default render, two renders for
+   equality, and the render guards. These commands need no cluster.
+
+   ```bash
+   cd "$PODIUM_REPO"
+   helm template podium deploy/helm/podium --set signing.secretName=sk > "$WORK/render1.yaml"
+   helm template podium deploy/helm/podium --set signing.secretName=sk > "$WORK/render2.yaml"
+   cmp "$WORK/render1.yaml" "$WORK/render2.yaml" && echo "renders identical"
+   grep -A3 '^kind: PodDisruptionBudget' "$WORK/render1.yaml" | head -n 1
+   grep -E 'maxUnavailable|maxSurge|terminationGracePeriodSeconds|whenUnsatisfiable|topologyKey|pod-template-hash' "$WORK/render1.yaml" | sed 's/^ *//'
+   grep -A1 -E 'name: PODIUM_SHUTDOWN_(DRAIN_DELAY|TIMEOUT)$' "$WORK/render1.yaml" | grep value | sed 's/^ *//'
+   sed -n '/readinessProbe:/,/resources:/p' "$WORK/render1.yaml" | grep -E 'periodSeconds|timeoutSeconds|failureThreshold' | sed 's/^ *//'
+   for s in 'shutdown.drainDelaySeconds=-1' 'shutdown.drainDelaySeconds=3601' 'shutdown.timeoutSeconds=0' 'extraEnv[0].name=PODIUM_SHUTDOWN_TIMEOUT' 'strategy.rollingUpdate.maxSurge=0'; do
+     helm template podium deploy/helm/podium --set signing.secretName=sk --set "$s" > /dev/null 2> "$WORK/guard.txt"
+     echo "$s: exit $? $(grep -o 'execution error.*' "$WORK/guard.txt" | cut -c1-80)"
+   done
+   helm template podium deploy/helm/podium --set signing.secretName=sk --set replicaCount=1 | grep -c '^kind: PodDisruptionBudget'
+   ```
+
+   **Expect.** `renders identical`, then `kind: PodDisruptionBudget`. The
+   strategy and pod lines read `maxUnavailable: 1` (the budget),
+   `maxSurge: 25%`, `maxUnavailable: 0`, `terminationGracePeriodSeconds: 90`,
+   `topologyKey: "kubernetes.io/hostname"`,
+   `whenUnsatisfiable: ScheduleAnyway`, and `- pod-template-hash`. The variables read `value: "5s"` and
+   `value: "15s"`, and the probe reads `periodSeconds: 5`, `timeoutSeconds: 3`,
+   and `failureThreshold: 2`. Each guard line ends in `exit 1` with an
+   execution error, and the single-replica render counts `0` budgets.
+
+2. Build the two images, create the cluster, and load the images.
+
+   ```bash
+   docker build --build-arg VERSION=0.8.0-s172.a -t podium-ha-a:a .
+   docker build --build-arg VERSION=0.8.0-s172.b -t podium-ha-a:b .
+   export KUBECONFIG="$WORK/kubeconfig"
+   printf 'kind: Cluster\napiVersion: kind.x-k8s.io/v1alpha4\nnodes:\n- role: control-plane\n- role: worker\n- role: worker\n- role: worker\n' > "$WORK/kind.yaml"
+   kind create cluster --name ha-a --kubeconfig "$KUBECONFIG" --config "$WORK/kind.yaml"
+   kubectl wait --for=condition=Ready node --all --timeout=240s
+   arch="$(docker version --format '{{.Server.Arch}}')"
+   for image in podium-ha-a:a podium-ha-a:b pgvector/pgvector:pg16 curlimages/curl:latest \
+       pgsty/minio:RELEASE.2026-08-04T00-00-00Z pgsty/mc:RELEASE.2026-09-16T00-00-00Z; do
+     docker image inspect "$image" >/dev/null 2>&1 || docker pull --platform "linux/$arch" "$image"
+     docker save --platform "linux/$arch" -o "$WORK/image.tar" "$image"
+     kind load image-archive "$WORK/image.tar" --name ha-a
+   done
+   rm -f "$WORK/image.tar"
+   kubectl get nodes --no-headers | awk '{print $1, $2}'
+   ```
+
+   **Expect.** Both builds succeed and four nodes report `Ready`:
+   `ha-a-control-plane`, `ha-a-worker`, `ha-a-worker2`, and `ha-a-worker3`.
+
+3. Run Postgres and MinIO on the control-plane node, so a worker drain leaves
+   the registry's stores up, create the bucket, the signing key Secret, and the
+   secret the chart's `existingSecret` names.
+
+   ```bash
+   kubectl create deployment pg --image=pgvector/pgvector:pg16
+   kubectl set env deployment/pg POSTGRES_USER=podium POSTGRES_PASSWORD=podium POSTGRES_DB=podium PGDATA=/tmp/pgdata
+   kubectl create deployment minio --image=pgsty/minio:RELEASE.2026-08-04T00-00-00Z -- minio server /data
+   kubectl set env deployment/minio MINIO_ROOT_USER=minioadmin MINIO_ROOT_PASSWORD=minioadmin
+   for d in pg minio; do
+     kubectl patch deployment "$d" -p '{"spec":{"template":{"spec":{"nodeName":"ha-a-control-plane"}}}}'
+   done
+   kubectl expose deployment pg --port=5432
+   kubectl expose deployment minio --port=9000
+   kubectl wait --for=condition=available --timeout=240s deployment/pg deployment/minio
+   kubectl run mc --image=pgsty/mc:RELEASE.2026-09-16T00-00-00Z --restart=Never --rm -i --quiet \
+     --overrides='{"spec":{"nodeName":"ha-a-control-plane"}}' --command -- sh -c \
+     'for i in $(seq 1 30); do mc alias set m http://minio:9000 minioadmin minioadmin >/dev/null 2>&1 && break; sleep 2; done && mc mb -p m/podium'
+   podium admin signing-key generate --key-file "$WORK/registry-signing.key" > /dev/null
+   kubectl create secret generic podium-signing-key --from-file=registry-signing.key="$WORK/registry-signing.key"
+   kubectl create secret generic podium-secrets \
+     --from-literal=PODIUM_POSTGRES_DSN="postgres://podium:podium@pg:5432/podium?sslmode=disable" \
+     --from-literal=PODIUM_S3_BUCKET=podium --from-literal=PODIUM_S3_ENDPOINT="http://minio:9000" \
+     --from-literal=PODIUM_S3_REGION=us-east-1 \
+     --from-literal=AWS_ACCESS_KEY_ID=minioadmin --from-literal=AWS_SECRET_ACCESS_KEY=minioadmin
+   ```
+
+   **Expect.** Both deployments report `condition met`, the `mc` pod prints
+   `Bucket created successfully`, and both Secrets are created.
+
+4. Install the chart with three replicas and read the placement, the budget,
+   and the grace period.
+
+   ```bash
+   helm install podium deploy/helm/podium --set image.repository=podium-ha-a --set image.tag=a \
+     --set signing.secretName=podium-signing-key --set config.identityProvider.type= \
+     --set config.allowPublicBind=true --wait --timeout 5m
+   kubectl get pods -l app.kubernetes.io/name=podium,app.kubernetes.io/instance=podium --no-headers \
+     -o 'custom-columns=NAME:.metadata.name,READY:.status.containerStatuses[0].ready,NODE:.spec.nodeName'
+   kubectl get pdb podium-podium --no-headers | awk '{print "pdb max unavailable", $3, "allowed", $4}'
+   kubectl get deployment podium-podium -o jsonpath='{.spec.template.spec.terminationGracePeriodSeconds} {.spec.strategy.rollingUpdate.maxUnavailable}{"\n"}'
+   ```
+
+   **Expect.** The install reports `STATUS: deployed`. Three pods are ready
+   (`true`), the budget line reads `pdb max unavailable 1 allowed 1`, and the
+   last line reads `90 0`. **Record** the node of each pod. The spread is a
+   scheduling preference, so pods on different workers are the usual result
+   and two pods on one worker is not a failure.
+
+5. Start two load pods on the control-plane node for the rest of the
+   scenario, one that opens a new connection for each request and one that
+   sends 20 requests over each connection, and a helper that follows the log
+   of each registry pod into `$WORK`.
+
+   ```bash
+   cat > "$WORK/load.sh" <<'EOF'
+   base=http://podium-podium:8080/v1
+   while true; do
+     if [ "$MODE" = fresh ]; then
+       curl -s -o /dev/null -w '%{http_code} %{exitcode}\n' --max-time 5 "$base/search_artifacts?query=greet"
+       curl -s -o /dev/null -w '%{http_code} %{exitcode}\n' --max-time 5 "$base/load_domain"
+     else
+       set --
+       i=0; while [ $i -lt 10 ]; do
+         set -- "$@" -o /dev/null "$base/search_artifacts?query=greet" -o /dev/null "$base/load_domain"; i=$((i+1))
+       done
+       curl -s -w '%{http_code} %{exitcode}\n' --max-time 30 "$@"
+     fi
+     sleep 0.05
+   done
+   EOF
+   kubectl create configmap load --from-file=load.sh="$WORK/load.sh"
+   for m in fresh keepalive; do
+     kubectl run "load-$m" --image=curlimages/curl:latest --restart=Never --env="MODE=$m" \
+       --overrides='{"spec":{"nodeName":"ha-a-control-plane","volumes":[{"name":"s","configMap":{"name":"load"}}],"containers":[{"name":"load-'"$m"'","image":"curlimages/curl:latest","command":["sh","/s/load.sh"],"env":[{"name":"MODE","value":"'"$m"'"}],"volumeMounts":[{"name":"s","mountPath":"/s"}]}]}}'
+   done
+   kubectl wait --for=condition=Ready pod/load-fresh pod/load-keepalive --timeout=120s
+   follow_pods() {     # step label
+     for p in $(kubectl get pods -l app.kubernetes.io/name=podium,app.kubernetes.io/instance=podium -o name); do
+       kubectl logs -f "$p" > "$WORK/log-$1-${p#pod/}.txt" 2>&1 &
+     done
+   }
+   failures() {
+     for m in fresh keepalive; do
+       echo "$m: $(kubectl logs "load-$m" | wc -l | tr -d ' ') requests, $(kubectl logs "load-$m" | grep -vc '^200 0$') failed"
+     done
+   }
+   sleep 10; failures
+   ```
+
+   **Expect.** Both pods are `condition met`, and both lines report a positive
+   request count and `0 failed`.
+
+6. Restart the Deployment, then upgrade the image.
+
+   ```bash
+   follow_pods restart
+   kubectl rollout restart deployment/podium-podium
+   kubectl rollout status deployment/podium-podium --timeout=10m
+   sleep 10; failures
+   follow_pods upgrade
+   helm upgrade podium deploy/helm/podium --reuse-values --set image.tag=b --wait --timeout 10m
+   kubectl rollout status deployment/podium-podium --timeout=10m
+   kubectl get deployment podium-podium -o jsonpath='{.spec.template.spec.containers[0].image} updated {.status.updatedReplicas} ready {.status.readyReplicas}{"\n"}'
+   sleep 10; failures
+   ```
+
+   **Expect.** Both rollouts report `successfully rolled out`, the Deployment
+   line reads `podium-ha-a:b updated 3 ready 3`, and each `failures` call
+   reports `0 failed` for both pods.
+
+7. Drain two workers at the same moment, then uncordon them.
+
+   ```bash
+   kubectl get pods -l app.kubernetes.io/name=podium --no-headers -o custom-columns=NAME:.metadata.name,NODE:.spec.nodeName
+   follow_pods drain
+   kubectl drain ha-a-worker --ignore-daemonsets --delete-emptydir-data --timeout=10m > "$WORK/drain1.txt" 2>&1 &
+   D1=$!
+   kubectl drain ha-a-worker2 --ignore-daemonsets --delete-emptydir-data --timeout=10m > "$WORK/drain2.txt" 2>&1 &
+   D2=$!
+   wait "$D1"; echo "drain worker: exit $?"
+   wait "$D2"; echo "drain worker2: exit $?"
+   grep -h -c 'disruption budget' "$WORK/drain1.txt" "$WORK/drain2.txt"
+   kubectl uncordon ha-a-worker ha-a-worker2
+   kubectl rollout status deployment/podium-podium --timeout=5m
+   sleep 10; failures
+   ```
+
+   **Expect.** Both drains exit 0. At least one drain output counts a
+   positive number of lines that read `Cannot evict pod as it would violate
+   the pod's disruption budget`, followed by a retry, because the budget lets
+   one registry pod out at a time and the second drain waits for the first
+   replacement to become ready. Both load pods report `0 failed`.
+
+8. Delete one registry pod with the default grace period.
+
+   ```bash
+   follow_pods delete
+   kubectl delete pod "$(kubectl get pods -l app.kubernetes.io/name=podium -o name | head -n 1 | cut -d/ -f2)"
+   kubectl rollout status deployment/podium-podium --timeout=5m
+   sleep 10; failures
+   ```
+
+   **Expect.** The deletion returns, the Deployment is rolled out with three
+   ready pods, and both load pods report `0 failed`.
+
+9. Read the logs of the pods that each step stopped.
+
+   ```bash
+   for f in "$WORK"/log-*.txt; do
+     d=$(grep -c 'podium-server draining for 5s before it stops accepting connections (PODIUM_SHUTDOWN_DRAIN_DELAY)' "$f")
+     s=$(grep -c 'podium-server shutting down' "$f")
+     w=$(grep -c 'shutdown: stopped waiting' "$f")
+     [ "$d" -gt 0 ] && echo "$(basename "$f"): drain $d, shutting down $s, stopped waiting $w"
+   done
+   ```
+
+   **Expect.** One line for each pod that a step replaced, nine or more in
+   all, and each reads `drain 1, shutting down 1, stopped waiting 0`: the pod
+   drained for the 5-second delay, then shut down within its deadlines and
+   inside the 90-second grace period.
+
+**Cleanup.**
+
+```bash
+kind delete cluster --name ha-a --kubeconfig "$KUBECONFIG"
+docker rmi podium-ha-a:a podium-ha-a:b > /dev/null
 rm -rf "$WORK"
 ```
 
