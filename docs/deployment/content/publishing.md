@@ -387,7 +387,7 @@ A marketplace target renders into one repository. For the `acme-agents` target i
 acme-agents/
   .claude-plugin/marketplace.json        # Claude Code, Desktop, Cowork; references ./claude/<plugin>
   .agents/plugins/marketplace.json       # Codex; references ./codex/<plugin>
-  .cursor-plugin/marketplace.json        # Cursor; references ./cursor/<plugin>
+  .cursor-plugin/marketplace.json        # Grok Build; references ./cursor/<plugin>
   claude/finance-pack/.claude-plugin/plugin.json + skills/ agents/ hooks/ .mcp.json
   codex/finance-pack/.codex-plugin/plugin.json   + skills/ hooks/ .mcp.json
   cursor/finance-pack/.cursor-plugin/plugin.json + skills/ rules/ mcp.json
