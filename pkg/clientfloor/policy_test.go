@@ -153,9 +153,6 @@ func TestPolicy_Check(t *testing.T) {
 	}
 }
 
-// Spec: §7.2.3 — the message is the operator message or the default
-// sentence, with {version} and {minimum} substituted in one pass, so a
-// substituted value is never substituted again and other braces stay.
 // Spec: §7.2.3 — the floor reads a reported client version without one
 // leading v or V, because a release binary reports the name of its tag,
 // such as v0.7.0. A second prefix does not parse, so the request is
@@ -176,6 +173,9 @@ func TestPolicy_CheckReadsATagVersion(t *testing.T) {
 	}
 }
 
+// Spec: §7.2.3 — the message is the operator message or the default
+// sentence, with {version} and {minimum} substituted in one pass, so a
+// substituted value is never substituted again and other braces stay.
 func TestPolicy_CheckMessage(t *testing.T) {
 	t.Parallel()
 	p := mustPolicy(t, nil, map[string]string{"cli": "0.8.0"}, "")

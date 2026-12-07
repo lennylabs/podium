@@ -16789,7 +16789,7 @@ starts step 5 expects to be refused, and 127.0.0.1:8628 for a stub.
    done
    A1=$(wc -l < "$WORK/audit.log")
    echo "audit lines added by refusals: $((A1 - A0))"
-   for V in 'name=cli&version=0.9.0' 'name=cli&version=0.9.0+build.7' 'name=cli&version=v0.1.0' 'name=cli' \
+   for V in 'name=cli&version=0.9.0' 'name=cli&version=0.9.0+build.7' 'name=cli&version=vv0.1.0' 'name=cli' \
             'name=sdk&version=0.1.0' 'name=other&version=0.1.0' 'name=CLI&version=0.1.0'; do
      printf '%s -> ' "$V"; probe "$V" "$BAD"
    done
@@ -16810,8 +16810,8 @@ starts step 5 expects to be refused, and 127.0.0.1:8628 for a stub.
    message whichever minimum caused it. None of the three is `401`: the floor
    runs before the registry verifies the token. The audit line count does
    not move (`audit lines added by refusals: 0`). The seven admitted values,
-   which are the minimum itself, the minimum with build metadata, a leading
-   `v` that does not parse, no `version`, a name with no minimum, another
+   which are the minimum itself, the minimum with build metadata, a version
+   with two leading `v` characters, which does not parse, no `version`, a name with no minimum, another
    name, and `CLI`, which is compared exactly and is not `cli`, each print
    `401 {"code": "auth.untrusted_runtime", ...}`, as does the request with no
    header: they pass the floor and reach authentication, which refuses the
