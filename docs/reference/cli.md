@@ -542,7 +542,7 @@ podium sync [--registry <url-or-path>] [--target <path>] [--harness <name>]
 | `--type <t1,t2,...>` | Restrict to a comma-separated list of artifact types. |
 | `--overlay <path>` | Workspace overlay path watched alongside the registry. The command lists and records an artifact the overlay serves under the layer `overlay`, whatever the directory is called. |
 | `--on-unparseable keep\|remove` | What a filesystem-source sync does with the previous output of an artifact whose manifest does not parse. See [Previous output of an unparseable artifact](#previous-output-of-an-unparseable-artifact). |
-| `--watch` | Run continuously. Re-materialize on registry change events, or on fsnotify events against a filesystem source. |
+| `--watch` | Run continuously. Re-materialize on registry change events, or on fsnotify events against a filesystem source. Against a registry, a dropped event stream reconnects and resumes after the last event received, on whichever replica it reaches. |
 | `--dry-run` | Print the resolved set; write nothing. |
 | `--preview` | Print the scope-preview aggregate counts and exit; write nothing. Requires a server-source registry, because the counts come from `GET /v1/scope/preview`. |
 | `--check` | Validate the merged `sync.yaml` and report warnings: unresolved profiles, malformed globs, target/profile collisions, and invalid `listing_budgets` entries. With `--config`, validate every target in the named file and materialize none. |
@@ -1948,6 +1948,7 @@ podium admin erase <user-id> --salt <salt> --local --operator <admin-id> [--audi
 
 Registry form:
 
+- The registry form also replaces the user's identity in the change events the registry keeps for the tenant and removes their groups. It matches the user ID and the identities the tenant's audit records pair with it. The local form does not reach the change events.
 - On a registry started with `PODIUM_MULTI_TENANT=true`, the registry form acts in the tenant the caller's organization selects and redacts only that tenant's audit records.
 - A registry in public mode admits the request only with its operator token. The command sends `PODIUM_OPERATOR_TOKEN` from its environment in the `X-Podium-Operator-Token` header, and the registry answers `403 auth.forbidden` when the variable is unset or holds another value.
 - Records that carry no tenant are left unchanged, and the response reports nothing about them. When the list names a file destination, the local form redacts them in that file. Otherwise the receiving system owns their redaction (see [Retention and erasure](audit-events#retention-and-erasure)).

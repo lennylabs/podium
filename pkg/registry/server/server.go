@@ -93,7 +93,8 @@ type Server struct {
 	// auth.tenant_unknown; false (trusted-headers) leaves the caller in no
 	// tenant, which yields an empty view.
 	rejectUnknownTenant bool
-	// events is the §7.6 in-process pub/sub for /v1/events.
+	// events dispatches the §7.6 change-event log to this replica's
+	// /v1/events streams.
 	events *eventBus
 	// objectStore is the §7.2 data-plane backend. load_artifact reads
 	// small resources from it (when not inline) and presigns large ones;
@@ -306,7 +307,15 @@ func WithAudit(sink audit.Sink) Option {
 
 // New returns a Server backed by the given core.Registry.
 func New(r *core.Registry, opts ...Option) *Server {
-	s := &Server{core: r, events: newEventBus()}
+	s := &Server{core: r}
+	// Spec: §7.6 (Change-event stream) — the stream records into and delivers
+	// from the metadata store's change-event log.
+	var events store.ChangeEventLog
+	if r != nil {
+		events = r.ChangeEventLog()
+	}
+	s.events = newEventBus(events)
+	s.events.decode = s.decodeChangeEvent
 	for _, opt := range opts {
 		opt(s)
 	}

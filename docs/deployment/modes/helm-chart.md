@@ -48,6 +48,7 @@ Some registry settings have no chart value:
 
 - Multi-tenant mode and the instance operators, `PODIUM_MULTI_TENANT` and `PODIUM_OPERATOR_ADMINS`, go in the secret or in `extraEnv`. [Tenants and admins](../identity/tenants) describes both.
 - The SCIM 2.0 receiver's bearer tokens, `PODIUM_SCIM_TOKENS`, go in the secret. [Groups and SCIM](../identity/groups) describes the receiver.
+- The change-event settings, `PODIUM_CHANGE_EVENT_POLL_INTERVAL` and `PODIUM_CHANGE_EVENT_RETENTION`, go in `extraEnv`. [Change events](../../reference/configuration#change-events) describes both.
 - Configuration-file-only keys, such as the `layers:`, `freeze_windows:`, and `discovery:` blocks, have no environment variable. The registry reads them only from a `registry.yaml` file, which `PODIUM_CONFIG_FILE` can name, and the chart has no value that mounts one. [Configuration](../../reference/configuration) lists the keys and their variables.
 
 ## Signing values
@@ -101,7 +102,7 @@ The chart keeps a rollout, a pod deletion, and a node drain from taking requests
 - **Rolling update.** `maxUnavailable` defaults to `0` and `maxSurge` to `25%`, so a rollout starts a new pod and waits for it to pass its readiness probe before it stops an old one.
 - **Readiness probe.** The probe requests `/readyz` every 5 seconds with a 3-second timeout, which is longer than the registry's 2-second bound on its dependency probes, and marks the pod unready after 2 failures.
 
-A request can still fail during a roll in two cases: a request still running when the drain reaches the shutdown deadline, such as an open event stream, and a request a client sends on a kept-alive connection that carried nothing during the drain delay at the moment the registry closes it. HTTP clients resend such a request on a new connection when it is idempotent, as `GET` and `HEAD` requests are.
+A request can still fail during a roll in two cases: a request still running when the drain reaches the shutdown deadline, and a request a client sends on a kept-alive connection that carried nothing during the drain delay at the moment the registry closes it. HTTP clients resend such a request on a new connection when it is idempotent, as `GET` and `HEAD` requests are. An open event stream does not fail: the stopping pod ends it when its drain delay begins, and the subscriber resumes on another pod.
 
 The chart's Service has no session affinity, so consecutive requests of one session can reach different pods. [Session pins across replicas](clustered#session-pins-across-replicas) describes what a session sees then.
 

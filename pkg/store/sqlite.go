@@ -231,6 +231,9 @@ func (s *SQLite) applySchema() error {
 	tableStmts = append(tableStmts, rootRecordTableStmt("attestation_roots", "TEXT"))
 	// Spec: §6.3.1 — the SCIM directory of each tenant.
 	tableStmts = append(tableStmts, scimTableStmts("INTEGER", "TEXT")...)
+	// Spec: §7.6 (Change-event stream) — the change-event log.
+	tableStmts = append(tableStmts, sqliteChangeEventTables...)
+	indexStmts = append(indexStmts, sqliteChangeEventIndexes...)
 	for _, sql := range tableStmts {
 		if _, err := s.db.Exec(sql); err != nil {
 			return fmt.Errorf("schema: %w (statement: %s)", err, sql)

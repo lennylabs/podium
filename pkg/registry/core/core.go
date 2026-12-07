@@ -425,6 +425,12 @@ func (r *Registry) VectorStore() vector.Provider { return r.vector }
 // by the ingest pipeline.
 func (r *Registry) Embedder() embedding.Provider { return r.embedder }
 
+// ChangeEventLog returns the metadata store's §7.6 change-event log, which
+// the change-event stream records into and delivers from.
+//
+// Spec: §7.6 (Change-event stream)
+func (r *Registry) ChangeEventLog() store.ChangeEventLog { return r.store }
+
 // emit fires the configured audit emitter, if any.
 func (r *Registry) emit(ctx context.Context, e AuditEvent) {
 	if r.audit == nil {

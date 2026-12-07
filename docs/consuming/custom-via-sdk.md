@@ -363,6 +363,29 @@ for event in client.subscribe(["artifact.published", "artifact.deprecated"]):
 
 The subscription delivers only the events whose layer the client's identity can see. For artifact and domain events, the client's path-scoped OAuth scopes narrow the set further.
 
+The iteration yields every line of the stream, including the `_heartbeat` keepalive and the `_resync` line, and it ends when the connection ends. The SDKs do not reconnect. Each change event carries an `id`, and a consumer resumes by calling `subscribe` again with `after` set to the last `id` it received, on any registry replica. A `_resync` line means the registry no longer holds that event, so events after it can be missing and the consumer re-reads the state it follows:
+
+```python
+import time
+
+from podium import RegistryError
+
+last_id = None
+while True:
+    try:
+        for event in client.subscribe(["artifact.published"], after=last_id):
+            if event["event"] == "_resync":
+                rebuild_from_catalog()
+            elif "id" in event:
+                handle_event(event)
+                last_id = event["id"]
+    except RegistryError:
+        time.sleep(5)
+    time.sleep(1)
+```
+
+In TypeScript, pass the cursor as `client.subscribe(["artifact.published"], { after: lastId })`.
+
 Outbound webhooks carry the same event types to the receivers of the event's tenant, which a tenant admin configures. Within that tenant, a receiver's event filter is the only narrowing applied to it.
 
 ---

@@ -605,6 +605,28 @@ describe("Client", () => {
     await expectSdkClient(observedClient);
   });
 
+  // Spec: §7.6 (Resume) — subscribe sends opts.after as the `after` query
+  // parameter and surfaces each event's id.
+  it("subscribe sends after and yields the event id", async () => {
+    const urls: string[] = [];
+    const fetcher: typeof fetch = async (input) => {
+      urls.push(String(input));
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('{"event":"artifact.published","id":"0123456789abcdef0123456789abcdef"}\n'));
+          controller.close();
+        },
+      });
+      return new Response(body, { status: 200 });
+    };
+    const c = new Client({ registry: "http://reg", fetcher });
+    const first = await c.subscribe(["artifact.published"], { after: "fedcba9876543210fedcba9876543210" }).next();
+    expect(urls[0]).toContain("after=fedcba9876543210fedcba9876543210");
+    expect((first.value as { id?: string }).id).toBe("0123456789abcdef0123456789abcdef");
+    await c.subscribe(["artifact.published"]).next();
+    expect(urls[1]).not.toContain("after=");
+  });
+
   // Spec: §7.2.2, §7.6 — the SDK names itself sdk, omits the version member
   // when the release is unknown, and reports a program's own client name and
   // harness when the program configures them.
