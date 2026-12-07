@@ -144,6 +144,11 @@ func TestChart_TopologySpread(t *testing.T) {
 	if got["maxSkew"] != 1 || got["topologyKey"] != "kubernetes.io/hostname" || got["whenUnsatisfiable"] != "ScheduleAnyway" {
 		t.Errorf("the constraint is %v; want maxSkew 1 over kubernetes.io/hostname with ScheduleAnyway", got)
 	}
+	// The skew counts only the current ReplicaSet's pods, so the old pods of
+	// a rollout that are about to stop do not steer the new ones.
+	if keys, _ := got["matchLabelKeys"].([]any); len(keys) != 1 || keys[0] != "pod-template-hash" {
+		t.Errorf("the constraint's matchLabelKeys is %v; want [pod-template-hash]", got["matchLabelKeys"])
+	}
 	if len(ml) != len(d.Spec.Selector.MatchLabels) {
 		t.Errorf("the constraint selects %v; want the Deployment's selector %v", ml, d.Spec.Selector.MatchLabels)
 	}
@@ -235,6 +240,9 @@ func TestChart_DisruptionGuards(t *testing.T) {
 		{[]string{"shutdown.drainDelaySeconds=-1"}, "shutdown.drainDelaySeconds is -1"},
 		{[]string{"shutdown.drainDelaySeconds=1.5"}, "shutdown.drainDelaySeconds is 1.5"},
 		{[]string{"shutdown.timeoutSeconds=0"}, "shutdown.timeoutSeconds is 0"},
+		{[]string{"shutdown.drainDelaySeconds=100000000000"}, "shutdown.drainDelaySeconds is 100000000000"},
+		{[]string{"shutdown.drainDelaySeconds=3601"}, "from 0 to 3600"},
+		{[]string{"shutdown.timeoutSeconds=3601"}, "from 1 to 3600"},
 		{[]string{"strategy.rollingUpdate.maxSurge=0"}, "both zero"},
 		{[]string{"strategy.rollingUpdate.maxSurge=0%", "strategy.rollingUpdate.maxUnavailable=0%"}, "both zero"},
 	} {
@@ -243,7 +251,15 @@ func TestChart_DisruptionGuards(t *testing.T) {
 			t.Errorf("%v: render err=%v; want a refusal naming %q\n%s", tc.sets, err, tc.want, out)
 		}
 	}
-	out, err := renderArgs(t, "--set", withSigningKey, "--set-string", "shutdown.timeoutSeconds=15")
+	out, err := renderArgs(t, "--set", withSigningKey, "--set", "strategy.rollingUpdate.maxSurge=0",
+		"--set-string", "strategy.rollingUpdate.maxUnavailable=00")
+	if err == nil || !strings.Contains(out, "both zero") {
+		t.Errorf("a string-valued zero maxUnavailable rendered: err=%v\n%s", err, out)
+	}
+	if g := oneWorkload(t, render(t, withSigningKey, "shutdown.drainDelaySeconds=3600", "shutdown.timeoutSeconds=3600"), "Deployment").Spec.Template.Spec.TerminationGracePeriodSecs; g == nil || *g != 14430 {
+		t.Errorf("the largest shutdown values render a grace period of %v; want 14430", g)
+	}
+	out, err = renderArgs(t, "--set", withSigningKey, "--set-string", "shutdown.timeoutSeconds=15")
 	if err == nil || !strings.Contains(out, "shutdown.timeoutSeconds is 15") {
 		t.Errorf("a string timeout rendered: err=%v\n%s", err, out)
 	}

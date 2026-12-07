@@ -179,8 +179,9 @@ securityContext:
 # later switch to Recreate is accepted under server-side apply. maxSurge is 25%
 # and maxUnavailable 0 when unset, so a rollout starts a new pod and waits for it
 # to pass its readiness probe before it stops an old one. A render that sets both
-# to zero fails, because the API server refuses such a Deployment. Under Recreate it renders no rollingUpdate key and ignores the values
-# below. Neither strategy migrates a store across a rollback floor: an upgrade
+# to zero, in any spelling such as 0, "00", or "0%", fails, because the API
+# server refuses such a Deployment. Under Recreate it renders no rollingUpdate
+# key and ignores the values below. Neither strategy migrates a store across a rollback floor: an upgrade
 # from below the floor, such as from 0.7.0 to 0.8.0, scales to zero, backs up
 # the store, and runs the migrate Job in the layer-keys mode before the serving
 # upgrade (docs/deployment/operations/upgrade-notes.md, Rollback floor for
@@ -213,7 +214,8 @@ readinessProbe:
   timeoutSeconds: 3
   failureThreshold: 2
 
-# The registry's stop, in whole seconds. drainDelaySeconds reaches the pod as
+# The registry's stop, in whole seconds: drainDelaySeconds from 0 to 3600 and
+# timeoutSeconds from 1 to 3600. drainDelaySeconds reaches the pod as
 # PODIUM_SHUTDOWN_DRAIN_DELAY: after the kubelet's SIGTERM the registry answers
 # /readyz with 503 and keeps serving for this long while the pod's endpoint
 # removal reaches every node and load balancer, and only then stops accepting
@@ -242,12 +244,14 @@ podDisruptionBudget:
   enabled: true
   maxUnavailable: 1
 
-# One topology spread constraint over the registry pods, with maxSkew 1 and
-# whenUnsatisfiable ScheduleAnyway, so the scheduler places the replicas on
-# different values of topologyKey (different nodes by default) when it can and
-# still schedules a replica when it cannot. Set topologyKey to
-# topology.kubernetes.io/zone to spread across zones. The migrate Job carries no
-# spread constraint.
+# One topology spread constraint over the registry pods, with maxSkew 1,
+# whenUnsatisfiable ScheduleAnyway, and matchLabelKeys pod-template-hash, so
+# the skew counts only the pods of the current ReplicaSet. ScheduleAnyway makes
+# the spread a scheduling preference: the scheduler weighs it beside its other
+# scores, so it favors different values of topologyKey (different nodes by
+# default) and can still place two replicas on one node, and it never holds a
+# pod unscheduled. Set topologyKey to topology.kubernetes.io/zone to prefer
+# spreading across zones. The migrate Job carries no spread constraint.
 topologySpread:
   enabled: true
   topologyKey: kubernetes.io/hostname
@@ -286,7 +290,10 @@ audit:
 # Volume backing a filesystem object store. Every replica mounts the same
 # claim, and ReadWriteOnce binds it to one node, so a multi-node cluster needs
 # either an access mode of ReadWriteMany or replicaCount set to 1. Required
-# when config.objectStore.type is filesystem.
+# when config.objectStore.type is filesystem. With replicaCount 1 and a
+# ReadWriteOnce claim, set strategy.type to Recreate: the rolling update starts
+# the new pod before it stops the old one, and a new pod scheduled on another
+# node waits on the volume, which the old pod still holds.
 objects:
   enabled: false
   existingClaim: ""

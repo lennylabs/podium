@@ -57,11 +57,11 @@ Spec: §13.4
 {{- if and (eq $mode "run") (not (regexMatch "^sha256:[0-9a-f]{64}$" (toString .Values.migration.planDigest))) }}
 {{- fail "migration.mode=run requires migration.planDigest, the `sha256:` value on the `dry-run: plan digest` line that ends the reviewed dry run's log; run the migration.mode=dry-run step first and review its log" }}
 {{- end }}
-{{- if not (include "podium.isWholeAtLeast" (list .Values.shutdown.drainDelaySeconds 0)) }}
-{{- fail (printf "shutdown.drainDelaySeconds is %v; it takes a whole number of seconds of 0 or more" .Values.shutdown.drainDelaySeconds) }}
+{{- if not (include "podium.isWholeBetween" (list .Values.shutdown.drainDelaySeconds 0 3600)) }}
+{{- fail (printf "shutdown.drainDelaySeconds is %v; it takes a whole number of seconds from 0 to 3600" .Values.shutdown.drainDelaySeconds) }}
 {{- end }}
-{{- if not (include "podium.isWholeAtLeast" (list .Values.shutdown.timeoutSeconds 1)) }}
-{{- fail (printf "shutdown.timeoutSeconds is %v; it takes a whole number of seconds of 1 or more" .Values.shutdown.timeoutSeconds) }}
+{{- if not (include "podium.isWholeBetween" (list .Values.shutdown.timeoutSeconds 1 3600)) }}
+{{- fail (printf "shutdown.timeoutSeconds is %v; it takes a whole number of seconds from 1 to 3600" .Values.shutdown.timeoutSeconds) }}
 {{- end }}
 {{- range .Values.extraEnv }}
 {{- if has (toString .name) (list "PODIUM_SHUTDOWN_DRAIN_DELAY" "PODIUM_SHUTDOWN_TIMEOUT") }}
@@ -71,7 +71,8 @@ Spec: §13.4
 {{- if eq (toString .Values.strategy.type) "RollingUpdate" }}
 {{- $surge := toString (dig "rollingUpdate" "maxSurge" "25%" .Values.strategy) }}
 {{- $unavailable := toString (dig "rollingUpdate" "maxUnavailable" 0 .Values.strategy) }}
-{{- if and (has $surge (list "0" "0%")) (has $unavailable (list "0" "0%")) }}
+{{- $zero := "^0+(\\.0+)?%?$" }}
+{{- if and (regexMatch $zero $surge) (regexMatch $zero $unavailable) }}
 {{- fail "strategy.rollingUpdate.maxSurge and strategy.rollingUpdate.maxUnavailable are both zero: the API server refuses a Deployment that can neither add nor remove a pod during a rollout" }}
 {{- end }}
 {{- end }}
@@ -296,12 +297,15 @@ Spec: §13.1.2, §13.12 (Shutdown)
 {{- end -}}
 
 {{/*
-Whether v is a whole number of at least min, as YAML (float64) or --set
-(int64) supplies it. A string or a fraction is not.
+Whether v is a whole number from min to max, as YAML (float64) or --set
+(int64) supplies it. A string or a fraction is not. The bound keeps the
+rendered duration and the grace period far below a Go duration's range; the
+range comparison runs before the integer conversion, so a huge value cannot
+overflow it.
 */}}
-{{- define "podium.isWholeAtLeast" -}}
-{{- $v := index . 0 }}{{- $min := index . 1 }}
-{{- if and (or (kindIs "int64" $v) (kindIs "float64" $v) (kindIs "int" $v)) (eq (toString (int64 $v)) (toString $v)) (ge (int64 $v) (int64 $min)) }}true{{- end }}
+{{- define "podium.isWholeBetween" -}}
+{{- $v := index . 0 }}{{- $min := index . 1 }}{{- $max := index . 2 }}
+{{- if and (or (kindIs "int64" $v) (kindIs "float64" $v) (kindIs "int" $v)) (ge (float64 $v) (float64 $min)) (le (float64 $v) (float64 $max)) (eq (toString (int64 $v)) (toString $v)) }}true{{- end }}
 {{- end -}}
 
 {{/*

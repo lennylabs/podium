@@ -47,6 +47,8 @@ spec:
         - maxSkew: 1
           topologyKey: {{ .Values.topologySpread.topologyKey | quote }}
           whenUnsatisfiable: ScheduleAnyway
+          matchLabelKeys:
+            - pod-template-hash
           labelSelector:
             matchLabels:
               {{- include "podium.selectorLabels" . | nindent 14 }}

@@ -94,31 +94,42 @@ func assertNoRecordAnnotations(t *testing.T, what string, ann map[string]string)
 	}
 }
 
-// helmTemplateGuards matches every template construct that reads cluster or
-// release state, and every function whose result differs between two renders:
-// the random, clock, key-generation, encryption, and salted-hash functions. A
+// stateFields matches the fields and index forms that read cluster or release
+// state, and stateFuncs every function that reads the cluster or the network
+// or whose result differs between two renders: lookup, getHostByName, and the
+// random, clock, key-generation, encryption, and salted-hash functions. A
 // template that matched would render differently under helm template, helm
 // install, helm upgrade, and a GitOps controller.
-var helmTemplateGuards = regexp.MustCompile(`\blookup\b|\.Capabilities\b|\.Release\.IsInstall|\.Release\.IsUpgrade|\.Release\.Revision|` +
-	`\b(now|date|dateInZone|dateModify|mustDateModify|ago|unixEpoch|htmlDate|htmlDateInZone|toDate|mustToDate|` +
-	`randAlphaNum|randAlpha|randAscii|randNumeric|randBytes|randInt|uuidv4|shuffle|` +
-	`genPrivateKey|genCA|genCAWithKey|genSelfSignedCert|genSelfSignedCertWithKey|genSignedCert|genSignedCertWithKey|` +
-	`derivePassword|bcrypt|htpasswd|encryptAES)\b`)
+var (
+	stateFields = regexp.MustCompile(`\.Capabilities\b|\.Release\.(IsInstall|IsUpgrade|Revision)\b|\bindex\s+\$\s+"Capabilities"`)
+	stateFuncs  = regexp.MustCompile(`(?:^|[^.\w$])(lookup|getHostByName|now|date|dateInZone|dateModify|mustDateModify|ago|unixEpoch|htmlDate|htmlDateInZone|toDate|mustToDate|` +
+		`randAlphaNum|randAlpha|randAscii|randNumeric|randBytes|randInt|uuidv4|shuffle|` +
+		`genPrivateKey|genCA|genCAWithKey|genSelfSignedCert|genSelfSignedCertWithKey|genSignedCert|genSignedCertWithKey|` +
+		`derivePassword|bcrypt|htpasswd|encryptAES)\b`)
+)
 
-// templateComment and templateAction find a template's comments and actions.
-// The guards apply to the actions alone, so prose such as "now" in a comment
-// or in NOTES text matches nothing.
+// templateComment and templateAction find a template's comments and actions,
+// and templateString the string literals inside an action. The guards apply to
+// the actions alone, so prose such as "now" in a comment or in NOTES text
+// matches nothing, and the function names apply only once the literals are
+// removed, so a fail message that says "now" matches nothing either.
 var (
 	templateComment = regexp.MustCompile(`(?s)\{\{-?\s*/\*.*?\*/\s*-?\}\}`)
 	templateAction  = regexp.MustCompile(`(?s)\{\{.*?\}\}`)
+	templateString  = regexp.MustCompile("\"(?:[^\"\\\\]|\\\\.)*\"|`[^`]*`")
 )
 
 // stateReadingAction returns the first construct of a template action in raw
-// that reads cluster or release state or varies between renders, or nil.
+// that reads cluster or release state or varies between renders, or nil. A
+// function name counts only as a bare identifier, which is where a template
+// calls a function, and never as a field (.Values.date) or a variable ($now).
 func stateReadingAction(raw []byte) []byte {
 	for _, action := range templateAction.FindAll(templateComment.ReplaceAll(raw, nil), -1) {
-		if m := helmTemplateGuards.Find(action); m != nil {
+		if m := stateFields.Find(action); m != nil {
 			return m
+		}
+		if m := stateFuncs.FindSubmatch(templateString.ReplaceAll(action, []byte(`""`))); m != nil {
+			return m[1]
 		}
 	}
 	return nil
@@ -150,13 +161,26 @@ func TestChart_ReadsNothingFromTheCluster(t *testing.T) {
 			t.Errorf("%s reads cluster or release state, or a value that varies between renders, through %q", e.Name(), m)
 		}
 	}
-	for _, probe := range []string{`{{ now }}`, `{{ randAlphaNum 8 }}`, `{{- if .Capabilities.APIVersions.Has "x" }}`, `{{ (lookup "v1" "Secret" "" "s") }}`} {
+	for _, probe := range []string{
+		`{{ now }}`, `{{ randAlphaNum 8 }}`, `{{- if .Capabilities.APIVersions.Has "x" }}`,
+		`{{ (lookup "v1" "Secret" "" "s") }}`, `{{ getHostByName "db.acme.com" }}`,
+		`{{ (index $ "Capabilities").KubeVersion }}`, `{{ $.Capabilities.KubeVersion }}`,
+		`{{ include "x" (dict "t" now) }}`, `{{ .Values.t | date "2006" }}`, `{{- if .Release.IsUpgrade }}`,
+	} {
 		if stateReadingAction([]byte("a: "+probe)) == nil {
 			t.Errorf("the guard does not catch %s", probe)
 		}
 	}
-	if m := stateReadingAction([]byte("{{/* now and lookup in a comment */}}\nThe registry is now ready.")); m != nil {
-		t.Errorf("the guard matches prose: %q", m)
+	for _, probe := range []string{
+		"{{/* now and lookup in a comment */}}\nThe registry is now ready.",
+		`{{- fail "set signing.secretName now, before the install" }}`,
+		"{{- fail `the date and lookup in a raw string` }}",
+		`{{ .Values.backup.date }}`, `{{ $now := .Values.x }}{{ $now }}`,
+		`{{ printf "%s \"now\"" .Values.x }}`, `{{ .Release.Name }}`,
+	} {
+		if m := stateReadingAction([]byte(probe)); m != nil {
+			t.Errorf("the guard matches %s through %q", probe, m)
+		}
 	}
 
 	upgrade := renderMigration(t, "dry-run")
