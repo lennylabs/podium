@@ -7,7 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/lennylabs/podium/internal/clock"
 	"github.com/lennylabs/podium/internal/duration"
 	"github.com/lennylabs/podium/pkg/store"
 )
@@ -106,10 +105,11 @@ func (c changeEventConfig) errs() []error {
 // every changeEventSweepEvery until ctx is cancelled. The sweep writes the
 // store, so it runs as a background writer the shutdown waits for (§13.12).
 // It deletes a prefix of the log, so replicas that run it at the same time
-// leave what one run leaves.
+// leave what one run leaves, and the store's clock decides what expired, so a
+// replica's own clock takes no part.
 //
 // Spec: §7.6 (Retention), §8.4, §13.12 (Shutdown)
-func startChangeEventRetention(ctx context.Context, cfg changeEventConfig, st store.ChangeEventLog, c clock.Clock, writers *backgroundWriters) {
+func startChangeEventRetention(ctx context.Context, cfg changeEventConfig, st store.ChangeEventLog, writers *backgroundWriters) {
 	retention := cfg.retention
 	if retention <= 0 {
 		retention = defaultChangeEventRetention
@@ -118,17 +118,16 @@ func startChangeEventRetention(ctx context.Context, cfg changeEventConfig, st st
 	if every <= 0 {
 		every = changeEventSweepEvery
 	}
-	runChangeEventRetention(ctx, st, retention, c)
+	runChangeEventRetention(ctx, st, retention)
 	writers.Go("change-event retention", func() {
-		usageLoop(ctx, every, func(ctx context.Context) { runChangeEventRetention(ctx, st, retention, c) })
+		usageLoop(ctx, every, func(ctx context.Context) { runChangeEventRetention(ctx, st, retention) })
 	})
 }
 
 // runChangeEventRetention deletes the events recorded more than retention
 // ago and every event recorded before them.
-func runChangeEventRetention(ctx context.Context, st store.ChangeEventLog, retention time.Duration, c clock.Clock) {
-	cutoff := c.Now().UTC().Add(-retention)
-	n, err := st.DeleteChangeEventsBefore(ctx, cutoff)
+func runChangeEventRetention(ctx context.Context, st store.ChangeEventLog, retention time.Duration) {
+	n, err := st.DeleteExpiredChangeEvents(ctx, retention)
 	if err != nil {
 		if ctx.Err() == nil {
 			log.Printf("change events: retention sweep failed: %v", err)
@@ -136,6 +135,6 @@ func runChangeEventRetention(ctx context.Context, st store.ChangeEventLog, reten
 		return
 	}
 	if n > 0 {
-		log.Printf("change events: retention sweep removed %d events recorded before %s", n, cutoff.Format(time.RFC3339))
+		log.Printf("change events: retention sweep removed %d events recorded more than %s ago", n, retention)
 	}
 }

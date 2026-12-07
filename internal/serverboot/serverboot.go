@@ -2154,7 +2154,7 @@ func run(ctx context.Context, stop func()) error {
 	finalUsageFlush := startUsageCounts(writersCtx, cfg.usage, st, usageCounter, clock.Real{}, writers)
 	// §7.6: every replica runs the change-event retention sweep; it deletes
 	// a prefix of the log, so concurrent sweeps agree.
-	startChangeEventRetention(writersCtx, cfg.changeEvents, st, clock.Real{}, writers)
+	startChangeEventRetention(writersCtx, cfg.changeEvents, st, writers)
 	defer finalUsageFlush()
 
 	// §8.6 local chain-head anchoring: with PODIUM_AUDIT_ANCHOR_INTERVAL_SECONDS

@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lennylabs/podium/internal/clock"
 	"github.com/lennylabs/podium/pkg/store"
 )
 
@@ -61,41 +60,42 @@ func TestChangeEventConfigFromEnv(t *testing.T) {
 	}
 }
 
-// sweepCounter counts retention sweeps and can fail them.
+// sweepCounter counts retention sweeps, records the retention each passes to
+// the store, and can fail them.
 type sweepCounter struct {
 	store.Store
-	sweeps atomic.Int64
-	fail   atomic.Bool
+	sweeps    atomic.Int64
+	retention atomic.Int64
+	fail      atomic.Bool
 }
 
-func (s *sweepCounter) DeleteChangeEventsBefore(ctx context.Context, cutoff time.Time) (int, error) {
+func (s *sweepCounter) DeleteExpiredChangeEvents(ctx context.Context, retention time.Duration) (int, error) {
 	s.sweeps.Add(1)
+	s.retention.Store(int64(retention))
 	if s.fail.Load() {
 		return 0, errors.New("sweep refused")
 	}
-	return s.Store.DeleteChangeEventsBefore(ctx, cutoff)
+	return s.Store.DeleteExpiredChangeEvents(ctx, retention)
 }
 
 // Spec: §7.6 (Retention), §13.12 (Shutdown) — the sweep runs at startup and
-// then on its interval, deletes the events recorded more than the retention
-// ago, runs as a background writer the shutdown waits for, and a failed sweep
-// leaves the next one to run.
+// then on its interval with the configured retention, which the store applies
+// against its own clock, runs as a background writer the shutdown waits for,
+// and a failed sweep leaves the next one to run.
 func TestStartChangeEventRetention(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	st := &sweepCounter{Store: store.NewMemory()}
-	now := clock.NewFrozen(time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC))
-	for _, at := range []time.Time{now.Now().Add(-25 * time.Hour), now.Now().Add(-time.Hour)} {
-		if _, err := st.RecordChangeEvent(ctx, store.ChangeEvent{ID: store.NewChangeEventID(), TenantID: "t", Type: "x", RecordedAt: at}); err != nil {
-			t.Fatal(err)
-		}
+	if _, err := st.RecordChangeEvent(ctx, store.ChangeEvent{ID: store.NewChangeEventID(), TenantID: "t", Type: "x"}); err != nil {
+		t.Fatal(err)
 	}
 	writers := &backgroundWriters{}
-	startChangeEventRetention(ctx, changeEventConfig{sweepEvery: 10 * time.Millisecond}, st, now, writers)
+	startChangeEventRetention(ctx, changeEventConfig{sweepEvery: 10 * time.Millisecond}, st, writers)
 	left, _ := st.ListChangeEvents(ctx, "", 0, 0)
-	if len(left) != 1 || !left[0].RecordedAt.Equal(now.Now().Add(-time.Hour)) {
-		t.Fatalf("events after the startup sweep = %+v, want the one recorded an hour ago", left)
+	if st.sweeps.Load() != 1 || time.Duration(st.retention.Load()) != 24*time.Hour || len(left) != 1 {
+		t.Fatalf("startup sweep: %d sweeps, retention %s, %d events left; want one sweep with the 24h default that keeps the fresh event",
+			st.sweeps.Load(), time.Duration(st.retention.Load()), len(left))
 	}
 	st.fail.Store(true)
 	before := st.sweeps.Load()
