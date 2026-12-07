@@ -201,6 +201,15 @@ startupProbe:
   periodSeconds: 10
   failureThreshold: 90
 
+# Readiness probe on /readyz. The registry runs each readiness probe under a
+# 2-second deadline and answers 200 degraded when the object store fails, so a
+# pod stays in the Service for the requests that need no object storage. The
+# timeout has to exceed that deadline: a failing object-store probe can take
+# the whole 2 seconds, so with the kubelet's 1-second default the probe would
+# time out and take every pod out of the Service.
+readinessProbe:
+  timeoutSeconds: 3
+
 nameOverride: ""
 fullnameOverride: ""
 

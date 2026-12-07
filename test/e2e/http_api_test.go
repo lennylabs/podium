@@ -187,10 +187,11 @@ func TestHTTPAPI_HealthzReadOnly(t *testing.T) {
 	}
 }
 
-// spec: §13.9 — /readyz reports ready / read_only / not_ready. A
-// healthy standalone deployment (in-memory store, no object store
-// outage) reports ready→200; the not_ready→503 branch is exercised by
-// the server unit tests, which inject a failing dependency probe.
+// spec: §13.9 — /readyz reports ready / read_only / degraded / not_ready.
+// A healthy standalone deployment reports ready→200. The degraded branch
+// is exercised through the binary in readiness_degraded_test.go, and the
+// not_ready→503 branch by the server unit tests, which inject a failing
+// metadata-store probe.
 func TestHTTPAPI_Readyz(t *testing.T) {
 	srv := startServer(t, apiReg(t))
 	st, body := getRaw(t, srv.BaseURL+"/readyz")
@@ -198,7 +199,6 @@ func TestHTTPAPI_Readyz(t *testing.T) {
 	if apiJSONObj(t, body)["mode"] != "ready" {
 		t.Fatalf("/readyz mode != ready: %s", body)
 	}
-	t.Log("note: /readyz never returns 503 — modeBanner emits no \"not_ready\" state")
 }
 
 // ===== Discovery / load_domain =====================

@@ -79,6 +79,7 @@ type probe struct {
 	} `yaml:"httpGet"`
 	PeriodSeconds    int `yaml:"periodSeconds"`
 	FailureThreshold int `yaml:"failureThreshold"`
+	TimeoutSeconds   int `yaml:"timeoutSeconds"`
 }
 
 // container is a rendered container. The pod-spec pieces the Deployment and
@@ -414,6 +415,30 @@ func TestChart_ExternalDatabaseInstallKeepsItsEnvBlock(t *testing.T) {
 		if envValue(c, key) == "" {
 			t.Errorf("a default install renders no %s", key)
 		}
+	}
+}
+
+// The registry answers /readyz 200 degraded during an object-store outage
+// after a probe deadline of up to 2 seconds, so the readiness probe's
+// timeout has to exceed it: a failing object-store probe can take the whole
+// deadline, so with the kubelet's 1-second default the probe would time out
+// and take every pod out of the Service.
+//
+// Spec: §13.9
+func TestChart_ReadinessProbeOutlastsTheProbeDeadline(t *testing.T) {
+	t.Parallel()
+	c := deploymentContainer(t, render(t, withSigningKey))
+	p := c.ReadinessProbe
+	if p == nil {
+		t.Fatal("the registry container carries no readinessProbe")
+	}
+	if p.HTTPGet.Path != "/readyz" || p.HTTPGet.Port != "http" || p.TimeoutSeconds != 3 {
+		t.Errorf("readinessProbe is %s at port %q with timeoutSeconds %d; want /readyz at port \"http\" with 3",
+			p.HTTPGet.Path, p.HTTPGet.Port, p.TimeoutSeconds)
+	}
+	c = deploymentContainer(t, render(t, withSigningKey, "readinessProbe.timeoutSeconds=5"))
+	if c.ReadinessProbe == nil || c.ReadinessProbe.TimeoutSeconds != 5 {
+		t.Errorf("readinessProbe.timeoutSeconds=5 did not reach the manifest: %+v", c.ReadinessProbe)
 	}
 }
 
