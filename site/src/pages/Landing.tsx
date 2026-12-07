@@ -211,7 +211,7 @@ export function Landing(props: { config: SiteConfig }): React.ReactElement {
                 <div className="l-card-text">
                   {card.body.map((paragraph) => (
                     <p className="l-card-body" key={paragraph}>
-                      {paragraph}
+                      {codeRuns(paragraph)}
                     </p>
                   ))}
                 </div>
@@ -368,6 +368,20 @@ export function Landing(props: { config: SiteConfig }): React.ReactElement {
 }
 
 /** Turns a content link target into an href for this build. */
+/**
+ * codeRuns splits a feature card paragraph on backticks and sets each quoted
+ * run, such as a command name, as inline code.
+ */
+function codeRuns(paragraph: string): React.ReactNode[] {
+  return paragraph.split("`").map((run, index) =>
+    index % 2 === 1 ? (
+      <code key={index}>{run}</code>
+    ) : (
+      <Fragment key={index}>{run}</Fragment>
+    ),
+  );
+}
+
 function resolve(config: SiteConfig, target: LinkTarget): string {
   switch (target.kind) {
     case "doc":

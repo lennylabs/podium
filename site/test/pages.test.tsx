@@ -486,6 +486,14 @@ describe("Landing", () => {
     expect(grid.match(/<svg class="l-dg"/g)).toHaveLength(titles.length);
   });
 
+  it("sets a backtick run of a feature card as inline code", () => {
+    const html = markup(<Landing config={CONFIG} />);
+    const grid = html.slice(html.indexOf('class="l-grid"'), html.indexOf('class="l-deploy"'));
+
+    expect(grid).toContain("<code>podium sync</code>");
+    expect(grid).not.toContain("`");
+  });
+
   it("gives the landing artwork no ids or masks, so no id collides on the page", () => {
     const html = markup(<Landing config={CONFIG} />);
     const svgs = html.match(/<svg[\s\S]*?<\/svg>/g) ?? [];

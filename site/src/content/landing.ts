@@ -91,7 +91,10 @@ export type FeatureCard = {
   /** Two-digit ordinal, shown in mono above the title. */
   number: string;
   title: string;
-  /** One or more paragraphs, rendered 8px apart. */
+  /**
+   * One or more paragraphs, rendered 8px apart. A run between backticks, such
+   * as the command name `podium sync`, is set as inline code.
+   */
   body: string[];
   /** The decorative diagram drawn to the left of the text. */
   diagram: FeatureDiagramKey;
@@ -362,7 +365,7 @@ export const landing: LandingContent = {
         number: "07",
         title: "End-to-end tamper protection",
         body: [
-          "Every artifact and delivery is signed, and the MCP server and podium sync verify it before use. Optionally, your own CI can sign skills too.",
+          "Every artifact and delivery is signed, and the MCP server and `podium sync` verify it before use. Optionally, your own CI can sign skills too.",
         ],
         diagram: "security",
       },
