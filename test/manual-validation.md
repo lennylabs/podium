@@ -168,9 +168,12 @@ repeat.
 - Each scenario binds loopback ports that no other scenario binds. The
   exceptions are the scenarios that run against another scenario's running
   stack: S45 runs on S21's registry, S47 to S50, S55 to S57, S59, and S60 run
-  on S44's, and S52 to S54 run on S51's. The Postgres and MinIO ports that
-  `make services-up` publishes are shared infrastructure rather than a
-  scenario's own bind.
+  on S44's, S52 to S54 run on S51's, and S170 runs on S169's cluster. The
+  Postgres and MinIO ports that `make services-up` publishes are shared
+  infrastructure rather than a scenario's own bind.
+- S169 and S170 bind only `kubectl port-forward` listeners, on 127.0.0.1:8750
+  (the registry Service, for operator requests) and 127.0.0.1:8755 (the
+  in-cluster Git daemon). S170 runs in S169's cluster and shell.
 - `make services-up` runs Compose under the project name `podium`, which the
   `Makefile` sets when `COMPOSE_PROJECT_NAME` is not exported, so a worktree
   and the main checkout manage one stack with the fixed container names
@@ -368,6 +371,13 @@ rm -rf "$WORK"
 | S161 | Keyless author attestation on a private Sigstore instance: a certificate signer verified at ingest and by `podium sync`, `podium verify`, and `podium-mcp` | standalone | none | none | Sigstore staging instance, an OIDC token it accepts, package-index access for `sigstore` |
 | S162 | Keyless author attestation on GitHub Actions: `podium attest init`, the `github-actions` preset, and the `public-good` root at the registry and in `podium sync` | standalone | none | none | a GitHub account that can create a public repository, GitHub Actions, the Sigstore public-good instance and its TUF repository |
 | S163 | `podium-mcp` requires `PODIUM_MATERIALIZE_ROOT`, and `load_artifact` takes no destination | standalone | none | none | none |
+| S164 | Three registries on one store serve one catalog, apply concurrent layer writes and ingest cycles without losing a write, share the SCIM directory, refuse a start without the identity provider while the others serve, and keep session pins per replica | standard (three replicas) | none | none | Postgres and MinIO from `make services-up`, HAProxy (Docker) |
+| S165 | A rolling restart and a rolling binary replacement of three registries under steady traffic fail no request, lose no change event or webhook delivery, flush usage counts, and continue each audit chain | standard (three replicas) | none | none | Postgres and MinIO from `make services-up`, HAProxy (Docker), Go |
+| S166 | A replica killed mid-traffic and mid-ingest leaves the others serving, a later cycle completes the layer, and the usage counts and session pins it held are lost on that replica alone | standard, three replicas | none | none | Docker (Postgres, MinIO, HAProxy), local git |
+| S167 | A Postgres outage, and an object-store outage on top of it, under two replicas: each replica enters and leaves read-only mode on its own, readiness takes both replicas out of rotation and returns them in read-only and degraded mode, and both recover without a restart | standard, two replicas | none | none | Docker (Postgres, MinIO, HAProxy) |
+| S168 | An identity-provider outage under two replicas: each replica verifies against its cached keys for the grace period and then treats callers as anonymous, a replica restarted during the outage refuses to start, both recover, and a SCIM push and a browser sign-in cross replicas | standard, two replicas | none | none | Keycloak (Docker) + mkcert CA, Docker (Postgres, MinIO) |
+| S169 | A three-replica Helm release fails no request through a rolling restart, a pod deletion, an image upgrade, a node drain, and a binary rollback, and a release that drops the identity provider stalls with the old pods serving | standard (Kubernetes) | none | none | kind (four nodes), helm v4, kubectl, Docker, git, python3 |
+| S170 | Argo CD drives an install, the 0.7.0 to 0.8.0 floor upgrade onto the chart's stop and disruption values, an image upgrade, a signing-key rotation, and a revert from Git, fails no request in the rolls, and applies the manifests `helm template` renders | standard (Kubernetes) | none | none | S169's cluster, Argo CD v3.1.8 core manifest, helm v4, kubectl, Docker, git |
 | S171 | A stopping replica drops out of readiness before it closes its listener, so a rolling restart and a rolling binary replacement behind a load balancer fail no request | standard | none | none | Postgres (Docker), HAProxy (Docker) |
 | S172 | The Helm chart's disruption controls keep a rollout, an image upgrade, a concurrent node drain, and a pod deletion request-clean | standard | none | none | kind, Helm, Docker |
 | S173 | Three registries on one store share webhook receivers, deliver each other's events, finish a killed registry's deliveries, and close a debounce window once | standard | none | none | Docker: the `make services-up` Postgres and an HAProxy container |
@@ -22807,6 +22817,3314 @@ the public-good transparency log.
 
 ```bash
 kill "$SRV" 2>/dev/null; wait "$SRV" 2>/dev/null
+rm -rf "$WORK"
+```
+
+---
+
+## S164: Three registries on one store serve one catalog, apply concurrent layer writes and ingest cycles without losing a write, share the SCIM directory, refuse a start without the identity provider while the others serve, and keep session pins per replica
+
+**Goal.** Validate that three registry processes on one Postgres database and
+one MinIO bucket, behind a load balancer, behave as one registry for reads and
+for writes, and that the state the specification keeps per process stays per
+process.
+
+**Covers.** Stateless replicas over one store (§13.1), concurrent writes of a
+layer (§7.3.1 *Concurrent writes of a layer*), ingest claims across replicas
+(§7.3.1 *Removed artifacts*), the SCIM directory in the metadata store
+(§6.3.1), the identity-provider removal guard beside surviving replicas
+(§13.2.3), and per-replica session pins (§4.7.6). S176 covers the search
+rate limit and the audit-volume cap across replicas, S173 the webhook
+receivers, and S179 the change-event stream, so this scenario leaves them out.
+
+**Why by hand.** The automated suites run one process per store, or two
+processes started by one test binary. This scenario runs three separately
+started registries behind HAProxy and sends the concurrent requests from the
+shell, so each write lands on a different process.
+
+**Prerequisites.** Docker with the `make services-up` stack (Postgres on 5432
+and MinIO on 9000), the `haproxy` and `pgsty/mc` images that the steps name by
+digest, `git` 2.28 or later, `jq`, and `uuidgen`. Skip if any is absent. The
+scenario creates its own database and bucket in that stack and removes both at
+the end. The registries bind 127.0.0.1:8702, 127.0.0.1:8703, and
+127.0.0.1:8704, and HAProxy binds 127.0.0.1:8711 and its statistics page
+127.0.0.1:8701. On macOS, HAProxy runs in a container that reaches the
+registries through `host.docker.internal`. On Linux, it runs on the host
+network.
+
+**Steps.**
+
+1. Run the isolation block. Create the database and the bucket, export the
+   store and identity settings, and write one signing key file that every
+   registry reads.
+
+   ```bash
+   (cd "$PODIUM_REPO" && make services-up)
+   until docker exec podium-postgres pg_isready -U podium -d podium -q; do sleep 1; done
+   until curl -sf -o /dev/null http://127.0.0.1:9000/minio/health/ready; do sleep 1; done
+   export SFX="$$"
+   export PGDB="podium_s164_$SFX" BUCKET="s164-$SFX" LB="podium-s164-lb-$SFX"
+   docker exec podium-postgres createdb -U podium "$PGDB"
+   docker run --rm --network container:podium-minio --entrypoint /bin/sh \
+     pgsty/mc:RELEASE.2026-09-16T00-00-00Z@sha256:cfc83108c3abb371f8fb84d99c1fdc88f8c237e022409b0081fb7c0a3be634dd \
+     -c "mc alias set m http://127.0.0.1:9000 minioadmin minioadmin > /dev/null && mc mb m/$BUCKET"
+   unset PODIUM_SQLITE_PATH PODIUM_FILESYSTEM_ROOT
+   export PODIUM_REGISTRY_STORE=postgres PODIUM_OBJECT_STORE=s3 PODIUM_NO_EMBEDDINGS=true
+   export PODIUM_POSTGRES_DSN="postgres://podium:podium@127.0.0.1:5432/$PGDB?sslmode=disable"
+   export PODIUM_S3_ENDPOINT=http://127.0.0.1:9000 PODIUM_S3_BUCKET="$BUCKET" PODIUM_S3_REGION=us-east-1 \
+     PODIUM_S3_ACCESS_KEY_ID=minioadmin PODIUM_S3_SECRET_ACCESS_KEY=minioadmin PODIUM_S3_FORCE_PATH_STYLE=true
+   export PODIUM_IDENTITY_PROVIDER=trusted-headers PODIUM_TRUSTED_PROXY_SECRET="s164-proxy-$SFX" \
+     PODIUM_BOOTSTRAP_ADMINS=alice@acme.com PODIUM_SCIM_TOKENS="s164-scim-$SFX"
+   podium admin signing-key generate --key-file "$PODIUM_SIGN_KEY_PATH" > /dev/null
+   ```
+
+   **Expect.** `mc mb` prints `Bucket created successfully`. Every registry
+   names the same `PODIUM_SIGN_KEY_PATH`, because a registry with signing on
+   and more than one replica refuses to start without it (§13.12 *Signing*).
+
+2. Author two Git repositories: `team`, with 50 skills, a skill whose resource
+   is larger than the 256 KiB inline cutoff, and a skill for the session-pin
+   step, and `fin`, with one skill that the registration in step 4 restricts
+   to the `finance` group.
+
+   ```bash
+   skill() {  # skill <dir> <description> <version>
+     mkdir -p "$1"
+     printf -- '---\nname: %s\ndescription: "%s"\nmetadata:\n  version: "%s"\n---\n\n# %s\n\nFollow the steps in order.\n' \
+       "${1##*/}" "$2" "$3" "${1##*/}" > "$1/SKILL.md"
+   }
+   commit() { git -C "$1" add -A && git -C "$1" -c user.email=alice@acme.com -c user.name=alice commit -q -m "$2"; }
+   git init -q -b main "$WORK/team"
+   for i in $(seq -w 1 50); do skill "$WORK/team/ops/s$i" "Runbook step $i for the operations team." 0.1.0; done
+   skill "$WORK/team/ops/big" "Quarterly report template." 0.1.0
+   head -c 300000 /dev/urandom | base64 > "$WORK/team/ops/big/template.txt"
+   skill "$WORK/team/ops/pinned" "Session pin probe." 0.1.0
+   commit "$WORK/team" v1
+   git init -q -b main "$WORK/fin"
+   skill "$WORK/fin/fin/ledger" "Close the monthly ledger." 0.1.0
+   commit "$WORK/fin" v1
+   ```
+
+3. Start the three registries at the same moment on the new database, and
+   start HAProxy in front of them. `start` gives each registry its own `HOME`,
+   audit file, and log. HAProxy checks `GET /readyz` every second, retries no
+   request, and names the replica that answered in an `X-Podium-Replica`
+   response header.
+
+   ```bash
+   start() {  # start <name> <port> [VAR=value ...]
+     n="$1" p="$2"; shift 2
+     mkdir -p "$WORK/home-$n"
+     [ -f "$WORK/$n.log" ] && mv "$WORK/$n.log" "$WORK/$n.prev.log"
+     env HOME="$WORK/home-$n" PODIUM_AUDIT_LOG_PATH="$WORK/audit-$n.log" "$@" \
+       podium serve --strict --bind "127.0.0.1:$p" >> "$WORK/$n.log" 2>&1 &
+     eval "PID_$n=\$!"
+   }
+   alive() { eval "server_alive \"\$PID_$1\" \"$WORK/$1.log\""; }
+   start a 8702; start b 8703; start c 8704
+   alive a && alive b && alive c && echo "three registries serving"
+   grep -c -i -E 'duplicate key|deadlock|SQLSTATE' "$WORK/a.log" "$WORK/b.log" "$WORK/c.log"
+   if [ "$(uname)" = Linux ]; then HOSTADDR=127.0.0.1 LBBIND=127.0.0.1; else HOSTADDR=host.docker.internal LBBIND=; fi
+   cat > "$WORK/haproxy.cfg" <<EOF
+   global
+     log stdout format raw local0
+   defaults
+     mode http
+     log global
+     option httplog
+     timeout connect 2s
+     timeout client 60s
+     timeout server 60s
+     retries 0
+   frontend s164
+     bind ${LBBIND}:8711
+     default_backend replicas
+   backend replicas
+     balance roundrobin
+     option httpchk GET /readyz
+     http-check expect status 200
+     default-server inter 1s fall 2 rise 2
+     http-response set-header X-Podium-Replica %s
+     server a $HOSTADDR:8702 check
+     server b $HOSTADDR:8703 check
+     server c $HOSTADDR:8704 check
+   listen stats
+     bind ${LBBIND}:8701
+     stats enable
+     stats uri /
+   EOF
+   HAPROXY_IMAGE=haproxy:3.0@sha256:ed8cd8bb21e0ee0a5196aa97c5c3077f57a9213a4fd2d3a1b196486e25a65c1c
+   if [ "$(uname)" = Linux ]; then
+     docker run -d --name "$LB" --network host -v "$WORK/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro" "$HAPROXY_IMAGE" > /dev/null
+   else
+     docker run -d --name "$LB" -p 127.0.0.1:8711:8711 -p 127.0.0.1:8701:8701 \
+       -v "$WORK/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro" "$HAPROXY_IMAGE" > /dev/null
+   fi
+   sleep 3
+   for i in 1 2 3; do curl -s -o /dev/null -D - http://127.0.0.1:8711/healthz | tr -d '\r' | grep -i '^x-podium-replica'; done
+   ```
+
+   **Expect.** `three registries serving`, three counts of `0` for the
+   database errors, and three `X-Podium-Replica` lines that name `a`, `b`,
+   and `c`, so HAProxy found every replica ready. The race of the three starts
+   on a new database extends S157 to three processes and a verified identity
+   provider (§13.4 *Key migrations*).
+
+4. Register both layers through replica A as `alice`, the bootstrap admin, run
+   an ingest of each through A, and load an inline artifact, the artifact with
+   the large resource, and the restricted artifact through each replica and
+   through HAProxy.
+
+   ```bash
+   A=http://127.0.0.1:8702 B=http://127.0.0.1:8703 C=http://127.0.0.1:8704 LBURL=http://127.0.0.1:8711
+   CT="Content-Type: application/json"
+   SEC="X-Podium-Proxy-Secret: $PODIUM_TRUSTED_PROXY_SECRET"
+   as_alice() { curl -s -H "$SEC" -H "X-Podium-User-Sub: alice@acme.com" -H "X-Podium-User-Groups: finance" "$@"; }
+   as_bob() { curl -s -H "$SEC" -H "X-Podium-User-Sub: bob@acme.com" "$@"; }
+   as_alice -H "$CT" -X POST "$A/v1/layers" \
+     -d "{\"id\":\"team\",\"source_type\":\"git\",\"repo\":\"file://$WORK/team\",\"ref\":\"main\",\"public\":true}" | jq -c '{id: .layer.id, code}'
+   as_alice -H "$CT" -X POST "$A/v1/layers" \
+     -d "{\"id\":\"fin\",\"source_type\":\"git\",\"repo\":\"file://$WORK/fin\",\"ref\":\"main\",\"groups\":[\"finance\"]}" | jq -c '{id: .layer.id, code}'
+   for l in team fin; do as_alice -X POST "$A/v1/layers/reingest?id=$l" | jq -c --arg l "$l" '{layer: $l, superseded, rejected: (.rejected|length), code}'; done
+   for id in ops/s01 ops/big fin/ledger; do
+     for u in "$A" "$B" "$C" "$LBURL"; do
+       as_alice -D "$WORK/hdr" -o "$WORK/body" "$u/v1/load_artifact?id=$id"
+       echo "$id $(jq -r '[.version, .content_hash, .layer] | join(" ")' "$WORK/body") $(tr -d '\r' < "$WORK/hdr" | awk -F': ' 'tolower($1)=="etag" {print $2}')"
+     done
+   done | sort | uniq -c
+   ```
+
+   **Expect.** Both registrations print their layer ID with a `null` code, and
+   both ingests print `"superseded":false` with no rejected artifact. The load
+   listing prints three lines, one per artifact, each with the count `4`: the
+   four loads of an artifact return one `version`, one `content_hash`, one
+   `layer`, and one `ETag`, whichever replica served them (§13.1; the HTTP
+   reference's *Revalidation* derives the entity tag from the served row). A
+   count below `4` means a replica served another row.
+
+5. Send 20 rounds of three concurrent writes of the `team` layer, each to a
+   different replica: an update of `groups` through A, an update of
+   `force_push_policy` through B, and a reorder through C. After each round,
+   read the layer back through C and check that every write answered `200`
+   left its value.
+
+   ```bash
+   cfg_events() { cat "$WORK"/audit-?.log | grep -c '"type":"layer.config_changed"'; }
+   before=$(cfg_events); ok=0
+   for i in $(seq 1 20); do
+     if [ $((i % 2)) -eq 1 ]; then fpp=strict ord='["fin","team"]' first=fin; else fpp=tolerant ord='["team","fin"]' first=team; fi
+     as_alice -o "$WORK/wa" -w '%{http_code}' -H "$CT" -X POST "$A/v1/layers/update?id=team" -d "{\"groups\":[\"round-$i\"]}" > "$WORK/sa" & P1=$!
+     as_alice -o "$WORK/wb" -w '%{http_code}' -H "$CT" -X POST "$B/v1/layers/update?id=team" -d "{\"force_push_policy\":\"$fpp\"}" > "$WORK/sb" & P2=$!
+     as_alice -o "$WORK/wc" -w '%{http_code}' -H "$CT" -X POST "$C/v1/layers/reorder" -d "{\"order\":$ord}" > "$WORK/sc" & P3=$!
+     wait "$P1" "$P2" "$P3"
+     sa=$(cat "$WORK/sa") sb=$(cat "$WORK/sb") sc=$(cat "$WORK/sc")
+     for s in "$sa" "$sb" "$sc"; do [ "$s" = 200 ] && ok=$((ok + 1)); done
+     as_alice "$C/v1/layers" > "$WORK/list"
+     g=$(jq -r '.layers[] | select(.id=="team") | .groups | join(",")' "$WORK/list")
+     f=$(jq -r '.layers[] | select(.id=="team") | .force_push_policy' "$WORK/list")
+     o=$(jq -r '[.layers[] | select(.id=="team" or .id=="fin")] | sort_by(.order) | .[0].id' "$WORK/list")
+     verdict=ok
+     [ "$sa" = 200 ] && [ "$g" != "round-$i" ] && verdict="LOST groups"
+     [ "$sb" = 200 ] && [ "$f" != "$fpp" ] && verdict="LOST force_push_policy"
+     [ "$sc" = 200 ] && [ "$o" != "$first" ] && verdict="LOST order"
+     echo "round $i: update-groups=$sa update-policy=$sb reorder=$sc -> $verdict"
+     for w in wa wb wc; do jq -r 'select(.code) | "  \(.code): \(.message)"' "$WORK/$w"; done
+   done
+   echo "200 answers: $ok; new layer.config_changed records: $(( $(cfg_events) - before ))"
+   ```
+
+   **Expect.** Each round prints `-> ok`. Every status is `200`, or `503`
+   followed by a `registry.unavailable` line, in which case that write stored
+   nothing. A `LOST` verdict is the defect: a write answered `200` whose value
+   another replica's concurrent write replaced with the value it read earlier
+   (§7.3.1 *Concurrent writes of a layer*; the HTTP reference's *Concurrent
+   layer writes*). The last line prints the same number twice, because every
+   write answered `200` changed the stored layer and records one
+   `layer.config_changed` record in the audit file of the replica that served
+   it, and a `503` records none (§7.3.1 *The layer lifecycle event follows
+   what the write changed*).
+
+6. Change every skill of `team`, commit, and run two ingests of `team` at the
+   same moment, one through A and one through C. Then commit a second change
+   and run three rounds in which an ingest through A starts first and an
+   ingest through B follows it by a tenth of a second.
+
+   ```bash
+   bump() {  # bump <version>
+     for i in $(seq -w 1 50); do skill "$WORK/team/ops/s$i" "Runbook step $i for the operations team." "$1"; done
+     commit "$WORK/team" "skills $1"
+   }
+   reingest_pair() {  # reingest_pair <first url> <second url> <delay>
+     as_alice -X POST "$1/v1/layers/reingest?id=team" > "$WORK/r1.json" & Q1=$!
+     sleep "$3"
+     as_alice -X POST "$2/v1/layers/reingest?id=team" > "$WORK/r2.json" & Q2=$!
+     wait "$Q1" "$Q2"
+     jq -c '{superseded, removed: (.removed|length), rejected: (.rejected|length), conflicts: (.conflicts|length), code}' "$WORK/r1.json" "$WORK/r2.json"
+   }
+   served() {  # served <version>: count the skills each replica serves at that version
+     for u in "$A" "$B" "$C"; do
+       n=0
+       for i in $(seq -w 1 50); do [ "$(as_alice "$u/v1/load_artifact?id=ops/s$i" | jq -r .version)" = "$1" ] && n=$((n + 1)); done
+       echo "$u: $n of 50 at $1"
+     done
+   }
+   last_ref() { as_alice "$1/v1/layers" | jq -r '.layers[] | select(.id=="team") | .last_ingested_ref'; }
+   bump 0.2.0
+   reingest_pair "$A" "$C" 0
+   echo "head $(git -C "$WORK/team" rev-parse HEAD) recorded $(last_ref "$B")"
+   served 0.2.0
+   for r in 3 4 5; do
+     bump "0.$r.0"
+     reingest_pair "$A" "$B" 0.1
+     echo "head $(git -C "$WORK/team" rev-parse HEAD) recorded $(last_ref "$C")"
+   done
+   served 0.5.0
+   ```
+
+   **Expect.** Every ingest response prints `"code":null` with no removed,
+   rejected, or conflicting artifact, because a second cycle of the same commit
+   stores the same rows. A response that prints `"superseded":true` is a
+   cycle that a later claim of the layer on another replica stopped (§7.3.1
+   *Removed artifacts*: a later claim supersedes an earlier one across
+   replicas that share the store). After each round the `head` and the
+   `recorded` commit are equal, and every replica serves all 50 skills at the
+   version of the last commit: `50 of 50 at 0.2.0` after the first round and
+   `50 of 50 at 0.5.0` at the end. Record how many responses printed
+   `"superseded":true`; the count depends on timing, and the specification
+   fixes no number.
+
+7. Create a SCIM user and a group through A's receiver and read both through B
+   and C. Then create ten more users and add each to the group in a concurrent
+   `PATCH`, the odd ones through B and the even ones through C.
+
+   ```bash
+   SCIM="Authorization: Bearer $PODIUM_SCIM_TOKENS" SCT="Content-Type: application/scim+json"
+   scim() { curl -s -H "$SCIM" -H "$SCT" "$@"; }
+   new_user() { scim -X POST "$1/scim/v2/Users" -d "{\"schemas\":[\"urn:ietf:params:scim:schemas:core:2.0:User\"],\"userName\":\"$2\",\"active\":true}" | jq -r .id; }
+   U0=$(new_user "$A" carol@acme.com)
+   G_ID=$(scim -X POST "$A/scim/v2/Groups" \
+     -d "{\"schemas\":[\"urn:ietf:params:scim:schemas:core:2.0:Group\"],\"displayName\":\"payments\",\"members\":[{\"value\":\"$U0\"}]}" | jq -r .id)
+   for u in "$B" "$C"; do
+     echo "$u: $(scim "$u/scim/v2/Users/$U0" | jq -r .userName) $(scim "$u/scim/v2/Groups/$G_ID" | jq -r '.displayName + " members=" + (.members|length|tostring)')"
+   done
+   for i in $(seq 1 10); do new_user "$A" "dave$i@acme.com" > "$WORK/u$i"; done
+   : > "$WORK/pids"
+   for i in $(seq 1 10); do
+     if [ $((i % 2)) -eq 1 ]; then u="$B"; else u="$C"; fi
+     scim -o /dev/null -D "$WORK/p$i.hdr" -X PATCH "$u/scim/v2/Groups/$G_ID" \
+       -d "{\"schemas\":[\"urn:ietf:params:scim:api:messages:2.0:PatchOp\"],\"Operations\":[{\"op\":\"add\",\"path\":\"members\",\"value\":[{\"value\":\"$(cat "$WORK/u$i")\"}]}]}" &
+     echo $! >> "$WORK/pids"
+   done
+   wait $(cat "$WORK/pids")
+   scim "$A/scim/v2/Groups/$G_ID" | jq -r '.members[].value' > "$WORK/members"
+   for i in $(seq 1 10); do
+     st=$(head -n 1 "$WORK/p$i.hdr" | awk '{print $2}')
+     ra=$(tr -d '\r' < "$WORK/p$i.hdr" | awk -F': ' 'tolower($1)=="retry-after" {print $2}')
+     in=$(grep -c -x "$(cat "$WORK/u$i")" "$WORK/members")
+     echo "patch $i: status=$st retry-after=${ra:-none} member=$in"
+   done
+   echo "members: $(wc -l < "$WORK/members" | tr -d ' ')"
+   ```
+
+   **Expect.** B and C each print `carol@acme.com payments members=1`, so a
+   user and a group written through A are read through the other replicas
+   (§6.3.1: the directory lives in the metadata store). Each `PATCH` prints
+   `status=200 ... member=1`, or `status=503` with a `retry-after` value and
+   `member=0`, and the final count is one more than the number of `200`
+   answers. A `200` with `member=0` is the defect: a membership another
+   replica's concurrent write dropped (*Concurrent `PUT` and `PATCH`
+   requests* in the groups guide).
+
+8. Stop C and start it again without the identity provider. While it is
+   refused, load the restricted artifact through A and B as `alice`, as `bob`,
+   and with no identity, and compare a dump of the store taken before and
+   after the refused start. The dump leaves out the tables that A and B write
+   in the background while they run: the usage counts, the audit-volume
+   counts, and the claims of the background passes. Then start C with the
+   provider again.
+
+   ```bash
+   kill "$PID_c"; wait "$PID_c" 2>/dev/null
+   dump() {
+     docker exec podium-postgres pg_dump -U podium -a --exclude-table-data='*.usage_daily' \
+       --exclude-table-data='*.audit_volume_daily' --exclude-table-data='*.background_passes' -d "$PGDB" |
+       grep -v -E '^(--|\\(un)?restrict )' > "$1"
+   }
+   dump "$WORK/dump1"
+   env -u PODIUM_IDENTITY_PROVIDER HOME="$WORK/home-c" PODIUM_AUDIT_LOG_PATH="$WORK/audit-c.log" \
+     podium serve --strict --bind 127.0.0.1:8704 > "$WORK/c-refused.log" 2>&1
+   echo "refused start exit=$?"
+   grep -o 'config\.identity_provider_removed.*' "$WORK/c-refused.log" | cut -c1-200
+   dump "$WORK/dump2"
+   for u in "$A" "$B"; do
+     echo "$u alice=$(as_alice -o /dev/null -w '%{http_code}' "$u/v1/load_artifact?id=fin/ledger") bob=$(as_bob -o /dev/null -w '%{http_code}' "$u/v1/load_artifact?id=fin/ledger") anonymous=$(curl -s -o /dev/null -w '%{http_code}' "$u/v1/load_artifact?id=fin/ledger")"
+   done
+   cmp -s "$WORK/dump1" "$WORK/dump2" && echo "store unchanged" || echo "STORE CHANGED"
+   diff "$WORK/dump1" "$WORK/dump2" | head -n 20
+   start c 8704; alive c
+   echo "C alice=$(as_alice -o /dev/null -w '%{http_code}' "$C/v1/load_artifact?id=fin/ledger")"
+   ```
+
+   **Expect.** The refused start prints a non-zero exit and a
+   `config.identity_provider_removed` message stating that the registry
+   previously ran with verified identity. A and B each print `alice=200
+   bob=404 anonymous=404`: the replicas that still run with the provider keep
+   their verifier and their layer visibility. `store unchanged` follows,
+   because the refused process writes nothing to the metadata store (§13.2.3;
+   the upgrade notes' *Start without the identity provider a registry ran
+   with*). After the
+   restart with the provider, C prints `alice=200`.
+
+9. As `alice`, load `ops/pinned` on A in a new session, ingest a new version
+   of it through B, and load it again: in the same session on A, in the same
+   session on B, in a second session on A, with a layer qualifier in the first
+   session on A, and once more in the first session on A.
+
+   ```bash
+   S1=$(uuidgen | tr 'A-Z' 'a-z') S2=$(uuidgen | tr 'A-Z' 'a-z')
+   pin() { as_alice "$1/v1/load_artifact?id=ops/pinned&session_id=$2$3" | jq -r '.version + " " + .layer'; }
+   echo "A session 1:              $(pin "$A" "$S1")"
+   skill "$WORK/team/ops/pinned" "Session pin probe." 0.2.0; commit "$WORK/team" "pinned 0.2.0"
+   as_alice -X POST "$B/v1/layers/reingest?id=team" | jq -c '{superseded, code}'
+   echo "A session 1 after ingest: $(pin "$A" "$S1")"
+   echo "B session 1:              $(pin "$B" "$S1")"
+   echo "A session 2:              $(pin "$A" "$S2")"
+   echo "A session 1, layer=team:  $(pin "$A" "$S1" '&layer=team')"
+   echo "A session 1 again:        $(pin "$A" "$S1")"
+   ```
+
+   **Expect.** The lines print `0.1.0 team`, `0.1.0 team`, `0.2.0 team`,
+   `0.2.0 team`, `0.2.0 team`, and `0.1.0 team`. The session keeps its
+   snapshot on the replica that recorded it, a lookup on another replica
+   resolves `latest` there, a new session resolves `latest` afresh, and a
+   layer-qualified load resolves within the named layer without reusing or
+   recording the pin (§4.7.6; §13.1).
+
+**Cleanup.**
+
+```bash
+kill "$PID_a" "$PID_b" "$PID_c" 2>/dev/null; wait "$PID_a" "$PID_b" "$PID_c" 2>/dev/null
+docker rm -f "$LB" > /dev/null
+docker exec podium-postgres dropdb -U podium "$PGDB"
+docker run --rm --network container:podium-minio --entrypoint /bin/sh \
+  pgsty/mc:RELEASE.2026-09-16T00-00-00Z@sha256:cfc83108c3abb371f8fb84d99c1fdc88f8c237e022409b0081fb7c0a3be634dd \
+  -c "mc alias set m http://127.0.0.1:9000 minioadmin minioadmin > /dev/null && mc rb --force m/$BUCKET"
+rm -rf "$WORK"
+```
+
+---
+
+## S165: A rolling restart and a rolling binary replacement of three registries under steady traffic fail no request, lose no change event or webhook delivery, flush usage counts, and continue each audit chain
+
+**Goal.** Validate what an operator sees when each of three registries behind
+a load balancer that probes `/readyz` is stopped and started again in turn,
+first with the same binary and then with a binary that differs only in its
+version, while clients load artifacts, an ingest loop runs, change-event
+subscribers are connected, and a webhook receiver is registered. No request
+fails, a subscriber that resumes through the load balancer loses no event, the
+receiver gets every event, usage counts reach the store, and each audit chain
+continues.
+
+**Covers.** Rolling restarts behind a load balancer (§13.12 *Shutdown*), the
+end of change-event streams when the drain delay begins and the resume after a
+reconnect (§7.6), webhook receivers and deliveries shared by the replicas
+(§7.3.2), the usage flush on a graceful shutdown (§8.7), per-process audit
+chains continued from each replica's file (§8.3), mixed-version replicas
+during a roll (the upgrading guide's *Mixed-version replicas*), and a
+schema-only binary upgrade without a separate migration step (§13.4). S171
+covers the drain itself (the `/readyz` answer while draining, `Connection:
+close`, and the drain log line), S173 covers the webhook claims, retries, and
+debounce windows across a killed or stopped replica, and S179 covers the
+resume after a hard kill and the retention; this scenario runs them together
+under one mixed load.
+
+**Why by hand.** No automated test sends traffic through a load balancer while
+replicas stop and start with subscribers, an ingest loop, and a webhook
+receiver attached. The outcome depends on a real load balancer's health
+checks, and an operator reads it beside the logs of each stop.
+
+**Prerequisites.** Docker with the `make services-up` stack (Postgres on 5432
+and MinIO on 9000), the `haproxy` and `pgsty/mc` images that the steps name by
+digest, `git` 2.28 or later, `jq`, `openssl`, `python3`, Go to build the
+second binary, and `curl` 7.84 or later for the `%header{}` write-out
+variable. Skip if any is absent. The scenario creates its own database and
+bucket in that stack and removes both at the end. The registries bind
+127.0.0.1:8705, 127.0.0.1:8706, and 127.0.0.1:8707. HAProxy binds
+127.0.0.1:8708 and its statistics page 127.0.0.1:8709. A TLS webhook listener
+binds 127.0.0.1:8710, and the registries trust its self-signed certificate
+through `SSL_CERT_FILE` as in S86. The scenario runs for about 10 minutes.
+
+**Steps.**
+
+1. Run the isolation block. Create the database and the bucket, export the
+   store, identity, and webhook settings, write one signing key file, and
+   build a second `podium` binary from the same tree whose version is the
+   first binary's version with `+ha.b` appended. Build metadata does not
+   change a version's precedence, and the binary carries no schema change, so
+   replacing one binary with the other is a rolling upgrade that crosses no
+   migration.
+
+   ```bash
+   (cd "$PODIUM_REPO" && make services-up)
+   until docker exec podium-postgres pg_isready -U podium -d podium -q; do sleep 1; done
+   until curl -sf -o /dev/null http://127.0.0.1:9000/minio/health/ready; do sleep 1; done
+   export SFX="$$"
+   export PGDB="podium_s165_$SFX" BUCKET="s165-$SFX" LB="podium-s165-lb-$SFX"
+   docker exec podium-postgres createdb -U podium "$PGDB"
+   docker run --rm --network container:podium-minio --entrypoint /bin/sh \
+     pgsty/mc:RELEASE.2026-09-16T00-00-00Z@sha256:cfc83108c3abb371f8fb84d99c1fdc88f8c237e022409b0081fb7c0a3be634dd \
+     -c "mc alias set m http://127.0.0.1:9000 minioadmin minioadmin > /dev/null && mc mb m/$BUCKET"
+   unset PODIUM_SQLITE_PATH PODIUM_FILESYSTEM_ROOT
+   export PODIUM_REGISTRY_STORE=postgres PODIUM_OBJECT_STORE=s3 PODIUM_NO_EMBEDDINGS=true
+   export PODIUM_POSTGRES_DSN="postgres://podium:podium@127.0.0.1:5432/$PGDB?sslmode=disable"
+   export PODIUM_S3_ENDPOINT=http://127.0.0.1:9000 PODIUM_S3_BUCKET="$BUCKET" PODIUM_S3_REGION=us-east-1 \
+     PODIUM_S3_ACCESS_KEY_ID=minioadmin PODIUM_S3_SECRET_ACCESS_KEY=minioadmin PODIUM_S3_FORCE_PATH_STYLE=true
+   export PODIUM_IDENTITY_PROVIDER=trusted-headers PODIUM_TRUSTED_PROXY_SECRET="s165-proxy-$SFX" \
+     PODIUM_BOOTSTRAP_ADMINS=alice@acme.com PODIUM_WEBHOOK_ALLOWED_TARGETS=127.0.0.1/32 \
+     PODIUM_USAGE_FLUSH_INTERVAL=1h
+   podium admin signing-key generate --key-file "$PODIUM_SIGN_KEY_PATH" > /dev/null
+   VER=$(podium version | awk '{print $2}')
+   go -C "$PODIUM_REPO" build -ldflags "-X github.com/lennylabs/podium/internal/buildinfo.Version=$VER+ha.b" \
+     -o "$WORK/bin-b/podium" ./cmd/podium
+   podium version; "$WORK/bin-b/podium" version
+   podium config show --server | grep -E '^shutdown\.'
+   ```
+
+   **Expect.** The second `version` line prints the version of the first
+   line with `+ha.b` appended. The last command prints `shutdown.drain_delay`
+   with `5s` and `shutdown.timeout` with `15s`: a registry on Postgres drains
+   for 5 seconds by default.
+
+2. Start the webhook listener. It verifies the `X-Podium-Signature` of every
+   delivery with the receiver's secret and prints one `EV` line per event it
+   carries, with the `X-Podium-Delivery-Id`, the signature check, the event
+   type, and a digest of the whole event body, so a delivery that arrives
+   twice prints the same delivery ID and digest twice.
+
+   ```bash
+   openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=127.0.0.1" \
+     -addext "subjectAltName=IP:127.0.0.1" -keyout "$WORK/sink.key" -out "$WORK/sink.pem" 2> /dev/null
+   cat > "$WORK/sink.py" <<'EOF'
+   import hashlib, hmac, http.server, json, ssl, sys
+   port, cert, key, secret = int(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4].encode()
+   class H(http.server.BaseHTTPRequestHandler):
+       def do_POST(self):
+           body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+           want = "sha256=" + hmac.new(secret, body, hashlib.sha256).hexdigest()
+           sig = "ok" if hmac.compare_digest(want, self.headers.get("X-Podium-Signature", "")) else "BAD"
+           d = json.loads(body)
+           for e in d.get("events", [d]):
+               digest = hashlib.sha256(json.dumps(e, sort_keys=True).encode()).hexdigest()[:16]
+               print("EV", self.headers.get("X-Podium-Delivery-Id", "-"), "sig=" + sig, e["event"], digest, flush=True)
+           self.send_response(200); self.end_headers()
+       def log_message(self, *args):
+           pass
+   srv = http.server.HTTPServer(("127.0.0.1", port), H)
+   ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+   ctx.load_cert_chain(cert, key)
+   srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
+   srv.serve_forever()
+   EOF
+   python3 "$WORK/sink.py" 8710 "$WORK/sink.pem" "$WORK/sink.key" r1-secret > "$WORK/r1.log" 2>&1 &
+   SINK1=$!
+   ```
+
+3. Author the `team` repository with 50 skills, a skill whose resource is
+   larger than the 256 KiB inline cutoff, and a skill that only step 6 loads.
+   Start the three registries and HAProxy, register receiver R1 for
+   `layer.ingested` and `artifact.published` through HAProxy, list the
+   receivers through each registry, and register and ingest the layer through
+   A. HAProxy checks `GET /readyz` every second, marks a server down after 2
+   failed checks, retries a failed connection up to 3 times on the same
+   server, and names the replica that answered in an `X-Podium-Replica`
+   response header.
+
+   ```bash
+   skill() {  # skill <dir> <description> <version>
+     mkdir -p "$1"
+     printf -- '---\nname: %s\ndescription: "%s"\nmetadata:\n  version: "%s"\n---\n\n# %s\n\nFollow the steps in order.\n' \
+       "${1##*/}" "$2" "$3" "${1##*/}" > "$1/SKILL.md"
+   }
+   commit() { git -C "$1" add -A && git -C "$1" -c user.email=alice@acme.com -c user.name=alice commit -q -m "$2"; }
+   bump() {  # bump <version>
+     for i in $(seq -w 1 50); do skill "$WORK/team/ops/s$i" "Runbook step $i for the operations team." "$1"; done
+     commit "$WORK/team" "skills $1"
+   }
+   git init -q -b main "$WORK/team"
+   skill "$WORK/team/ops/big" "Quarterly report template." 0.1.0
+   head -c 300000 /dev/urandom | base64 > "$WORK/team/ops/big/template.txt"
+   skill "$WORK/team/ops/usage" "Usage count probe." 0.1.0
+   bump 0.1.0
+   SERVE_BIN=podium
+   start() {  # start <name> <port>
+     n="$1" p="$2"
+     mkdir -p "$WORK/home-$n"
+     [ -f "$WORK/$n.log" ] && cat "$WORK/$n.log" >> "$WORK/$n.prev.log"
+     HOME="$WORK/home-$n" PODIUM_AUDIT_LOG_PATH="$WORK/audit-$n.log" SSL_CERT_FILE="$WORK/sink.pem" \
+       "$SERVE_BIN" serve --strict --bind "127.0.0.1:$p" > "$WORK/$n.log" 2>&1 &
+     eval "PID_$n=\$!"
+   }
+   alive() { eval "server_alive \"\$PID_$1\" \"$WORK/$1.log\""; }
+   port() { case "$1" in a) echo 8705 ;; b) echo 8706 ;; c) echo 8707 ;; esac; }
+   start a 8705; start b 8706; start c 8707
+   alive a && alive b && alive c && echo "three registries serving"
+   if [ "$(uname)" = Linux ]; then HOSTADDR=127.0.0.1 LBBIND=127.0.0.1; else HOSTADDR=host.docker.internal LBBIND=; fi
+   cat > "$WORK/haproxy.cfg" <<EOF
+   global
+     log stdout format raw local0
+   defaults
+     mode http
+     log global
+     option httplog
+     timeout connect 1s
+     timeout client 60s
+     timeout server 60s
+     retries 3
+   frontend fe
+     bind ${LBBIND}:8708
+     default_backend replicas
+   backend replicas
+     balance roundrobin
+     option httpchk GET /readyz
+     http-check expect status 200
+     default-server inter 1s fall 2 rise 2
+     http-response set-header X-Podium-Replica %s
+     server a $HOSTADDR:8705 check
+     server b $HOSTADDR:8706 check
+     server c $HOSTADDR:8707 check
+   listen stats
+     bind ${LBBIND}:8709
+     stats enable
+     stats uri /
+   EOF
+   HAPROXY_IMAGE=haproxy:3.0@sha256:ed8cd8bb21e0ee0a5196aa97c5c3077f57a9213a4fd2d3a1b196486e25a65c1c
+   if [ "$(uname)" = Linux ]; then
+     docker run -d --name "$LB" --network host -v "$WORK/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro" "$HAPROXY_IMAGE" > /dev/null
+   else
+     docker run -d --name "$LB" -p 127.0.0.1:8708:8708 -p 127.0.0.1:8709:8709 \
+       -v "$WORK/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro" "$HAPROXY_IMAGE" > /dev/null
+   fi
+   sleep 3
+   curl -s "http://127.0.0.1:8709/;csv" | awk -F, '$1=="replicas" && $2 ~ /^[abc]$/ {print $2, $18}'
+   A=http://127.0.0.1:8705 B=http://127.0.0.1:8706 C=http://127.0.0.1:8707 LBURL=http://127.0.0.1:8708
+   CT="Content-Type: application/json"
+   SEC="X-Podium-Proxy-Secret: $PODIUM_TRUSTED_PROXY_SECRET"
+   as_alice() { curl -s -H "$SEC" -H "X-Podium-User-Sub: alice@acme.com" "$@"; }
+   as_alice -H "$CT" -X POST "$LBURL/v1/webhooks" \
+     -d '{"url":"https://127.0.0.1:8710/r1","secret":"r1-secret","event_filter":["layer.ingested","artifact.published"]}' | jq -c '{receiver: "R1", url, code}'
+   for u in "$A" "$B" "$C"; do echo "$u lists $(as_alice "$u/v1/webhooks" | jq -c '[.receivers[].url]')"; done
+   as_alice -H "$CT" -X POST "$A/v1/layers" \
+     -d "{\"id\":\"team\",\"source_type\":\"git\",\"repo\":\"file://$WORK/team\",\"ref\":\"main\",\"public\":true}" | jq -c '{id: .layer.id, code}'
+   as_alice -X POST "$A/v1/layers/reingest?id=team" | jq -c '{superseded, rejected: (.rejected|length), code}'
+   ```
+
+   **Expect.** `three registries serving`, three `UP` lines, R1 with
+   `"code":null`, and three list lines that each name
+   `["https://127.0.0.1:8710/r1"]`: a receiver registered through one
+   replica is listed by every replica (§13.1; §7.3.2). The registration and
+   the ingest print `"code":null`, and the ingest prints
+   `"superseded":false` with no rejected artifact.
+
+4. Start the background work that runs for the rest of the scenario. Two load
+   loops send a mix of searches, inline and large-resource loads, domain
+   loads, `HEAD` requests, and conditional loads with the current entity tag
+   through HAProxy: one with a new connection per request, and one that sends
+   ten requests over each connection. Each writes one line per request: the
+   time, the loop, the request, the HTTP status (`000` for a failed
+   connection), and the replica that answered. A readiness loop records each
+   second how many registries answer `/readyz` with `ready` and how many
+   servers HAProxy holds up. An ingest loop runs an ingest of `team` through
+   HAProxy every 20 seconds, and skips its turn while `$WORK/pause` exists,
+   which step 6 uses. One change-event stream is open on each registry, and
+   each records the time it ended. A subscriber connects through HAProxy,
+   keeps each connection for at most 15 seconds, and reconnects with `after`
+   set to the `id` of the last event it received, so its connections land on
+   every replica in turn and some of them on a replica that stops.
+
+   ```bash
+   ETAG=$(as_alice -o /dev/null -D - "$A/v1/load_artifact?id=ops/s07" | tr -d '\r' | awk -F': ' 'tolower($1)=="etag" {print $2}')
+   W='%{http_code} %header{x-podium-replica}\n'
+   gen() {  # gen <label>
+     while [ ! -f "$WORK/stop" ]; do
+       for r in search load big domain head cond; do
+         u="$LBURL/v1"
+         case "$r" in
+           search) out=$(as_alice -o /dev/null -w "$W" "$u/search_artifacts?query=runbook") ;;
+           load) out=$(as_alice -o /dev/null -w "$W" "$u/load_artifact?id=ops/s07") ;;
+           big) out=$(as_alice -o /dev/null -w "$W" "$u/load_artifact?id=ops/big") ;;
+           domain) out=$(as_alice -o /dev/null -w "$W" "$u/load_domain?path=ops") ;;
+           head) out=$(as_alice -o /dev/null -I -w "$W" "$u/load_artifact?id=ops/s07") ;;
+           cond) out=$(as_alice -o /dev/null -H "If-None-Match: $ETAG" -w "$W" "$u/load_artifact?id=ops/s07") ;;
+         esac
+         echo "$(date +%s) $1 $r $out"
+       done
+     done
+   }
+   genka() {  # genka <label>: ten requests over one connection per curl run
+     while [ ! -f "$WORK/stop" ]; do
+       u="$LBURL/v1"
+       as_alice -w "$W" -o /dev/null "$u/search_artifacts?query=runbook" -o /dev/null "$u/load_artifact?id=ops/s07" \
+         -o /dev/null "$u/load_artifact?id=ops/big" -o /dev/null "$u/load_domain?path=ops" -o /dev/null "$u/load_artifact?id=ops/s08" \
+         -o /dev/null "$u/search_artifacts?query=runbook" -o /dev/null "$u/load_artifact?id=ops/s09" -o /dev/null "$u/load_artifact?id=ops/s10" \
+         -o /dev/null "$u/load_domain?path=ops" -o /dev/null "$u/load_artifact?id=ops/s11" | while read -r st rep; do echo "$(date +%s) $1 mixed $st $rep"; done
+     done
+   }
+   readiness() {
+     while [ ! -f "$WORK/stop" ]; do
+       r=0
+       for p in 8705 8706 8707; do [ "$(curl -s -m 1 "http://127.0.0.1:$p/readyz" | jq -r .mode 2> /dev/null)" = ready ] && r=$((r + 1)); done
+       up=$(curl -s -m 1 "http://127.0.0.1:8709/;csv" | awk -F, '$1=="replicas" && $2 ~ /^[abc]$/ && $18 ~ /^UP/' | wc -l | tr -d ' ')
+       echo "$(date +%s) ready=$r lb_up=$up"
+       sleep 1
+     done
+   }
+   ingest_loop() {
+     while [ ! -f "$WORK/stop" ]; do
+       if [ ! -f "$WORK/pause" ]; then
+         st=$(as_alice -o "$WORK/ingest.json" -w '%{http_code} %header{x-podium-replica}' -X POST "$LBURL/v1/layers/reingest?id=team")
+         echo "$(date +%s) $st superseded=$(jq -r .superseded "$WORK/ingest.json" 2> /dev/null)"
+       fi
+       sleep 20
+     done
+   }
+   events() {  # events <name>: one stream on that registry, recording when it ends
+     { as_alice -N "http://127.0.0.1:$(port "$1")/v1/events" > /dev/null 2>&1; date +%s > "$WORK/ev-end-$1"; } &
+   }
+   subscriber() {
+     last=""
+     while [ ! -f "$WORK/stop-sub" ]; do
+       q=""; [ -n "$last" ] && q="?after=$last"
+       as_alice -f -N -m 15 -D "$WORK/sub.hdr" "$LBURL/v1/events$q" > "$WORK/sub.out" 2> /dev/null
+       rc=$?
+       echo "$(date +%s) CONN rc=$rc replica=$(tr -d '\r' < "$WORK/sub.hdr" | awk -F': ' 'tolower($1)=="x-podium-replica" {print $2}') status=$(head -n 1 "$WORK/sub.hdr" | awk '{print $2}')" >> "$WORK/sub.conns"
+       jq -c -R 'fromjson? | select(.id)' "$WORK/sub.out" >> "$WORK/sub.log"
+       [ -s "$WORK/sub.log" ] && last=$(tail -n 1 "$WORK/sub.log" | jq -r .id)
+       sleep 0.5
+     done
+   }
+   : > "$WORK/sub.log"; : > "$WORK/sub.conns"
+   gen fresh > "$WORK/gen-fresh.log" 2>&1 & G1=$!
+   genka keepalive > "$WORK/gen-keepalive.log" 2>&1 & G2=$!
+   readiness > "$WORK/ready.log" 2>&1 & G3=$!
+   ingest_loop > "$WORK/ingest.log" 2>&1 & G4=$!
+   subscriber & G5=$!
+   events a; events b; events c
+   sleep 30
+   cut -d' ' -f2- "$WORK"/gen-*.log | sort | uniq -c
+   ```
+
+   **Expect.** Every line of the 30-second baseline shows status `200`, or
+   `304` for `cond`, and the requests of each loop are spread over `a`, `b`,
+   and `c`.
+
+5. Restart each registry in turn with the same binary. For each one, `roll`
+   writes a `STOP` mark, sends `SIGTERM`, records when the registry's own
+   event stream ended and how long the stop took, starts the registry again,
+   waits for `/readyz` to answer `ready`, opens a new event stream on it,
+   compares the content hash every registry serves for `ops/s07`, and waits
+   30 seconds before the next one. The `before_stop` and `after_stop`
+   functions are empty here, and step 6 gives them work.
+
+   ```bash
+   before_stop() { :; }
+   after_stop() { :; }
+   roll() {  # roll <label>
+     for n in a b c; do
+       eval "pid=\$PID_$n"
+       before_stop "$1" "$n"
+       echo "$(date +%s) STOP $1 $n" >> "$WORK/marks"
+       rm -f "$WORK/ev-end-$n"
+       t0=$(date +%s); kill "$pid"; wait "$pid"; rc=$?; t1=$(date +%s)
+       sleep 1; ended=never; [ -f "$WORK/ev-end-$n" ] && ended="after $(( $(cat "$WORK/ev-end-$n") - t0 ))s"
+       echo "$1 $n: stop took $((t1 - t0))s, exit $rc, stream ended $ended," \
+         "draining lines $(grep -c 'podium-server draining for 5s' "$WORK/$n.log")," \
+         "shutting-down lines $(grep -c 'podium-server shutting down' "$WORK/$n.log")," \
+         "stopped-waiting lines $(grep -c 'shutdown: stopped waiting' "$WORK/$n.log")"
+       after_stop "$1" "$n"
+       start "$n" "$(port "$n")"; alive "$n"
+       until [ "$(curl -s "http://127.0.0.1:$(port "$n")/readyz" | jq -r .mode)" = ready ]; do sleep 1; done
+       echo "$(date +%s) READY $1 $n" >> "$WORK/marks"
+       events "$n"
+       echo "  $n runs $(ps -o command= -p "$(eval echo "\$PID_$n")" | cut -d' ' -f1); hashes served: $(for u in "$A" "$B" "$C"; do as_alice "$u/v1/load_artifact?id=ops/s07" | jq -r .content_hash; done | sort -u | wc -l | tr -d ' ')"
+       sleep 30
+     done
+   }
+   roll restart
+   ```
+
+   **Expect.** Each registry prints `stream ended after 0s` or `1s`: the
+   registry ends each open change-event stream when the drain delay begins,
+   so the stream does not hold the stop (§13.12 *Shutdown*; the HTTP
+   reference's *Stopping registry*). Each stop takes at least 5 seconds, the
+   drain delay, and exits with status `0`, with `draining lines 1`,
+   `shutting-down lines 1`, and `stopped-waiting lines 0`: no request or
+   background writer reached the `PODIUM_SHUTDOWN_TIMEOUT` deadline. Record
+   each stop's duration. A stop of about 20 seconds with `exit 1` and a
+   `stopped waiting` line that names `GET /v1/events` is the defect: the
+   open stream held the drain until the deadline. Each restart prints
+   `hashes served: 1`.
+
+6. Replace each registry's binary in turn with the second binary, under the
+   same traffic. Before A stops, pause the ingest loop, commit a new version
+   of every skill, send an ingest of `team` directly to A, and send the stop
+   signal while that ingest runs. Before B stops, load `ops/usage` 30 times
+   directly on B, which the load loops never load. After A has stopped, read
+   the ingest's response.
+
+   ```bash
+   before_stop() {
+     case "$2" in
+       a)
+         touch "$WORK/pause"; sleep 3
+         bump 0.2.0
+         as_alice -o "$WORK/inflight.json" -w '%{http_code} %{time_total}\n' -X POST "$A/v1/layers/reingest?id=team" > "$WORK/inflight.status" &
+         INFLIGHT=$!
+         sleep 0.2
+         ;;
+       b)
+         for i in $(seq 1 30); do as_alice -o /dev/null "$B/v1/load_artifact?id=ops/usage"; done
+         ;;
+     esac
+   }
+   after_stop() {
+     [ "$2" = a ] || return 0
+     wait "$INFLIGHT"; rm -f "$WORK/pause"
+     echo "  in-flight ingest: status and seconds $(cat "$WORK/inflight.status"), $(jq -c '{superseded, rejected: (.rejected|length), code}' "$WORK/inflight.json")"
+   }
+   SERVE_BIN="$WORK/bin-b/podium"
+   roll replace
+   ```
+
+   **Expect.** The stops and restarts print as in step 5, and each restart
+   prints the second binary's path under `runs` and `hashes served: 1`, so
+   the replicas of both binaries serve one row while they coexist (the
+   upgrading guide's *Mixed-version replicas*; §13.4 migrates a schema-only
+   upgrade without a separate migration step). The in-flight ingest prints
+   status `200` with `"superseded":false` and `"code":null`: the registry
+   serves requests during the drain delay as before the signal, and drains
+   the requests in flight when its shutdown begins (§13.12 *Shutdown*).
+
+7. Stop the background work, then the subscriber once the last ingest's
+   events have reached it, and wait for R1's deliveries to settle. Then
+   check what the roll left: the outcome of every request, the readiness
+   samples, the usage count of `ops/usage`, every receiver delivery, the
+   subscriber's events against a replay from the store, the readiness of
+   every registry, and each registry's audit chain.
+
+   ```bash
+   touch "$WORK/stop"
+   wait "$G1" "$G2" "$G3" "$G4" 2> /dev/null
+   sleep 3; touch "$WORK/stop-sub"; wait "$G5" 2> /dev/null
+   echo "requests: $(cat "$WORK"/gen-*.log | wc -l | tr -d ' '); not 200 or 304: $(awk '$4!="200" && $4!="304"' "$WORK"/gen-*.log | wc -l | tr -d ' ')"
+   awk '$4!="200" && $4!="304"' "$WORK"/gen-*.log | head -n 5
+   echo "ingests: $(wc -l < "$WORK/ingest.log" | tr -d ' '); not 200 or superseded: $(awk '$2!="200" || $4!="superseded=false"' "$WORK/ingest.log" | wc -l | tr -d ' ')"
+   echo "lowest ready count: $(sed 's/.*ready=\([0-9]\).*/\1/' "$WORK/ready.log" | sort -n | head -n 1); lowest HAProxy servers up: $(sed 's/.*lb_up=//' "$WORK/ready.log" | sort -n | head -n 1)"
+   echo "ops/usage loads: $(as_alice "$A/v1/usage?artifact=ops/usage" | jq '.artifacts[0].loads')"
+   INGESTS=$(( 1 + $(awk '$2==200' "$WORK/ingest.log" | wc -l) + $(grep -c '^200 ' "$WORK/inflight.status") ))
+   distinct() { grep "^EV [0-9a-f]* sig=[a-zA-Z]* $1 " "$WORK/r1.log" | awk '{print $2}' | sort -u | wc -l | tr -d ' '; }
+   i=0; while [ "$(distinct layer.ingested)" -lt "$INGESTS" ] && [ "$i" -lt 60 ]; do sleep 1; i=$((i + 1)); done
+   echo "R1: bad signatures $(grep -c 'sig=BAD' "$WORK/r1.log")"
+   echo "R1 layer.ingested deliveries $(distinct layer.ingested); ingest cycles $INGESTS"
+   echo "R1 artifact.published deliveries $(distinct artifact.published)"
+   echo "R1 repeated deliveries $(awk '{print $2}' "$WORK/r1.log" | sort | uniq -d | wc -l | tr -d ' ');" \
+     "delivery IDs $(awk '{print $2}' "$WORK/r1.log" | sort -u | wc -l | tr -d ' ');" \
+     "distinct events $(awk '{print $5}' "$WORK/r1.log" | sort -u | wc -l | tr -d ' ');" \
+     "distinct ID and event pairs $(awk '{print $2, $5}' "$WORK/r1.log" | sort -u | wc -l | tr -d ' ')"
+   echo "subscriber: $(wc -l < "$WORK/sub.conns" | tr -d ' ') connections over replicas $(awk '{print $4}' "$WORK/sub.conns" | sort | uniq -c | tr -s ' \n' ' ')"
+   echo "subscriber events $(wc -l < "$WORK/sub.log" | tr -d ' '), repeated ids $(jq -r .id "$WORK/sub.log" | sort | uniq -d | wc -l | tr -d ' '), artifact.published $(grep -c '"event":"artifact.published"' "$WORK/sub.log")"
+   FIRST=$(head -n 1 "$WORK/sub.log" | jq -r .id)
+   as_alice -N -m 5 "$A/v1/events?after=$FIRST" | jq -r -R 'fromjson? | select(.id) | .id' > "$WORK/replay.ids"
+   sed 1d "$WORK/sub.log" | jq -r .id > "$WORK/sub.ids"
+   cmp -s "$WORK/sub.ids" "$WORK/replay.ids" && echo "replay matches: $(wc -l < "$WORK/replay.ids" | tr -d ' ') events" || echo "REPLAY DIFFERS"
+   for p in 8705 8706 8707; do echo "$p readyz: $(curl -s "http://127.0.0.1:$p/readyz" | jq -r .mode)"; done
+   chain() {
+     python3 - "$1" <<'EOF'
+   import json, sys
+   prev, n, empty, gaps = None, 0, 0, 0
+   for line in open(sys.argv[1]):
+       r = json.loads(line)
+       n += 1
+       p = r.get("prev_hash", "")
+       if p == "":
+           empty += 1
+       elif p != prev:
+           gaps += 1
+       prev = r["hash"]
+   print("%s: records=%d empty_prev_hash=%d gaps=%d" % (sys.argv[1].rsplit("/", 1)[-1], n, empty, gaps))
+   EOF
+   }
+   for n in a b c; do chain "$WORK/audit-$n.log"; done
+   ```
+
+   **Expect.**
+   - `not 200 or 304: 0` and `not 200 or superseded: 0`, and no line
+     follows the first. Behind a load balancer that probes `/readyz` with a
+     check interval times failure threshold (2 seconds) shorter than the
+     drain delay (5 seconds), a rolling restart and a rolling upgrade fail
+     only a request still running at the `PODIUM_SHUTDOWN_TIMEOUT` deadline,
+     or one sent on an idle connection at the moment the registry closes it,
+     which an HTTP client resends (§13.12 *Rolling restarts behind a load
+     balancer*; the clustered deployment guide's *Stopping a replica behind
+     a load balancer*). No request here runs that long, and HAProxy stops
+     routing to the stopping replica before its listener closes. A `503`
+     with an empty replica column, or a `000`, is the defect.
+   - The lowest ready count is `2` and the lowest count of HAProxy servers
+     up is `2`, so the deployment stayed available while one replica was
+     stopped (the clustered deployment guide's *What clustered adds over
+     single node*).
+   - `ops/usage loads: 30`. B buffered the 30 loads under a one-hour flush
+     interval and added them to the store when it shut down gracefully
+     (§8.7). A value of `null` or `0` means the shutdown flush did not run.
+   - R1 prints `bad signatures 0`. Its count of `layer.ingested` deliveries
+     equals the count of ingest cycles, because each completed cycle fires
+     one event (the HTTP reference's *Outbound webhooks*) and a graceful
+     shutdown loses no stored delivery (§13.12 *Shutdown*). R1 holds 102
+     `artifact.published` deliveries: 52 from step 3's ingest and 50 from
+     step 6's commit. The last R1 line prints the same number three times,
+     for the delivery IDs, the distinct events, and the distinct pairs: a
+     delivery that arrived more than once repeated its delivery ID and body
+     (the HTTP reference's *Delivery guarantee*). Record the count of
+     repeated deliveries, which at-least-once delivery permits.
+   - The subscriber's connections are spread over `a`, `b`, and `c`, its
+     events repeat no `id`, and it holds 50 `artifact.published` events from
+     step 6's commit. `replay matches` follows: the subscriber, which
+     resumed through HAProxy on whichever replica answered, received exactly
+     the events that the store holds after its first event, in the same
+     order, so the roll lost no event the log retains (§13.12 *Rolling
+     restarts behind a load balancer*; §7.6). `REPLAY DIFFERS` is the
+     defect. Record how many connections answered something other than
+     `200`; a stopping replica refuses a new stream with `503` during its
+     drain delay, and the subscriber reconnects.
+   - Every registry prints `readyz: ready`.
+   - Each audit file prints `empty_prev_hash=1 gaps=0`: the first process
+     started the chain with an empty `prev_hash`, and each later process
+     continued it from the last record of the file (§8.3; the audit events
+     reference's *Receiver checks*).
+
+8. Compare the time at which HAProxy marked each server down with the `STOP`
+   mark of that server's stop.
+
+   ```bash
+   docker logs -t "$LB" 2>&1 | grep -E 'replicas/[abc] is (DOWN|UP)' > "$WORK/lb-events.txt"
+   python3 - "$WORK/marks" "$WORK/lb-events.txt" <<'EOF'
+   import datetime, re, sys
+   stops = [l.split() for l in open(sys.argv[1]) if " STOP " in l]
+   downs = []
+   for l in open(sys.argv[2]):
+       m = re.match(r"(\S+)\s.*replicas/([abc]) is DOWN", l)
+       if m:
+           t = datetime.datetime.fromisoformat(m.group(1)[:26].rstrip("Z") + "+00:00").timestamp()
+           downs.append((t, m.group(2)))
+   for t0, _, label, name in stops:
+       after = [t - int(t0) for t, n in downs if n == name and t >= int(t0) - 1]
+       print("%s %s: down %s s after the stop mark" % (label, name, "%.1f" % min(after) if after else "never"))
+   EOF
+   ```
+
+   **Expect.** Each of the six stops prints a value below `5`: HAProxy
+   marked the server down within the drain delay, as a check interval of 1
+   second and a failure threshold of 2 provide (§13.12 *Rolling restarts
+   behind a load balancer*). The stop mark has one-second resolution, so a
+   value up to one second lower than the true delay is possible. Record the
+   values.
+
+**Cleanup.**
+
+```bash
+touch "$WORK/stop" "$WORK/stop-sub"
+kill "$PID_a" "$PID_b" "$PID_c" "$SINK1" 2> /dev/null; wait "$PID_a" "$PID_b" "$PID_c" "$SINK1" 2> /dev/null
+docker rm -f "$LB" > /dev/null
+docker exec podium-postgres dropdb -U podium "$PGDB"
+docker run --rm --network container:podium-minio --entrypoint /bin/sh \
+  pgsty/mc:RELEASE.2026-09-16T00-00-00Z@sha256:cfc83108c3abb371f8fb84d99c1fdc88f8c237e022409b0081fb7c0a3be634dd \
+  -c "mc alias set m http://127.0.0.1:9000 minioadmin minioadmin > /dev/null && mc rb --force m/$BUCKET"
+rm -rf "$WORK"
+```
+
+---
+
+## S166: A replica killed mid-traffic and mid-ingest leaves the others serving, a later cycle completes the layer, and the usage counts and session pins it held are lost on that replica alone
+
+**Goal.** Validate what an abnormal exit of one registry replica (a `SIGKILL`,
+an out-of-memory kill, or a lost node) does to a deployment of three replicas
+on one Postgres store and one object store. The other replicas keep serving
+through a load balancer that probes `/readyz`. An ingest cycle that the
+killed replica left half done is completed by a cycle on another replica
+without storing a version twice. The state that each replica keeps in its own
+memory, its buffered usage counts and its session pins, is lost on the killed
+replica alone, and the killed replica's audit file continues its chain after
+the restart. A graceful stop of another replica under the same traffic fails
+no request.
+
+**Covers.** The clustered topology's availability when a replica fails, the
+§7.3.1 ingest claims across replicas, the §8.7 usage buffer and its flush on a
+graceful stop, the §4.7.6 session pins that §13.1 keeps per replica, the §8.3
+file-destination chain continuation, and the §13.12 drain of a graceful stop
+behind a load balancer, through three compiled registry processes behind
+HAProxy. Outbound webhooks keep their receivers, event records, delivery
+records, and debounce windows in the metadata store, and S173 covers a
+registry killed with deliveries and an open window; this scenario registers
+no receiver. S171 covers rolling restarts under traffic, and this scenario
+stops one replica gracefully only to flush its usage counts, checking that
+the stop fails no request.
+
+**Why by hand.** The automated suites run one registry process per store and
+never kill one mid-request or mid-cycle. The number of requests a kill fails
+depends on the load balancer's health checks and on host timing, so an
+operator reads it beside the load balancer's state rather than against a
+fixed number.
+
+**Prerequisites.** Docker with the `pgvector/pgvector:pg16` image, the
+`pgsty/minio` and `pgsty/mc` images that `docker-compose.yml` pins by digest,
+and the `haproxy:3.0.5` image; `git` with `git daemon`; `curl` 7.84 or later,
+for `%header{}` in `--write-out`; `python3` and `jq`. The scenario starts its
+own Postgres container `ha-f-s166-pg-<pid>` on 127.0.0.1:8764, its own MinIO
+container `ha-f-s166-minio-<pid>` on 127.0.0.1:8765, and its own HAProxy
+container `ha-f-s166-lb-<pid>` on 127.0.0.1:8760 with its statistics page on
+127.0.0.1:8767, and removes them at the end, so the `make services-up` stack
+stays as it was. The replicas bind 127.0.0.1:8761, 127.0.0.1:8762, and
+127.0.0.1:8763, and the Git daemon binds 127.0.0.1:8766. HAProxy reaches the
+replicas through `host.docker.internal`, which Docker Desktop forwards to the
+host's loopback interface; on Linux, step 3 runs HAProxy on the host network
+instead.
+
+The HAProxy configuration probes `GET /readyz` every second, allows each
+probe 3 seconds, which is longer than the registry's 2-second probe deadline,
+marks a replica down after two failed probes, balances round robin, and sets
+`retries 0` with no `option redispatch`, so a request that HAProxy sends to a
+dead replica fails rather than being resent. Two failed probes at one-second
+intervals take less than the 5-second drain delay that a registry on Postgres
+applies by default, which is the condition §13.12 *Rolling restarts behind a
+load balancer* names for a stop that fails no request.
+
+**Steps.**
+
+1. Run the isolation block. Start Postgres and MinIO, export the store and
+   identity settings shared by every replica, and create the shared signing
+   key.
+
+   ```bash
+   export SFX="$$"
+   S166PG="ha-f-s166-pg-$SFX" S166S3="ha-f-s166-minio-$SFX" S166LB="ha-f-s166-lb-$SFX"
+   docker run -d --name "$S166PG" -e POSTGRES_USER=podium -e POSTGRES_PASSWORD=podium -e POSTGRES_DB=podium \
+     -p 127.0.0.1:8764:5432 pgvector/pgvector:pg16 > /dev/null
+   docker run -d --name "$S166S3" -e MINIO_ROOT_USER=minioadmin -e MINIO_ROOT_PASSWORD=minioadmin \
+     -p 127.0.0.1:8765:9000 pgsty/minio:RELEASE.2026-08-04T00-00-00Z@sha256:b6bfe7239bfc83fb90d31612d9704d86039dd714f7904b3f1ad68f211e602372 server /data > /dev/null
+   until docker exec "$S166PG" pg_isready -U podium -d podium -q; do sleep 1; done; sleep 2
+   until curl -sf -o /dev/null http://127.0.0.1:8765/minio/health/ready; do sleep 1; done
+   docker run --rm --network "container:$S166S3" --entrypoint /bin/sh pgsty/mc:RELEASE.2026-09-16T00-00-00Z@sha256:cfc83108c3abb371f8fb84d99c1fdc88f8c237e022409b0081fb7c0a3be634dd \
+     -c 'mc alias set m http://127.0.0.1:9000 minioadmin minioadmin > /dev/null && mc mb m/podium' > /dev/null
+   unset PODIUM_SQLITE_PATH PODIUM_AUDIT_LOG_PATH
+   export PODIUM_REGISTRY_STORE=postgres PODIUM_OBJECT_STORE=s3 PODIUM_NO_EMBEDDINGS=true
+   export PODIUM_POSTGRES_DSN="postgres://podium:podium@127.0.0.1:8764/podium?sslmode=disable"
+   export PODIUM_S3_ENDPOINT=http://127.0.0.1:8765 PODIUM_S3_BUCKET=podium PODIUM_S3_REGION=us-east-1 \
+     PODIUM_S3_ACCESS_KEY_ID=minioadmin PODIUM_S3_SECRET_ACCESS_KEY=minioadmin PODIUM_S3_FORCE_PATH_STYLE=true
+   export PODIUM_IDENTITY_PROVIDER=trusted-headers PODIUM_TRUSTED_PROXY_SECRET="mv-proxy-$SFX" \
+     PODIUM_BOOTSTRAP_ADMINS=alice@acme.com PODIUM_USAGE_FLUSH_INTERVAL=1h
+   podium admin signing-key generate --key-file "$PODIUM_SIGN_KEY_PATH" > /dev/null
+   podium config show --server | grep '^shutdown\.drain_delay'
+   ```
+
+   **Expect.** The last command prints the `shutdown.drain_delay` row with
+   `5s`, the default of a registry on Postgres. The other commands return
+   without output, and the key file exists at `$PODIUM_SIGN_KEY_PATH`. Every
+   replica signs under that one file, which §13.12 requires of a deployment
+   with more than one replica.
+
+2. Build a Git layer of 300 small skills and one skill whose resource is above
+   the 256 KiB inline cutoff, and serve it with `git daemon`. Define the
+   helpers the later steps use: `start` starts a replica with its own audit
+   file and log, `as` calls a replica as the admin `alice` through the trusted
+   headers, `mark` records the time of a step, `lbstate` prints HAProxy's
+   state of one replica, and `traffic` sends anonymous loads and searches
+   through the load balancer and writes one line per request.
+
+   ```bash
+   mkskills() { # mkskills <version>: write every SKILL.md of the layer at that version
+     for i in $(seq -w 1 300); do
+       mkdir -p "$WORK/git/team/ops/s$i"
+       printf -- '---\nname: s%s\ndescription: Replica scenario skill %s.\nmetadata:\n  version: "%s"\n---\n\nBody %s.\n' "$i" "$i" "$1" "$i" > "$WORK/git/team/ops/s$i/SKILL.md"
+     done
+     mkdir -p "$WORK/git/team/ops/big"
+     printf -- '---\nname: big\ndescription: Replica scenario skill with a large template.\nmetadata:\n  version: "%s"\n---\n\nRead template.txt.\n' "$1" > "$WORK/git/team/ops/big/SKILL.md"
+   }
+   gc() { git -C "$WORK/git/team" -c user.email=alice@acme.com -c user.name=alice commit -qm "$1"; }
+   mkdir -p "$WORK/git/team" && git -C "$WORK/git/team" init -q -b main
+   mkskills 1.0.0
+   head -c 300000 /dev/urandom | base64 > "$WORK/git/team/ops/big/template.txt"
+   git -C "$WORK/git/team" add -A && gc v1
+   git daemon --reuseaddr --export-all --base-path="$WORK/git" --listen=127.0.0.1 --port=8766 "$WORK/git" > "$WORK/gitd.log" 2>&1 &
+   GITD=$!
+   start() { # start <replica> <port> <log file>
+     PODIUM_AUDIT_LOG_PATH="$WORK/audit-$1.log" podium serve --strict --bind "127.0.0.1:$2" > "$WORK/$3" 2>&1 &
+     LAST=$!
+     curl -s --retry 60 --retry-delay 1 --retry-all-errors -o /dev/null "http://127.0.0.1:$2/healthz"
+     server_alive "$LAST" "$WORK/$3"
+   }
+   as() { # as <port> <curl args...>
+     local p="$1"; shift
+     curl -s -H "X-Podium-Proxy-Secret: mv-proxy-$SFX" -H "X-Podium-User-Sub: alice@acme.com" "$@" "http://127.0.0.1:$p$ROUTE"
+   }
+   mark() { echo "$(date +%s) $1" >> "$WORK/marks"; }
+   lbstate() { curl -s 'http://127.0.0.1:8767/stats;csv' | awk -F, -v sv="$1" '$1 == "replicas" && $2 == sv {print $18}'; }
+   traffic() { # traffic <seconds>: anonymous requests through the load balancer
+     t_end=$(( $(date +%s) + $1 ))
+     while [ "$(date +%s)" -lt "$t_end" ]; do
+       for q in 'load_artifact?id=ops/s002' 'load_artifact?id=ops/big' 'search_artifacts?query=replica'; do
+         r=$(curl -s -o /dev/null -m 5 -w '%{http_code} %header{x-podium-backend}' "http://127.0.0.1:8760/v1/$q"); e=$?
+         echo "$(date +%s) ${q%%\?*} curl=$e $r"
+       done
+       sleep 0.05
+     done >> "$WORK/traffic.log"
+   }
+   summary() { # per window between marks: request outcome counts
+     awk 'NR==FNR {t[++m]=$1; n[m]=$2; next}
+          {w="start"; for (i=1; i<=m; i++) if ($1>=t[i]) w=n[i]; c[w" "$3" "$4]++}
+          END {for (k in c) print k, c[k]}' "$WORK/marks" "$WORK/traffic.log" | sort
+   }
+   ```
+
+   **Expect.** `git -C "$WORK/git/team" log --oneline` prints one commit. The
+   helpers print nothing. `as` reads the route from `ROUTE`, so every later
+   call sets `ROUTE` on the same line.
+
+3. Start replicas A, B, and C one after another, register the layer through A
+   as `alice`, and ingest it. Then start HAProxy in front of the three.
+
+   ```bash
+   start a 8761 a1.log && A=$LAST
+   start b 8762 b1.log && B=$LAST
+   start c 8763 c1.log && C=$LAST
+   ROUTE=/v1/layers as 8761 -X POST -H 'Content-Type: application/json' \
+     -d '{"id":"team","source_type":"git","repo":"git://127.0.0.1:8766/team","ref":"main","public":true}' -o /dev/null -w '%{http_code}\n'
+   ROUTE='/v1/layers/reingest?id=team' as 8761 -X POST | jq -c '{accepted, superseded}'
+   cat > "$WORK/haproxy.cfg" <<EOF
+   global
+     log stdout format raw local0
+   defaults
+     mode http
+     log global
+     timeout connect 2s
+     timeout client 30s
+     timeout server 30s
+     timeout check 3s
+     retries 0
+   frontend fe
+     bind :8760
+     default_backend replicas
+   backend replicas
+     balance roundrobin
+     option httpchk GET /readyz
+     http-check expect status 200
+     http-response set-header X-Podium-Backend %[srv_name]
+     default-server inter 1s fall 2 rise 2
+     server a BACKEND_HOST:8761 check
+     server b BACKEND_HOST:8762 check
+     server c BACKEND_HOST:8763 check
+   listen stats
+     bind :8767
+     stats enable
+     stats uri /stats
+   EOF
+   if [ "$(uname)" = Linux ]; then
+     sed -e 's/BACKEND_HOST/127.0.0.1/' -e 's/bind :87/bind 127.0.0.1:87/' "$WORK/haproxy.cfg" > "$WORK/lb.cfg"
+     docker run -d --name "$S166LB" --network host -v "$WORK/lb.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro" haproxy:3.0.5 > /dev/null
+   else
+     sed 's/BACKEND_HOST/host.docker.internal/' "$WORK/haproxy.cfg" > "$WORK/lb.cfg"
+     docker run -d --name "$S166LB" -p 127.0.0.1:8760:8760 -p 127.0.0.1:8767:8767 \
+       -v "$WORK/lb.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro" haproxy:3.0.5 > /dev/null
+   fi
+   sleep 3
+   echo "a $(lbstate a), b $(lbstate b), c $(lbstate c)"
+   for i in 1 2 3; do curl -s -o /dev/null -w '%{http_code} %header{x-podium-backend}\n' 'http://127.0.0.1:8760/v1/load_artifact?id=ops/s003'; done
+   ```
+
+   **Expect.** Each `start` prints nothing. The registration prints `201`, and
+   the reingest prints `{"accepted":301,"superseded":false}`. HAProxy reports
+   `a UP, b UP, c UP`. The three loads through HAProxy print `200 a`,
+   `200 b`, and `200 c` in some order, so every replica serves the layer from
+   the shared store.
+
+4. Start the traffic in the background. Pin a session on A and another on B,
+   and load one skill 20 times on A and 7 times on C.
+
+   ```bash
+   mark start; traffic 600 & TRAFFIC=$!
+   SA=11111111-1111-4111-8111-111111111111 SB=22222222-2222-4222-8222-222222222222
+   curl -s "http://127.0.0.1:8761/v1/load_artifact?id=ops/s001&session_id=$SA" | jq -r .version
+   curl -s "http://127.0.0.1:8762/v1/load_artifact?id=ops/s001&session_id=$SB" | jq -r .version
+   for i in $(seq 1 20); do curl -s -o /dev/null "http://127.0.0.1:8761/v1/load_artifact?id=ops/s001"; done
+   for i in $(seq 1 7); do curl -s -o /dev/null "http://127.0.0.1:8763/v1/load_artifact?id=ops/s001"; done
+   ```
+
+   **Expect.** Both session loads print `1.0.0`: each replica pins
+   `ops/s001` at `1.0.0` for the session it served.
+
+5. Commit version 2.0.0 of every skill and start a reingest on A. Watch the
+   store, and kill A with `SIGKILL` as soon as A's cycle has stored some but
+   not all of the new versions. Wait until HAProxy marks A down. Then
+   reingest through B.
+
+   ```bash
+   mkskills 2.0.0 && git -C "$WORK/git/team" add -A && gc v2
+   HEAD_COMMIT=$(git -C "$WORK/git/team" rev-parse HEAD)
+   SCHEMA=$(docker exec "$S166PG" psql -U podium -d podium -tAc "SELECT schema_name FROM information_schema.schemata WHERE schema_name LIKE 'org_%'")
+   v2count() { docker exec "$S166PG" psql -U podium -d podium -tAc "SELECT count(*) FROM \"$SCHEMA\".manifests WHERE layer = 'team' AND version = '2.0.0'"; }
+   ROUTE='/v1/layers/reingest?id=team' as 8761 -X POST > "$WORK/a-reingest.out" 2>&1 &
+   ING=$!
+   until [ "$(v2count)" -gt 0 ]; do sleep 0.1; done
+   kill -9 "$A"; KILL_AT=$(date +%s); mark kill-a
+   wait "$A" 2> /dev/null; wait "$ING" 2> /dev/null
+   until [ "$(lbstate a)" = DOWN ]; do sleep 0.2; done
+   echo "A marked down $(( $(date +%s) - KILL_AT ))s after the kill"; sleep 1; mark a-down
+   echo "stored by A before the kill: $(v2count)"
+   ROUTE='/v1/layers/reingest?id=team' as 8762 -X POST | jq -c '{accepted, superseded, conflicts, rejected}'
+   echo "stored after B's cycle: $(v2count)"
+   docker exec "$S166PG" psql -U podium -d podium -tAc "SELECT count(*) FROM (SELECT artifact_id, version FROM \"$SCHEMA\".manifests WHERE layer = 'team' GROUP BY 1, 2 HAVING count(*) > 1) d"
+   ROUTE=/v1/layers as 8762 | jq -r --arg c "$HEAD_COMMIT" '.layers[] | select(.id == "team") | (.last_ingested_ref == $c)'
+   for p in 8762 8763; do curl -s "http://127.0.0.1:$p/v1/load_artifact?id=ops/s300" | jq -r .version; done
+   ```
+
+   **Expect.** The shell can print a line that reports A's job as killed.
+   "A marked down" names a number of seconds; record it. "stored by A before
+   the kill" is a number above 0 and below 301; record it. B's reingest
+   prints `"superseded":false`, with `conflicts` and `rejected` absent or
+   empty: the cycle claims the layer that the killed cycle had claimed, which
+   §7.3.1 allows a later cycle on any replica to do, and it treats the
+   versions A stored as its own content rather than as a conflict. "stored
+   after B's cycle" is `301`, the duplicate query prints `0`, the layer check
+   prints `true` (`last_ingested_ref` is the pushed commit), and B and C both
+   serve `ops/s300` at `2.0.0`. Record the `accepted` figure.
+
+6. Stop C with `SIGTERM`, which flushes its buffered usage counts, and time
+   the stop. Then read the usage report through B.
+
+   ```bash
+   mark stop-c; T0=$(date +%s)
+   kill "$C"; wait "$C" 2> /dev/null
+   echo "C stopped $(( $(date +%s) - T0 ))s after the signal"
+   grep -o 'podium-server draining for 5s before it stops accepting connections' "$WORK/c1.log"
+   curl -s 'http://127.0.0.1:8762/v1/usage?layer=team' | jq -r '.artifacts[] | select(.artifact_id == "ops/s001") | .loads'
+   ```
+
+   **Expect.** C stops 5 or more seconds after the signal: it keeps serving
+   for the 5-second drain delay while `/readyz` answers `503`, and then
+   shuts down (§13.12 *Shutdown*). C's log holds `podium-server draining for
+   5s before it stops accepting connections`. The usage report prints `7`. C's seven loads reached the store
+   in C's flush on its graceful stop, and A's twenty loads are absent,
+   because A buffered them under a one-hour flush interval and a killed
+   process neither flushes on schedule nor on a graceful stop (§8.7).
+
+7. Restart A and C. Repeat each session on the replica that pinned it, and
+   check A's audit file: the first record the restarted process wrote
+   continues the chain from the last record in the file, and no record in
+   the file has a `prev_hash` that matches no earlier record.
+
+   ```bash
+   LINES_BEFORE=$(wc -l < "$WORK/audit-a.log" | tr -d ' ')
+   tail -c 1 "$WORK/audit-a.log" | od -c | head -n 1
+   start a 8761 a2.log && A=$LAST; mark restart-a
+   start c 8763 c2.log && C=$LAST
+   curl -s "http://127.0.0.1:8761/v1/load_artifact?id=ops/s001&session_id=$SA" | jq -r .version
+   curl -s "http://127.0.0.1:8762/v1/load_artifact?id=ops/s001&session_id=$SB" | jq -r .version
+   python3 - "$WORK/audit-a.log" "$LINES_BEFORE" <<'EOF'
+   import json, sys
+   recs = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
+   n = int(sys.argv[2])
+   seen, gaps = set(), 0
+   for r in recs:
+       p = r.get("prev_hash", "")
+       if p and p not in seen:
+           gaps += 1
+       seen.add(r["hash"])
+   print("records:", len(recs), "gaps:", gaps)
+   print("restart continues the chain:", recs[n].get("prev_hash") == recs[n - 1]["hash"])
+   EOF
+   until [ "$(lbstate a)" = UP ] && [ "$(lbstate c)" = UP ]; do sleep 0.5; done
+   echo "a $(lbstate a), b $(lbstate b), c $(lbstate c)"
+   ```
+
+   **Expect.** The `od` line shows `\n`: the file ends with a complete record
+   after the kill. A's session `$SA` now prints `2.0.0`, because the restart
+   dropped A's pins and the lookup resolved `latest` afresh, while B's
+   session `$SB` still prints `1.0.0`, because B kept its pin (§4.7.6; §13.1:
+   each replica keeps its own pins in memory). The audit check prints a
+   record count, `gaps: 0`, and `restart continues the chain: True` (§8.3: a
+   starting process continues the chain from the last record of its file
+   destination). Records A had not yet written at the kill are absent, and
+   the file check cannot detect them (§8.6). HAProxy reports all three
+   replicas `UP`.
+
+8. Stop the traffic and read the outcomes per window.
+
+   ```bash
+   sleep 3; mark end
+   kill "$TRAFFIC" 2> /dev/null; wait "$TRAFFIC" 2> /dev/null
+   summary
+   echo "not 200 after A was marked down: $(awk 'NR==FNR {if ($2 == "a-down") t=$1; next} $1 >= t && $4 != 200' "$WORK/marks" "$WORK/traffic.log" | wc -l | tr -d ' ')"
+   awk -v k="$KILL_AT" '$4 != 200 {print $1 - k, $2, $3, $4}' "$WORK/traffic.log" | sort -n | uniq -c
+   ```
+
+   **Expect.** `summary` prints, for each window, the count of each outcome:
+   the window name, `curl=<exit code>`, the HTTP status, and the count. The
+   `start`, `a-down`, `stop-c`, `restart-a`, and `end` windows hold only
+   `curl=0 200` lines, and the next line prints `not 200 after A was marked
+   down: 0`. B and C keep serving once HAProxy stops sending to A. C's
+   graceful stop fails no request, because HAProxy marks C down within the
+   drain delay and the registry closes its listener only after the delay
+   (§13.12 *Rolling restarts behind a load balancer*). The restarted
+   replicas take traffic only after their probes pass. **Record** the
+   non-`200` outcomes of the `kill-a` window, which the last command lists
+   by the seconds since the kill: a killed replica runs no drain, so the
+   requests HAProxy routes to it before two probes fail are lost, and the
+   specification fixes no number for them.
+
+**Cleanup.**
+
+```bash
+kill "$TRAFFIC" "$A" "$B" "$C" "$GITD" 2>/dev/null; wait "$TRAFFIC" "$A" "$B" "$C" "$GITD" 2>/dev/null
+docker rm -f -v "$S166PG" "$S166S3" "$S166LB" > /dev/null
+rm -rf "$WORK"
+```
+
+---
+
+## S167: A Postgres outage, and an object-store outage on top of it, under two replicas: each replica enters and leaves read-only mode on its own, readiness takes both replicas out of rotation and returns them in read-only and degraded mode, and both recover without a restart
+
+**Goal.** Validate S21's read-only behavior on two replicas behind a load
+balancer, and the readiness answer when the object store fails during and
+after a Postgres outage. When the shared Postgres stops, each replica flips to
+read-only mode on its own probe, refuses writes with `registry.read_only`,
+records the transition in its own audit file, and answers `/readyz` with
+`503`, so the load balancer takes both replicas out of rotation. When the
+object store stops as well, the `503` body names the failed object store.
+When Postgres returns while the object store is still down, each replica
+returns to rotation in read-only mode and then in degraded mode, leaves
+read-only mode by itself, and serves the requests that need no object
+storage through the load balancer. Once the object store returns, both
+replicas serve every request with no restart.
+
+**Covers.** The §13.2.1 read-only state machine and write refusal on each
+replica, the order of the §13.9 readiness modes (`not_ready` for a failed
+metadata-store probe, then `read_only`, then `degraded`), the `degraded` list
+in a `not_ready` and a `read_only` body, a load balancer's view of each mode,
+and the recovery of both replicas without a process restart. S175 covers an
+object-store outage while Postgres is up, with the revalidations, the
+conditional `GET`s, the MCP `health` tool, and a paused object store, and
+this scenario does not repeat those checks.
+
+**Why by hand.** The outages need dependencies an operator can stop and start
+while two registry processes and a load balancer keep running. The automated
+read-only test flips one process against a database it controls, and the
+automated readiness tests run one process with fake probes.
+
+**Prerequisites.** Docker with the `pgvector/pgvector:pg16` image, the
+`pgsty/minio` and `pgsty/mc` images that `docker-compose.yml` pins by digest,
+and the `haproxy:3.0.5` image; `curl` 7.84 or later; `python3` and `jq`. The
+scenario starts its own Postgres container `ha-f-s167-pg-<pid>` on
+127.0.0.1:8772, its own MinIO container `ha-f-s167-minio-<pid>` on
+127.0.0.1:8773, and its own HAProxy container `ha-f-s167-lb-<pid>` on
+127.0.0.1:8769, which also serves its statistics page at `/lb-stats`, and
+removes them at the end. The replicas bind 127.0.0.1:8770 and
+127.0.0.1:8771. HAProxy runs with the S166 settings: `GET /readyz` probes
+every second with a 3-second check timeout, two failures to mark a replica
+down, two successes to mark it up, round robin, and `retries 0`.
+
+The `make services-up` stack runs one Postgres with no streaming replica, and
+so does this scenario. §13.2.1 serves reads from a read replica while the
+primary is down, and the registry reaches Postgres through the one
+`PODIUM_POSTGRES_DSN`, so with a single Postgres the reads fail during the
+outage as S21 records. The mode flip, the write refusal, the per-replica
+audit records, the readiness answers, and the recovery are observable here.
+
+**Steps.**
+
+1. Run the isolation block. Start Postgres and MinIO, export the settings
+   both replicas share, create the shared signing key, and author a layer
+   with one skill whose resource is inline and one whose resource is above
+   the 256 KiB inline cutoff, which the registry holds in the object store.
+
+   ```bash
+   export SFX="$$"
+   S167PG="ha-f-s167-pg-$SFX" S167S3="ha-f-s167-minio-$SFX" S167LB="ha-f-s167-lb-$SFX"
+   docker run -d --name "$S167PG" -e POSTGRES_USER=podium -e POSTGRES_PASSWORD=podium -e POSTGRES_DB=podium \
+     -p 127.0.0.1:8772:5432 pgvector/pgvector:pg16 > /dev/null
+   docker run -d --name "$S167S3" -e MINIO_ROOT_USER=minioadmin -e MINIO_ROOT_PASSWORD=minioadmin \
+     -p 127.0.0.1:8773:9000 pgsty/minio:RELEASE.2026-08-04T00-00-00Z@sha256:b6bfe7239bfc83fb90d31612d9704d86039dd714f7904b3f1ad68f211e602372 server /data > /dev/null
+   until docker exec "$S167PG" pg_isready -U podium -d podium -q; do sleep 1; done; sleep 2
+   until curl -sf -o /dev/null http://127.0.0.1:8773/minio/health/ready; do sleep 1; done
+   docker run --rm --network "container:$S167S3" --entrypoint /bin/sh pgsty/mc:RELEASE.2026-09-16T00-00-00Z@sha256:cfc83108c3abb371f8fb84d99c1fdc88f8c237e022409b0081fb7c0a3be634dd \
+     -c 'mc alias set m http://127.0.0.1:9000 minioadmin minioadmin > /dev/null && mc mb m/podium' > /dev/null
+   unset PODIUM_SQLITE_PATH PODIUM_AUDIT_LOG_PATH
+   export PODIUM_REGISTRY_STORE=postgres PODIUM_OBJECT_STORE=s3 PODIUM_NO_EMBEDDINGS=true
+   export PODIUM_POSTGRES_DSN="postgres://podium:podium@127.0.0.1:8772/podium?sslmode=disable"
+   export PODIUM_S3_ENDPOINT=http://127.0.0.1:8773 PODIUM_S3_BUCKET=podium PODIUM_S3_REGION=us-east-1 \
+     PODIUM_S3_ACCESS_KEY_ID=minioadmin PODIUM_S3_SECRET_ACCESS_KEY=minioadmin PODIUM_S3_FORCE_PATH_STYLE=true
+   export PODIUM_IDENTITY_PROVIDER=trusted-headers PODIUM_TRUSTED_PROXY_SECRET="mv-proxy-$SFX" \
+     PODIUM_BOOTSTRAP_ADMINS=alice@acme.com
+   podium admin signing-key generate --key-file "$PODIUM_SIGN_KEY_PATH" > /dev/null
+   mkdir -p "$WORK/root/team"
+   printf 'multi_layer: true\nlayer_order:\n  - team\n' > "$WORK/root/.registry-config"
+   printf 'visibility:\n  public: true\n' > "$WORK/root/team/.layer-config"
+   for s in inline big; do
+     mkdir -p "$WORK/root/team/ops/$s"
+     printf -- '---\nname: %s\ndescription: Outage scenario skill %s.\nmetadata:\n  version: "1.0.0"\n---\n\nRead template.txt.\n' "$s" "$s" > "$WORK/root/team/ops/$s/SKILL.md"
+   done
+   printf 'A small template.\n' > "$WORK/root/team/ops/inline/template.txt"
+   head -c 300000 /dev/urandom | base64 > "$WORK/root/team/ops/big/template.txt"
+   ```
+
+   **Expect.** Each command returns without output.
+
+2. Start replicas A and B on the layer, then HAProxy in front of them. Define
+   the helpers the later steps use, read each replica's readiness and the
+   load balancer's state, and start traffic through HAProxy for the rest of
+   the run.
+
+   ```bash
+   start() { # start <replica> <port>
+     PODIUM_AUDIT_LOG_PATH="$WORK/audit-$1.log" podium serve --strict --layer-path "$WORK/root" \
+       --bind "127.0.0.1:$2" > "$WORK/$1.log" 2>&1 &
+     LAST=$!
+     curl -s --retry 60 --retry-delay 1 --retry-all-errors -o /dev/null "http://127.0.0.1:$2/healthz"
+     server_alive "$LAST" "$WORK/$1.log"
+   }
+   start a 8770 && A=$LAST
+   start b 8771 && B=$LAST
+   cat > "$WORK/haproxy.cfg" <<EOF
+   global
+     log stdout format raw local0
+   defaults
+     mode http
+     log global
+     timeout connect 2s
+     timeout client 30s
+     timeout server 30s
+     timeout check 3s
+     retries 0
+   frontend fe
+     bind :8769
+     stats enable
+     stats uri /lb-stats
+     default_backend replicas
+   backend replicas
+     balance roundrobin
+     option httpchk GET /readyz
+     http-check expect status 200
+     http-response set-header X-Podium-Backend %[srv_name]
+     default-server inter 1s fall 2 rise 2
+     server a BACKEND_HOST:8770 check
+     server b BACKEND_HOST:8771 check
+   EOF
+   if [ "$(uname)" = Linux ]; then
+     sed -e 's/BACKEND_HOST/127.0.0.1/' -e 's/bind :8769/bind 127.0.0.1:8769/' "$WORK/haproxy.cfg" > "$WORK/lb.cfg"
+     docker run -d --name "$S167LB" --network host -v "$WORK/lb.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro" haproxy:3.0.5 > /dev/null
+   else
+     sed 's/BACKEND_HOST/host.docker.internal/' "$WORK/haproxy.cfg" > "$WORK/lb.cfg"
+     docker run -d --name "$S167LB" -p 127.0.0.1:8769:8769 -v "$WORK/lb.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro" haproxy:3.0.5 > /dev/null
+   fi
+   as() { # as <port> <path> <curl args...>: a call as the admin alice
+     local p="$1" r="$2"; shift 2
+     curl -s -H "X-Podium-Proxy-Secret: mv-proxy-$SFX" -H "X-Podium-User-Sub: alice@acme.com" "$@" "http://127.0.0.1:$p$r"
+   }
+   register() { # register <port> <layer id>: prints the HTTP status and the error code
+     as "$1" /v1/layers -X POST -H 'Content-Type: application/json' -w ' %{http_code}' \
+       -d "{\"id\":\"$2\",\"source_type\":\"git\",\"repo\":\"https://git.invalid/acme/$2.git\",\"ref\":\"main\",\"public\":true}" \
+       | python3 -c 'import json,sys; b,c=sys.stdin.read().rsplit(" ",1); print(c, json.loads(b).get("code", "registered"))'
+   }
+   readyz() { # one line per replica: port, status, time, body
+     for p in 8770 8771; do
+       c=$(curl -s -o "$WORK/readyz.json" -w '%{http_code} %{time_total}s' "http://127.0.0.1:$p/readyz")
+       echo "$p $c $(tr -d ' \n' < "$WORK/readyz.json")"
+     done
+   }
+   lbstate() { # HAProxy's state and last check of each replica
+     curl -s 'http://127.0.0.1:8769/lb-stats;csv' | awk -F, '$1 == "replicas" && ($2 == "a" || $2 == "b") {print $2, $18, $37, $38}'
+   }
+   wait_lb() { # wait_lb <UP|DOWN>: wait until HAProxy reports both replicas in that state
+     until [ "$(lbstate | awk -v s="$1" '$2 == s' | wc -l | tr -d ' ')" = 2 ]; do sleep 0.2; done
+   }
+   lbreads() { # through HAProxy: search, inline load, object-held load
+     echo "search: $(curl -s -o /dev/null -w '%{http_code}' 'http://127.0.0.1:8769/v1/search_artifacts?query=outage')"
+     echo "inline load: $(curl -s 'http://127.0.0.1:8769/v1/load_artifact?id=ops/inline' | jq -r '.code // .version')"
+     echo "big load: $(curl -s -w ' %{http_code}' 'http://127.0.0.1:8769/v1/load_artifact?id=ops/big' | python3 -c 'import json,sys; b,c=sys.stdin.read().rsplit(" ",1); d=json.loads(b); print(c, d.get("code") or d.get("version"))')"
+   }
+   mark() { echo "$(date +%s) $1" >> "$WORK/marks"; }
+   traffic() { # traffic <seconds>: anonymous requests through the load balancer
+     t_end=$(( $(date +%s) + $1 ))
+     while [ "$(date +%s)" -lt "$t_end" ]; do
+       for q in 'load_artifact?id=ops/inline' 'load_artifact?id=ops/big' 'search_artifacts?query=outage'; do
+         r=$(curl -s -o /dev/null -m 10 -w '%{http_code} %{time_total} %header{x-podium-backend}' "http://127.0.0.1:8769/v1/$q"); e=$?
+         echo "$(date +%s) ${q%%\?*}:${q#*=} curl=$e $r"
+       done
+       sleep 0.05
+     done >> "$WORK/traffic.log"
+   }
+   summary() { # per window between marks: request, curl exit code, status, count, slowest time
+     awk 'NR==FNR {t[++m]=$1; n[m]=$2; next}
+          {w="start"; for (i=1; i<=m; i++) if ($1>=t[i]) w=n[i]; k=w" "$2" "$3" "$4; c[k]++; if ($5>x[k]) x[k]=$5}
+          END {for (k in c) print k, c[k], "max " x[k] "s"}' "$WORK/marks" "$WORK/traffic.log" | sort
+   }
+   sleep 3
+   readyz
+   lbstate
+   mark start; traffic 900 & TRAFFIC=$!
+   ```
+
+   **Expect.** Each `start` prints nothing. Both `readyz` lines show status
+   `200` and `{"mode":"ready","replication_lag_seconds":0}`. `lbstate`
+   prints one line per replica that begins `a UP` and `b UP`, followed by
+   the last check's result (`L7OK 200`).
+
+3. Stop Postgres. Wait until each replica logs its flip to read-only mode,
+   then read each replica's health and readiness, the load balancer's
+   state, a search on each replica, a layer registration on each, `podium
+   status`, and each replica's audit file.
+
+   ```bash
+   docker stop "$S167PG" > /dev/null; PG_DOWN=$(date +%s); mark pg-down
+   for r in a b; do
+     until grep -q 'registry entered read_only mode' "$WORK/$r.log" || [ $(( $(date +%s) - PG_DOWN )) -gt 90 ]; do sleep 1; done
+     echo "$r: $(grep -o 'registry entered read_only mode.*' "$WORK/$r.log") after $(( $(date +%s) - PG_DOWN ))s"
+   done
+   for p in 8770 8771; do echo "$p healthz: $(curl -s http://127.0.0.1:$p/healthz | tr -d '\n')"; done
+   readyz
+   lbstate
+   for p in 8770 8771; do echo "$p search: $(curl -s "http://127.0.0.1:$p/v1/search_artifacts?query=outage" | jq -r '.code // "served"')"; done
+   register 8770 ro-a; register 8771 ro-b
+   PODIUM_REGISTRY=http://127.0.0.1:8770 podium status | grep -E '^(registry mode|readiness):'
+   grep -c '"registry.read_only_entered"' "$WORK/audit-a.log" "$WORK/audit-b.log"
+   ```
+
+   **Expect.**
+   - Each replica logs `registry entered read_only mode after 3 probe
+     failures` on its own, 10 to 15 seconds after the stop with the default
+     5-second probe interval: the first failed probe falls within one
+     interval of the stop.
+   - Both `/healthz` bodies report `"mode":"read_only"`.
+   - Both `readyz` lines show status `503` and
+     `{"mode":"not_ready","replication_lag_seconds":0}` with no `degraded`
+     member, each in well under 2 seconds: the metadata-store probe fails,
+     which selects `not_ready` before the read-only mode is considered
+     (§13.9).
+   - `lbstate` prints `a DOWN` and `b DOWN`, each with `L7STS 503`: HAProxy
+     took each replica out of rotation on the `503` status rather than on a
+     check timeout.
+   - The searches answer `registry.unavailable`, as S21 records for a
+     single Postgres.
+   - Both registrations print `503 registry.read_only` (§13.2.1).
+   - `podium status` prints `registry mode:      read_only` and
+     `readiness:          not_ready`.
+   - Each audit file counts `1` `registry.read_only_entered` record: each
+     replica records its own transition in its own chain.
+
+4. Stop the object store as well, and read each replica's readiness again.
+
+   ```bash
+   docker stop "$S167S3" > /dev/null; mark s3-down; sleep 3
+   readyz
+   ```
+
+   **Expect.** Both lines show status `503` and
+   `{"mode":"not_ready","replication_lag_seconds":0,"degraded":["object_store"]}`,
+   each in at most about 2 seconds: the body names a failed object-store
+   probe in every mode the probes select, `not_ready` included (§13.9
+   *Body*).
+
+5. Start Postgres again while the object store stays down. Read A's first
+   `200` from `/readyz`, wait until each replica logs that it left read-only
+   mode and HAProxy marks both up, and then read readiness, register a layer
+   through each replica, and read through HAProxy.
+
+   ```bash
+   docker start "$S167PG" > /dev/null; PG_UP=$(date +%s); mark pg-up
+   until [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8770/readyz)" = 200 ]; do sleep 0.5; done
+   echo "first ready answer: $(curl -s http://127.0.0.1:8770/readyz | jq -c .), healthz: $(curl -s http://127.0.0.1:8770/healthz | jq -c .mode)"
+   for r in a b; do
+     until grep -q 'registry exited read_only mode' "$WORK/$r.log" || [ $(( $(date +%s) - PG_UP )) -gt 90 ]; do sleep 1; done
+     echo "$r: $(grep -o 'registry exited read_only mode.*' "$WORK/$r.log") after $(( $(date +%s) - PG_UP ))s"
+   done
+   wait_lb UP; sleep 1; mark lb-up
+   readyz
+   lbstate
+   register 8770 rw-a; register 8771 rw-b
+   lbreads
+   PODIUM_REGISTRY=http://127.0.0.1:8769 podium status | grep -E '^(registry mode|readiness):'
+   grep -c '"registry.read_only_exited"' "$WORK/audit-a.log" "$WORK/audit-b.log"
+   ```
+
+   **Expect.**
+   - The first `200` from A's `/readyz` carries
+     `{"mode":"read_only","replication_lag_seconds":0,"degraded":["object_store"]}`
+     while `/healthz` still reports `"read_only"`: once the metadata-store
+     probe passes again, the read-only mode comes before `degraded` in the
+     order of §13.9, the replica returns to rotation to serve reads, and the
+     body names the failed object store.
+   - Each replica logs `registry exited read_only mode` after three
+     consecutive probe successes (§13.2.1).
+   - Both `readyz` lines then show status `200` and
+     `{"mode":"degraded","replication_lag_seconds":0,"degraded":["object_store"]}`.
+   - `lbstate` prints `a UP` and `b UP`, each with `L7OK 200`.
+   - Both registrations print `201 registered`: a registration writes the
+     metadata store alone.
+   - Through HAProxy, the search prints `200` and the inline load `1.0.0`,
+     and the load of `ops/big` prints `500 registry.unavailable`, because it
+     reads the object-held body (§13.9, `degraded`).
+   - `podium status` prints `registry mode:      ready` and
+     `readiness:          degraded (object_store)`.
+   - Each audit file counts `1` `registry.read_only_exited` record.
+
+6. Start the object store again and repeat the reads.
+
+   ```bash
+   mark s3-start; docker start "$S167S3" > /dev/null
+   until curl -sf -o /dev/null http://127.0.0.1:8773/minio/health/ready; do sleep 1; done; sleep 2; mark s3-up
+   readyz
+   lbreads
+   kill -0 "$A" && kill -0 "$B" && echo "both replicas kept running"
+   ```
+
+   **Expect.** Both `readyz` lines show status `200` and
+   `{"mode":"ready","replication_lag_seconds":0}` with no `degraded` member.
+   Through HAProxy the search prints `200`, the inline load `1.0.0`, and the
+   load of `ops/big` `200 1.0.0`. The last line reads `both replicas kept
+   running`: neither recovery needed a restart (§13.2.1: the registry flips
+   back automatically).
+
+7. Stop the traffic and read what HAProxy answered in each window.
+
+   ```bash
+   sleep 3; mark end
+   kill "$TRAFFIC" 2> /dev/null; wait "$TRAFFIC" 2> /dev/null
+   summary
+   ```
+
+   **Expect.** `summary` prints, per window, the request, the curl exit
+   code, the status, the count, and the slowest of those requests.
+   - The `start` and `end` windows hold only `curl=0 200` lines.
+   - The `lb-up` window holds `curl=0 200` for every search and every load
+     of `ops/inline`, and `curl=0 500` for every load of `ops/big`: both
+     replicas stay in rotation in `degraded` mode and answer what needs no
+     object storage.
+   - The `s3-up` window holds only `curl=0 200` lines.
+   - **Record** the outcomes of the `pg-down`, `s3-down`, `pg-up`, and
+     `s3-start` windows, and the slowest load of `ops/big` in the `pg-up`
+     and `lb-up` windows. Requests that reach a replica before HAProxy
+     marks it down answer `500 registry.unavailable`, and from then on
+     HAProxy answers `503` with no server available. After Postgres
+     returns, HAProxy marks each replica up once two probes answer `200`
+     in read-only mode, and the replicas then serve the searches and the
+     inline loads while the loads of `ops/big` answer `500`. The
+     specification fixes the readiness answer, which steps 3 to 5 assert,
+     and leaves the number of requests sent before a load balancer acts on
+     it to the load balancer's probe settings, and the time an object-held
+     load takes to fail to the object-store client.
+
+**Cleanup.**
+
+```bash
+kill "$TRAFFIC" "$A" "$B" 2>/dev/null; wait "$TRAFFIC" "$A" "$B" 2>/dev/null
+docker rm -f -v "$S167PG" "$S167S3" "$S167LB" > /dev/null
+rm -rf "$WORK"
+```
+
+---
+
+## S168: An identity-provider outage under two replicas: each replica verifies against its cached keys for the grace period and then treats callers as anonymous, a replica restarted during the outage refuses to start, both recover, and a SCIM push and a browser sign-in cross replicas
+
+**Goal.** Validate the §6.3.3 JWKS failure model on two `oidc-jwt` replicas
+that share one store. While the identity provider is down, each replica keeps
+verifying tokens against its cached key set until the set's age reaches the
+cache TTL plus the stale grace, and then serves token-bearing requests as
+anonymous rather than rejecting them. A token whose `kid` the cached set does
+not publish is rejected inside the grace and anonymous past it. A replica
+started during the outage refuses to start while the other keeps serving.
+Once the provider is back, the running replica authenticates callers again
+without a restart and the stopped one starts. A SCIM push accepted by one
+replica reaches the other replica's visibility decisions, and a browser
+sign-in started on one replica completes on the other.
+
+**Covers.** §6.3.3 JWKS caching, background refresh, stale grace, backoff,
+and the startup refusal for an unreachable issuer; the §13.9 readiness
+answer during an identity-provider outage; §6.3.1 SCIM directory
+shared through the metadata store; §7.3.4 browser sign-in with the
+transaction in the `__Host-podium_auth` cookie; §4.6 visibility for a
+verified and an anonymous caller.
+
+**Why by hand.** The outage is a stopped identity provider container while
+two registry processes run, and the assertions are timed against the cache
+TTL and grace. The automated JWKS tests run one verifier against a fake key
+server in one process.
+
+**Prerequisites.** Docker with the `pgvector/pgvector:pg16` image, the
+`pgsty/minio` and `pgsty/mc` images that `docker-compose.yml` pins by digest,
+and `quay.io/keycloak/keycloak:26.7.2`; `mkcert`; `curl`, `python3`, and
+`jq`. The scenario starts its own Keycloak container `ha-f-s168-kc-<pid>`
+on 127.0.0.1:8746, its own Postgres container `ha-f-s168-pg-<pid>` on
+127.0.0.1:8747, and its own MinIO container `ha-f-s168-minio-<pid>` on
+127.0.0.1:8748, and removes them at the end. The replicas bind
+127.0.0.1:8744 and 127.0.0.1:8745.
+
+Keycloak serves `https` with a certificate from a `mkcert` CA that the
+scenario keeps under `$WORK`, as the `SSL_CERT_FILE` alternative of S44
+prerequisite 1 describes, so the system trust store is not changed. The
+scenario exports `SSL_CERT_FILE` naming that CA, which the registry, `curl`,
+and `python3` read; S44 explains why an `http` issuer and an untrusted
+certificate each refuse the start.
+
+The replicas run with `PODIUM_OAUTH_JWKS_CACHE_TTL_SECONDS=20` and
+`PODIUM_OAUTH_JWKS_STALE_GRACE_SECONDS=20`, so a cached key set stays in
+force for 40 seconds after its last successful fetch while every refresh
+fails. The defaults are 300 and 300.
+
+**Steps.**
+
+1. Run the isolation block. Start Postgres and MinIO, export the store
+   settings, create the shared signing key, issue the Keycloak certificate
+   from a CA under `$WORK`, and start Keycloak.
+
+   ```bash
+   export SFX="$$"
+   S168PG="ha-f-s168-pg-$SFX" S168S3="ha-f-s168-minio-$SFX" S168KC="ha-f-s168-kc-$SFX"
+   docker run -d --name "$S168PG" -e POSTGRES_USER=podium -e POSTGRES_PASSWORD=podium -e POSTGRES_DB=podium \
+     -p 127.0.0.1:8747:5432 pgvector/pgvector:pg16 > /dev/null
+   docker run -d --name "$S168S3" -e MINIO_ROOT_USER=minioadmin -e MINIO_ROOT_PASSWORD=minioadmin \
+     -p 127.0.0.1:8748:9000 pgsty/minio:RELEASE.2026-08-04T00-00-00Z@sha256:b6bfe7239bfc83fb90d31612d9704d86039dd714f7904b3f1ad68f211e602372 server /data > /dev/null
+   until docker exec "$S168PG" pg_isready -U podium -d podium -q; do sleep 1; done; sleep 2
+   until curl -sf -o /dev/null http://127.0.0.1:8748/minio/health/ready; do sleep 1; done
+   docker run --rm --network "container:$S168S3" --entrypoint /bin/sh pgsty/mc:RELEASE.2026-09-16T00-00-00Z@sha256:cfc83108c3abb371f8fb84d99c1fdc88f8c237e022409b0081fb7c0a3be634dd \
+     -c 'mc alias set m http://127.0.0.1:9000 minioadmin minioadmin > /dev/null && mc mb m/podium' > /dev/null
+   unset PODIUM_SQLITE_PATH PODIUM_AUDIT_LOG_PATH
+   export PODIUM_REGISTRY_STORE=postgres PODIUM_OBJECT_STORE=s3 PODIUM_NO_EMBEDDINGS=true
+   export PODIUM_POSTGRES_DSN="postgres://podium:podium@127.0.0.1:8747/podium?sslmode=disable"
+   export PODIUM_S3_ENDPOINT=http://127.0.0.1:8748 PODIUM_S3_BUCKET=podium PODIUM_S3_REGION=us-east-1 \
+     PODIUM_S3_ACCESS_KEY_ID=minioadmin PODIUM_S3_SECRET_ACCESS_KEY=minioadmin PODIUM_S3_FORCE_PATH_STYLE=true
+   podium admin signing-key generate --key-file "$PODIUM_SIGN_KEY_PATH" > /dev/null
+   export CAROOT="$WORK/ca"; mkdir -p "$CAROOT" "$WORK/kc"
+   mkcert -cert-file "$WORK/kc/cert.pem" -key-file "$WORK/kc/key.pem" localhost 127.0.0.1 2> /dev/null
+   chmod 644 "$WORK/kc/key.pem"
+   export SSL_CERT_FILE="$CAROOT/rootCA.pem"
+   docker run -d --name "$S168KC" -p 127.0.0.1:8746:8443 \
+     -e KC_BOOTSTRAP_ADMIN_USERNAME=admin -e KC_BOOTSTRAP_ADMIN_PASSWORD=admin \
+     -v "$WORK/kc:/certs:ro" quay.io/keycloak/keycloak:26.7.2 start-dev \
+     --https-certificate-file=/certs/cert.pem --https-certificate-key-file=/certs/key.pem > /dev/null
+   export ISSUER="https://127.0.0.1:8746/realms/master"
+   until curl -fsS -o /dev/null "$ISSUER/.well-known/openid-configuration" 2> /dev/null; do sleep 2; done
+   curl -fsS "$ISSUER/.well-known/openid-configuration" | jq -r .issuer
+   ```
+
+   **Expect.** The last line is `https://127.0.0.1:8746/realms/master`,
+   fetched without `-k`.
+
+2. Register a confidential client `podium` with an audience mapper and a
+   group-membership mapper, create the group `finance`, and create the users
+   `alice`, who is in `finance`, and `bob`, who is not. Mint an access token
+   for each, and build a token whose header names a `kid` that Keycloak does
+   not publish.
+
+   ```bash
+   KC() { docker exec "$S168KC" /opt/keycloak/bin/kcadm.sh "$@"; }
+   KC config credentials --server http://localhost:8080 --realm master --user admin --password admin 2> /dev/null
+   KC create clients -r master -s clientId=podium -s enabled=true -s publicClient=false \
+     -s directAccessGrantsEnabled=true -s standardFlowEnabled=true \
+     -s 'redirectUris=["http://127.0.0.1:8744/v1/ui/auth/callback"]' \
+     -s 'attributes."client.use.lightweight.access.token.enabled"=false' \
+     -s 'attributes."access.token.lifespan"=1800' 2> /dev/null
+   CID=$(KC get clients -r master -q clientId=podium --fields id --format csv --noquotes)
+   KC create clients/$CID/protocol-mappers/models -r master \
+     -s name=podium-aud -s protocol=openid-connect -s protocolMapper=oidc-audience-mapper \
+     -s 'config."included.client.audience"=podium' -s 'config."access.token.claim"=true' 2> /dev/null
+   KC create clients/$CID/protocol-mappers/models -r master \
+     -s name=groups -s protocol=openid-connect -s protocolMapper=oidc-group-membership-mapper \
+     -s 'config."claim.name"=groups' -s 'config."full.path"=false' -s 'config."access.token.claim"=true' 2> /dev/null
+   export KC_SECRET="$(KC get clients/$CID/client-secret -r master --fields value --format csv --noquotes)"
+   KC create groups -r master -s name=finance 2> /dev/null
+   for u in alice bob; do
+     KC create users -r master -s username=$u -s enabled=true -s email=$u@acme.com -s emailVerified=true \
+       -s firstName=$u -s lastName=Acme 2> /dev/null
+     KC set-password -r master --username $u --new-password "$u-pw"
+   done
+   FINANCE_ID=$(KC get groups -r master -q search=finance --fields id --format csv --noquotes)
+   AUID=$(KC get users -r master -q username=alice --fields id --format csv --noquotes)
+   KC update users/$AUID/groups/$FINANCE_ID -r master -s realm=master -s userId=$AUID -s groupId=$FINANCE_ID -n
+   token() {
+     curl -fsS -X POST "$ISSUER/protocol/openid-connect/token" -d grant_type=password -d client_id=podium \
+       -d client_secret="$KC_SECRET" -d username="$1" -d password="$1-pw" | jq -r .access_token
+   }
+   ALICE=$(token alice); BOB=$(token bob)
+   claims() { python3 -c "import base64,json,sys; p=sys.argv[1].split('.')[1]; p+='='*(-len(p)%4); c=json.loads(base64.urlsafe_b64decode(p)); print(c.get('preferred_username'), c.get('aud'), c.get('groups'), c.get('email_verified'))" "$1"; }
+   claims "$ALICE"; claims "$BOB"
+   FORGED=$(python3 -c "import base64,json,sys; e=lambda d: base64.urlsafe_b64encode(json.dumps(d).encode()).rstrip(b'=').decode(); t=sys.argv[1].split('.'); print(e({'alg':'RS256','typ':'JWT','kid':'s168-unknown-kid'})+'.'+t[1]+'.'+t[2])" "$ALICE")
+   ```
+
+   **Expect.** The two `claims` lines read `alice ['podium', ...] ['finance']
+   True` and `bob ['podium', ...] None True` (the `aud` array can hold more
+   entries). `FORGED` carries alice's claims and signature under a header
+   whose `kid` Keycloak does not publish.
+
+3. Author a public layer and a layer visible to the group `finance`, and
+   start replicas A and B with `oidc-jwt`, the short JWKS cache, the SCIM
+   receiver, and the browser sign-in flow. Both replicas name the same
+   redirect URI, as replicas behind one load balancer do. Confirm the
+   identity provider is in force, then load the restricted skill as `alice`,
+   as `bob`, and as an anonymous caller on both replicas.
+
+   ```bash
+   for l in pub fin; do mkdir -p "$WORK/$l"; done
+   podium artifact scaffold --type skill --description "Company handbook" --force "$WORK/pub/ops/handbook" > /dev/null
+   podium artifact scaffold --type skill --description "Payroll runbook" --force "$WORK/fin/ops/payroll" > /dev/null
+   cat > "$WORK/registry.yaml" <<YAML
+   registry:
+     identity_provider:
+       type: oidc-jwt
+       issuer: $ISSUER
+       audience: podium
+       groups_claim: groups
+       jwks_cache_ttl_seconds: 20
+       jwks_stale_grace_seconds: 20
+     layers:
+       - id: handbook
+         source: { local: { path: $WORK/pub } }
+         visibility: { public: true }
+       - id: finance
+         source: { local: { path: $WORK/fin } }
+         visibility: { groups: [finance] }
+   YAML
+   export PODIUM_SCIM_TOKENS="scim-$SFX-0123456789abcdef"
+   export PODIUM_WEB_UI_AUTH=true PODIUM_WEB_UI_OAUTH_CLIENT_ID=podium PODIUM_WEB_UI_OAUTH_CLIENT_SECRET="$KC_SECRET" \
+     PODIUM_WEB_UI_REDIRECT_URI="http://127.0.0.1:8744/v1/ui/auth/callback" \
+     PODIUM_WEB_UI_OAUTH_AUTHORIZATION_ENDPOINT="$ISSUER/protocol/openid-connect/auth" \
+     PODIUM_WEB_UI_OAUTH_TOKEN_ENDPOINT="$ISSUER/protocol/openid-connect/token" \
+     PODIUM_WEB_UI_OAUTH_SCOPES="openid profile email"
+   start() { # start <replica> <port> <log file>
+     PODIUM_AUDIT_LOG_PATH="$WORK/audit-$1.log" podium serve --strict --web-ui --config "$WORK/registry.yaml" \
+       --bind "127.0.0.1:$2" > "$WORK/$3" 2>&1 &
+     LAST=$!
+     curl -s --retry 60 --retry-delay 1 --retry-all-errors -o /dev/null "http://127.0.0.1:$2/healthz"
+     server_alive "$LAST" "$WORK/$3"
+   }
+   start a 8744 a1.log && A=$LAST
+   start b 8745 b1.log && B=$LAST
+   grep -h 'identity provider: oidc-jwt (verifying' "$WORK/a1.log" "$WORK/b1.log" | cut -c21-
+   ld() { # ld <port> <token, or - for none> <artifact>: prints the status and the error code
+     if [ "$2" = - ]; then
+       curl -s -w ' %{http_code}' "http://127.0.0.1:$1/v1/load_artifact?id=$3"
+     else
+       curl -s -w ' %{http_code}' -H "Authorization: Bearer $2" "http://127.0.0.1:$1/v1/load_artifact?id=$3"
+     fi | python3 -c 'import json,sys; b,c=sys.stdin.read().rsplit(" ",1); print(c, json.loads(b).get("code", "served"))'
+   }
+   for p in 8744 8745; do
+     echo "$p alice: $(ld $p "$ALICE" ops/payroll) | bob: $(ld $p "$BOB" ops/payroll) | anonymous: $(ld $p - ops/payroll)"
+   done
+   ```
+
+   **Expect.** Two log lines read `identity provider: oidc-jwt (verifying
+   caller tokens against accepted issuers
+   https://127.0.0.1:8746/realms/master and accepted audiences podium)`, one
+   per replica. On both
+   replicas `alice` gets `200 served`, and `bob` and the anonymous caller get
+   `404 registry.not_found` (§4.6: the group in alice's verified token
+   admits her, and a caller the layer does not admit is answered as if the
+   artifact did not exist). Alice's `200` is the negative control for every
+   later `404`: the artifact exists and her token admits her.
+
+4. Present the forged token while Keycloak is up. Then make each replica
+   refresh its key set, stop Keycloak, and present the forged token again
+   at once and once more inside the backoff that the failed refresh starts.
+
+   ```bash
+   echo "forged, Keycloak up: $(ld 8744 "$FORGED" ops/handbook)"
+   sleep 21
+   ld 8744 "$ALICE" ops/payroll > /dev/null; ld 8745 "$ALICE" ops/payroll > /dev/null; sleep 2
+   docker stop "$S168KC" > /dev/null; KC_DOWN=$(date +%s)
+   echo "forged at once:      $(ld 8744 "$FORGED" ops/handbook)"
+   T1=$(python3 -c 'import time; print(time.time())')
+   echo "forged in backoff:   $(ld 8744 "$FORGED" ops/handbook) in $(python3 -c "import time; print(round(time.time() - $T1, 2))")s"
+   ```
+
+   **Expect.** All three forged requests print `401 auth.untrusted_token`.
+   With Keycloak up, the registry refreshes the set for the unknown `kid`,
+   and the refreshed set does not publish it. The first request after the
+   stop waits for one refresh, which fails. The second arrives during the 2
+   to 4 second backoff that the failed fetch started, starts no fetch, and
+   is rejected at once, in well under a second (§6.3.3). The anchor requests
+   after `sleep 21` find each replica's set older than the 20-second TTL and
+   start a background refresh that succeeds, so each set is about 2 seconds
+   old when Keycloak stops.
+
+5. Every 5 seconds for 70 seconds, load the restricted and the public skill as
+   `alice` on both replicas, and print the seconds since the stop. Then
+   present the forged token once more.
+
+   ```bash
+   while [ $(( $(date +%s) - KC_DOWN )) -le 70 ]; do
+     echo "t+$(( $(date +%s) - KC_DOWN ))s A: $(ld 8744 "$ALICE" ops/payroll) / $(ld 8744 "$ALICE" ops/handbook)  B: $(ld 8745 "$ALICE" ops/payroll) / $(ld 8745 "$ALICE" ops/handbook)"
+     sleep 5
+   done
+   echo "forged past the grace, public skill: $(ld 8744 "$FORGED" ops/handbook)"
+   echo "forged past the grace, restricted:   $(ld 8744 "$FORGED" ops/payroll)"
+   for p in 8744 8745; do
+     c=$(curl -s -o "$WORK/readyz.json" -w '%{http_code}' "http://127.0.0.1:$p/readyz"); echo "$p readyz: $c $(jq -c . "$WORK/readyz.json")"
+   done
+   ```
+
+   **Expect.** The public skill answers `200 served` on every line. The
+   restricted skill answers `200 served` on both replicas on every line up
+   to `t+30s` and `404 registry.not_found` on every line from `t+40s` on,
+   and it changes once, between the two: once a replica's cached set is 40
+   seconds old (TTL plus grace after its last successful fetch, which step 4
+   made a few seconds before `KC_DOWN`, because `docker stop` takes that
+   long), the replica stops using the set, and each token-bearing request is
+   anonymous (§6.3.3; upgrade notes,
+   Cached JWKS during an issuer outage). No line shows `401`. Past the grace
+   the forged token is anonymous as well, so it gets `200 served` for the
+   public skill and `404 registry.not_found` for the restricted one, because
+   a cached set past the bound verifies no token whatever `kid` it presents
+   (§6.3.3). Record the line at which each replica changed. Both
+   `/readyz` answers are `200 {"mode":"ready","replication_lag_seconds":0}`:
+   readiness probes the metadata store and the object store alone, so an
+   identity-provider outage leaves both replicas in rotation (§13.9
+   *Dependencies outside readiness*).
+
+6. Stop replica B and start it again while Keycloak is still down. Check that
+   A still serves.
+
+   ```bash
+   kill "$B"; wait "$B" 2> /dev/null
+   PODIUM_AUDIT_LOG_PATH="$WORK/audit-b.log" podium serve --strict --web-ui --config "$WORK/registry.yaml" \
+     --bind 127.0.0.1:8745 > "$WORK/b2.log" 2>&1 &
+   B=$!
+   for i in $(seq 1 30); do kill -0 "$B" 2> /dev/null || break; sleep 1; done
+   if kill -0 "$B" 2> /dev/null; then echo "B is still running"; else wait "$B"; echo "B exit=$?"; fi
+   grep -o 'oidc-jwt: issuer.*refusing to start' "$WORK/b2.log"
+   grep -c 'podium-server listening on' "$WORK/b2.log"
+   echo "A public: $(ld 8744 "$ALICE" ops/handbook)"
+   ```
+
+   **Expect.** The running B stops after the 5-second drain delay of a
+   registry on Postgres. The restarted B exits with a non-zero status
+   (`B exit=1`), and its log holds `oidc-jwt:
+   issuer "https://127.0.0.1:8746/realms/master" is unreachable at startup,
+   refusing to start`, and no `podium-server listening on` line (count `0`):
+   an issuer whose discovery document is unreachable at startup fails the
+   start (§6.3.3). A keeps serving and prints `200 served`.
+
+7. Start Keycloak again. Load the restricted skill as `alice` on A once a
+   second until it is served, then start B and load it there.
+
+   ```bash
+   docker start "$S168KC" > /dev/null
+   until curl -fsS -o /dev/null "$ISSUER/.well-known/openid-configuration" 2> /dev/null; do sleep 1; done
+   KC_UP=$(date +%s)
+   until [ "$(ld 8744 "$ALICE" ops/payroll)" = "200 served" ] || [ $(( $(date +%s) - KC_UP )) -gt 30 ]; do sleep 1; done
+   echo "A: $(ld 8744 "$ALICE" ops/payroll) $(( $(date +%s) - KC_UP ))s after Keycloak answered"
+   start b 8745 b3.log && B=$LAST
+   echo "B: $(ld 8745 "$ALICE" ops/payroll)"
+   ```
+
+   **Expect.** A serves `alice` again (`200 served`) within a few seconds of
+   Keycloak answering, without a restart: a request past the grace starts a
+   background refresh, and requests that arrive after it succeeds verify
+   against the refreshed set (§6.3.3). The realm keeps its signing key across
+   the container restart, so the token minted in step 2 verifies again. B
+   starts and prints `200 served`.
+
+8. Through A's SCIM receiver, create the user `bob@acme.com` and a group
+   `finance` that holds it. Then load the restricted skill as `bob` on B.
+
+   ```bash
+   scim() { curl -s -H "Authorization: Bearer $PODIUM_SCIM_TOKENS" -H 'Content-Type: application/scim+json' "$@"; }
+   BOB_ID=$(scim -X POST http://127.0.0.1:8744/scim/v2/Users \
+     -d '{"schemas":["urn:ietf:params:scim:schemas:core:2.0:User"],"userName":"bob@acme.com","active":true}' | jq -r .id)
+   scim -X POST http://127.0.0.1:8744/scim/v2/Groups \
+     -d "{\"schemas\":[\"urn:ietf:params:scim:schemas:core:2.0:Group\"],\"displayName\":\"finance\",\"members\":[{\"value\":\"$BOB_ID\"}]}" | jq -r .displayName
+   scim "http://127.0.0.1:8745/scim/v2/Groups" | jq -r '.Resources[] | "\(.displayName): \([.members[].value] | length) member(s)"'
+   echo "bob on B: $(ld 8745 "$BOB" ops/payroll) | bob on A: $(ld 8744 "$BOB" ops/payroll)"
+   ```
+
+   **Expect.** The group creation prints `finance`, and B's group list prints
+   `finance: 1 member(s)`. `bob` now gets `200 served` on B and on A. Bob's
+   token carries no `finance` group, so the directory admits him: the push
+   that A accepted is in the store, and B's `groups:` expansion reads it
+   (§6.3.1). Step 3 showed `bob` refused on both replicas before the push.
+
+9. Start a browser sign-in on A and complete it on B. The commands play the
+   browser: they follow A's redirect to Keycloak, submit alice's credentials
+   on the login form, and deliver Keycloak's callback to B with the
+   `__Host-podium_auth` cookie that A set.
+
+   ```bash
+   curl -s -D "$WORK/signin.h" -o /dev/null http://127.0.0.1:8744/v1/ui/auth/sign-in
+   AUTH_URL=$(tr -d '\r' < "$WORK/signin.h" | awk 'tolower($1) == "location:" {print $2}')
+   AUTH_COOKIE=$(tr -d '\r' < "$WORK/signin.h" | sed -n 's/^[Ss]et-[Cc]ookie: \(__Host-podium_auth=[^;]*\).*/\1/p')
+   FORM=$(curl -s -c "$WORK/kc.jar" -b "$WORK/kc.jar" "$AUTH_URL" | sed -n 's/.*action="\([^"]*\)".*/\1/p' | head -n 1 | sed 's/&amp;/\&/g')
+   CALLBACK=$(curl -s -o /dev/null -w '%{redirect_url}' -c "$WORK/kc.jar" -b "$WORK/kc.jar" \
+     --data-urlencode username=alice --data-urlencode password=alice-pw "$FORM")
+   echo "$CALLBACK" | cut -d'?' -f1
+   curl -s -D "$WORK/callback.h" -o /dev/null -H "Cookie: $AUTH_COOKIE" "$(echo "$CALLBACK" | sed 's/127.0.0.1:8744/127.0.0.1:8745/')"
+   tr -d '\r' < "$WORK/callback.h" | awk 'NR == 1 || tolower($1) == "location:"'
+   SESSION=$(tr -d '\r' < "$WORK/callback.h" | sed -n 's/^[Ss]et-[Cc]ookie: \(__Host-podium_session=[^;]*\).*/\1/p')
+   for p in 8744 8745; do
+     echo "$p session: $(curl -s -w ' %{http_code}' -H "Cookie: $SESSION" "http://127.0.0.1:$p/v1/load_artifact?id=ops/payroll" | python3 -c 'import json,sys; b,c=sys.stdin.read().rsplit(" ",1); print(c, json.loads(b).get("code", "served"))')"
+   done
+   ```
+
+   **Expect.** The callback URL Keycloak returns is
+   `http://127.0.0.1:8744/v1/ui/auth/callback`, A's address, and the
+   commands deliver it to B. B answers `302` with a `Location` into the web
+   UI, and sets `__Host-podium_session`: B exchanged the code with the
+   verifier it read from the cookie that A minted, because the transaction
+   travels in the cookie and the registry keeps no session record (§7.3.4).
+   The restricted skill loads with that session cookie on both replicas
+   (`200 served`).
+
+**Cleanup.**
+
+```bash
+kill "$A" "$B" 2>/dev/null; wait "$A" "$B" 2>/dev/null
+docker rm -f -v "$S168PG" "$S168S3" "$S168KC" > /dev/null
+rm -rf "$WORK"
+```
+
+---
+
+## S169: A three-replica Helm release fails no request through a rolling restart, a pod deletion, an image upgrade, a node drain, and a binary rollback, and a release that drops the identity provider stalls with the old pods serving
+
+**Goal.** Validate a three-replica Deployment of the chart that serves a
+catalog with restricted visibility and object-held resources under steady
+in-cluster traffic: a rolling restart, a pod deletion, an image upgrade, a
+node drain, and a binary rollback each fail no request and end with every
+replica ready and the same catalog served, every replaced pod drains before it
+shuts down, each pod chains its own audit stream, and a release that drops the
+identity provider leaves the old pods serving with their visibility, fails no
+request, and writes nothing to the store while the new pod refuses to start.
+
+**Covers.** The §13.1 reference topology (three replicas behind a Service on
+one Postgres and one object store), the §13.12 drain delay and its rolling
+restarts behind a load balancer, the chart's stop settings as §13.1.2 gives
+them, the clustered rolling upgrade, mixed-version replicas, and rolling back
+in `docs/deployment/operations/upgrading.md`, `/readyz` (§13.9), the §8.3
+per-process audit chain on the chart's `stdout` destination, and §13.2.3 with
+the surviving replicas of a rolling update.
+
+**Why by hand.** `test/chart/` renders the chart and pins its guards, and
+`test/e2e/server_ops_rolling_upgrade_test.go` runs two binaries on one store.
+S172 checks the chart's rendered disruption controls, the budget's hold on a
+concurrent drain, and kept-alive connections on a registry with no identity
+provider and no catalog, so this scenario does not repeat those checks. No
+automated test runs traffic that reads restricted layers and object-held
+resources through a Kubernetes Service while the Deployment rolls, rolls back,
+drains a node, or keeps old pods serving beside a pod that crash-loops on
+`config.identity_provider_removed`. Those appear only on a cluster.
+
+**Prerequisites.** `kind`, `helm` v4, `kubectl`, `git`, `python3`, `jq`, and a
+working Docker daemon with about 6 GB free for the node images and the cluster.
+When any is absent, skip and record the skip. The scenario creates its own
+cluster, `podium-ha`, with its kubeconfig under `$WORK`, and every `kubectl`
+and `helm` command goes through the functions `kc` and `hc`, which name the
+context `kind-podium-ha`, so no other cluster and no other kubeconfig is
+read or changed. The shell stays in `$WORK`, as the isolation block leaves it.
+The scenario starts no `podium-mcp` and no `podium` command that reads
+`sync.yaml`. It binds only the `kubectl port-forward` listeners
+127.0.0.1:8750 and 127.0.0.1:8755.
+
+The registry runs under `trusted-headers`, a verified provider under §13.2.3
+that needs no identity provider service, with `alice` as the bootstrap admin
+and the proxy secret `gateway-secret`. Content comes from an in-cluster Git
+daemon, because the chart mounts no layer volume. A load pod on the control
+plane sends about 10 to 20 requests a second to the Service, each on a new
+connection, and writes one line per request; `kubectl port-forward` is
+unsuitable for that traffic because it pins one pod and ends with it. The
+control plane also holds Postgres, MinIO, the Git daemon, and the load pod, so
+a drain of a worker leaves them in place.
+
+A failed request is one that did not end with status `200`. The summary shows
+it by status and curl exit code: status `000` with exit `7` is a refused
+connection, and exit `28` is the 5-second timeout. The chart keeps a stopping
+pod serving for its 5-second drain delay after the pod begins terminating, and
+the Service's routing drops the pod's endpoint within that delay, so a client
+that opens a new connection for each request has none refused or cut. A
+`docker build` or another busy cluster on the same host can delay the
+endpoint removal on the nodes, so run the scenario on an otherwise idle host.
+
+**Steps.**
+
+1. Build the images, create a four-node cluster, and load the images.
+   `podium-ha:a` is the tree under test, and `podium-ha:b` differs from it
+   only in the version it reports, so the upgrade in step 7 replaces the
+   binary without crossing a migration.
+
+   ```bash
+   export KUBECONFIG="$WORK/kubeconfig"
+   kc() { kubectl --context kind-podium-ha "$@"; }
+   hc() { helm --kube-context kind-podium-ha "$@"; }
+   docker build --build-arg VERSION=0.8.0-ha.a -t podium-ha:a "$PODIUM_REPO"
+   docker build --build-arg VERSION=0.8.0-ha.b -t podium-ha:b "$PODIUM_REPO"
+   printf 'kind: Cluster\napiVersion: kind.x-k8s.io/v1alpha4\nnodes:\n  - role: control-plane\n  - role: worker\n  - role: worker\n  - role: worker\n' > "$WORK/kind.yaml"
+   kind create cluster --name podium-ha --config "$WORK/kind.yaml" --kubeconfig "$KUBECONFIG" --wait 180s
+   kind load docker-image podium-ha:a podium-ha:b --name podium-ha
+   arch="$(docker version --format '{{.Server.Arch}}')"
+   for image in pgsty/minio:RELEASE.2026-08-04T00-00-00Z pgsty/mc:RELEASE.2026-09-16T00-00-00Z \
+       pgvector/pgvector:pg16 curlimages/curl:8.11.0 \
+       public.ecr.aws/docker/library/buildpack-deps:bookworm-scm; do
+     docker save --platform "linux/$arch" -o "$WORK/image.tar" "$image" 2>/dev/null || {
+       docker pull --platform "linux/$arch" "$image" &&
+       docker save --platform "linux/$arch" -o "$WORK/image.tar" "$image"; }
+     kind load image-archive "$WORK/image.tar" --name podium-ha
+   done
+   rm -f "$WORK/image.tar"
+   kc get nodes
+   docker exec podium-ha-worker crictl images | grep -E 'podium-ha|pgsty|pgvector|curl|buildpack'
+   kind get clusters
+   ```
+
+   The loop saves each third-party image as a single-platform archive and
+   pulls it only when the host lacks that platform, for the reasons S76 step 1
+   gives. `buildpack-deps:bookworm-scm` carries `git daemon`, which the
+   `alpine/git` image does not ship.
+
+   **Expect.** Both builds succeed, the four nodes report `Ready`, `crictl
+   images` lists both `podium-ha` tags and each third-party image, and `kind
+   get clusters` lists `podium-ha` beside any cluster that existed before.
+
+2. Write the helper functions and the manifests the steps share. S170 reads
+   the same files. `follow_logs` streams every registry pod's log to
+   `$WORK/logs/<pod>.log` from the moment its container runs, because the API
+   server stops serving a pod's log once a roll deletes the pod. `watch_ready`
+   writes the number of ready Service endpoints once a second. `summary`
+   prints, for each window between two `mark` calls, the requests the load pod
+   sent, the failed ones by status and curl exit code, the lowest ready
+   endpoint count, and the seconds with fewer than two. `readyz_all` reads
+   `/readyz` from each registry pod by its IP through the load pod. `stops`
+   reads the log of each pod that no longer exists and prints its drain
+   delay, its shutdown line count, and its stopped-wait line count. `chains`
+   checks each pod's audit records, and `snap` prints the store state that
+   step 10 compares.
+
+   ```bash
+   cat > "$WORK/ha-helpers.sh" <<'EOF'
+   kc() { kubectl --context kind-podium-ha "$@"; }
+   hc() { helm --kube-context kind-podium-ha "$@"; }
+   follow_logs() {
+     mkdir -p "$WORK/logs"
+     while :; do
+       kc get pods -l app.kubernetes.io/name=podium -o \
+         jsonpath='{range .items[*]}{.metadata.name} {.status.containerStatuses[0].state.running.startedAt}{"\n"}{end}' 2>/dev/null |
+       while read -r p started; do
+         [ -n "$started" ] && [ ! -e "$WORK/logs/$p.log" ] || continue
+         kc logs -f "$p" > "$WORK/logs/$p.log" 2>&1 &
+       done
+       sleep 1
+     done
+   }
+   watch_ready() {
+     while :; do
+       n="$(kc get endpointslices -l kubernetes.io/service-name=podium-podium \
+         -o jsonpath='{range .items[*].endpoints[*]}{.conditions.ready}{"\n"}{end}' 2>/dev/null | grep -c true)"
+       echo "$(date +%s) $n"
+       sleep 1
+     done
+   }
+   mark() { echo "$1 $(date +%s)" >> "$WORK/marks"; }
+   pods() { kc get pods -l app.kubernetes.io/name=podium -o \
+     'custom-columns=NAME:.metadata.name,IMAGE:.spec.containers[0].image,READY:.status.containerStatuses[0].ready,RESTARTS:.status.containerStatuses[0].restartCount,NODE:.spec.nodeName'; }
+   readyz_all() {
+     kc get pods -l app.kubernetes.io/name=podium -o \
+       jsonpath='{range .items[*]}{.metadata.name} {.status.podIP}{"\n"}{end}' |
+     while read -r p ip; do
+       printf '%s %s\n' "$p" "$(kc exec load -- curl -s -m 3 "http://$ip:8080/readyz" | tr -d ' \n')"
+     done
+   }
+   summary() {
+     kc logs load > "$WORK/load.log"
+     echo "end $(date +%s)" >> "$WORK/marks"
+     awk -v ready="$WORK/ready.log" -v load="$WORK/load.log" '
+       BEGIN { while ((getline l < ready) > 0) { split(l, a, " "); r[a[1]] = a[2] }; n = 0 }
+       { name[n] = $1; at[n] = $2; n++ }
+       END {
+         for (i = 0; i < n - 1; i++) {
+           tot = 0; bad = 0; detail = ""; delete c
+           while ((getline l < load) > 0) {
+             split(l, a, " ")
+             if (a[1] >= at[i] && a[1] < at[i+1]) {
+               tot++
+               if (a[3] != "200" || a[4] != "0") { bad++; c[a[3] "/rc" a[4]]++ }
+             }
+           }
+           close(load)
+           for (k in c) detail = detail " " k "x" c[k]
+           low = 0; min = 99
+           for (t = at[i]; t < at[i+1]; t++) if (t in r) { if (r[t] < 2) low++; if (r[t] < min) min = r[t] }
+           printf "%-15s %4ds requests=%d failed=%d%s ready_min=%s seconds_below_2=%d\n", name[i], at[i+1] - at[i], tot, bad, detail, min, low
+         }
+       }' "$WORK/marks"
+     sed -i.bak '$d' "$WORK/marks"
+   }
+   chains() {
+     python3 -I - "$WORK"/logs/*.log <<'PY'
+   import json, sys
+   for f in sys.argv[1:]:
+       recs = []
+       for line in open(f, errors="replace"):
+           if line.startswith("{"):
+               try:
+                   r = json.loads(line)
+               except ValueError:
+                   continue
+               if "hash" in r:
+                   recs.append(r)
+       gaps = sum(1 for a, b in zip(recs, recs[1:]) if b.get("prev_hash") != a["hash"])
+       first = recs[0].get("prev_hash", "") == "" if recs else "-"
+       print(f.rsplit("/", 1)[-1][:-4], "records", len(recs), "first_prev_hash_empty", first, "gaps", gaps)
+   PY
+   }
+   stops() {
+     for f in "$WORK"/logs/*.log; do
+       p="$(basename "$f" .log)"
+       kc get pod "$p" >/dev/null 2>&1 && continue
+       printf '%s drain=%s shutting_down=%s stopped_waiting=%s\n' "$p" \
+         "$(grep -o 'podium-server draining for [^ ]*' "$f" | awk '{print $4}' | paste -s -d , -)" \
+         "$(grep -c 'podium-server shutting down' "$f")" "$(grep -c 'shutdown: stopped waiting' "$f")"
+     done
+   }
+   snap() { kc exec -i deploy/pg -- psql -U podium -d podium -At <<'SQL'
+   SELECT 'migrations ' || string_agg(name, ',' ORDER BY name) FROM public.data_migrations;
+   SELECT format('SELECT %L || count(*) FROM %I.manifests', 'manifests ', table_schema) FROM information_schema.tables WHERE table_name = 'manifests' \gexec
+   SELECT format('SELECT %L || md5(string_agg(l::text, '','' ORDER BY id)) FROM %I.layer_configs l', 'layers ', table_schema) FROM information_schema.tables WHERE table_name = 'layer_configs' \gexec
+   SQL
+   }
+   EOF
+   . "$WORK/ha-helpers.sh"
+   ```
+
+   Then write the backing services, the load script, and the load pod. The
+   backing manifest pins Postgres, MinIO, and the Git daemon to the control
+   plane. The Git daemon serves two empty bare repositories, `content` and
+   `podium-gitops`, and accepts pushes.
+
+   ```bash
+   cat > "$WORK/backing.yaml" <<'YAML'
+   apiVersion: apps/v1
+   kind: Deployment
+   metadata: {name: pg}
+   spec:
+     selector: {matchLabels: {app: pg}}
+     template:
+       metadata: {labels: {app: pg}}
+       spec:
+         nodeSelector: {node-role.kubernetes.io/control-plane: ""}
+         tolerations: [{key: node-role.kubernetes.io/control-plane, effect: NoSchedule}]
+         containers:
+           - name: pg
+             image: pgvector/pgvector:pg16
+             env:
+               - {name: POSTGRES_USER, value: podium}
+               - {name: POSTGRES_PASSWORD, value: podium}
+               - {name: POSTGRES_DB, value: podium}
+               - {name: PGDATA, value: /tmp/pgdata}
+             ports: [{containerPort: 5432}]
+             readinessProbe: {exec: {command: [pg_isready, -U, podium, -d, podium]}, periodSeconds: 2}
+   ---
+   apiVersion: v1
+   kind: Service
+   metadata: {name: pg}
+   spec: {selector: {app: pg}, ports: [{port: 5432}]}
+   ---
+   apiVersion: apps/v1
+   kind: Deployment
+   metadata: {name: minio}
+   spec:
+     selector: {matchLabels: {app: minio}}
+     template:
+       metadata: {labels: {app: minio}}
+       spec:
+         nodeSelector: {node-role.kubernetes.io/control-plane: ""}
+         tolerations: [{key: node-role.kubernetes.io/control-plane, effect: NoSchedule}]
+         containers:
+           - name: minio
+             image: pgsty/minio:RELEASE.2026-08-04T00-00-00Z
+             args: [server, /data]
+             env:
+               - {name: MINIO_ROOT_USER, value: minioadmin}
+               - {name: MINIO_ROOT_PASSWORD, value: minioadmin}
+             ports: [{containerPort: 9000}]
+             readinessProbe: {httpGet: {path: /minio/health/ready, port: 9000}, periodSeconds: 2}
+   ---
+   apiVersion: v1
+   kind: Service
+   metadata: {name: minio}
+   spec: {selector: {app: minio}, ports: [{port: 9000}]}
+   ---
+   apiVersion: apps/v1
+   kind: Deployment
+   metadata: {name: gitd}
+   spec:
+     selector: {matchLabels: {app: gitd}}
+     template:
+       metadata: {labels: {app: gitd}}
+       spec:
+         nodeSelector: {node-role.kubernetes.io/control-plane: ""}
+         tolerations: [{key: node-role.kubernetes.io/control-plane, effect: NoSchedule}]
+         containers:
+           - name: gitd
+             image: public.ecr.aws/docker/library/buildpack-deps:bookworm-scm
+             command: [sh, -c]
+             args:
+               - |
+                 for r in content podium-gitops; do
+                   git init -q --bare -b main /srv/git/$r.git
+                   git -C /srv/git/$r.git config daemon.receivepack true
+                 done
+                 exec git daemon --reuseaddr --base-path=/srv/git --export-all --enable=receive-pack /srv/git
+             ports: [{containerPort: 9418}]
+             readinessProbe: {tcpSocket: {port: 9418}, periodSeconds: 2}
+             volumeMounts: [{name: git, mountPath: /srv/git}]
+         volumes: [{name: git, emptyDir: {}}]
+   ---
+   apiVersion: v1
+   kind: Service
+   metadata: {name: gitd}
+   spec: {selector: {app: gitd}, ports: [{port: 9418}]}
+   YAML
+   cat > "$WORK/load.sh" <<'EOF'
+   #!/bin/sh
+   # One request per line: epoch seconds, request kind, HTTP status, curl exit code.
+   U=http://podium-podium:8080
+   i=0
+   while :; do
+     i=$((i + 1))
+     case $((i % 5)) in
+       0) t=search; set -- "$U/v1/search_artifacts?query=validation" -H "X-Podium-User-Sub: alice" ;;
+       1) t=load; set -- "$U/v1/load_artifact?id=ha/s$(printf %02d $((i % 50 + 1)))" -H "X-Podium-User-Sub: alice" ;;
+       2) t=big; set -- "$U/v1/load_artifact?id=ha/bigref" -H "X-Podium-User-Sub: alice" ;;
+       3) t=finance; set -- "$U/v1/load_artifact?id=fin/ledger" -H "X-Podium-User-Sub: bob" -H "X-Podium-User-Groups: finance" ;;
+       4) t=domain; set -- "$U/v1/load_domain?path=ha" -H "X-Podium-User-Sub: alice" ;;
+     esac
+     code=$(curl -s -o /dev/null -m 5 -w '%{http_code}' -H "X-Podium-Proxy-Secret: gateway-secret" "$@")
+     echo "$(date +%s) $t $code $?"
+     sleep 0.05
+   done
+   EOF
+   cat > "$WORK/load-pod.yaml" <<'YAML'
+   apiVersion: v1
+   kind: Pod
+   metadata: {name: load}
+   spec:
+     nodeSelector: {node-role.kubernetes.io/control-plane: ""}
+     tolerations: [{key: node-role.kubernetes.io/control-plane, effect: NoSchedule}]
+     containers:
+       - name: load
+         image: curlimages/curl:8.11.0
+         command: [sh, /script/load.sh]
+         volumeMounts: [{name: script, mountPath: /script}]
+     volumes: [{name: script, configMap: {name: load-script}}]
+   YAML
+   grep -c 'node-role.kubernetes.io/control-plane: ""' "$WORK/backing.yaml" "$WORK/load-pod.yaml"
+   ```
+
+   **Expect.** `grep -c` prints `3` for `backing.yaml` and `1` for
+   `load-pod.yaml`.
+
+3. Create the namespace, the backing services, the bucket, the signing key
+   Secret, and the `podium-secrets` Secret, then author the content and push
+   it to the Git daemon. The content is a layer root `shared` with 50 skills
+   and `ha/bigref`, whose resource of about 378 KB is above the inline cutoff
+   and so is held in object storage, and a layer root `finance` with
+   `fin/ledger`.
+
+   ```bash
+   kc create namespace podium-s169
+   kubectl config set-context kind-podium-ha --namespace podium-s169
+   kc apply --server-side -f "$WORK/backing.yaml"
+   kc rollout status deployment/pg deployment/minio deployment/gitd --timeout=5m
+   mc_run() { kc run "mc-$RANDOM" --image=pgsty/mc:RELEASE.2026-09-16T00-00-00Z --restart=Never --rm -i --quiet \
+     --overrides='{"spec":{"nodeSelector":{"node-role.kubernetes.io/control-plane":""},"tolerations":[{"key":"node-role.kubernetes.io/control-plane","effect":"NoSchedule"}]}}' \
+     --command -- sh -c "for i in \$(seq 1 30); do mc alias set m http://minio:9000 minioadmin minioadmin >/dev/null 2>&1 && break; sleep 2; done && $1"; }
+   mc_run 'mc mb -p m/podium'
+   podium admin signing-key generate --key-file "$WORK/registry-signing.key"
+   kc create secret generic podium-signing-key --from-file=registry-signing.key="$WORK/registry-signing.key"
+   kc create secret generic podium-secrets \
+     --from-literal=PODIUM_POSTGRES_DSN="postgres://podium:podium@pg:5432/podium?sslmode=disable" \
+     --from-literal=PODIUM_S3_BUCKET=podium --from-literal=PODIUM_S3_ENDPOINT="http://minio:9000" \
+     --from-literal=PODIUM_S3_REGION=us-east-1 --from-literal=AWS_ACCESS_KEY_ID=minioadmin \
+     --from-literal=AWS_SECRET_ACCESS_KEY=minioadmin --from-literal=PODIUM_TRUSTED_PROXY_SECRET=gateway-secret
+   for i in $(seq -w 1 50); do
+     podium artifact scaffold --type skill --description "HA validation skill $i" --force "$WORK/content/shared/ha/s$i" > /dev/null
+   done
+   podium artifact scaffold --type skill --description "HA validation skill with an object-held resource" --force "$WORK/content/shared/ha/bigref" > /dev/null
+   mkdir -p "$WORK/content/shared/ha/bigref/references"
+   yes 'The HA validation stores this line in object storage.' | head -n 7000 > "$WORK/content/shared/ha/bigref/references/big.md"
+   podium artifact scaffold --type skill --description "Finance ledger skill" --force "$WORK/content/finance/fin/ledger" > /dev/null
+   kubectl --context kind-podium-ha port-forward svc/gitd 8755:9418 > "$WORK/pf-gitd.log" 2>&1 &
+   PF_GIT=$!; sleep 3
+   git -C "$WORK/content" init -q -b main
+   git -C "$WORK/content" add -A
+   git -C "$WORK/content" -c user.name=alice -c user.email=alice@acme.com commit -qm 'HA validation content'
+   git -C "$WORK/content" push -q git://127.0.0.1:8755/content.git main
+   git ls-remote git://127.0.0.1:8755/content.git
+   ```
+
+   The Git commands name the committer with `-c`, because the isolation
+   block's `HOME` carries no Git identity. Each `port-forward` runs
+   `kubectl` itself rather than through `kc`, so `$!` names the `kubectl`
+   process. A backgrounded shell function runs in a subshell, and killing that
+   subshell leaves its `kubectl` child holding the port, which then refuses
+   S170's forward on the same port.
+
+   **Expect.** The rollouts complete, `mc mb` prints `Bucket created
+   successfully`, `generate` prints a key and a `key_id=... role=signing`
+   line, both Secrets report `created`, and `git ls-remote` prints one commit
+   for `HEAD` and `refs/heads/main`.
+
+4. Install the release with three replicas, start the observers, register
+   and ingest both layers, start the load pod, and record where each pod runs.
+   `ha-shared` is visible to the organization, and `ha-finance` only to the
+   group `finance`.
+
+   ```bash
+   follow_logs > /dev/null 2>&1 &
+   FOLLOW=$!
+   watch_ready > "$WORK/ready.log" 2>&1 &
+   READY=$!
+   hc install podium "$PODIUM_REPO/deploy/helm/podium" --set replicaCount=3 \
+     --set image.repository=podium-ha --set image.tag=a \
+     --set signing.secretName=podium-signing-key \
+     --set config.identityProvider.type=trusted-headers --set config.bootstrapAdmins=alice \
+     --wait --timeout 5m
+   kubectl --context kind-podium-ha port-forward svc/podium-podium 8750:8080 > "$WORK/pf-svc.log" 2>&1 &
+   PF_SVC=$!; sleep 3
+   URL=http://127.0.0.1:8750
+   ADM=(-H 'X-Podium-User-Sub: alice' -H 'X-Podium-Proxy-Secret: gateway-secret')
+   register() {
+     curl -sS -X POST "$URL/v1/layers" "${ADM[@]}" -H 'Content-Type: application/json' \
+       -d "{\"id\":\"$1\",\"source_type\":\"git\",\"repo\":\"git://gitd:9418/content.git\",\"ref\":\"main\",\"root\":\"$2\",$3}" \
+       | jq -c '{id: .layer.id, code}'
+     curl -sS -X POST "$URL/v1/layers/reingest?id=$1" "${ADM[@]}" | jq -c '{code, rejected: (.rejected | length), lint_failures}'
+   }
+   register ha-shared shared '"organization":true'
+   register ha-finance finance/ '"groups":["finance"]'
+   kill "$PF_SVC"
+   kc create configmap load-script --from-file=load.sh="$WORK/load.sh"
+   kc apply -f "$WORK/load-pod.yaml"
+   kc wait --for=condition=Ready pod/load --timeout=2m
+   mark install
+   kc exec load -- curl -s "http://podium-podium:8080/v1/search_artifacts?query=validation" \
+     -H 'X-Podium-User-Sub: alice' -H 'X-Podium-Proxy-Secret: gateway-secret' | jq -c '{total_matched}'
+   as() { kc exec load -- curl -s -o /dev/null -w "$1 %{http_code}\n" "http://podium-podium:8080/v1/load_artifact?id=$2" \
+     -H 'X-Podium-Proxy-Secret: gateway-secret' "${@:3}"; }
+   as bob-finance fin/ledger -H 'X-Podium-User-Sub: bob' -H 'X-Podium-User-Groups: finance'
+   as carol fin/ledger -H 'X-Podium-User-Sub: carol'
+   kc exec load -- curl -s -o /dev/null -w "anonymous %{http_code}\n" "http://podium-podium:8080/v1/load_artifact?id=fin/ledger"
+   kc exec load -- curl -s "http://podium-podium:8080/v1/load_artifact?id=ha/bigref" \
+     -H 'X-Podium-User-Sub: alice' -H 'X-Podium-Proxy-Secret: gateway-secret' | jq -c '{id, large: (.large_resources | length)}'
+   pods
+   readyz_all
+   ```
+
+   `ha-finance` names its root with a trailing slash, which ingest ignores, as
+   the layer source reference states.
+
+   **Expect.** The install prints `STATUS: deployed` and `The Deployment
+   podium-podium serves 3 replica(s).` Each registration prints its layer ID
+   with `"code":null`, and each reingest prints `"code":null`,
+   `"rejected":0`, and `"lint_failures":0`. The search prints
+   `{"total_matched":51}`. `bob-finance` prints `200`, `carol` and
+   `anonymous` print `404`, and `ha/bigref` prints a non-zero `large` count.
+   `pods` lists three pods on `podium-ha:a`, each `true` with `0` restarts,
+   and `readyz_all` prints `{"mode":"ready","replication_lag_seconds":0}` for
+   each. **Record** the node of each pod. The spread is a scheduling
+   preference, so one pod per worker is the usual result and two pods on one
+   worker is not a failure (S172 step 4).
+
+5. Restart the Deployment under load.
+
+   ```bash
+   sleep 20; mark restart
+   kc rollout restart deployment/podium-podium
+   kc rollout status deployment/podium-podium --timeout=5m
+   sleep 15; mark restart-after
+   pods; readyz_all; stops; summary
+   ```
+
+   **Expect.** `rollout status` prints `successfully rolled out`, `pods` lists
+   three new pods, each ready with `0` restarts, and `readyz_all` prints
+   `"mode":"ready"` for each. `stops` prints `drain=5s shutting_down=1
+   stopped_waiting=0` for each of the three replaced pods: each kept serving
+   for the chart's drain delay, then stopped through the graceful shutdown,
+   and none logged a stopped wait, because the load sends short requests and
+   the registry logs the stopped wait only for work still running at the
+   deadline. In `summary`, the `install`, `restart`, and `restart-after`
+   windows each read `failed=0` and `seconds_below_2=0`: no request was
+   refused, timed out, or answered with another status while the replicas
+   were replaced one at a time, and the old and the new pods served the same
+   catalog.
+
+6. Delete one registry pod.
+
+   ```bash
+   sleep 10; mark delete-pod
+   kc delete "$(kc get pods -l app.kubernetes.io/name=podium -o name | head -n 1)" --wait=true
+   until [ "$(kc get deploy podium-podium -o jsonpath='{.status.readyReplicas}')" = 3 ]; do sleep 1; done
+   sleep 15; mark delete-after
+   pods; readyz_all; stops; summary
+   ```
+
+   **Expect.** A replacement pod becomes ready, `readyz_all` prints
+   `"mode":"ready"` for all three, the deleted pod's `stops` line reads
+   `drain=5s shutting_down=1 stopped_waiting=0`, and the `delete-pod` and
+   `delete-after` windows read `failed=0` and `seconds_below_2=0`.
+
+7. Upgrade the image to `podium-ha:b` with `helm upgrade`, which rolls the
+   Deployment.
+
+   ```bash
+   sleep 5; mark upgrade-b
+   hc upgrade podium "$PODIUM_REPO/deploy/helm/podium" --reuse-values --set image.tag=b
+   kc rollout status deployment/podium-podium --timeout=5m
+   sleep 15; mark upgrade-after
+   pods; readyz_all; stops; summary
+   ```
+
+   S172 step 1 reads the strategy the chart renders, `maxSurge: 25%` and
+   `maxUnavailable: 0`, so this step reads only its effect.
+
+   **Expect.** The roll completes, `pods` lists three pods on `podium-ha:b`,
+   each ready, `readyz_all` prints `"mode":"ready"` for each, the replaced pods
+   read `drain=5s shutting_down=1 stopped_waiting=0`, and the `upgrade-b` and
+   `upgrade-after` windows read `failed=0` and `seconds_below_2=0`.
+
+8. Drain the worker that holds the most registry pods, then uncordon it.
+
+   ```bash
+   N="$(kc get pods -l app.kubernetes.io/name=podium -o jsonpath='{range .items[*]}{.spec.nodeName}{"\n"}{end}' \
+     | sort | uniq -c | sort -rn | awk 'NR == 1 {print $2}')"
+   echo "draining $N"
+   sleep 5; mark drain
+   kc drain "$N" --ignore-daemonsets --delete-emptydir-data --timeout=5m
+   until [ "$(kc get deploy podium-podium -o jsonpath='{.status.readyReplicas}')" = 3 ]; do sleep 1; done
+   sleep 10; pods
+   kc uncordon "$N"
+   mark drain-after
+   readyz_all; stops; summary
+   ```
+
+   The chart's PodDisruptionBudget lets the drain evict one registry pod at a
+   time. S172 step 7 shows the budget holding a second eviction, which this
+   drain needs only when the node holds two registry pods.
+
+   **Expect.** The drain evicts the registry pods on that node and reports the
+   node drained. Three pods are ready on the other workers, `readyz_all` prints
+   `"mode":"ready"` for each, the evicted pods read `drain=5s shutting_down=1
+   stopped_waiting=0`, and the `drain` window reads `failed=0` and
+   `seconds_below_2=0`. **Record** the placement `pods` prints. Three pods on
+   the two remaining workers put two on one worker, and the uncordon moves no
+   pod back.
+
+9. Roll back to revision 1 with `helm rollback`, which reverts the binary to
+   `podium-ha:a`.
+
+   ```bash
+   sleep 5; mark rollback
+   hc rollback podium 1
+   kc rollout status deployment/podium-podium --timeout=5m
+   sleep 15; mark rollback-after
+   pods; readyz_all; stops; summary
+   kc exec load -- curl -s "http://podium-podium:8080/v1/search_artifacts?query=validation" \
+     -H 'X-Podium-User-Sub: alice' -H 'X-Podium-Proxy-Secret: gateway-secret' | jq -c '{total_matched}'
+   ```
+
+   **Expect.** The rollback prints `Rollback was a success!`, the roll
+   completes, `pods` lists three pods on `podium-ha:a`, each ready,
+   `readyz_all` prints `"mode":"ready"` for each, the replaced pods read
+   `drain=5s shutting_down=1 stopped_waiting=0`, the `drain-after`,
+   `rollback`, and `rollback-after` windows read `failed=0` and
+   `seconds_below_2=0`, and the search still prints `{"total_matched":51}`:
+   the reverted binary serves the store unchanged. Both images carry the same
+   rollback floor, so the store's floor record does not refuse the reverted
+   pods.
+
+10. Upgrade to a release that drops the identity provider, observe the stalled
+    rollout for about three minutes, then roll back to the previous revision.
+
+    ```bash
+    snap > "$WORK/snap-before.txt"; cat "$WORK/snap-before.txt"
+    mark no-idp
+    hc upgrade podium "$PODIUM_REPO/deploy/helm/podium" --reuse-values \
+      --set config.identityProvider.type="" --set config.allowPublicBind=true
+    for i in $(seq 1 90); do
+      NEW_POD="$(kc get pods -l app.kubernetes.io/name=podium \
+        -o jsonpath='{range .items[*]}{.metadata.name} {.status.containerStatuses[0].state.waiting.reason}{"\n"}{end}' \
+        | awk '$2 == "CrashLoopBackOff" {print $1}')"
+      [ -n "$NEW_POD" ] && break
+      sleep 2
+    done
+    echo "NEW_POD=$NEW_POD"
+    sleep 150
+    pods
+    kc logs --previous "$NEW_POD" --tail=1
+    kc rollout status deployment/podium-podium --timeout=5s; echo "rollout status exit=$?"
+    readyz_all
+    as bob-finance fin/ledger -H 'X-Podium-User-Sub: bob' -H 'X-Podium-User-Groups: finance'
+    as carol fin/ledger -H 'X-Podium-User-Sub: carol'
+    kc exec load -- curl -s -o /dev/null -w "anonymous %{http_code}\n" "http://podium-podium:8080/v1/load_artifact?id=fin/ledger"
+    snap | diff "$WORK/snap-before.txt" - && echo "store unchanged"
+    mark no-idp-rollback
+    hc rollback podium
+    kc rollout status deployment/podium-podium --timeout=5m
+    sleep 15; mark no-idp-after
+    pods; readyz_all; summary
+    snap | diff "$WORK/snap-before.txt" - && echo "store unchanged"
+    ```
+
+    `snap` prints the store's completed data migrations, which hold the
+    `identity-verified` record and the `rollback-floor/0.8.0` record, the
+    count of stored versions, and a digest of the stored layers. Serving pods
+    write usage counts while the step runs, so the snapshot leaves those
+    tables out. `hc rollback podium` with no revision returns to the revision
+    before the failed upgrade.
+
+    **Expect.** `NEW_POD` names a pod in `CrashLoopBackOff`, and `pods` lists
+    it with a rising restart count beside the three earlier pods, each ready.
+    Its previous log ends with `config.identity_provider_removed: this
+    registry previously ran with verified identity`. `rollout status` times out
+    and prints a non-zero exit, because the rollout does not progress.
+    `readyz_all` prints `"mode":"ready"` for the three earlier pods, and for
+    `NEW_POD` it prints `command terminated with exit code 7` and nothing after
+    the pod's name, because nothing listens on its address. `bob-finance`
+    prints `200`, and `carol` and `anonymous` print `404`: the pods that still
+    run with the identity provider keep serving the restricted layer with
+    their visibility. Both `diff` runs print `store unchanged`, and the
+    snapshot lists `identity-verified`: the refused start wrote nothing. After
+    the rollback, `pods` lists three ready pods and no crash-looping pod. The
+    `no-idp`, `no-idp-rollback`, and `no-idp-after` windows read `failed=0`
+    and `seconds_below_2=0`: the pod that never became ready received no
+    request. A `NEW_POD` that becomes ready means a start without the identity
+    provider served the store, which is the failure this step exists to catch.
+
+11. Repeat the rolling restart twice, then check the audit chain of every pod
+    and every window.
+
+    ```bash
+    for run in 2 3; do
+      sleep 10; mark "restart-$run"
+      kc rollout restart deployment/podium-podium
+      kc rollout status deployment/podium-podium --timeout=5m
+      sleep 10; mark "restart-$run-after"
+    done
+    sleep 5
+    chains
+    stops
+    summary | tee "$WORK/summary.txt"
+    ```
+
+    Each pod writes its audit records to standard output, the chart's default
+    destination, so each log file under `$WORK/logs` holds one process's
+    chain.
+
+    **Expect.** `chains` prints `first_prev_hash_empty True gaps 0` for every
+    pod: with no file destination, each process starts its own chain with an
+    empty `prev_hash`, and no record is missing from any pod's stream. Every
+    `stops` line reads `drain=5s shutting_down=1 stopped_waiting=0`. The
+    crash-looping pod of step 10, when its log was captured, is the exception
+    on both lists: it chained no record (`records 0 first_prev_hash_empty -`)
+    and reads `drain= shutting_down=0`, because it exited before it served.
+    Every window of `summary` reads `failed=0` and `seconds_below_2=0`.
+
+**Cleanup.**
+
+When S170 follows, skip this cleanup: S170 step 1 removes this scenario's
+release and namespace, and S170's cleanup deletes the cluster.
+
+```bash
+kill "$FOLLOW" "$READY" "$PF_GIT" 2>/dev/null
+hc uninstall podium --wait
+kc delete namespace podium-s169 --wait=true
+kind delete cluster --name podium-ha
+docker rmi podium-ha:a podium-ha:b
+rm -rf "$WORK"
+```
+
+---
+
+## S170: Argo CD drives an install, the 0.7.0 to 0.8.0 floor upgrade onto the chart's stop and disruption values, an image upgrade, a signing-key rotation, and a revert from Git, fails no request in the rolls, and applies the manifests `helm template` renders
+
+**Goal.** Validate the GitOps procedure of the upgrade notes end to end under
+Argo CD: a 0.7.0 install from Git, the 0.8.0 rollback floor as the value
+commits the notes give, onto a values file that sets the chart's stop,
+disruption-budget, spread, and readiness-probe values, a repeated migrate
+hook, an image upgrade, the signing-key rotation across replicas, and a revert
+from Git. The live manifests equal the `helm template` render of the same
+values, the budget follows the replica count through the commits, and the
+rolls that Argo CD applies fail no request and no verification.
+
+**Covers.** The GitOps controllers paragraphs of the 0.8.0 upgrade procedure
+and of the drain and chart disruption controls in
+`docs/deployment/operations/upgrade-notes.md`, the §13.1.2 chart rendering,
+stop and grace period, disruption budget, placement, and readiness probe under
+a GitOps controller, Rendering and GitOps in
+`docs/deployment/modes/helm-chart.md`, the migrate Job as an Argo CD PostSync
+hook, the §13.4 `layer-keys` migration and its rerun, the
+`config.layer_keys_migration_required` start refusal, the §13.12 rolling
+restarts behind a load balancer, later upgrades and rolling back in
+`docs/deployment/operations/upgrading.md`, and the §4.7.9 rotation across
+replicas as `docs/signing-and-attestation/registry/delivery-keys.md` gives it
+for Helm.
+
+**Why by hand.** `TestChart_ReadsNothingFromTheCluster` pins that the chart
+reads nothing from the cluster, S76 runs the floor procedure with Helm, and
+S172 renders the chart's stop and disruption values with Helm. No test drives
+a GitOps controller, runs the migrate Job as a PostSync hook, prunes the
+budget a commit no longer renders, or rotates the signing key across a rolling
+Deployment while a consumer verifies every load.
+
+**Prerequisites.** S169's shell, run after S169 step 11 and before S169's
+cleanup: the cluster `podium-ha`, the images of S169 step 1, the functions of
+`$WORK/ha-helpers.sh`, and the files `$WORK/backing.yaml`, `$WORK/load.sh`,
+`$WORK/load-pod.yaml`, and `$WORK/content`. When S169 did not run, run its
+steps 1 and 2 first. The scenario also downloads the Argo CD v3.1.8 core
+manifest and builds two images. It binds the port-forward listeners
+127.0.0.1:8750 and 127.0.0.1:8755, which S169 also binds, so S169's
+port-forwards stop first, and it starts no `podium-mcp`.
+
+Argo CD's core install runs the application controller and the repository
+server with no API server and no UI, so the steps drive the Application with
+`kubectl`. Each sync names the commit it applies and prunes the resources the
+commit no longer renders, and a step that pushes a commit syncs it at once, so
+the Application's periodic refresh plays no part. The Application is named
+`podium`, which Argo CD also uses as the Helm release name, so its resources
+carry the labels a `helm install podium` gives them.
+
+From step 5 the values file sets `shutdown.drainDelaySeconds: 8` and
+`shutdown.timeoutSeconds: 10`, which render a grace period of 8 plus 30 plus
+40, 78 seconds, and states the budget, spread, and probe values at their
+defaults. The values that differ from the defaults show that the controller
+applies the chart's values rather than its defaults. A failed request and the
+host-load caveat are as S169 states them.
+
+**Steps.**
+
+1. Stop S169's observers and port-forward, remove S169's release and
+   namespace, and keep the cluster. Build the 0.7.0 image and a Linux build of
+   the `podium` CLI for the verifying consumer of step 11, and load them and
+   the Argo CD images.
+
+   ```bash
+   kill "$FOLLOW" "$READY" "$PF_GIT" 2>/dev/null
+   hc uninstall podium --wait
+   kc delete namespace podium-s169 --wait=true
+   mv "$WORK/logs" "$WORK/logs-s169"; mv "$WORK/marks" "$WORK/marks-s169"
+   git -C "$PODIUM_REPO" worktree add --detach "$WORK/v070" v0.7.0
+   docker build --build-arg VERSION=0.7.0 -t podium-ha:0.7.0 "$WORK/v070"
+   docker build --target build -t podium-ha-build:a "$PODIUM_REPO"
+   printf 'FROM podium-ha-build:a AS cli\nRUN --mount=type=cache,target=/root/.cache/go-build CGO_ENABLED=1 go build -o /out/podium ./cmd/podium\nFROM debian:bookworm-slim\nCOPY --from=cli /out/podium /usr/local/bin/podium\n' \
+     | docker build -t podium-ha-cli:a -f - "$PODIUM_REPO"
+   kind load docker-image podium-ha:0.7.0 podium-ha-cli:a --name podium-ha
+   curl -fsSL -o "$WORK/argocd-core-install.yaml" \
+     https://raw.githubusercontent.com/argoproj/argo-cd/v3.1.8/manifests/core-install.yaml
+   grep -E '^ +image:' "$WORK/argocd-core-install.yaml" | sort -u
+   arch="$(docker version --format '{{.Server.Arch}}')"
+   for image in quay.io/argoproj/argocd:v3.1.8 public.ecr.aws/docker/library/redis:7.2.7-alpine; do
+     docker save --platform "linux/$arch" -o "$WORK/image.tar" "$image" 2>/dev/null || {
+       docker pull --platform "linux/$arch" "$image" &&
+       docker save --platform "linux/$arch" -o "$WORK/image.tar" "$image"; }
+     kind load image-archive "$WORK/image.tar" --name podium-ha
+   done
+   rm -f "$WORK/image.tar"
+   docker run --rm --network none podium-ha-cli:a podium verify --help 2>&1 | head -n 1
+   ```
+
+   The CLI image builds on the build stage of the repository's `Dockerfile`,
+   because the `podium` binary links SQLite through cgo and the runtime image
+   carries only `podium-server`.
+
+   **Expect.** The builds succeed, `grep` lists
+   `quay.io/argoproj/argocd:v3.1.8` and
+   `public.ecr.aws/docker/library/redis:7.2.7-alpine` as the manifest's only
+   images, and the last command prints the `podium verify` usage line.
+
+2. Install Argo CD into the namespace `argocd`, and create the backing
+   services, the bucket, and the Secrets in the namespace `podium-argo`. The
+   signing key Secret stays outside Argo CD, as the rotation procedure of
+   step 11 requires.
+
+   ```bash
+   kc create namespace argocd
+   kc apply -n argocd --server-side -f "$WORK/argocd-core-install.yaml"
+   kc -n argocd patch secret argocd-secret --type merge \
+     -p "{\"stringData\":{\"server.secretkey\":\"$(openssl rand -base64 32)\"}}"
+   cat > "$WORK/project.yaml" <<'YAML'
+   apiVersion: argoproj.io/v1alpha1
+   kind: AppProject
+   metadata: {name: default, namespace: argocd}
+   spec:
+     sourceRepos: ['*']
+     destinations: [{server: '*', namespace: '*'}]
+     clusterResourceWhitelist: [{group: '*', kind: '*'}]
+   YAML
+   kc wait --for=condition=Established --timeout=2m crd/appprojects.argoproj.io crd/applications.argoproj.io
+   kc apply -f "$WORK/project.yaml"
+   kc -n argocd rollout restart statefulset/argocd-application-controller
+   kc -n argocd rollout status deployment --timeout=5m
+   kc -n argocd rollout status statefulset/argocd-application-controller --timeout=5m
+   kc create namespace podium-argo
+   kubectl config set-context kind-podium-ha --namespace podium-argo
+   kc apply --server-side -f "$WORK/backing.yaml"
+   kc rollout status deployment/pg deployment/minio deployment/gitd --timeout=5m
+   mc_run 'mc mb -p m/podium'
+   podium admin signing-key generate --key-file "$WORK/argo-signing.key"
+   kc create secret generic podium-signing-key --from-file=registry-signing.key="$WORK/argo-signing.key"
+   kc create secret generic podium-secrets \
+     --from-literal=PODIUM_POSTGRES_DSN="postgres://podium:podium@pg:5432/podium?sslmode=disable" \
+     --from-literal=PODIUM_S3_BUCKET=podium --from-literal=PODIUM_S3_ENDPOINT="http://minio:9000" \
+     --from-literal=PODIUM_S3_REGION=us-east-1 --from-literal=AWS_ACCESS_KEY_ID=minioadmin \
+     --from-literal=AWS_SECRET_ACCESS_KEY=minioadmin --from-literal=PODIUM_TRUSTED_PROXY_SECRET=gateway-secret
+   ```
+
+   The core install creates neither the `default` project nor the
+   `server.secretkey` entry, which the Argo CD API server creates in a full
+   install. Without the project the Application reports `Application
+   referencing project default which does not exist`, and without the key it
+   reports `server.secretkey is missing`. The `kc wait` holds the project
+   until the API server serves the `AppProject` kind, because an apply right
+   after the install can fail with `no matches for kind "AppProject"`.
+
+   **Expect.** The two CRDs report `condition met`, every Argo CD rollout
+   completes, the backing rollouts complete,
+   `mc mb` prints `Bucket created successfully`, and both Secrets report
+   `created`.
+
+3. Push the content and a GitOps repository that holds the `v0.7.0` chart and
+   the 0.7.0 values, create the Application, define the GitOps functions, and
+   sync. Then register and ingest the layers through the 0.7.0 registry and
+   start the load pod and the observers.
+
+   ```bash
+   kubectl --context kind-podium-ha port-forward svc/gitd 8755:9418 > "$WORK/pf-gitd.log" 2>&1 &
+   PF_GIT=$!; sleep 3
+   git -C "$WORK/content" push -q git://127.0.0.1:8755/content.git main
+   mkdir -p "$WORK/gitops"
+   git -C "$WORK/gitops" init -q -b main
+   cp -R "$WORK/v070/deploy/helm/podium" "$WORK/gitops/chart"
+   printf 'replicaCount: 3\nimage:\n  repository: podium-ha\n  tag: "0.7.0"\nsigning:\n  secretName: podium-signing-key\nconfig:\n  identityProvider:\n    type: trusted-headers\n  bootstrapAdmins: alice\n' \
+     > "$WORK/gitops/podium-values.yaml"
+   cat >> "$WORK/ha-helpers.sh" <<'EOF'
+   values() {  # replicas, image tag, migration mode (optional)
+     { printf 'replicaCount: %s\nimage:\n  repository: podium-ha\n  tag: %s\nmigration:\n' "$1" "$2"
+       [ -z "$3" ] || printf '  mode: %s\n' "$3"
+       printf '  previousImage: podium-ha:0.7.0\nsigning:\n  secretName: podium-signing-key\n'
+       printf 'config:\n  identityProvider:\n    type: trusted-headers\n  bootstrapAdmins: alice\n'
+       printf 'shutdown:\n  drainDelaySeconds: 8\n  timeoutSeconds: 10\n'
+       printf 'podDisruptionBudget:\n  enabled: true\n  maxUnavailable: 1\n'
+       printf 'topologySpread:\n  enabled: true\n  topologyKey: kubernetes.io/hostname\n'
+       printf 'readinessProbe:\n  periodSeconds: 5\n  timeoutSeconds: 3\n  failureThreshold: 2\n'
+     } > "$WORK/gitops/podium-values.yaml"
+   }
+   gitc() { git -C "$WORK/gitops" -c user.name=alice -c user.email=alice@acme.com "$@"; }
+   push() { gitc add -A && gitc commit -qm "$1" && gitc push -q git://127.0.0.1:8755/podium-gitops.git main && gitc log --oneline -1; }
+   argo_sync_start() {
+     kc -n argocd patch application podium --type merge \
+       -p "{\"operation\":{\"initiatedBy\":{\"username\":\"alice\"},\"sync\":{\"revision\":\"$(gitc rev-parse HEAD)\",\"prune\":true}}}" >/dev/null
+   }
+   argo_sync_wait() {
+     while [ -n "$(kc -n argocd get application podium -o jsonpath='{.operation}')" ]; do sleep 2; done
+     kc -n argocd get application podium -o \
+       jsonpath='sync {.status.operationState.phase} at {.status.operationState.syncResult.revision}: {.status.operationState.message}{"\n"}'
+   }
+   argo_sync() { argo_sync_start; argo_sync_wait; }
+   argo_state() { kc -n argocd get application podium -o jsonpath='{.status.sync.status} {.status.health.status} {.status.sync.revision}{"\n"}'; }
+   argo_healthy() { until [ "$(kc -n argocd get application podium -o jsonpath='{.status.health.status}')" = Healthy ]; do sleep 3; done; argo_state; }
+   watch_argo() {
+     while :; do
+       echo "$(date +%s) $(kc -n argocd get application podium -o jsonpath='{.status.sync.status} {.status.health.status} {.status.sync.revision}')"
+       sleep 2
+     done
+   }
+   render_diff() {
+     hc template podium "$WORK/gitops/chart" -f "$WORK/gitops/podium-values.yaml" --namespace podium-argo "$@" > "$WORK/render.yaml"
+     grep '^kind:' "$WORK/render.yaml" | tr '\n' ' '; echo
+     kc diff -f "$WORK/render.yaml" | grep -E '^[-+] ' | grep -v -e 'argocd.argoproj.io/tracking-id' -e '^[-+]  generation:'
+     echo "render_diff: end"
+   }
+   EOF
+   . "$WORK/ha-helpers.sh"
+   push 'podium 0.7.0, three replicas'
+   cat > "$WORK/application.yaml" <<'YAML'
+   apiVersion: argoproj.io/v1alpha1
+   kind: Application
+   metadata: {name: podium, namespace: argocd}
+   spec:
+     project: default
+     source:
+       repoURL: git://gitd.podium-argo.svc.cluster.local:9418/podium-gitops.git
+       targetRevision: main
+       path: chart
+       helm:
+         valueFiles: [../podium-values.yaml]
+     destination: {server: https://kubernetes.default.svc, namespace: podium-argo}
+   YAML
+   kc apply -f "$WORK/application.yaml"
+   until [ -n "$(kc -n argocd get application podium -o jsonpath='{.status.sync.revision}')" ]; do sleep 3; done
+   argo_state
+   rm -rf "$WORK/logs" "$WORK/marks"*
+   follow_logs > /dev/null 2>&1 &
+   FOLLOW=$!
+   watch_ready > "$WORK/ready.log" 2>&1 &
+   READY=$!
+   watch_argo > "$WORK/argo.log" 2>&1 &
+   ARGO=$!
+   argo_sync
+   argo_healthy
+   pods
+   kubectl --context kind-podium-ha port-forward svc/podium-podium 8750:8080 > "$WORK/pf-svc.log" 2>&1 &
+   PF_SVC=$!; sleep 3
+   register ha-shared shared '"organization":true'
+   register ha-finance finance '"groups":["finance"]'
+   kill "$PF_SVC"
+   kc create configmap load-script --from-file=load.sh="$WORK/load.sh"
+   kc apply -f "$WORK/load-pod.yaml"
+   kc wait --for=condition=Ready pod/load --timeout=2m
+   mark install-070
+   kc exec load -- curl -s "http://podium-podium:8080/v1/search_artifacts?query=validation" \
+     -H 'X-Podium-User-Sub: alice' -H 'X-Podium-Proxy-Secret: gateway-secret' | jq -c '{total_matched}'
+   ```
+
+   The step moves S169's logs aside so the checks of step 13 read this
+   scenario's pods alone. `register` is the function of S169 step 4. The
+   0.7.0 layer source does not strip a trailing slash from `root`, so both
+   roots are written without one here.
+
+   **Expect.** The first `argo_state` prints `OutOfSync Missing` and the
+   commit of the push. The sync prints `sync Succeeded at <commit>`, and
+   `argo_healthy` prints `Synced Healthy <commit>`. `pods` lists three pods on
+   `podium-ha:0.7.0`, each ready. A pod can show one restart: 0.7.0 replicas
+   that open a new Postgres store together can fail their schema setup once
+   with `duplicate key value violates unique constraint
+   "pg_type_typname_nsp_index"`, which 0.8.0 serializes. Both registrations and
+   reingests print `"code":null` and `"rejected":0`, and the search prints
+   `{"total_matched":51}`.
+
+4. Compare the live objects with the `helm template` render of the same chart
+   and values, then sync twice more with no commit.
+
+   ```bash
+   render_diff
+   kc get deploy podium-podium -o jsonpath='{.metadata.generation}{"\n"}'
+   argo_sync; argo_sync
+   argo_state
+   kc get deploy podium-podium -o jsonpath='{.metadata.generation}{"\n"}'
+   ```
+
+   `kubectl diff` applies the render as a server-side dry run against the
+   live objects, so the fields the API server defaults do not appear. The
+   function drops the `argocd.argoproj.io/tracking-id` annotation, which
+   Argo CD adds to each object it applies, and the generation line of the
+   dry run.
+
+   **Expect.** `render_diff` lists `kind: Service kind: Deployment` and prints
+   no line between that list and `render_diff: end`: the live objects equal
+   the render. Both syncs succeed, `argo_state` prints `Synced Healthy` at the
+   same commit, and the Deployment's generation is the same before and after
+   the syncs.
+
+5. Commit the stop of the floor procedure on the current chart with its stop
+   and disruption values, wait until no registry pod remains, and take the
+   backup.
+
+   ```bash
+   gitc rev-parse --short HEAD > "$WORK/commit-070.txt"
+   rm -rf "$WORK/gitops/chart"
+   cp -R "$PODIUM_REPO/deploy/helm/podium" "$WORK/gitops/chart"
+   values 0 a
+   mark floor
+   push 'stop 0.7.0: replicaCount 0 on the 0.8.0 chart and image'
+   argo_sync
+   kc wait --for=delete pod --timeout=10m -l app.kubernetes.io/name=podium,app.kubernetes.io/instance=podium
+   pods
+   kc get pdb 2>&1
+   render_diff
+   kc exec deploy/pg -- pg_dump -U podium -d podium -Fc -f /tmp/before-080.dump
+   kc exec deploy/pg -- ls -l /tmp/before-080.dump
+   kc get secret podium-signing-key -o yaml > "$WORK/signing-secret-backup.yaml"
+   cp "$WORK/gitops/podium-values.yaml" "$WORK/values-backup.yaml"
+   ```
+
+   The 0.7.0 registry has no drain delay and exits at SIGTERM, so the wait
+   can return within seconds.
+
+   **Expect.** The sync succeeds, the wait returns, `pods` lists no pod,
+   `kc get pdb` prints `No resources found in podium-argo namespace.`,
+   because a `replicaCount` of 0 renders no budget, and `render_diff` lists
+   `kind: Service kind: Deployment` with no difference line. `ls -l` lists
+   the dump. `$WORK/commit-070.txt` names the commit that held the 0.7.0
+   values.
+
+6. Negative control: commit the serving values before the key migration, read
+   the refusal, and commit the stop again.
+
+   ```bash
+   values 3 a
+   push 'negative control: serve before the key migration'
+   argo_sync
+   sleep 60
+   argo_state; pods
+   kc get pdb podium-podium -o jsonpath='{.spec.maxUnavailable} {.status.disruptionsAllowed}{"\n"}'
+   kc logs --previous "$(kc get pods -l app.kubernetes.io/name=podium -o name | head -n 1)" \
+     | grep -o 'config\.layer_keys_migration_required' | head -n 1
+   values 0 a
+   push 'stop again'
+   argo_sync
+   kc wait --for=delete pod --timeout=10m -l app.kubernetes.io/name=podium,app.kubernetes.io/instance=podium
+   kc get pdb 2>&1
+   argo_state
+   ```
+
+   **Expect.** `argo_state` prints `Synced Progressing`, `pods` lists three
+   pods on `podium-ha:a`, none ready, each with restarts, the budget reads
+   `1 0` (one pod may be unavailable, and no pod is ready to evict), and the
+   previous log names `config.layer_keys_migration_required`: a render that
+   skips the migration starts no serving pod, and the rollout does not
+   progress. The last sync scales the release to zero again and prunes the
+   budget the stop commit no longer renders: `kc get pdb` prints `No resources
+   found in podium-argo namespace.`, and `argo_state` prints `Synced`.
+
+7. Commit `migration.mode: layer-keys`, capturing the Job's log with the three
+   `kubectl` lines that the GitOps controllers section gives: the first before
+   the push, the other two after it. The sync runs between them, because this
+   Application syncs by hand.
+
+   ```bash
+   values 0 a layer-keys
+   grep -A 2 '^migration:' "$WORK/gitops/podium-values.yaml"
+   kc delete job podium-podium-migrate --ignore-not-found --wait=true
+   push 'migrate: layer-keys'
+   argo_sync_start
+   until kc get job podium-podium-migrate >/dev/null 2>&1; do sleep 2; done
+   kc logs -f job/podium-podium-migrate --pod-running-timeout=10m > "$WORK/layer-keys.log"
+   argo_sync_wait
+   grep -v '^{' "$WORK/layer-keys.log"
+   kc get job podium-podium-migrate
+   kc -n argocd get application podium -o json \
+     | jq -c '.status.operationState.syncResult.resources[] | select(.kind == "Job") | {name, hookType, hookPhase}'
+   render_diff --show-only templates/migrate-job.yaml
+   kc exec deploy/pg -- psql -U podium -d podium -At -c "SELECT count(*) FROM public.data_migrations" | tee "$WORK/migrations.txt"
+   kc exec deploy/pg -- psql -U podium -d podium -At -c "SELECT name FROM public.data_migrations WHERE name LIKE 'rollback-floor/%'"
+   ```
+
+   **Expect.** `grep -A 2` prints `migration:`, `  mode: layer-keys`, and the
+   `previousImage` line. The sync succeeds and its log carries one
+   `layer-keys: <part>: ...` line per committed part: the tenant's and the
+   `public` parts of `layer-keys-1`, `vector-keys-1`, and `layer-copies-1`,
+   ending with `layer-keys: 6 part(s) committed; every key migration of this
+   release is recorded on postgres`. The Job reports `Complete`, the sync
+   result lists it with `"hookType":"PostSync","hookPhase":"Succeeded"`, and
+   `render_diff` lists `kind: Job` and prints no difference line. The last
+   query prints `rollback-floor/0.8.0`, which the migration recorded with its
+   first committed part.
+
+8. Sync the `layer-keys` commit again, which repeats the hook.
+
+   ```bash
+   kc delete job podium-podium-migrate --ignore-not-found --wait=true
+   argo_sync_start
+   until kc get job podium-podium-migrate >/dev/null 2>&1; do sleep 2; done
+   kc logs -f job/podium-podium-migrate --pod-running-timeout=10m > "$WORK/layer-keys-2.log"
+   argo_sync_wait
+   grep -v '^{' "$WORK/layer-keys-2.log"
+   kc exec deploy/pg -- psql -U podium -d podium -At -c "SELECT count(*) FROM public.data_migrations" | diff "$WORK/migrations.txt" - && echo "no new record"
+   ```
+
+   **Expect.** The sync succeeds, the log's only line is `layer-keys: 0 part(s)
+   committed; every key migration of this release is recorded on postgres`,
+   and `diff` prints `no new record`: the repeated hook skips every committed
+   part and writes nothing more.
+
+9. Commit the serving values, without `migration.mode`, and read the stop and
+   disruption settings Argo CD applied.
+
+   ```bash
+   values 3 a
+   push 'serve 0.8.0'
+   argo_sync
+   argo_healthy
+   mark serving-080
+   pods; readyz_all
+   kc exec load -- curl -s "http://podium-podium:8080/v1/search_artifacts?query=validation" \
+     -H 'X-Podium-User-Sub: alice' -H 'X-Podium-Proxy-Secret: gateway-secret' | jq -c '{total_matched}'
+   as bob-finance fin/ledger -H 'X-Podium-User-Sub: bob' -H 'X-Podium-User-Groups: finance'
+   as carol fin/ledger -H 'X-Podium-User-Sub: carol'
+   as alice-bigref ha/bigref -H 'X-Podium-User-Sub: alice'
+   render_diff
+   kc get pdb podium-podium -o jsonpath='{.spec.maxUnavailable} {.status.disruptionsAllowed}{"\n"}'
+   kc get deploy podium-podium -o json | jq -c '{strategy: .spec.strategy.rollingUpdate} + (.spec.template.spec | {grace: .terminationGracePeriodSeconds,
+     shutdown: [.containers[0].env[] | select(.name | startswith("PODIUM_SHUTDOWN_")) | "\(.name)=\(.value)"],
+     spread: (.topologySpreadConstraints[0] | {topologyKey, whenUnsatisfiable, matchLabelKeys}),
+     probe: (.containers[0].readinessProbe | {periodSeconds, timeoutSeconds, failureThreshold})})'
+   ```
+
+   **Expect.** `argo_healthy` prints `Synced Healthy`, `pods` lists three
+   pods on `podium-ha:a`, each ready with `0` restarts, and `readyz_all`
+   prints `"mode":"ready"` for each. The 0.8.0 pods serve the content 0.7.0
+   ingested: the search prints `{"total_matched":51}`, `bob-finance` and
+   `alice-bigref` print `200`, and `carol` prints `404`. `render_diff` lists
+   `kind: PodDisruptionBudget kind: Service kind: Deployment` and prints no
+   difference line. The budget reads `1 1`. The Deployment line reads
+   `{"strategy":{"maxSurge":"25%","maxUnavailable":0},"grace":78,"shutdown":["PODIUM_SHUTDOWN_DRAIN_DELAY=8s","PODIUM_SHUTDOWN_TIMEOUT=10s"],"spread":{"topologyKey":"kubernetes.io/hostname","whenUnsatisfiable":"ScheduleAnyway","matchLabelKeys":["pod-template-hash"]},"probe":{"periodSeconds":5,"timeoutSeconds":3,"failureThreshold":2}}`.
+
+10. Commit an image upgrade to `podium-ha:b` and watch the roll under load.
+
+    ```bash
+    sleep 20; mark upgrade-b
+    values 3 b
+    push 'image b'
+    argo_sync
+    kc rollout status deployment/podium-podium --timeout=5m
+    argo_healthy
+    sleep 10; mark upgrade-b-after
+    pods; readyz_all; stops; summary
+    ```
+
+    **Expect.** The roll completes, `argo_healthy` prints `Synced Healthy`,
+    `pods` lists three pods on `podium-ha:b`, each ready, `readyz_all` prints
+    `"mode":"ready"` for each, and the replaced pods read `drain=8s
+    shutting_down=1 stopped_waiting=0`: each drained for the delay the
+    committed values set. The `serving-080`, `upgrade-b`, and
+    `upgrade-b-after` windows read `failed=0` and `seconds_below_2=0`.
+
+11. Rotate the signing key across the replicas as the rotation procedure for
+    a Helm chart deployment gives it, while a consumer that holds both public
+    keys verifies loads through the Service.
+
+    Run procedure steps 1 and 2: copy the key file out of the Secret and
+    rotate it. Make `ha-shared` public so the consumer, which sends no
+    identity, can load it. Then start the verifying consumer with the comma
+    list the rotate command prints on its first line, and run a negative
+    control that verifies under each key alone.
+
+    ```bash
+    kc exec load -- curl -s -X POST "http://podium-podium:8080/v1/layers/update?id=ha-shared" \
+      -H 'X-Podium-User-Sub: alice' -H 'X-Podium-Proxy-Secret: gateway-secret' \
+      -H 'Content-Type: application/json' -d '{"public":true}' -o /dev/null -w 'update %{http_code}\n'
+    mkdir -m 700 "$WORK/rotate"
+    kc get secret podium-signing-key -o jsonpath='{.data.registry-signing\.key}' | base64 -d > "$WORK/rotate/key"
+    chmod 600 "$WORK/rotate/key"
+    podium admin signing-key rotate --key-file "$WORK/rotate/key" --staged-out "$WORK/rotate/staged" | tee "$WORK/rotate/rotate.out"
+    KEYS="$(head -n 1 "$WORK/rotate/rotate.out")"
+    NEW="${KEYS%%,*}"; OLD="${KEYS#*,}"
+    cat > "$WORK/verify.sh" <<'EOF'
+    #!/bin/sh
+    # One verification per line: epoch seconds, artifact, exit code, the verify line.
+    i=0
+    while :; do
+      i=$((i + 1))
+      for id in "ha/s$(printf %02d $((i % 50 + 1)))" ha/bigref; do
+        out="$(podium verify --registry http://podium-podium:8080 "$id" 2>&1)"
+        rc=$?
+        echo "$(date +%s) $id rc=$rc $(printf '%s\n' "$out" | grep -m 1 '^verify ')"
+      done
+      sleep 0.2
+    done
+    EOF
+    kc create configmap verify-script --from-file=verify.sh="$WORK/verify.sh"
+    cat > "$WORK/verify-pod.yaml" <<YAML
+    apiVersion: v1
+    kind: Pod
+    metadata: {name: verify}
+    spec:
+      nodeSelector: {node-role.kubernetes.io/control-plane: ""}
+      tolerations: [{key: node-role.kubernetes.io/control-plane, effect: NoSchedule}]
+      containers:
+        - name: verify
+          image: podium-ha-cli:a
+          imagePullPolicy: Never
+          command: [sh, /script/verify.sh]
+          env:
+            - {name: HOME, value: /tmp}
+            - {name: PODIUM_SIGNATURE_VERIFY_KEY, value: "$KEYS"}
+          volumeMounts: [{name: script, mountPath: /script}]
+      volumes: [{name: script, configMap: {name: verify-script}}]
+    YAML
+    kc apply -f "$WORK/verify-pod.yaml"
+    kc wait --for=condition=Ready pod/verify --timeout=2m
+    sleep 5; kc logs verify | tail -n 2
+    for k in "$NEW" "$OLD"; do
+      kc exec verify -- env PODIUM_SIGNATURE_VERIFY_KEY="$k" podium verify --registry http://podium-podium:8080 ha/s01 > "$WORK/neg.txt" 2>&1
+      echo "exit=$? $(grep -m 1 '^verify ' "$WORK/neg.txt")"
+    done
+    ```
+
+    `podium verify` writes its `request binding:` and `attestation:` lines to
+    standard output and its `verify ok` or `verify failed:` line to standard
+    error, so the steps select the `verify` line rather than the first or the
+    last line of the merged output.
+
+    **Expect.** The update prints `update 200`. `rotate` prints the comma list,
+    a `key_id=<new> role=signing` line, and a `key_id=<old> role=verify` line.
+    The consumer's log lines read `rc=0 verify ok`. The negative control
+    prints `exit=1 verify failed: materialize.signature_invalid: the delivery
+    signature does not verify` under the new key alone, because every stored
+    row is still signed under the old key, and `exit=0 verify ok` under the old
+    key alone: the consumer's check is switched on.
+
+    Then run procedure steps 3, 4, 5, and 7: the staged file into the Secret
+    and a restart, the rotated file and a restart, `sign-stored-rows` on a
+    serving pod, and the file without the previous key's `verify:` line and a
+    restart. The consumer keeps both keys until the end, and the last command
+    verifies under the new key alone, as a consumer does after removing the
+    previous key.
+
+    ```bash
+    secret() { kc create secret generic podium-signing-key --from-file=registry-signing.key="$1" \
+      --dry-run=client -o yaml | kc apply -f -; }
+    restart() { kc rollout restart deployment/podium-podium; kc rollout status deployment/podium-podium --timeout=5m; }
+    mark rotate-staged; secret "$WORK/rotate/staged"; restart
+    mark rotate-new; secret "$WORK/rotate/key"; restart
+    mark resign
+    kc exec deployment/podium-podium -- /usr/local/bin/podium-server sign-stored-rows > "$WORK/resign.log" 2>&1; echo "sign-stored-rows exit=$?"
+    grep -v '^{' "$WORK/resign.log" | tail -n 3
+    mark drop-old
+    grep -v '^verify:' "$WORK/rotate/key" > "$WORK/rotate/final"; chmod 600 "$WORK/rotate/final"
+    secret "$WORK/rotate/final"; restart
+    sleep 10; mark rotated
+    grep -h 'registry signing key:' "$WORK"/logs/*.log | cut -c21- | sort | uniq -c
+    kc exec verify -- env PODIUM_SIGNATURE_VERIFY_KEY="$NEW" podium verify --registry http://podium-podium:8080 ha/bigref 2>&1 | grep -m 1 '^verify '
+    kc logs verify > "$WORK/verify.log"
+    awk '{print $3, $4, $5}' "$WORK/verify.log" | sort | uniq -c
+    grep -c 'signature_invalid' "$WORK/verify.log"
+    argo_healthy; summary
+    ```
+
+    **Expect.** Each restart prints `successfully rolled out`.
+    `sign-stored-rows` prints `exit=0`, and its last line reads `rehash: verify
+    key <old key_id>: 0 row(s) still signed under it`. The `registry signing
+    key:` lines show the pods of each phase: `<old> signs; verification-only
+    key_ids []` before the rotation, `<old> signs; verification-only key_ids
+    [<new>]` after the staged restart, `<new> signs; verification-only key_ids
+    [<old>]` after the rotated restart, and `<new> signs; verification-only
+    key_ids []` at the end. The last verification prints `verify ok`. The
+    consumer's log counts only `rc=0 verify ok` lines, and `grep -c` prints
+    `0`: no load failed with `materialize.signature_invalid` or with a
+    connection error at any point. `argo_healthy` prints `Synced Healthy` at
+    the image commit: the Secret changes and the restarts leave the
+    Application in sync. The `rotate-staged`, `rotate-new`, `resign`, and
+    `drop-old` windows read `failed=0` and `seconds_below_2=0`.
+
+12. Revert the image commit in Git and sync.
+
+    ```bash
+    sleep 10; mark revert
+    gitc revert --no-edit "$(gitc log --format=%h --grep='^image b$' -1)"
+    gitc push -q git://127.0.0.1:8755/podium-gitops.git main
+    gitc log --oneline -3
+    argo_sync
+    kc rollout status deployment/podium-podium --timeout=5m
+    argo_healthy
+    sleep 10; mark revert-after
+    pods; readyz_all
+    kc exec load -- curl -s "http://podium-podium:8080/v1/search_artifacts?query=validation" \
+      -H 'X-Podium-User-Sub: alice' -H 'X-Podium-Proxy-Secret: gateway-secret' | jq -c '{total_matched}'
+    as bob-finance fin/ledger -H 'X-Podium-User-Sub: bob' -H 'X-Podium-User-Groups: finance'
+    stops; summary; render_diff
+    ```
+
+    **Expect.** The roll completes, `argo_healthy` prints `Synced Healthy` at
+    the revert commit, `pods` lists three pods on `podium-ha:a`, each ready,
+    `readyz_all` prints `"mode":"ready"` for each, the search prints
+    `{"total_matched":51}`, `bob-finance` prints `200`, the replaced pods read
+    `drain=8s shutting_down=1 stopped_waiting=0`, the `rotated`, `revert`, and
+    `revert-after` windows read `failed=0` and `seconds_below_2=0`, and
+    `render_diff` prints no difference line. The revert needs no store
+    restore, because no migration lies between `a` and `b` and both carry the
+    floor the store records.
+
+13. Check the audit chains and the Application's history.
+
+    ```bash
+    kill "$ARGO"
+    awk '{print $2, $3, substr($4, 1, 7)}' "$WORK/argo.log" | uniq -c
+    awk '$2 == "OutOfSync" && $4 == last {print "drift without a commit:", $0} $2 == "Synced" {last = $4}' "$WORK/argo.log"
+    chains
+    stops
+    summary | tee "$WORK/summary-argo.txt"
+    ```
+
+    **Expect.** The `awk` check prints no `drift without a commit` line: an
+    `OutOfSync` follows a push and ends at the next sync, and the Secret
+    replacements and the restarts of step 11, which change the pod template
+    outside Git, leave the Application `Synced`. `chains` prints
+    `first_prev_hash_empty True gaps 0` for every pod, the 0.7.0 pods
+    included. Every `stops` line of a 0.8.0 pod reads `drain=8s
+    shutting_down=1 stopped_waiting=0`, and the 0.7.0 pods, which have no
+    drain delay, read `drain= shutting_down=1 stopped_waiting=0`. The pods of
+    step 6's negative control, when their logs were captured, are the
+    exception on both lists: each chained no record (`records 0
+    first_prev_hash_empty -`) and reads `drain= shutting_down=0`, because it
+    exited before it served. In `summary`, the `install-070` window and every
+    window from `serving-080` on read `failed=0` and `seconds_below_2=0`. The
+    `floor` window spans the stop, the migration, and the start, while no
+    registry serves, so its failures are expected and are not checked.
+
+14. Optional: run an Application under Argo CD's label tracking with a name
+    that differs from its Helm release name, in a namespace of its own, and
+    read which labels Argo CD writes.
+
+    ```bash
+    kc create namespace podium-tracking
+    kc -n argocd patch configmap argocd-cm --type merge -p '{"data":{"application.resourceTrackingMethod":"label"}}'
+    kc -n argocd rollout restart statefulset/argocd-application-controller
+    kc -n argocd rollout status statefulset/argocd-application-controller --timeout=3m
+    cat > "$WORK/application-tracking.yaml" <<'YAML'
+    apiVersion: argoproj.io/v1alpha1
+    kind: Application
+    metadata: {name: podium-tracking, namespace: argocd}
+    spec:
+      project: default
+      source:
+        repoURL: git://gitd.podium-argo.svc.cluster.local:9418/podium-gitops.git
+        targetRevision: main
+        path: chart
+        helm:
+          releaseName: podium
+          valueFiles: [../podium-values.yaml]
+          parameters: [{name: replicaCount, value: "0"}]
+      destination: {server: https://kubernetes.default.svc, namespace: podium-tracking}
+    YAML
+    kc apply -f "$WORK/application-tracking.yaml"
+    sleep 10
+    kc -n argocd patch application podium-tracking --type merge \
+      -p '{"operation":{"initiatedBy":{"username":"alice"},"sync":{"revision":"HEAD"}}}'
+    while [ -n "$(kc -n argocd get application podium-tracking -o jsonpath='{.operation}')" ]; do sleep 2; done
+    kc -n argocd get application podium-tracking -o jsonpath='{.status.operationState.phase} {.status.sync.status}{"\n"}'
+    kc -n podium-tracking get deploy podium-podium \
+      -o jsonpath='labels={.metadata.labels.app\.kubernetes\.io/instance}{"\n"}selector={.spec.selector.matchLabels.app\.kubernetes\.io/instance}{"\n"}template={.spec.template.metadata.labels.app\.kubernetes\.io/instance}{"\n"}'
+    kc -n argocd delete application podium-tracking --wait=true
+    kc delete namespace podium-tracking --wait=true
+    kc -n argocd patch configmap argocd-cm --type json -p '[{"op":"remove","path":"/data/application.resourceTrackingMethod"}]'
+    kc -n argocd rollout restart statefulset/argocd-application-controller
+    ```
+
+    `helm.releaseName: podium` makes the rendered names and selector labels
+    those of a release named `podium`, as Rendering and GitOps in
+    `docs/deployment/modes/helm-chart.md` describes.
+
+    **Expect.** The sync prints `Succeeded Synced`. The label lines read
+    `labels=podium-tracking`, `selector=podium`, and `template=podium`: label
+    tracking writes the Application name into the `app.kubernetes.io/instance`
+    label of each object's metadata, and the selector and the pod template
+    keep the release name the chart renders. Annotation tracking, the default
+    of Argo CD 3, leaves the label as rendered, which the earlier steps' empty
+    `render_diff` shows.
+
+**Cleanup.**
+
+The cluster holds both scenarios' namespaces, Argo CD, and every Job and pod
+they created, and `$WORK` holds the logs, the repositories, the key files, the
+backups, and the kubeconfig.
+
+```bash
+kill "$FOLLOW" "$READY" "$PF_GIT" 2>/dev/null
+kind delete cluster --name podium-ha
+docker rmi podium-ha:a podium-ha:b podium-ha:0.7.0 podium-ha-cli:a podium-ha-build:a
+git -C "$PODIUM_REPO" worktree remove --force "$WORK/v070"
 rm -rf "$WORK"
 ```
 
