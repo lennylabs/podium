@@ -123,7 +123,7 @@ func TestVectorOutbox_HeldRowDoesNotRaiseLag(t *testing.T) {
 	}
 	lagged := 0
 	w := &vectorDrainWorker{outbox: st, vec: vector.NewMemory(8), embedder: fakeEmbedder{dim: 8}, interval: time.Second,
-		batch: 50, layers: st, lagDepth: 1, lagAge: time.Minute, onLagging: func(int, time.Duration) { lagged++ }}
+		batch: 50, layers: st, lagDepth: 1, lagAge: time.Minute, lag: st, onLagging: func(int, time.Duration) { lagged++ }}
 	w.runOnce(ctx, now.Add(24*time.Hour))
 	w.runOnce(ctx, now.Add(48*time.Hour))
 	if pending, _ := st.ListVectorPending(ctx, 10, now.Add(72*time.Hour)); len(pending) != 1 {
@@ -150,7 +150,7 @@ func TestVectorOutbox_LaterBacklogRaisesLagBesideHeldRow(t *testing.T) {
 	}
 	var events []int
 	w := &vectorDrainWorker{outbox: st, vec: vector.NewMemory(8), embedder: fakeEmbedder{dim: 8}, interval: time.Second,
-		batch: 50, layers: st, lagAge: 300 * time.Second, lagDepth: 100,
+		batch: 50, layers: st, lagAge: 300 * time.Second, lagDepth: 100, lag: st,
 		onLagging: func(depth int, _ time.Duration) { events = append(events, depth) }}
 	w.runOnce(ctx, t0.Add(10*time.Minute))
 	if len(events) != 0 {

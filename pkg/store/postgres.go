@@ -252,6 +252,19 @@ var sharedTableStmts = append([]string{
 		name TEXT PRIMARY KEY,
 		applied_at TIMESTAMPTZ NOT NULL
 	)`,
+	// Spec: §13.1.3 — the run claims of the background passes and the
+	// deployment flags cover every tenant, so they live in public and carry
+	// no row-level security.
+	`CREATE TABLE IF NOT EXISTS public.background_passes (
+		pass TEXT PRIMARY KEY,
+		started_at TIMESTAMPTZ NOT NULL,
+		holder TEXT NOT NULL
+	)`,
+	`CREATE TABLE IF NOT EXISTS public.deployment_flags (
+		name TEXT PRIMARY KEY,
+		value BOOLEAN NOT NULL,
+		changed_at TIMESTAMPTZ NOT NULL
+	)`,
 	// Spec: §13.4 (Key migrations) — the re-key work list of the managed
 	// vector backends.
 	pgVectorRekeyTable,
@@ -340,6 +353,12 @@ func OpenPostgres(dsn string) (*Postgres, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("ping postgres: %w", err)
 	}
+	// Spec: §13.4 (Rollback floors) — the floor check reads before the
+	// schema setup, so a build below the store's floor changes nothing.
+	if err := refuseFloorAtOpen(db, pgFloorTableExists, "public.data_migrations"); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	p := &Postgres{db: db, provisioned: map[string]bool{}}
 	if err := p.applySchema(); err != nil {
 		_ = db.Close()
@@ -347,6 +366,10 @@ func OpenPostgres(dsn string) (*Postgres, error) {
 	}
 	return p, nil
 }
+
+// pgFloorTableExists reports whether the table of completed data migrations
+// exists, without creating it.
+const pgFloorTableExists = `SELECT to_regclass('public.data_migrations') IS NOT NULL`
 
 // Close releases the underlying database connection pool.
 func (p *Postgres) Close() error { return p.db.Close() }

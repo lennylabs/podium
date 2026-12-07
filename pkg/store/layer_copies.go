@@ -83,7 +83,7 @@ func vectorIndexChanges(ctx context.Context, vtx vector.KeyPartTx) ([]string, er
 // that holds the index is refused.
 //
 // Spec: §13.4 (Key migrations)
-func runCopiesTable(ctx context.Context, record string, allowChanges bool, tb VectorTable) ([]string, error) {
+func runCopiesTable(ctx context.Context, record string, allowChanges bool, tb VectorTable, floor func(context.Context) error) ([]string, error) {
 	vtx, err := tb.Migrator.BeginKeyPart(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("store: begin %s: %w", record, err)
@@ -96,7 +96,7 @@ func runCopiesTable(ctx context.Context, record string, allowChanges bool, tb Ve
 	if len(changes) == 0 {
 		return nil, nil
 	}
-	return changes, commitTablePart(ctx, vtx, KeyPart{Record: record, Changes: changes}, allowChanges, func() error {
+	return changes, commitTablePart(ctx, vtx, KeyPart{Record: record, Changes: changes}, allowChanges, floor, func() error {
 		return vtx.DropTransitionalIndex(ctx)
 	})
 }
@@ -168,7 +168,7 @@ func (s *SQLite) runLayerCopiesPart(ctx context.Context, allowChanges, recorded 
 		if tb.SharesDatabase {
 			continue
 		}
-		c, err := runCopiesTable(ctx, part.Record, allowChanges, tb)
+		c, err := runCopiesTable(ctx, part.Record, allowChanges, tb, s.recordFloorNow)
 		if err != nil {
 			return part, false, err
 		}
@@ -200,7 +200,7 @@ func (s *SQLite) runLayerCopiesPart(ctx context.Context, allowChanges, recorded 
 		return part, false, fmt.Errorf("store: check %s: %w", part.Record, err)
 	}
 	part.Changes = append(append(earlier, meta...), table...)
-	err = commitTablePart(ctx, vtx, part, allowChanges, func() error {
+	err = commitTablePart(ctx, vtx, part, allowChanges, nil, func() error {
 		if _, err := sqliteDropCopiesIndexes(ctx, q); err != nil {
 			return err
 		}
@@ -299,7 +299,7 @@ func (p *Postgres) runCopiesPart(ctx context.Context, pt pgCopiesPart, allowChan
 	part := KeyPart{Record: pt.record}
 	var earlier []string
 	for _, tb := range pt.tables {
-		c, err := runCopiesTable(ctx, pt.record, allowChanges, tb)
+		c, err := runCopiesTable(ctx, pt.record, allowChanges, tb, p.recordFloorNow)
 		if err != nil {
 			return part, false, err
 		}

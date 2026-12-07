@@ -189,7 +189,7 @@ func openSignPassDeps(cfg *Config, opts signStoredRowsOptions) (rehashDeps, func
 	st, err := openStore(cfg)
 	if err != nil {
 		stream.Shutdown()
-		return rehashDeps{}, nil, fmt.Errorf("open store: %w", err)
+		return rehashDeps{}, nil, OpenStoreError(storeLabel(cfg), "open store", err)
 	}
 	cleanup := func() {
 		stream.Shutdown()
@@ -208,6 +208,9 @@ func openSignPassDeps(cfg *Config, opts signStoredRowsOptions) (rehashDeps, func
 		Sink:           audit.AsSink(stream),
 		Scrubber:       scrubber,
 	}
+	// Spec: §13.4 (Rollback floors) — the run records its floor before its
+	// first write, and a dry run or a run that writes nothing records none.
+	d.BeforeFirstWrite = func(ctx context.Context) error { return recordRollbackFloor(ctx, st) }
 	// Assign the signer only when signing is on: a zero RegistryManagedKey
 	// stored in the interface field is never nil, and the rewrite would then
 	// send unsigned rows to Sign.

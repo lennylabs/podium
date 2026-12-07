@@ -238,7 +238,7 @@ func RunSCIMImport(ctx context.Context, args []string, stdout io.Writer) error {
 	}
 	st, err := openStore(cfg)
 	if err != nil {
-		return fmt.Errorf("open the metadata store: %w", err)
+		return OpenStoreError(storeLabel(cfg), "open the metadata store", err)
 	}
 	if c, ok := st.(io.Closer); ok {
 		defer func() { _ = c.Close() }()

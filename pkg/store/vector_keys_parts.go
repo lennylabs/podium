@@ -84,7 +84,13 @@ func claimPart(ctx context.Context, ex keyTx, dialect, record string, rerun bool
 	if dialect == `?` {
 		insert = `INSERT OR IGNORE INTO ` + table + ` (name, applied_at) VALUES (?, ?)`
 	}
-	return rowsChanged(ex.ExecContext(ctx, insert, record, stamp))
+	claimed, err := rowsChanged(ex.ExecContext(ctx, insert, record, stamp))
+	if err != nil || !claimed {
+		return false, err
+	}
+	// Spec: §13.4 (Rollback floors) — the part commits with the floor of the
+	// build that ran it, and a refused part rolls the floor back with it.
+	return true, recordFloor(ctx, ex, dialect)
 }
 
 // sqliteCapture reports the capture of the work list when the store holds a
@@ -225,14 +231,21 @@ func (s *SQLite) runSeparateTable(ctx context.Context, part KeyPart, allowChange
 	if err != nil {
 		return nil, fmt.Errorf("store: check %s: %w", part.Record, err)
 	}
-	return changes, commitTablePart(ctx, vtx, KeyPart{Record: part.Record, Changes: changes}, allowChanges, func() error {
+	return changes, commitTablePart(ctx, vtx, KeyPart{Record: part.Record, Changes: changes}, allowChanges, s.recordFloorNow, func() error {
 		return applyVectorPlans(ctx, vtx, plans, keyChanges)
 	})
 }
 
 // commitTablePart refuses a part with changes when allowChanges is false, and
-// otherwise applies the part's work in vtx and commits it.
-func commitTablePart(ctx context.Context, vtx vector.KeyPartTx, part KeyPart, allowChanges bool, apply func() error) error {
+// otherwise applies the part's work in vtx and commits it. floor, when set,
+// records the build's rollback floor in the metadata store before vtx
+// commits: a part in a vector database of its own cannot share a transaction
+// with the metadata store, so its floor commits first, and a part that fails
+// after that leaves only the floor. A part whose vtx is the metadata store's
+// own transaction passes nil, because its claim recorded the floor in vtx.
+//
+// Spec: §13.4 (Rollback floors)
+func commitTablePart(ctx context.Context, vtx vector.KeyPartTx, part KeyPart, allowChanges bool, floor func(context.Context) error, apply func() error) error {
 	if !allowChanges {
 		if err := refuseChanges([]KeyPart{part}); err != nil {
 			return err
@@ -240,6 +253,11 @@ func commitTablePart(ctx context.Context, vtx vector.KeyPartTx, part KeyPart, al
 	}
 	if err := apply(); err != nil {
 		return fmt.Errorf("store: %s: %w", part.Record, err)
+	}
+	if floor != nil {
+		if err := floor(ctx); err != nil {
+			return err
+		}
 	}
 	if err := beforeKeyPartCommit(part.Record); err != nil {
 		return err
@@ -274,7 +292,7 @@ func (s *SQLite) runSharedPart(ctx context.Context, part KeyPart, allowChanges, 
 		return part, false, fmt.Errorf("store: %s: %w", part.Record, err)
 	}
 	part.Changes = append(append(earlier, changes...), captured...)
-	err = commitTablePart(ctx, vtx, part, allowChanges, func() error { return applyVectorPlans(ctx, vtx, plans, keyChanges) })
+	err = commitTablePart(ctx, vtx, part, allowChanges, nil, func() error { return applyVectorPlans(ctx, vtx, plans, keyChanges) })
 	return part, err == nil, err
 }
 
@@ -480,7 +498,7 @@ func (p *Postgres) runPgTable(ctx context.Context, part KeyPart, pt pgKeyPart, a
 	if err != nil {
 		return nil, fmt.Errorf("store: check %s: %w", part.Record, err)
 	}
-	return changes, commitTablePart(ctx, vtx, KeyPart{Record: part.Record, Changes: changes}, allowChanges, apply)
+	return changes, commitTablePart(ctx, vtx, KeyPart{Record: part.Record, Changes: changes}, allowChanges, p.recordFloorNow, apply)
 }
 
 // runPgRecordPart runs a part whose work is in the metadata store: one

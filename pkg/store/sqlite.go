@@ -55,6 +55,12 @@ func OpenSQLite(path string) (*SQLite, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("ping sqlite: %w", err)
 	}
+	// Spec: §13.4 (Rollback floors) — the floor check reads before the
+	// schema setup, so a build below the store's floor changes nothing.
+	if err := refuseFloorAtOpen(db, sqliteFloorTableExists, "data_migrations"); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	s := &SQLite{db: db}
 	if err := s.applySchema(); err != nil {
 		_ = db.Close()
@@ -62,6 +68,10 @@ func OpenSQLite(path string) (*SQLite, error) {
 	}
 	return s, nil
 }
+
+// sqliteFloorTableExists reports whether the table of completed data
+// migrations exists, without creating it.
+const sqliteFloorTableExists = `SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'data_migrations')`
 
 // Close releases the underlying database connection.
 func (s *SQLite) Close() error { return s.db.Close() }
@@ -158,6 +168,17 @@ func (s *SQLite) applySchema() error {
 		`CREATE TABLE IF NOT EXISTS data_migrations (
 			name TEXT PRIMARY KEY,
 			applied_at TEXT NOT NULL
+		)`,
+		// §13.1.3 run claims of the background passes and deployment flags.
+		`CREATE TABLE IF NOT EXISTS background_passes (
+			pass TEXT PRIMARY KEY,
+			started_at TEXT NOT NULL,
+			holder TEXT NOT NULL
+		)`,
+		`CREATE TABLE IF NOT EXISTS deployment_flags (
+			name TEXT PRIMARY KEY,
+			value BOOLEAN NOT NULL,
+			changed_at TEXT NOT NULL
 		)`,
 		// §7.3.1 semantic overlap records, keyed by owner and peer, and the
 		// per-artifact computation entries.

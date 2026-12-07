@@ -370,8 +370,10 @@ rm -rf "$WORK"
 | S163 | `podium-mcp` requires `PODIUM_MATERIALIZE_ROOT`, and `load_artifact` takes no destination | standalone | none | none | none |
 | S171 | A stopping replica drops out of readiness before it closes its listener, so a rolling restart and a rolling binary replacement behind a load balancer fail no request | standard | none | none | Postgres (Docker), HAProxy (Docker) |
 | S172 | The Helm chart's disruption controls keep a rollout, an image upgrade, a concurrent node drain, and a pod deletion request-clean | standard | none | none | kind, Helm, Docker |
+| S174 | A build below the store's rollback floor refuses every open and writes nothing, and each remedy serves | standalone, standard | none | none | Postgres (Docker) |
 | S175 | An object-store outage keeps every replica in rotation | standard | none | pgvector | Docker: dedicated Postgres, MinIO, and HAProxy containers |
 | S176 | Rate limits apply per replica, and the daily audit-volume cap is shared by every replica and survives restarts | standard, three replicas | none | none | Postgres (Docker) |
+| S177 | Background passes across three replicas: one store retention sweep per interval, one purge deferral per sweep, one outbox lag event per entry, and one purge | standard | backend-side (fails) | Qdrant (local) | Postgres (Docker), Qdrant (Docker) |
 | S179 | Change events reach subscribers on every replica, resume after a reconnect to another replica, and expire after the retention | standard | none | none | Postgres, Docker (`haproxy:3.0` image) |
 
 ---
@@ -20024,7 +20026,8 @@ taken before the upgrade.
 **Covers.** The key migrations `layer-keys-1`, `vector-keys-1`, and
 `layer-copies-1` on SQLite, where a start runs them, the bind condition, the
 `layer-keys migrate` command, the newer-release refusal, and the rollback by
-backup restore.
+backup restore. S174 covers the rollback floor that a start records in the
+store and the refusal of a build below it.
 
 **Why by hand.** The automated suites run one build against a store that build
 created. A store that an earlier release wrote, a start that changes a store it
@@ -20211,7 +20214,8 @@ migration.
 **Covers.** The key migrations on Postgres, the parts per org schema and
 `public`, the `layer-keys migrate` command, the newer-release refusal, and the
 upgrade and rollback procedures for a registry outside the default single-node
-layout.
+layout. S174 covers the rollback floor that a start records in the store and
+the refusal of a build below it.
 
 **Why by hand.** The Postgres arm runs only where two releases take turns on one
 database, and the migration's per-part output and the refusal's message are
@@ -23337,6 +23341,203 @@ rm -rf "$WORK"
 
 ---
 
+## S174: A build below the store's rollback floor refuses every open and writes nothing
+
+**Goal.** Validate the rollback floor recorded in the store. A first start of
+this build on a SQLite store and on a Postgres store records the build's floor,
+`rollback-floor/0.8.0` for 0.8.0. A build of a later floor release records its
+own floor, and a `layer-keys migrate` run that commits no part and a
+`sign-stored-rows --dry-run` record none. Over a store that records a floor
+above this build's floor level, a start, `layer-keys migrate`,
+`sign-stored-rows` and its dry run, and `podium admin migrate-to-standard` on
+its target exit non-zero with `config.store_from_newer_release`, name the
+floor, this build's floor level, and the restore, and leave the store byte for
+byte as it was, its schema included. A floor record whose version does not
+parse refuses the start the same way. A release at or above the floor serves
+the store, and this build serves the backup taken before the later release
+started.
+
+**Covers.** The rollback-floor record, the points at which a start and the
+commands record it, the open check that runs before the schema setup, its
+refusal message, and the remedies that the upgrade notes give.
+
+**Why by hand.** The refusal protects a rollback, which needs a store that a
+later release wrote and an older binary started on it afterwards. An operator
+reads the refusal in a maintenance window and decides between the two remedies
+it names. No later floor release exists yet, so the scenario builds one from
+this checkout with a higher floor and floor level.
+
+**Prerequisites.** Docker with the `make services-up` stack (Postgres on
+5432), `jq`, and `sqlite3`. The scenario binds 127.0.0.1:8722. The automated
+tests pin that a refused rolling start records no floor, so the scenario does
+not repeat that case.
+
+**Steps.**
+
+1. Run the isolation block. Create a throwaway database, author a one-layer
+   root, build a later floor release from this checkout, and define `start`,
+   which serves the root with one binary on the store the environment names.
+
+   ```bash
+   (cd "$PODIUM_REPO" && make services-up)
+   URL=http://127.0.0.1:8722 SQLITE_DB="$PODIUM_SQLITE_PATH"
+   DB="podium_s174_$$"
+   DSN="postgres://podium:podium@127.0.0.1:5432/$DB?sslmode=disable"
+   docker exec podium-postgres psql -U podium -d podium -c "CREATE DATABASE $DB"
+   psqldb() { docker exec podium-postgres psql -U podium -d "$DB" -At -c "$1"; }
+   pgsnap() { docker exec podium-postgres pg_dump -U podium -d "$DB" | grep -v '^\\restrict\|^\\unrestrict' | shasum -a 256; }
+   floors() { psqldb "SELECT name FROM public.data_migrations WHERE name LIKE 'rollback-floor/%' ORDER BY 1"; }
+   mkdir -p "$WORK/root/team/ops/greet"
+   printf 'multi_layer: true\nlayer_order:\n  - team\n' > "$WORK/root/.registry-config"
+   printf 'visibility:\n  public: true\n' > "$WORK/root/team/.layer-config"
+   printf -- '---\nname: greet\ndescription: Greet the user at the start of a session.\nmetadata:\n  version: "1.0.0"\n---\n\nBody.\n' > "$WORK/root/team/ops/greet/SKILL.md"
+   git -C "$PODIUM_REPO" worktree add -q --detach "$WORK/raised" HEAD
+   sed -i.bak -E 's/^(const (RollbackFloor|FloorLevel) = )"[0-9.]+"/\1"99.0.0"/' "$WORK/raised/pkg/store/rollback_floor.go"
+   grep -c '^const [A-Za-z]* = "99.0.0"' "$WORK/raised/pkg/store/rollback_floor.go"
+   go -C "$WORK/raised" build -o "$WORK/raised-bin/" ./cmd/podium ./cmd/podium-server
+   RAISED="$WORK/raised-bin"
+   start() {  # start <bin dir> <log> [serve flags]
+     b="$1" l="$2"; shift 2
+     "$b/podium" serve --no-embeddings --layer-path "$WORK/root" --bind 127.0.0.1:8722 "$@" > "$WORK/$l.log" 2>&1 &
+     SRV=$!
+     curl -s --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null "$URL/healthz"
+     server_alive "$SRV" "$WORK/$l.log"
+   }
+   stop() { kill "$SRV"; wait "$SRV" 2>/dev/null; }
+   ```
+
+   **Expect.** `CREATE DATABASE`, then `2`: both constants of the later build
+   name `99.0.0`.
+
+2. Serve the default single-node SQLite store with this build, and stop.
+
+   ```bash
+   start "$PODIUM_BIN" sqlite1 --standalone
+   curl -s "$URL/v1/load_artifact?id=ops/greet" | jq -r '.version'
+   stop
+   sqlite3 "$SQLITE_DB" "SELECT name FROM data_migrations WHERE name LIKE 'rollback-floor/%'"
+   ```
+
+   **Expect.** `1.0.0`, then the one record `rollback-floor/0.8.0`, the floor
+   this build carries.
+
+3. Switch to the Postgres database, serve it with this build, stop, and back
+   it up. `PODIUM_NO_EMBEDDINGS` lets the `sign-stored-rows` runs below read a
+   standard configuration without an embedding provider's API key.
+
+   ```bash
+   export PODIUM_REGISTRY_STORE=postgres PODIUM_POSTGRES_DSN="$DSN" PODIUM_NO_EMBEDDINGS=true
+   unset PODIUM_SQLITE_PATH
+   start "$PODIUM_BIN" pg1 --strict
+   curl -s "$URL/v1/load_artifact?id=ops/greet" | jq -r '.version'
+   stop
+   floors
+   docker exec podium-postgres pg_dump -U podium -d "$DB" > "$WORK/backup.sql"; echo "dump exit=$?"
+   ```
+
+   **Expect.** `1.0.0`, the one record `rollback-floor/0.8.0`, and
+   `dump exit=0`.
+
+4. Run the later build's commands that write nothing, then serve the
+   database with the later build.
+
+   ```bash
+   "$RAISED/podium-server" layer-keys migrate | tail -n 1
+   "$RAISED/podium-server" sign-stored-rows --dry-run > /dev/null; echo "dry-run exit=$?"
+   floors
+   start "$RAISED" raised1 --strict
+   stop
+   floors
+   ```
+
+   **Expect.** A `layer-keys:` summary that counts `0 part(s) committed`,
+   `dry-run exit=0`, and the one record `rollback-floor/0.8.0`: neither run
+   recorded a floor. After the start, the records are `rollback-floor/0.8.0`
+   and `rollback-floor/99.0.0`.
+
+5. Snapshot the database, then run this build's start and commands against
+   it.
+
+   ```bash
+   pgsnap > "$WORK/snap.txt"
+   refused() {  # refused <name> <command...>
+     n="$1"; shift
+     "$@" > "$WORK/refused-$n.log" 2>&1; rc=$?
+     echo "$n exit=$rc codes=$(grep -o 'config\.[a-z_]*' "$WORK/refused-$n.log" | sort -u | tr '\n' ' ')"
+   }
+   refused start podium serve --strict --no-embeddings --layer-path "$WORK/root" --bind 127.0.0.1:8722
+   refused layer-keys podium-server layer-keys migrate
+   refused dry-run podium-server sign-stored-rows --dry-run
+   refused run podium-server sign-stored-rows
+   refused migrate podium admin migrate-to-standard --source-sqlite "$SQLITE_DB" --target-store postgres --target-postgres-dsn "$DSN"
+   grep -h -o 'records the rollback floor 99.0.0, above this build.s floor level [0-9.]*' "$WORK"/refused-*.log | sort | uniq -c
+   grep -l 'restore the backup taken before the upgrade' "$WORK"/refused-*.log | wc -l
+   grep -c 'podium-server listening on' "$WORK/refused-start.log"
+   pgsnap | diff - "$WORK/snap.txt" && echo "store unchanged"
+   ```
+
+   **Expect.** Five lines, `start`, `layer-keys`, `dry-run`, `run`, and
+   `migrate`, each with a non-zero `exit=` and the single code
+   `config.store_from_newer_release`. The next line counts `5` messages that
+   read `records the rollback floor 99.0.0, above this build's floor level
+   0.8.0`. The file count is `5`, the listening count is `0`, and the last line
+   is `store unchanged`: the dump of the database, schema and rows, is
+   byte-identical to the snapshot. A changed dump, a start that listens, or a
+   message without the floor is the defect.
+
+6. Record a floor whose version does not parse on the SQLite store and start
+   this build on it, then remove the record and start again.
+
+   ```bash
+   sqlite3 "$SQLITE_DB" "INSERT INTO data_migrations (name, applied_at) VALUES ('rollback-floor/next', '2026-12-06T00:00:00Z')"
+   sqlite3 "$SQLITE_DB" .schema | shasum -a 256 > "$WORK/sqlite-schema.txt"
+   PODIUM_REGISTRY_STORE= PODIUM_POSTGRES_DSN= PODIUM_SQLITE_PATH="$SQLITE_DB" \
+     podium serve --standalone --no-embeddings --layer-path "$WORK/root" --bind 127.0.0.1:8722 > "$WORK/next.log" 2>&1; echo "exit=$?"
+   grep -o 'config\.[a-z_]*' "$WORK/next.log" | sort -u
+   grep -c 'the floor record rollback-floor/next, whose version does not parse' "$WORK/next.log"
+   sqlite3 "$SQLITE_DB" .schema | shasum -a 256 | diff - "$WORK/sqlite-schema.txt" && echo "schema unchanged"
+   sqlite3 "$SQLITE_DB" "DELETE FROM data_migrations WHERE name = 'rollback-floor/next'"
+   PODIUM_REGISTRY_STORE= PODIUM_POSTGRES_DSN= PODIUM_SQLITE_PATH="$SQLITE_DB" start "$PODIUM_BIN" sqlite2 --standalone
+   curl -s "$URL/readyz" | jq -r '.mode'
+   stop
+   ```
+
+   **Expect.** A non-zero `exit=`, the single code
+   `config.store_from_newer_release`, a count of `1`, and `schema unchanged`.
+   After the record is removed the start serves, and `/readyz` reports
+   `ready`.
+
+7. Apply each remedy: serve the database with the later build, then restore
+   the step 3 backup into a new database and serve it with this build.
+
+   ```bash
+   start "$RAISED" raised2 --strict
+   curl -s "$URL/readyz" | jq -r '.mode'
+   stop
+   docker exec podium-postgres psql -U podium -d podium -c "CREATE DATABASE ${DB}_r"
+   docker exec -i podium-postgres psql -q -U podium -d "${DB}_r" < "$WORK/backup.sql" > /dev/null; echo "restore exit=$?"
+   export PODIUM_POSTGRES_DSN="postgres://podium:podium@127.0.0.1:5432/${DB}_r?sslmode=disable"
+   start "$PODIUM_BIN" restored --strict
+   curl -s "$URL/v1/load_artifact?id=ops/greet" | jq -r '.version'
+   stop
+   docker exec podium-postgres psql -U podium -d "${DB}_r" -At -c "SELECT name FROM public.data_migrations WHERE name LIKE 'rollback-floor/%'"
+   ```
+
+   **Expect.** `ready` from the later build, `CREATE DATABASE`,
+   `restore exit=0`, the load prints `1.0.0`, and the restored database holds
+   the one record `rollback-floor/0.8.0`.
+
+**Cleanup.**
+
+```bash
+kill "$SRV" 2>/dev/null; wait "$SRV" 2>/dev/null
+docker exec podium-postgres psql -U podium -d podium -c "DROP DATABASE IF EXISTS $DB WITH (FORCE)" -c "DROP DATABASE IF EXISTS ${DB}_r WITH (FORCE)"
+git -C "$PODIUM_REPO" worktree remove --force "$WORK/raised"
+rm -rf "$WORK"
+```
+
+---
+
 ## S175: An object-store outage keeps every replica in rotation
 
 **Goal.** Validate that two replicas behind a health-checking load balancer
@@ -23784,6 +23985,206 @@ requests evenly; the scenario does not need one.
 
 ```bash
 stop_replica A; stop_replica B
+docker exec podium-postgres psql -q -U podium -d podium -c "DROP DATABASE $DB WITH (FORCE)"
+rm -rf "$WORK"
+```
+
+---
+
+## S177: Background passes across three replicas record each effect once
+
+**Goal.** Validate that three registry replicas on one Postgres store run one
+store retention sweep per interval between them, record one
+`layer.purge_deferred` per claimed sweep, record one `vector.outbox_lagging`
+per entry of the vector outbox into the lagging state, and purge an expired
+layer once.
+
+**Covers.** The run claim of the store retention sweep, the deployment-wide
+outbox lagging state, the `background_passes` and `deployment_flags` tables,
+and `PODIUM_STORE_RETENTION_INTERVAL_SECONDS`, `PODIUM_VECTOR_OUTBOX_LAG_DEPTH`,
+and `PODIUM_VECTOR_OUTBOX_LAG_AGE_SECONDS` with several replicas.
+
+**Why by hand.** The behavior needs three registry processes on one Postgres
+database and a managed vector backend whose writes fail. The automated suites
+run two processes on SQLite, or two store handles in one process.
+
+**Prerequisites.** Docker with the `make services-up` stack (Postgres on 5432),
+the `qdrant/qdrant:v1.12.4` image, `curl`, and `jq`. The scenario binds
+127.0.0.1:8726, 127.0.0.1:8727, and 127.0.0.1:8728 for the replicas and
+publishes its Qdrant container on 127.0.0.1:8729. Qdrant runs without its
+inference service, so every outbox write with the inference model fails and
+the outbox lags. Run time is about 15 minutes, and longer when the backoff of
+the failing outbox rows has grown, which step 4 waits out.
+
+**Steps.**
+
+1. Run the isolation block. Start the stack and a Qdrant container, create its
+   collection, create the metadata database, author a layer of three skills,
+   and define the helpers.
+
+   ```bash
+   (cd "$PODIUM_REPO" && make services-up)
+   export QD="ha-s177-qdrant-$$"
+   docker run -d --name "$QD" -p 127.0.0.1:8729:6333 -e QDRANT__SERVICE__API_KEY=s177-key qdrant/qdrant:v1.12.4 > /dev/null
+   curl -s --retry 20 --retry-delay 1 --retry-all-errors -o /dev/null -H 'api-key: s177-key' http://127.0.0.1:8729/collections
+   curl -s -X PUT -H 'api-key: s177-key' -H 'Content-Type: application/json' \
+     -d '{"vectors":{"size":384,"distance":"Cosine"}}' http://127.0.0.1:8729/collections/s177 | jq -r .status
+   export DB="podium_s177_$$"
+   docker exec podium-postgres psql -q -U podium -d podium -c "CREATE DATABASE $DB"
+   for s in greet plan review; do
+     podium artifact scaffold --type skill --description "Skill $s for the replica scenario." --force "$WORK/root/team/ops/$s" > /dev/null
+   done
+   unset PODIUM_SQLITE_PATH
+   export PODIUM_REGISTRY_STORE=postgres
+   export PODIUM_POSTGRES_DSN="postgres://podium:podium@127.0.0.1:5432/$DB?sslmode=disable"
+   export PODIUM_VECTOR_BACKEND=qdrant-cloud PODIUM_QDRANT_URL=http://127.0.0.1:8729
+   export PODIUM_QDRANT_API_KEY=s177-key PODIUM_QDRANT_COLLECTION=s177 PODIUM_QDRANT_INFERENCE_MODEL=s177-unavailable
+   export PODIUM_VECTOR_OUTBOX_INTERVAL_SECONDS=1 PODIUM_VECTOR_OUTBOX_LAG_DEPTH=2 PODIUM_VECTOR_OUTBOX_LAG_AGE_SECONDS=0
+   export PODIUM_STORE_RETENTION_INTERVAL_SECONDS=20
+   start_replica() {
+     PODIUM_AUDIT_LOG_PATH="$WORK/audit-$1.log" podium serve --strict --bind "127.0.0.1:$2" >> "$WORK/$1.log" 2>&1 &
+     echo $! > "$WORK/$1.pid"
+     curl -s --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null "http://127.0.0.1:$2/healthz"
+     server_alive "$(cat "$WORK/$1.pid")" "$WORK/$1.log"
+   }
+   stop_replica() {
+     kill "$(cat "$WORK/$1.pid")"
+     while kill -0 "$(cat "$WORK/$1.pid")" 2>/dev/null; do sleep 1; done
+   }
+   lag_events() { cat "$WORK"/audit-*.log 2>/dev/null | grep -c '"type":"vector.outbox_lagging"'; }
+   deferrals() { cat "$WORK"/audit-*.log 2>/dev/null | grep -c '"type":"layer.purge_deferred"'; }
+   claims() { cat "$WORK"/a.log "$WORK"/b.log "$WORK"/c.log 2>/dev/null | grep -c 'store retention: sweep claimed by'; }
+   psqlq() { docker exec podium-postgres psql -tA -U podium -d "$DB" -c "$1"; }
+   lag_state() { psqlq "SELECT value FROM public.deployment_flags WHERE name = 'vector_outbox_lagging'"; }
+   wait_outbox_retry() {
+     s="$(psqlq "SELECT COALESCE(CEIL(EXTRACT(EPOCH FROM max(next_retry_at) - now())), 0)::int FROM public.vector_pending")"
+     [ "$s" -gt 0 ] 2>/dev/null && sleep "$s"
+     sleep 5
+   }
+   ```
+
+   **Expect.** `ok` from the collection creation.
+
+2. Start the three replicas, register and ingest the layer through replica a,
+   and count the lagging events once the outbox has failed for a few passes.
+
+   ```bash
+   start_replica a 8726 && start_replica b 8727 && start_replica c 8728 && echo "three replicas serving"
+   podium layer register --registry http://127.0.0.1:8726 --id team --local "$WORK/root/team" --public > /dev/null && echo registered
+   podium layer reingest --registry http://127.0.0.1:8726 team > /dev/null && echo ingested
+   sleep 8
+   echo "lag events: $(lag_events)"
+   lag_state
+   ```
+
+   **Expect.** `three replicas serving`, `registered`, `ingested`, `lag
+   events: 1`, and `t`. One entry into the lagging state records one event across the three
+   audit files, from the replica whose write recorded the entry (§4.7,
+   §13.1.3).
+
+3. Restart replica b while the outbox lags, and count again.
+
+   ```bash
+   stop_replica b && start_replica b 8727 && echo "b restarted"
+   sleep 5
+   echo "lag events: $(lag_events)"
+   ```
+
+   **Expect.** `b restarted` and `lag events: 1`. A replica that starts while
+   the outbox lags records no event (§13.1.3).
+
+4. Unregister the layer, which holds its outbox rows, and wait for the lagging
+   state to clear. Then restore the layer and wait for the next entry. A row
+   is checked again only at its `next_retry_at`, which moves further out with
+   each failed attempt, so the step waits for the latest one in the outbox
+   before each check rather than for a fixed time.
+
+   ```bash
+   podium layer unregister --registry http://127.0.0.1:8726 team > /dev/null && echo unregistered
+   wait_outbox_retry
+   for i in $(seq 1 30); do [ "$(lag_state)" = f ] && break; sleep 2; done
+   echo "state: $(lag_state), lag events: $(lag_events)"
+   podium layer restore --registry http://127.0.0.1:8726 team > /dev/null && echo restored
+   wait_outbox_retry
+   for i in $(seq 1 30); do [ "$(lag_events)" -ge 2 ] && break; sleep 2; done
+   sleep 5
+   echo "lag events: $(lag_events)"
+   ```
+
+   **Expect.** `unregistered`, `state: f, lag events: 1`, `restored`, and
+   `lag events: 2`. The held rows leave the depth, the state returns to not
+   lagging with no event, and the next entry records one event (§4.7).
+
+5. Stop the replicas and Qdrant, and start the replicas again. With Qdrant
+   down, the deletion of an expired layer's vectors fails, so every sweep
+   defers the layer's purge. Unregister the layer and move its unregister
+   time 31 days back.
+
+   ```bash
+   stop_replica a; stop_replica b; stop_replica c
+   docker stop "$QD" > /dev/null
+   start_replica a 8726 && start_replica b 8727 && start_replica c 8728 && echo "three replicas serving"
+   podium layer unregister --registry http://127.0.0.1:8726 team > /dev/null && echo unregistered
+   SCHEMA="$(psqlq "SELECT nspname FROM pg_namespace WHERE nspname LIKE 'org_%'" | head -n 1)"
+   psqlq "UPDATE \"$SCHEMA\".layer_configs SET deleted_at = deleted_at - interval '31 days' WHERE id = 'team'"
+   C0=$(claims); D0=$(deferrals)
+   ```
+
+   **Expect.** `three replicas serving`, `unregistered`, and `UPDATE 1`.
+
+6. Wait 70 seconds, then compare the sweeps claimed since step 5 with the
+   deferrals recorded, and read the claim row.
+
+   ```bash
+   sleep 70
+   echo "claims: $(( $(claims) - C0 )), deferrals: $(( $(deferrals) - D0 ))"
+   psqlq "SELECT pass, holder FROM public.background_passes"
+   grep -h 'store retention: sweep claimed by' "$WORK"/a.log "$WORK"/b.log "$WORK"/c.log | sort | tail -n 4 | cut -c1-19
+   ```
+
+   **Expect.** `claims: 3` or `claims: 4`, with the deferrals equal to the
+   claims. The row names `store_retention` and one replica as
+   `<host>/<8 hex digits>`. The last claim times are 20 to 22 seconds apart,
+   whichever replica claimed each (§13.1.3, §8.4).
+
+7. Restart replica a right after a claim, and read its log.
+
+   ```bash
+   LAST="$(psqlq "SELECT started_at FROM public.background_passes WHERE pass = 'store_retention'")"
+   until [ "$(psqlq "SELECT started_at FROM public.background_passes WHERE pass = 'store_retention'")" != "$LAST" ]; do sleep 1; done
+   N0=$(grep -c 'store retention: sweep claimed by' "$WORK/a.log")
+   stop_replica a && start_replica a 8726 && sleep 3
+   echo "claims by a since its restart: $(( $(grep -c 'store retention: sweep claimed by' "$WORK/a.log") - N0 ))"
+   ```
+
+   **Expect.** `claims by a since its restart: 0`. The restart lands within one
+   interval of the last claimed run, so the replica sweeps nothing at its
+   start (§13.1.3).
+
+8. Start Qdrant and restart the replicas, so the vector backend opens, and wait
+   for the next claimed sweep to purge the layer.
+
+   ```bash
+   docker start "$QD" > /dev/null
+   curl -s --retry 20 --retry-delay 1 --retry-all-errors -o /dev/null -H 'api-key: s177-key' http://127.0.0.1:8729/collections
+   stop_replica a; stop_replica b; stop_replica c
+   start_replica a 8726 && start_replica b 8727 && start_replica c 8728 && echo "three replicas serving"
+   for i in $(seq 1 30); do [ "$(psqlq "SELECT count(*) FROM \"$SCHEMA\".layer_configs WHERE id = 'team'")" = 0 ] && break; sleep 2; done
+   psqlq "SELECT count(*) FROM \"$SCHEMA\".layer_configs WHERE id = 'team'"
+   curl -s 'http://127.0.0.1:8727/v1/layers?deleted=true' | jq -r '[.layers[]?.id] | length'
+   cat "$WORK"/a.log "$WORK"/b.log "$WORK"/c.log | grep -c 'purge layer team'
+   ```
+
+   **Expect.** `three replicas serving`, `0` rows of the layer, `0` deleted
+   layers listed, and `0` purge failures logged. A claimed sweep purges the
+   layer once, and the other replicas' later sweeps find nothing of it
+   (§8.4, §13.1.3).
+
+**Cleanup.**
+
+```bash
+stop_replica a; stop_replica b; stop_replica c
+docker rm -f "$QD" > /dev/null
 docker exec podium-postgres psql -q -U podium -d podium -c "DROP DATABASE $DB WITH (FORCE)"
 rm -rf "$WORK"
 ```
