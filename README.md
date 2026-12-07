@@ -12,13 +12,12 @@
 An enterprise-grade registry for reusable agent skills and other artifacts.
 
 Podium stores skills, agents, rules, hooks, and MCP server registrations as
-canonical artifacts. A Podium server signs each artifact at
-ingest by default, decides which callers can see it, and records every load and search in
-an audit log. A layer can also require author attestations: the layer
-repository's CI signs the content, the registry refuses content that no trusted
-signer signed, and each consumer can check the signatures again on its own
-machine. Podium delivers each artifact into the native format of every harness
-that uses it.
+canonical artifacts. By default, a Podium server signs every artifact and every
+delivery, and the client verifies the signature before use, so content changed in
+storage or in transit is refused. A layer can also require that its own CI
+signed the skills. The server decides which callers can see each artifact and
+records every load and search in an audit log. Podium delivers each artifact
+into the native format of every harness that uses it.
 
 A harness adapter performs that delivery. An author writes an artifact once,
 and the adapter translates it into the layout the target runtime expects. The
@@ -122,21 +121,6 @@ cd podium && go build -o ~/.local/bin/podium ./cmd/podium
   private one, or a local path. See
   [Connecting layer sources](https://lennylabs.github.io/podium/deployment/content/layer-sources)
   and [Layered composition](https://lennylabs.github.io/podium/deployment/content/layers).
-- **Signing and author attestation.** A Podium server signs every record it
-  serves with its own key, and signing is on by default. The MCP server and
-  `podium sync` verify that signature before they write anything, and an SDK
-  verifies it when it holds the registry's public key. A layer can also require author attestations. The layer
-  repository's CI signs a digest of each artifact and of the whole layer, with
-  Sigstore keyless signing or an ECDSA key, and `podium attest init` writes the
-  GitHub Actions workflow that does it. The registry verifies the signatures at
-  every ingest against the layer's trust policy and refuses content that is
-  unsigned, changed after signing, or an older signed state replayed. A
-  consumer can verify the same signatures again under its own policy, so the
-  question of who wrote the content does not depend on the registry. A layer
-  can require a second signer beside the build, such as a scanner that signs
-  only a passing result. See
-  [Signing and attestation](https://lennylabs.github.io/podium/signing-and-attestation/) and the tutorial
-  [Sign a layer and require it](https://lennylabs.github.io/podium/signing-and-attestation/tutorial).
 - **Access control and audit.** Each layer declares who can see it: everyone,
   every authenticated user in the organization, the members of named OIDC
   groups, or named users. The registry evaluates visibility on every call,
@@ -159,6 +143,21 @@ cd podium && go build -o ~/.local/bin/podium ./cmd/podium
   different words. `podium overlap` and `GET /v1/overlap` report the overlap
   across the live catalog. See
   [Finding overlapping artifacts](https://lennylabs.github.io/podium/managing/overlap).
+- **End-to-end tamper protection.** A Podium server signs every record it
+  serves with its own key, and signing is on by default. The MCP server and
+  `podium sync` verify that signature before they write anything, and an SDK
+  verifies it when it holds the registry's public key. A layer can also require author attestations. The layer
+  repository's CI signs a digest of each artifact and of the whole layer, with
+  Sigstore keyless signing or an ECDSA key, and `podium attest init` writes the
+  GitHub Actions workflow that does it. The registry verifies the signatures at
+  every ingest against the layer's trust policy and refuses content that is
+  unsigned, changed after signing, or an older signed state replayed. A
+  consumer can verify the same signatures again under its own policy, so the
+  question of who wrote the content does not depend on the registry. A layer
+  can require a second signer beside the build, such as a scanner that signs
+  only a passing result. See
+  [Signing and attestation](https://lennylabs.github.io/podium/signing-and-attestation/) and the tutorial
+  [Sign a layer and require it](https://lennylabs.github.io/podium/signing-and-attestation/tutorial).
 - **Observability.** The registry serves Prometheus metrics at `/metrics` and
   exports traces over OTLP when tracing is enabled. A configured notification
   provider reports a failed layer ingest by webhook, email, or log. See

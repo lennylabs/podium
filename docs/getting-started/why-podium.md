@@ -111,33 +111,6 @@ The sources available depend on the deployment mode:
 Covered in [Connecting layer sources](../deployment/content/layer-sources) and
 [Layered composition](../deployment/content/layers).
 
-### Signing and author attestation
-
-Two kinds of signature protect what an agent receives:
-
-- **Delivery signature.** The registry signs every record it serves with its
-  registry-managed key, and signing is on by default. The MCP server and
-  `podium sync` verify the signature before they write anything, and an SDK
-  verifies it when it holds the registry's public key, so a record that a proxy, cache, or network path changed is
-  refused. The delivery signature shows that the record came from the registry
-  unchanged. It says nothing about who wrote the content.
-- **Author attestation.** A layer's repository CI signs a digest of each
-  artifact and of the whole layer, with Sigstore keyless signing or an ECDSA
-  key. `podium attest init` writes a GitHub Actions workflow that does this on
-  each push to the default branch. Under the layer's trust policy, the registry verifies the
-  signatures at each ingest and refuses content that no trusted signer signed,
-  including an older signed state that a party replays. A consumer can verify
-  the same signatures again under its own policy, on its own machine, so a
-  registry that serves other content is refused there too.
-
-A layer can require more than one signer, such as the build workflow and a
-scanner that signs only a passing result. A tenant trust floor sets the
-minimum policy that every layer of a tenant meets. Neither signature judges the
-content: a signature states who signed the digests.
-
-Covered in [Signing and attestation](../signing-and-attestation/) and the
-tutorial [Sign a layer and require it](../signing-and-attestation/tutorial).
-
 ### Access control and audit
 
 A registry server controls who sees the catalog and records its use:
@@ -181,6 +154,33 @@ flags two artifacts that say the same thing in different words.
 `podium overlap` reports the overlap across the live catalog.
 
 Covered in [Finding overlapping artifacts](../managing/overlap).
+
+### End-to-end tamper protection
+
+Two kinds of signature protect what an agent receives:
+
+- **Delivery signature.** The registry signs every record it serves with its
+  registry-managed key, and signing is on by default. The MCP server and
+  `podium sync` verify the signature before they write anything, and an SDK
+  verifies it when it holds the registry's public key, so a record that a proxy, cache, or network path changed is
+  refused. The delivery signature shows that the record came from the registry
+  unchanged. It says nothing about who wrote the content.
+- **Author attestation.** A layer's repository CI signs a digest of each
+  artifact and of the whole layer, with Sigstore keyless signing or an ECDSA
+  key. `podium attest init` writes a GitHub Actions workflow that does this on
+  each push to the default branch. Under the layer's trust policy, the registry verifies the
+  signatures at each ingest and refuses content that no trusted signer signed,
+  including an older signed state that a party replays. A consumer can verify
+  the same signatures again under its own policy, on its own machine, so a
+  registry that serves other content is refused there too.
+
+A layer can require more than one signer, such as the build workflow and a
+scanner that signs only a passing result. A tenant trust floor sets the
+minimum policy that every layer of a tenant meets. Neither signature judges the
+content: a signature states who signed the digests.
+
+Covered in [Signing and attestation](../signing-and-attestation/) and the
+tutorial [Sign a layer and require it](../signing-and-attestation/tutorial).
 
 ### Observability
 
