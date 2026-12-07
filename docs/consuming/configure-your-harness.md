@@ -86,7 +86,7 @@ documentation is the source of truth.
 | `claude-code`    | Anthropic Claude Code (CLI). | Claude marketplace (`.claude-plugin/marketplace.json`) | [code.claude.com/docs](https://code.claude.com/docs/) |
 | `claude-desktop` | Anthropic Claude Desktop (desktop chat app). | Claude marketplace (`.claude-plugin/marketplace.json`) | [claude.com/download](https://claude.com/download), [Skills in Claude](https://support.claude.com/en/articles/12512180-use-skills-in-claude) |
 | `claude-cowork`  | Anthropic Claude Cowork (web product for organizations, claude.ai). | Claude marketplace (`.claude-plugin/marketplace.json`) | [claude.com/plugins](https://claude.com/plugins), [Manage Cowork plugins](https://support.claude.com/en/articles/13837433-manage-claude-cowork-plugins-for-your-organization) |
-| `cursor`         | Cursor IDE. | Cursor team marketplace (`.cursor-plugin/marketplace.json`) | [cursor.com/docs](https://cursor.com/docs) |
+| `cursor`         | Cursor IDE, now the Grok Build desktop app. | Cursor team marketplace (`.cursor-plugin/marketplace.json`) | [cursor.com/docs](https://cursor.com/docs) |
 | `codex`          | OpenAI Codex (CLI and IDE). | Codex marketplace (`.agents/plugins/marketplace.json`) | [developers.openai.com/codex](https://developers.openai.com/codex) |
 | `gemini`         | Google Gemini CLI. | Gemini extension (`gemini-extension.json`; one extension per repository) | [geminicli.com/docs](https://geminicli.com/docs) |
 | `opencode`       | OpenCode. | none (npm packages only) | [opencode.ai/docs](https://opencode.ai/docs) |
@@ -688,6 +688,10 @@ published Claude marketplace.
 
 ### Cursor
 
+Cursor became the Grok Build desktop app in November 2026. Grok Build reads the
+same `.cursor-plugin/` manifests, and its vendor states that the app keeps
+Cursor's `.cursor/` paths, so the `cursor` harness serves it.
+
 **MCP server.** Add the entry to the project-level `.cursor/mcp.json`, or under
 Settings → MCP or in `~/.cursor/mcp.json` for every project.
 
@@ -765,8 +769,7 @@ podium sync
 writes `.cursor-plugin/marketplace.json` at the repository root and a per-plugin
 `.cursor-plugin/plugin.json` with `skills/`, `rules/*.mdc`, and `mcp.json`
 components. Import a GitHub, GitLab, Bitbucket, or Azure DevOps repository from
-the Cursor dashboard. Cursor became Grok Build in November 2026, and Grok Build
-reads the same `.cursor-plugin/` manifests and `.cursor/` project files.
+the team marketplace settings.
 
 ### OpenCode
 
