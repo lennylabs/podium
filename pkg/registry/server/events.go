@@ -294,7 +294,7 @@ func (s *Server) WebhookEvent(ctx context.Context, scope core.EventScope, eventT
 		return store.EventRecord{}, false
 	}
 	meta, ok := AuditMetaFromContext(ctx)
-	ev, err := webhook.NewEvent(scope.TenantID, eventType, meta.TraceID, actorFromMeta(meta, ok), data, time.Now())
+	ev, err := webhook.NewEvent(scope.TenantID, eventType, meta.TraceID, actorFromMeta(meta, ok), data, s.webhooks.Time())
 	if err != nil {
 		log.Printf("webhook: event %s (trace %s) in tenant %s not recorded: %v", eventType, meta.TraceID, scope.TenantID, err)
 		return store.EventRecord{}, false

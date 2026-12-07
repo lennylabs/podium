@@ -123,6 +123,11 @@ func (w *Worker) now() time.Time {
 	return time.Now().UTC()
 }
 
+// Time returns the worker's clock: Now when it is set, the wall clock
+// otherwise. Callers that build event records for the worker's store stamp
+// them with it, so a test that injects Now controls their recorded times.
+func (w *Worker) Time() time.Time { return w.now() }
+
 func (w *Worker) lifecycle() context.Context {
 	if w.Ctx == nil {
 		return context.Background()
