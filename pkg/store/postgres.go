@@ -340,6 +340,12 @@ func OpenPostgres(dsn string) (*Postgres, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("ping postgres: %w", err)
 	}
+	// Spec: §13.4 (Rollback floors) — the floor check reads before the
+	// schema setup, so a build below the store's floor changes nothing.
+	if err := refuseFloorAtOpen(db, pgFloorTableExists, "public.data_migrations"); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	p := &Postgres{db: db, provisioned: map[string]bool{}}
 	if err := p.applySchema(); err != nil {
 		_ = db.Close()
@@ -347,6 +353,10 @@ func OpenPostgres(dsn string) (*Postgres, error) {
 	}
 	return p, nil
 }
+
+// pgFloorTableExists reports whether the table of completed data migrations
+// exists, without creating it.
+const pgFloorTableExists = `SELECT to_regclass('public.data_migrations') IS NOT NULL`
 
 // Close releases the underlying database connection pool.
 func (p *Postgres) Close() error { return p.db.Close() }

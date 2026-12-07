@@ -156,7 +156,7 @@ func adminMigrateToStandard(args []string) int {
 
 	target, closer, err := openTargetStore(*targetStore, *targetPostgresDSN, *targetSQLite)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "error: open target store: %v\n", err)
+		fmt.Fprintf(os.Stderr, "error: %v\n", serverboot.OpenStoreError("the target store", "open target store", err))
 		return 1
 	}
 	defer closer()
@@ -315,7 +315,7 @@ type migrationPlan struct {
 func planMigration(ctx context.Context, sqlitePath string) (*migrationPlan, error) {
 	src, err := store.OpenSQLite(sqlitePath)
 	if err != nil {
-		return nil, fmt.Errorf("open source SQLite: %w", err)
+		return nil, serverboot.OpenStoreError("the source store", "open source SQLite", err)
 	}
 	defer func() { _ = src.Close() }()
 	// No test reaches the read-error branches below. Each runs only when a

@@ -1114,7 +1114,7 @@ func run(ctx context.Context, stop func()) error {
 
 	st, err := openStore(cfg)
 	if err != nil {
-		return fmt.Errorf("open store: %w", err)
+		return OpenStoreError(storeLabel(cfg), "open store", err)
 	}
 	// Spec: §4.7.11 (Tenant trust floor) — every cycle, re-evaluation, and
 	// served-outcome decision reads the floor of the layer's tenant.
@@ -1335,6 +1335,11 @@ func run(ctx context.Context, stop func()) error {
 				return err
 			}
 		}
+		// §13.4 (Rollback floors): the rewrite records the floor before its
+		// first row or completion record, so a start that its planning
+		// refuses, such as the refusal that protects a stored signature,
+		// leaves no floor behind.
+		deps.BeforeFirstWrite = func(ctx context.Context) error { return recordRollbackFloor(ctx, st) }
 		// The boot logs the counts and the hold value through the summary
 		// lines and acts on neither; a held row is retried next start only
 		// over the co-located store; outside it, refuseUnrecordedIngest fails
@@ -1351,6 +1356,18 @@ func run(ctx context.Context, stop func()) error {
 	// row the rewrite held back, and a failed record write, each of which
 	// would otherwise store rows that refuse every later start.
 	if err := refuseUnrecordedIngest(ctx, st, cfg, bindErr, configuredBind); err != nil {
+		return err
+	}
+
+	// §13.4 (Rollback floors): every refusal of the start has passed, so the
+	// start records its floor before the package digest fill, the repo form
+	// rewrite, and the ingest write anything. A start that a refusal ended
+	// wrote no floor unless the rewrite above changed the store first, and
+	// the replicas of a rolling update it stalled keep starting on the store.
+	// The call follows refuseUnrecordedIngest rather than preceding it,
+	// because that refusal also ends a start whose listener did not bind and
+	// which therefore wrote nothing.
+	if err := recordRollbackFloor(ctx, st); err != nil {
 		return err
 	}
 
