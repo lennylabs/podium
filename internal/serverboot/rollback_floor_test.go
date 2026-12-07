@@ -315,3 +315,67 @@ func TestRun_UnboundStartRecordsNoFloor(t *testing.T) {
 		t.Errorf("a start refused for its bind recorded %s", store.FloorRecord())
 	}
 }
+
+// manifestRowsView renders every manifest row's key, content hash,
+// signature, and package digest, read without the store.
+func (f *bootFixture) manifestRowsView(t *testing.T) string {
+	t.Helper()
+	rows, err := f.openRawSQLite(t).Query(`SELECT tenant_id, layer, artifact_id, version, content_hash, signature, package_digest
+		FROM manifests ORDER BY tenant_id, layer, artifact_id, version`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []string
+	for rows.Next() {
+		var tenant, layer, id, version, hash, signature, digest string
+		if err := rows.Scan(&tenant, &layer, &id, &version, &hash, &signature, &digest); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, strings.Join([]string{tenant, layer, id, version, hash, signature, digest}, " "))
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return strings.Join(out, "\n")
+}
+
+// Spec: §13.4 (Rollback floors) — a start whose floor record cannot be
+// written, over a store whose rows the content-hash rewrite would rewrite
+// and whose package digest fill is pending, exits with the record error
+// before either pass changes a row: the rewrite records the floor before its
+// first write, and the start records it again before the fill.
+func TestRun_FloorWriteFailureStopsTheRewriteAndTheFill(t *testing.T) {
+	f := newBootFixture(t)
+	pinIdentityEnv(t)
+	t.Setenv("PODIUM_SIGN", "registry-key")
+	t.Setenv("PODIUM_SIGN_KEY_PATH", f.keyPath)
+	if _, err := f.boot(t); err != nil {
+		t.Fatalf("first start: %v", err)
+	}
+	st := f.openStoreDirect(t)
+	downgradeRows(t, st, f.keyPath)
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db := f.openRawSQLite(t)
+	for _, stmt := range []string{
+		`UPDATE manifests SET package_digest = ''`,
+		`DELETE FROM data_migrations WHERE name IN ('` + store.FloorRecord() + `', '` + store.DataMigrationPackageDigest + `')`,
+		`CREATE TRIGGER refuse_floor BEFORE INSERT ON data_migrations WHEN NEW.name LIKE 'rollback-floor/%'
+			BEGIN SELECT RAISE(ABORT, 'floor write refused'); END`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := f.manifestRowsView(t)
+	_, err := f.boot(t)
+	after := f.manifestRowsView(t)
+	if err == nil || !strings.Contains(err.Error(), "rollback floor: record "+store.FloorRecord()) || !strings.Contains(err.Error(), "floor write refused") {
+		t.Fatalf("run = %v, want the floor record error", err)
+	}
+	if before == "" || after != before {
+		t.Errorf("a pass changed rows although the floor was not recorded:\nbefore:\n%s\nafter:\n%s", before, after)
+	}
+}
