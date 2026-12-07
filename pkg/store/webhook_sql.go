@@ -269,6 +269,39 @@ func (d whSQL) listEvents(ctx context.Context, ex sqlExec, limit int) ([]Webhook
 	return out, rows.Err()
 }
 
+func (d whSQL) eventTenants(ctx context.Context, ex sqlExec) ([]string, error) {
+	rows, err := ex.QueryContext(ctx, `SELECT DISTINCT tenant_id FROM `+d.t("webhook_events")+` ORDER BY tenant_id`)
+	if err != nil {
+		return nil, err
+	}
+	return scanStrings(rows)
+}
+
+func (d whSQL) tenantEvents(ctx context.Context, ex sqlExec, tenantID string, limit int) ([]string, error) {
+	if limit <= 0 {
+		limit = 256
+	}
+	rows, err := ex.QueryContext(ctx, d.q(`SELECT id FROM `+d.t("webhook_events")+` WHERE tenant_id = ? ORDER BY recorded_ns, id LIMIT ?`), tenantID, limit)
+	if err != nil {
+		return nil, err
+	}
+	return scanStrings(rows)
+}
+
+// scanStrings reads one text column from every row.
+func scanStrings(rows *sql.Rows) ([]string, error) {
+	defer func() { _ = rows.Close() }()
+	var out []string
+	for rows.Next() {
+		var s string
+		if err := rows.Scan(&s); err != nil {
+			return nil, err
+		}
+		out = append(out, s)
+	}
+	return out, rows.Err()
+}
+
 // expandEvents runs ExpandWebhookEvents in tx. The delete of each event
 // record decides which expansion owns it: a concurrent expansion waits on
 // the row and then deletes nothing, so it stores no delivery record for it.
@@ -373,9 +406,39 @@ func (d whSQL) windowRecords(ctx context.Context, ex sqlExec, tenantID, receiver
 	return scanDeliveries(rows)
 }
 
-// commitBatch removes the named window records and stores batch in tx. A
-// record already gone makes it report false so the caller rolls back.
+// commitBatch removes the named window records and stores batch in tx. It
+// first gathers the receiver's window records in tx, locking them on
+// Postgres, and reports false, so the caller rolls back, unless they are
+// exactly the named ones: a window record committed before tx belongs to
+// the batch, and only one stored after tx belongs to the next window.
+//
+// Spec: §7.3.2 (Per-receiver debounce window)
 func (d whSQL) commitBatch(ctx context.Context, tx sqlExec, tenantID, receiverID string, windowIDs []string, batch *WebhookDelivery) (bool, error) {
+	lock := ""
+	if d.pg {
+		lock = " FOR UPDATE"
+	}
+	rows, err := tx.QueryContext(ctx, d.q(`SELECT id FROM `+d.t("webhook_deliveries")+`
+		WHERE tenant_id = ? AND receiver_id = ? AND kind = 'window'`+lock), tenantID, receiverID)
+	if err != nil {
+		return false, err
+	}
+	held, err := scanStrings(rows)
+	if err != nil {
+		return false, err
+	}
+	named := map[string]bool{}
+	for _, id := range windowIDs {
+		named[id] = true
+	}
+	if len(held) != len(named) {
+		return false, nil
+	}
+	for _, id := range held {
+		if !named[id] {
+			return false, nil
+		}
+	}
 	for _, id := range windowIDs {
 		gone, err := rowsChanged(tx.ExecContext(ctx, d.q(`DELETE FROM `+d.t("webhook_deliveries")+`
 			WHERE tenant_id = ? AND id = ? AND receiver_id = ? AND kind = 'window'`), tenantID, id, receiverID))
@@ -458,6 +521,16 @@ func (s *SQLite) RecordWebhookEvents(ctx context.Context, events ...EventRecord)
 // ListWebhookEvents implements WebhookStore.
 func (s *SQLite) ListWebhookEvents(ctx context.Context, limit int) ([]WebhookEventRef, error) {
 	return sqliteWH.listEvents(ctx, s.db, limit)
+}
+
+// WebhookEventTenants implements WebhookStore.
+func (s *SQLite) WebhookEventTenants(ctx context.Context) ([]string, error) {
+	return sqliteWH.eventTenants(ctx, s.db)
+}
+
+// ListTenantWebhookEvents implements WebhookStore.
+func (s *SQLite) ListTenantWebhookEvents(ctx context.Context, tenantID string, limit int) ([]string, error) {
+	return sqliteWH.tenantEvents(ctx, s.db, tenantID, limit)
 }
 
 // ExpandWebhookEvents implements WebhookStore.
@@ -587,6 +660,16 @@ func (p *Postgres) RecordWebhookEvents(ctx context.Context, events ...EventRecor
 // ListWebhookEvents implements WebhookStore.
 func (p *Postgres) ListWebhookEvents(ctx context.Context, limit int) ([]WebhookEventRef, error) {
 	return pgWH.listEvents(ctx, p.db, limit)
+}
+
+// WebhookEventTenants implements WebhookStore.
+func (p *Postgres) WebhookEventTenants(ctx context.Context) ([]string, error) {
+	return pgWH.eventTenants(ctx, p.db)
+}
+
+// ListTenantWebhookEvents implements WebhookStore.
+func (p *Postgres) ListTenantWebhookEvents(ctx context.Context, tenantID string, limit int) ([]string, error) {
+	return pgWH.tenantEvents(ctx, p.db, tenantID, limit)
 }
 
 // ExpandWebhookEvents implements WebhookStore.

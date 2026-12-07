@@ -51,35 +51,44 @@ func (w *Worker) Pass(ctx context.Context) {
 	}
 }
 
-// expand expands one page of event records, one transaction per tenant. A
-// full page wakes the next pass at once.
+// expand expands up to one page of each tenant's event records, one
+// transaction per tenant. A tenant whose listing or expansion fails is
+// logged and skipped, and each tenant is listed on its own, so one tenant's
+// failing records neither stop nor crowd out another tenant's. A full page
+// wakes the next pass at once.
+//
+// Spec: §7.3.2 (Expansion)
 func (w *Worker) expand(ctx context.Context) error {
-	refs, err := w.Store.ListWebhookEvents(ctx, eventPage)
+	tenants, err := w.Store.WebhookEventTenants(ctx)
 	if err != nil {
 		return err
 	}
-	var tenants []string
-	byTenant := map[string][]string{}
-	for _, r := range refs {
-		if _, seen := byTenant[r.TenantID]; !seen {
-			tenants = append(tenants, r.TenantID)
+	for _, tenant := range tenants {
+		ids, err := w.Store.ListTenantWebhookEvents(ctx, tenant, eventPage)
+		if err == nil && len(ids) > 0 {
+			_, err = w.Store.ExpandWebhookEvents(ctx, tenant, ids)
 		}
-		byTenant[r.TenantID] = append(byTenant[r.TenantID], r.ID)
-	}
-	for _, t := range tenants {
-		if _, err := w.Store.ExpandWebhookEvents(ctx, t, byTenant[t]); err != nil {
-			return err
+		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			log.Printf("webhook: expand the event records of tenant %s: %v", tenant, err)
+			continue
 		}
-	}
-	if len(refs) == eventPage {
-		w.Wake()
+		if len(ids) == eventPage {
+			w.Wake()
+		}
 	}
 	return nil
 }
 
-// formBatches forms the batch of every closed window: it gathers the
-// receiver's window records, and commits the batch in place of them, or
-// removes them without a batch when the receiver is gone or disabled.
+// batchAttempts bounds the formations of one window in one pass: a commit
+// that finds the window changed since its read reads it again.
+const batchAttempts = 3
+
+// formBatches forms the batch of every closed window. A window whose
+// formation fails is logged and skipped, so one receiver's failure does not
+// stop the others.
 //
 // Spec: §7.3.2 (Per-receiver debounce window)
 func (w *Worker) formBatches(ctx context.Context) error {
@@ -89,12 +98,27 @@ func (w *Worker) formBatches(ctx context.Context) error {
 		return err
 	}
 	for _, win := range windows {
-		recs, err := w.Store.WebhookWindowRecords(ctx, win.TenantID, win.ReceiverID)
-		if err != nil {
-			return err
+		if err := w.formBatch(ctx, win, now); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			log.Printf("webhook: form the batch of receiver %s in tenant %s: %v", win.ReceiverID, win.TenantID, err)
 		}
-		if len(recs) == 0 {
-			continue
+	}
+	return nil
+}
+
+// formBatch gathers one receiver's window records, and commits the batch in
+// place of them, or removes them without a batch when the receiver is gone
+// or disabled. The commit applies only while the window holds exactly the
+// records read, so a record that another replica stored after the read
+// makes this read the window again rather than leave the record for a
+// second batch.
+func (w *Worker) formBatch(ctx context.Context, win store.WebhookDueWindow, now time.Time) error {
+	for range batchAttempts {
+		recs, err := w.Store.WebhookWindowRecords(ctx, win.TenantID, win.ReceiverID)
+		if err != nil || len(recs) == 0 {
+			return err
 		}
 		ids := make([]string, len(recs))
 		for i, r := range recs {
@@ -117,7 +141,8 @@ func (w *Worker) formBatches(ctx context.Context) error {
 			}
 			batch = &b
 		}
-		if _, err := w.Store.CommitWebhookBatch(ctx, win.TenantID, win.ReceiverID, ids, batch); err != nil {
+		committed, err := w.Store.CommitWebhookBatch(ctx, win.TenantID, win.ReceiverID, ids, batch)
+		if err != nil || committed {
 			return err
 		}
 	}

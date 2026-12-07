@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"slices"
 	"sort"
 	"time"
@@ -21,6 +23,32 @@ func newMemWebhooks() memWebhooks {
 		receivers:  map[string]map[string]WebhookReceiver{},
 		deliveries: map[WebhookEventRef]WebhookDelivery{},
 	}
+}
+
+// ErrWebhookEventExists reports an event record whose tenant and ID a stored
+// record holds. The memory store refuses it as the SQL stores' primary key
+// does, so a write that carries it changes nothing.
+var ErrWebhookEventExists = errors.New("store: webhook event record already stored")
+
+// checkEventsLocked refuses events that hold the tenant and ID of a stored
+// record, or of another of events, before the write that carries them
+// changes anything. The caller holds s.mu.
+func (s *Memory) checkEventsLocked(events []EventRecord) error {
+	seen := map[WebhookEventRef]bool{}
+	for _, e := range s.hooks.events {
+		seen[WebhookEventRef{TenantID: e.TenantID, ID: e.ID}] = true
+	}
+	for _, e := range events {
+		if e.ID == "" {
+			continue
+		}
+		k := WebhookEventRef{TenantID: e.TenantID, ID: e.ID}
+		if seen[k] {
+			return fmt.Errorf("%w: %s", ErrWebhookEventExists, e.ID)
+		}
+		seen[k] = true
+	}
+	return nil
 }
 
 // addEventsLocked appends events, assigning an ID to each that has none. The
@@ -128,6 +156,9 @@ func (s *Memory) DeleteWebhookReceiver(_ context.Context, tenantID, id string) e
 func (s *Memory) RecordWebhookEvents(_ context.Context, events ...EventRecord) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.checkEventsLocked(events); err != nil {
+		return err
+	}
 	s.addEventsLocked(events)
 	return nil
 }
@@ -142,6 +173,39 @@ func (s *Memory) ListWebhookEvents(_ context.Context, limit int) ([]WebhookEvent
 			break
 		}
 		out = append(out, WebhookEventRef{TenantID: e.TenantID, ID: e.ID})
+	}
+	return out, nil
+}
+
+// WebhookEventTenants implements WebhookStore.
+func (s *Memory) WebhookEventTenants(_ context.Context) ([]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	seen := map[string]bool{}
+	var out []string
+	for _, e := range s.hooks.events {
+		if !seen[e.TenantID] {
+			seen[e.TenantID] = true
+			out = append(out, e.TenantID)
+		}
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+// ListTenantWebhookEvents implements WebhookStore.
+func (s *Memory) ListTenantWebhookEvents(_ context.Context, tenantID string, limit int) ([]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []string
+	for _, e := range s.hooks.events {
+		if e.TenantID != tenantID {
+			continue
+		}
+		if limit > 0 && len(out) == limit {
+			break
+		}
+		out = append(out, e.ID)
 	}
 	return out, nil
 }
@@ -253,11 +317,21 @@ func sortByStored(ds []WebhookDelivery) {
 func (s *Memory) CommitWebhookBatch(_ context.Context, tenantID, receiverID string, windowIDs []string, batch *WebhookDelivery) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	named := map[string]bool{}
 	for _, id := range windowIDs {
-		d, ok := s.hooks.deliveries[WebhookEventRef{TenantID: tenantID, ID: id}]
-		if !ok || d.Kind != WebhookWindow || d.ReceiverID != receiverID {
-			return false, nil
+		named[id] = true
+	}
+	held := 0
+	for _, d := range s.hooks.deliveries {
+		if d.Kind == WebhookWindow && d.TenantID == tenantID && d.ReceiverID == receiverID {
+			if !named[d.ID] {
+				return false, nil
+			}
+			held++
 		}
+	}
+	if held != len(named) {
+		return false, nil
 	}
 	for _, id := range windowIDs {
 		delete(s.hooks.deliveries, WebhookEventRef{TenantID: tenantID, ID: id})

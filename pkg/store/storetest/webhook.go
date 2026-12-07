@@ -19,7 +19,9 @@ func WebhookSuite(t *testing.T, factory Factory) {
 	t.Helper()
 	t.Run("WebhookReceiversPerTenant", func(t *testing.T) { webhookReceiversPerTenant(t, factory(t)) })
 	t.Run("WebhookEventsCommitWithTheChange", func(t *testing.T) { webhookEventsCommitWithTheChange(t, factory(t)) })
+	t.Run("WebhookEventFailureRollsBackTheChange", func(t *testing.T) { webhookEventFailureRollsBack(t, factory(t)) })
 	t.Run("WebhookExpansionOnce", func(t *testing.T) { webhookExpansionOnce(t, factory(t)) })
+	t.Run("WebhookBatchGathersInItsTransaction", func(t *testing.T) { webhookBatchGathers(t, factory(t)) })
 	t.Run("WebhookClaimsAndOutcomes", func(t *testing.T) { webhookClaimsAndOutcomes(t, factory(t)) })
 	t.Run("WebhookConcurrentOutcomes", func(t *testing.T) { webhookConcurrentOutcomes(t, factory(t)) })
 	t.Run("WebhookWindows", func(t *testing.T) { webhookWindows(t, factory(t)) })
@@ -408,5 +410,102 @@ func webhookWindows(t *testing.T, s store.Store) {
 	}, "\n")
 	if got := strings.Join(notes, "\n"); got != want {
 		t.Errorf("windows:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// Spec: §7.3.2 (Event records) — an event record that cannot be stored
+// rolls back the change it reports: each write that carries an event whose
+// ID a stored record holds is refused and leaves the manifest, the restored
+// row, the outbox row, the DOMAIN.md record, and the ingest record as they
+// were, on every store.
+func webhookEventFailureRollsBack(t *testing.T, s store.Store) {
+	t.Helper()
+	ctx := context.Background()
+	mustCreateTenant(t, s, "t")
+	must(t, s.PutLayerConfig(ctx, store.LayerConfig{TenantID: "t", ID: "test-layer", SourceType: "git", Repo: "https://example.invalid/a.git", Ref: "main", Order: 10}))
+	_, _, err := s.ClaimLayerIngest(ctx, "t", "test-layer", "c1")
+	must(t, err)
+	must(t, s.RecordWebhookEvents(ctx, hookEvent("t", "dup", "layer.ingested", hookT0)))
+	dup := hookEvent("t", "dup", "artifact.published", hookT0)
+	must(t, s.PutManifestClaimed(ctx, manifestRec("t", "x", "1.0.0", "sha:x"), "c1"))
+	must(t, s.SoftDeleteArtifacts(ctx, "t", "test-layer", []string{"x"}, hookT0, "c1"))
+	var notes []string
+	note := func(op string, err error) {
+		notes = append(notes, fmt.Sprintf("%s refused=%t", op, err != nil))
+	}
+	note("claimed put", s.PutManifestClaimed(ctx, manifestRec("t", "y", "1.0.0", "sha:y"), "c1", dup))
+	note("unclaimed put", s.PutManifestClaimed(ctx, manifestRec("t", "z", "1.0.0", "sha:z"), "", dup))
+	note("restore", s.PutManifestClaimed(ctx, manifestRec("t", "x", "1.0.0", "sha:x"), "c1", dup))
+	note("claimed domain", s.PutDomain(ctx, store.DomainRecord{TenantID: "t", Layer: "test-layer", Path: "finance", Raw: []byte("x")}, "c1", dup))
+	note("unclaimed domain", s.PutDomain(ctx, store.DomainRecord{TenantID: "t", Layer: "test-layer", Path: "hr", Raw: []byte("y")}, "", dup))
+	note("ingest record", s.RecordLayerIngest(ctx, "t", "test-layer", "c1", "ref1", nil, dup))
+	vo, outbox := s.(store.VectorOutbox)
+	if outbox {
+		pending := store.VectorPending{TenantID: "t", ArtifactID: "w", Version: "1.0.0", Text: "w", EnqueuedAt: hookT0, NextRetryAt: hookT0}
+		note("outbox put", vo.PutManifestWithVectorPending(ctx, manifestRec("t", "w", "1.0.0", "sha:w"), pending, "c1", dup))
+	}
+	for _, id := range []string{"x", "y", "z", "w"} {
+		_, err := s.GetManifest(ctx, "t", "test-layer", id, "1.0.0")
+		notes = append(notes, fmt.Sprintf("manifest %s served=%t", id, err == nil))
+	}
+	domains, err := s.ListDomains(ctx, "t")
+	must(t, err)
+	lc, err := s.GetLayerConfig(ctx, "t", "test-layer")
+	must(t, err)
+	refs, err := s.ListWebhookEvents(ctx, 0)
+	must(t, err)
+	notes = append(notes, fmt.Sprintf("domains %d, ingested ref %q, event records %d", len(domains), lc.LastIngestedRef, len(refs)))
+	if outbox {
+		keys, err := vo.ListVectorPendingKeys(ctx, "t")
+		must(t, err)
+		notes = append(notes, fmt.Sprintf("outbox rows %d", len(keys)))
+	}
+	want := []string{
+		"claimed put refused=true", "unclaimed put refused=true", "restore refused=true",
+		"claimed domain refused=true", "unclaimed domain refused=true", "ingest record refused=true",
+	}
+	if outbox {
+		want = append(want, "outbox put refused=true")
+	}
+	want = append(want, "manifest x served=false", "manifest y served=false", "manifest z served=false", "manifest w served=false",
+		`domains 0, ingested ref "", event records 1`)
+	if outbox {
+		want = append(want, "outbox rows 0")
+	}
+	if got, w := strings.Join(notes, "\n"), strings.Join(want, "\n"); got != w {
+		t.Errorf("writes carrying a duplicate event record:\n%s\nwant:\n%s", got, w)
+	}
+}
+
+// Spec: §7.3.2 (Per-receiver debounce window) — a batch commit gathers the
+// receiver's window records in its own transaction: one that names fewer
+// records than the window holds, because a record was stored after the
+// caller read the window, stores nothing, and a commit that names them all
+// applies.
+func webhookBatchGathers(t *testing.T, s store.Store) {
+	t.Helper()
+	ctx := context.Background()
+	mustCreateTenant(t, s, "t")
+	must(t, s.CreateWebhookReceiver(ctx, store.WebhookReceiver{TenantID: "t", ID: "ci", URL: "https://hooks.acme.com/ci", Secret: "s", Debounce: time.Second}))
+	must(t, s.RecordWebhookEvents(ctx, hookEvent("t", "e1", "layer.ingested", hookT0)))
+	_, err := s.ExpandWebhookEvents(ctx, "t", []string{"e1"})
+	must(t, err)
+	read, err := s.WebhookWindowRecords(ctx, "t", "ci")
+	must(t, err)
+	must(t, s.RecordWebhookEvents(ctx, hookEvent("t", "e2", "layer.ingested", hookT0.Add(time.Second))))
+	_, err = s.ExpandWebhookEvents(ctx, "t", []string{"e2"})
+	must(t, err)
+	batch := store.WebhookDelivery{TenantID: "t", ID: "b1", ReceiverID: "ci", Kind: store.WebhookBatch, EventType: "batch", Body: []byte(`{}`), StoredAt: hookT0, DueAt: hookT0}
+	stale, err := s.CommitWebhookBatch(ctx, "t", "ci", []string{read[0].ID}, &batch)
+	must(t, err)
+	all, err := s.WebhookWindowRecords(ctx, "t", "ci")
+	must(t, err)
+	ids := []string{all[0].ID, all[1].ID}
+	fresh, err := s.CommitWebhookBatch(ctx, "t", "ci", ids, &batch)
+	must(t, err)
+	left, err := s.WebhookWindowRecords(ctx, "t", "ci")
+	must(t, err)
+	if got := fmt.Sprintf("stale %t, window %d, fresh %t, left %d", stale, len(all), fresh, len(left)); got != "stale false, window 2, fresh true, left 0" {
+		t.Errorf("batch gathering: %s", got)
 	}
 }

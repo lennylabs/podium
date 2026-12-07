@@ -244,6 +244,9 @@ func (s *Memory) placeManifestLocked(rec ManifestRecord, pending *VectorPending,
 	if err != nil || !write {
 		return err
 	}
+	if err := s.checkEventsLocked(events); err != nil {
+		return err
+	}
 	s.writeManifestLocked(rec, pending)
 	s.addEventsLocked(events)
 	return nil
@@ -546,6 +549,9 @@ func (s *Memory) PutDomain(_ context.Context, rec DomainRecord, claim string, ev
 	defer s.mu.Unlock()
 	if claim != "" && !s.holdsClaimLocked(rec.TenantID, rec.Layer, claim) {
 		return ErrIngestSuperseded
+	}
+	if err := s.checkEventsLocked(events); err != nil {
+		return err
 	}
 	s.domains[domainKey{rec.TenantID, rec.Layer, rec.Path}] = storedDomain{rec: rec}
 	s.addEventsLocked(events)
@@ -1115,6 +1121,9 @@ func (s *Memory) RecordLayerIngest(_ context.Context, tenantID, layerID, claim, 
 	defer s.mu.Unlock()
 	if !s.holdsClaimLocked(tenantID, layerID, claim) {
 		return ErrIngestSuperseded
+	}
+	if err := s.checkEventsLocked(events); err != nil {
+		return err
 	}
 	key := layerKey(tenantID, layerID)
 	cfg := s.layers[key]

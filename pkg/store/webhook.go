@@ -148,6 +148,13 @@ type WebhookStore interface {
 	// ListWebhookEvents returns up to limit stored event records of every
 	// tenant, oldest first.
 	ListWebhookEvents(ctx context.Context, limit int) ([]WebhookEventRef, error)
+	// WebhookEventTenants returns the tenants that hold stored event records,
+	// ordered by ID, so the dispatcher expands each tenant's records on their
+	// own and one tenant's records cannot crowd out another's.
+	WebhookEventTenants(ctx context.Context) ([]string, error)
+	// ListTenantWebhookEvents returns the IDs of up to limit stored event
+	// records of one tenant, oldest first.
+	ListTenantWebhookEvents(ctx context.Context, tenantID string, limit int) ([]string, error)
 	// ExpandWebhookEvents expands the named event records of one tenant in
 	// one transaction: for each record it removes, it stores a delivery
 	// record for every enabled receiver of the tenant whose filter matches.
@@ -162,8 +169,11 @@ type WebhookStore interface {
 	// ordered by their stored time.
 	WebhookWindowRecords(ctx context.Context, tenantID, receiverID string) ([]WebhookDelivery, error)
 	// CommitWebhookBatch removes the named window records and stores batch,
-	// when batch is not nil, in one transaction. It stores nothing and
-	// reports false when any named record is gone.
+	// when batch is not nil, in one transaction. The transaction gathers the
+	// receiver's window records itself, and it stores nothing and reports
+	// false unless they are exactly the named ones, so a window record
+	// committed before the batch's transaction is in the batch, or the
+	// caller reads the window again.
 	CommitWebhookBatch(ctx context.Context, tenantID, receiverID string, windowIDs []string, batch *WebhookDelivery) (bool, error)
 
 	// ClaimWebhookDeliveries claims up to limit single and batch records of

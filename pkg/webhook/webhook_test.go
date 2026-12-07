@@ -603,7 +603,7 @@ type brokenStore struct{ *store.Memory }
 
 var errBroken = errors.New("store unavailable")
 
-func (brokenStore) ListWebhookEvents(context.Context, int) ([]store.WebhookEventRef, error) {
+func (brokenStore) WebhookEventTenants(context.Context) ([]string, error) {
 	return nil, errBroken
 }
 
@@ -667,5 +667,101 @@ func TestRun_DefaultPollInterval(t *testing.T) {
 	case <-done:
 	case <-time.After(3 * time.Second):
 		t.Fatal("Run did not return when its context ended")
+	}
+}
+
+// expandFailsFor fails the expansion of one tenant's records.
+type expandFailsFor struct {
+	*store.Memory
+	tenant string
+}
+
+func (s expandFailsFor) ExpandWebhookEvents(ctx context.Context, tenantID string, ids []string) (int, error) {
+	if tenantID == s.tenant {
+		return 0, errBroken
+	}
+	return s.Memory.ExpandWebhookEvents(ctx, tenantID, ids)
+}
+
+// Spec: §7.3.2 (Expansion) — every replica expands the records of every
+// tenant: a tenant whose expansion keeps failing is logged and skipped, and
+// its records, more than a page of them older than every other tenant's,
+// do not stop another tenant's events from being delivered.
+func TestPass_OneTenantsExpansionFailureDoesNotStallOthers(t *testing.T) {
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	defer log.SetOutput(io.Discard)
+	s := newSink(t, false, nil)
+	h := newHarness(t, s.srv.Client(), store.WebhookReceiver{TenantID: "b", ID: "rb", URL: s.srv.URL, Secret: "k"})
+	for i := 0; i < 300; i++ {
+		ev, err := webhook.NewEvent("a", "layer.ingested", "", nil, map[string]any{"layer": "l"}, h.clk.now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := h.st.RecordWebhookEvents(context.Background(), ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.clk.advance(time.Second)
+	ev, err := webhook.NewEvent("b", "layer.ingested", "trace-b", nil, map[string]any{"layer": "l"}, h.clk.now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.st.RecordWebhookEvents(context.Background(), ev); err != nil {
+		t.Fatal(err)
+	}
+	h.w.Store = expandFailsFor{h.st, "a"}
+	h.w.Pass(context.Background())
+	if s.count() != 1 {
+		t.Fatalf("deliveries to tenant b = %d, want 1", s.count())
+	}
+	if !strings.Contains(buf.String(), "expand the event records of tenant a") {
+		t.Errorf("log %q does not name the failing tenant", buf.String())
+	}
+}
+
+// lateRecord stores a second window record of the receiver right after the
+// dispatcher's first read of the window, as another replica's expansion of
+// a late event can.
+type lateRecord struct {
+	*store.Memory
+	once sync.Once
+	ev   store.EventRecord
+}
+
+func (s *lateRecord) WebhookWindowRecords(ctx context.Context, tenantID, receiverID string) ([]store.WebhookDelivery, error) {
+	recs, err := s.Memory.WebhookWindowRecords(ctx, tenantID, receiverID)
+	s.once.Do(func() {
+		_ = s.RecordWebhookEvents(ctx, s.ev)
+		_, _ = s.ExpandWebhookEvents(ctx, s.ev.TenantID, []string{s.ev.ID})
+	})
+	return recs, err
+}
+
+// Spec: §7.3.2 (Per-receiver debounce window) — a window record stored
+// before the batch's transaction belongs to the batch: a record another
+// replica stores between the dispatcher's read of the window and its commit
+// lands in the one batch, rather than in a second batch.
+func TestPass_RecordStoredBeforeTheBatchCommitJoinsTheBatch(t *testing.T) {
+	t.Parallel()
+	s := newSink(t, false, nil)
+	h := newHarness(t, s.srv.Client(), store.WebhookReceiver{ID: "ci", URL: s.srv.URL, Secret: "k", Debounce: time.Second})
+	h.record(t, "artifact.published", map[string]any{"layer": "a", "id": "x"})
+	h.w.Pass(context.Background())
+	late, err := webhook.NewEvent("t", "artifact.published", "", nil, map[string]any{"layer": "b", "id": "x"}, h.clk.now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.w.Store = &lateRecord{Memory: h.st, ev: late}
+	h.clk.advance(time.Minute)
+	h.w.Pass(context.Background())
+	h.w.Pass(context.Background())
+	if s.count() != 1 {
+		t.Fatalf("batches = %d, want 1", s.count())
+	}
+	body, _, _ := s.at(0)
+	var env struct{ Count int }
+	if err := json.Unmarshal(body, &env); err != nil || env.Count != 2 {
+		t.Errorf("batch count = %d (%v), want 2", env.Count, err)
 	}
 }
