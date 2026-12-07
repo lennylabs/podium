@@ -84,7 +84,7 @@ A patch release branches from the released tag rather than from `main`, so unfin
 
 ```bash
 git checkout -b release/X.Y.x vX.Y.Z
-# land the fix, review the built-in client minimums (step 3),
+# land the fix, review the built-in client minimums and the rollback floor (step 3),
 # bump buildinfo.Version and Chart.yaml, add the CHANGELOG entry
 git commit -s -am "chore(release): prep vX.Y.Z+1"
 git push origin release/X.Y.x
@@ -93,7 +93,7 @@ git push origin release/X.Y.x
 
 Merge the fix back into `main` when it is not already there.
 
-A patch release reviews the built-in client minimums in `pkg/clientfloor/builtin.go` as step 3 of the prep PR states. A fix normally leaves them unchanged, and the release's upgrade notes still state them.
+A patch release reviews the built-in client minimums in `pkg/clientfloor/builtin.go` and the rollback floor in `pkg/store/rollback_floor.go` as step 3 of the prep PR states. A fix normally leaves both unchanged, and the release's upgrade notes still state them. A fix that adds a key migration or a stored-value rewrite makes the patch release its own rollback floor.
 
 The branch carries the embedded Sigstore trusted root of the old tag, which the release workflow refuses once it is not current. Run `go run ./tools/sigstoreroot -check` on `release/X.Y.x`, and when it fails, cherry-pick the commit that refreshed `pkg/sign/embedded/public-good.trusted_root.json` on `main` onto `release/X.Y.x` before the prep commit, or run `go run ./tools/sigstoreroot` there and commit the result on its own. The `sigstore-root` workflow checks each pull request into a `release/*` branch.
 
