@@ -1,0 +1,22 @@
+{{- /*
+A voluntary eviction, such as a node drain, takes at most maxUnavailable
+registry pods out of service at a time. The selector is the Deployment's, which
+no migrate Job pod matches. A replicaCount of 0 or 1 renders no budget, so the
+scale to zero before a key migration and a single-replica install have no
+budget that holds a node drain.
+
+Spec: §13.1.2
+*/ -}}
+{{- if and .Values.podDisruptionBudget.enabled (ge (int .Values.replicaCount) 2) }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "podium.fullname" . }}
+  labels:
+    {{- include "podium.labels" . | nindent 4 }}
+spec:
+  maxUnavailable: {{ .Values.podDisruptionBudget.maxUnavailable }}
+  selector:
+    matchLabels:
+      {{- include "podium.selectorLabels" . | nindent 6 }}
+{{- end }}

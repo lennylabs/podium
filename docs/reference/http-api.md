@@ -2736,10 +2736,12 @@ Each request runs two probes concurrently: a read of the metadata store, and, wh
 
 | `mode` | Status | Condition | Meaning |
 |:--|:--|:--|:--|
-| `not_ready` | `503` | The metadata-store probe failed. | The registry cannot answer catalog requests, and a load balancer takes it out of rotation. |
+| `not_ready` | `503` | The registry is draining for a stop, or the metadata-store probe failed. | The registry is leaving rotation, or cannot answer catalog requests, and a load balancer takes it out of rotation. |
 | `read_only` | `200` | The registry is in [read-only mode](#read-only-mode). | The registry stays in rotation to serve reads and refuses writes. |
 | `degraded` | `200` | The object-store probe failed. | The registry stays in rotation. Searches, full loads of artifacts whose bundled resources are all inline and whose manifest document is within the 256 KiB inline cutoff, HEAD revalidations, and conditional GETs whose `If-None-Match` matches succeed. A load that needs object storage fails with `registry.unavailable`. |
 | `ready` | `200` | Otherwise. | The registry stays in rotation. |
+
+After its first stop signal, the registry answers `not_ready` with `503` for `PODIUM_SHUTDOWN_DRAIN_DELAY` ahead of every probe result. It runs no probe and no replication-lag read then, so the body carries `replication_lag_seconds: 0` and no `degraded` member. It keeps serving every other request and sends `Connection: close` on each response, so a load balancer takes it out of rotation before it stops accepting connections. `/healthz` answers as before during the delay. [Shutdown](configuration#shutdown) describes the stop.
 
 `replication_lag_seconds` is the observed replication lag, `0` with no read replica. `degraded` names each failed dependency that the registry serves through. `object_store` is the only such dependency. The list appears in every mode, so a `read_only` or `not_ready` body names a failed object store as well, and the body carries no `degraded` member when the object-store probe succeeded or no object store is configured.
 

@@ -175,10 +175,13 @@ securityContext:
 
 # The Deployment strategy. type is RollingUpdate or Recreate. Under
 # RollingUpdate the chart renders rollingUpdate.maxSurge and
-# rollingUpdate.maxUnavailable explicitly, each 25% when unset, so the release
-# owns the field and a later switch to Recreate is accepted under server-side
-# apply. Under Recreate it renders no rollingUpdate key and ignores the values
-# below. Neither strategy migrates a store across a rollback floor: an upgrade
+# rollingUpdate.maxUnavailable explicitly, so the release owns the field and a
+# later switch to Recreate is accepted under server-side apply. maxSurge is 25%
+# and maxUnavailable 0 when unset, so a rollout starts a new pod and waits for it
+# to pass its readiness probe before it stops an old one. A render that sets both
+# to zero, in any spelling such as 0, "00", or "0%", fails, because the API
+# server refuses such a Deployment. Under Recreate it renders no rollingUpdate
+# key and ignores the values below. Neither strategy migrates a store across a rollback floor: an upgrade
 # from below the floor, such as from 0.7.0 to 0.8.0, scales to zero, backs up
 # the store, and runs the migrate Job in the layer-keys mode before the serving
 # upgrade (docs/deployment/operations/upgrade-notes.md, Rollback floor for
@@ -187,7 +190,7 @@ strategy:
   type: RollingUpdate
   # rollingUpdate:
   #   maxSurge: 25%
-  #   maxUnavailable: 25%
+  #   maxUnavailable: 0
 
 # Startup budget for the registry container. The kubelet holds the liveness and
 # readiness probes off until the startup probe succeeds, and the registry
@@ -206,9 +209,55 @@ startupProbe:
 # pod stays in the Service for the requests that need no object storage. The
 # timeout has to exceed that deadline: a failing object-store probe can take
 # the whole 2 seconds, so with the kubelet's 1-second default the probe would
-# time out and take every pod out of the Service.
+# time out and take every pod out of the Service. With the period and the
+# failure threshold below, a replica leaves the Service's endpoints about 10
+# seconds after /readyz starts answering 503.
 readinessProbe:
+  periodSeconds: 5
   timeoutSeconds: 3
+  failureThreshold: 2
+
+# The registry's stop, in whole seconds: drainDelaySeconds from 0 to 3600 and
+# timeoutSeconds from 1 to 3600. drainDelaySeconds reaches the pod as
+# PODIUM_SHUTDOWN_DRAIN_DELAY: after the kubelet's SIGTERM the registry answers
+# /readyz with 503 and keeps serving for this long while the pod's endpoint
+# removal reaches every node and load balancer, and only then stops accepting
+# connections. timeoutSeconds reaches it as PODIUM_SHUTDOWN_TIMEOUT, the
+# deadline of each wait of the shutdown. The pod's
+# terminationGracePeriodSeconds is drainDelaySeconds plus three times
+# timeoutSeconds plus 40, 90 with the defaults, which is longer than the
+# longest graceful stop at these settings, so the kubelet does not kill a pod
+# that is still delivering webhooks or flushing usage counts.
+#
+# The rendered variables win over the same variables in existingSecret, and a
+# render fails when extraEnv names either of them, because the grace period
+# would then not cover the stop. The chart renders no preStop hook: the drain
+# delay covers the interval a preStop wait would, and the registry image has no
+# shell or sleep binary.
+shutdown:
+  drainDelaySeconds: 5
+  timeoutSeconds: 15
+
+# A PodDisruptionBudget over the registry pods, rendered when replicaCount is 2
+# or more, so a voluntary eviction such as `kubectl drain` takes at most
+# maxUnavailable registry pods out of service at a time. A replicaCount of 0 or
+# 1 renders none, so the scale to zero of an upgrade across a rollback floor and
+# a single-replica install have no budget that holds a node drain.
+podDisruptionBudget:
+  enabled: true
+  maxUnavailable: 1
+
+# One topology spread constraint over the registry pods, with maxSkew 1,
+# whenUnsatisfiable ScheduleAnyway, and matchLabelKeys pod-template-hash, so
+# the skew counts only the pods of the current ReplicaSet. ScheduleAnyway makes
+# the spread a scheduling preference: the scheduler weighs it beside its other
+# scores, so it favors different values of topologyKey (different nodes by
+# default) and can still place two replicas on one node, and it never holds a
+# pod unscheduled. Set topologyKey to topology.kubernetes.io/zone to prefer
+# spreading across zones. The migrate Job carries no spread constraint.
+topologySpread:
+  enabled: true
+  topologyKey: kubernetes.io/hostname
 
 nameOverride: ""
 fullnameOverride: ""
@@ -244,7 +293,10 @@ audit:
 # Volume backing a filesystem object store. Every replica mounts the same
 # claim, and ReadWriteOnce binds it to one node, so a multi-node cluster needs
 # either an access mode of ReadWriteMany or replicaCount set to 1. Required
-# when config.objectStore.type is filesystem.
+# when config.objectStore.type is filesystem. With replicaCount 1 and a
+# ReadWriteOnce claim, set strategy.type to Recreate: the rolling update starts
+# the new pod before it stops the old one, and a new pod scheduled on another
+# node waits on the volume, which the old pod still holds.
 objects:
   enabled: false
   existingClaim: ""

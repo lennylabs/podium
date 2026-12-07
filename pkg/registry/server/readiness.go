@@ -51,6 +51,15 @@ func WithDegradingReadiness(name string, check ReadinessCheck) Option {
 	}
 }
 
+// WithDraining installs the §13.12 drain state /readyz consults. While
+// draining reports true, /readyz answers not_ready with 503 so a load balancer
+// takes the registry out of rotation before it stops accepting connections.
+//
+// Spec: §13.9 (Modes), §13.12 (PODIUM_SHUTDOWN_DRAIN_DELAY)
+func WithDraining(draining func() bool) Option {
+	return func(s *Server) { s.draining = draining }
+}
+
 // ReadyResponse describes /readyz output (§13.9). Degraded names each
 // failed dependency the registry serves through, in every mode, and is
 // absent when none failed.
@@ -64,6 +73,13 @@ type ReadyResponse struct {
 // balancer takes the replica out of rotation; ready, read_only, and
 // degraded answer 200 so it stays in rotation.
 func (s *Server) handleReady(w http.ResponseWriter, r *http.Request) {
+	// §13.9 (Modes): a draining registry is not_ready ahead of every probe
+	// result, so it runs no probe and no lag read, and answers at once even
+	// while a dependency hangs.
+	if s.draining != nil && s.draining() {
+		writeJSON(w, http.StatusServiceUnavailable, ReadyResponse{Mode: ModeNotReady.String()})
+		return
+	}
 	resp := s.readyState(r.Context())
 	status := http.StatusOK
 	if resp.Mode == ModeNotReady.String() {
