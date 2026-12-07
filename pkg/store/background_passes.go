@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -21,11 +22,14 @@ const FlagVectorOutboxLagging = "vector_outbox_lagging"
 // Spec: §13.1.3
 type BackgroundPasses interface {
 	// ClaimPassRun claims a run of pass for holder at now, in one conditional
-	// write. It succeeds when no run of pass was claimed, or when the last
-	// claimed run started at least interval before now, and it then records
-	// now as the start of the run and holder as the replica that claimed it.
-	// It reports whether the claim succeeded.
+	// write. It succeeds when no run of pass was claimed, when the last
+	// claimed run started at least interval before now, or when the recorded
+	// start lies more than interval after now, which a clock far ahead
+	// recorded; it then records now as the start of the run and holder as the
+	// replica that claimed it. It reports whether the claim succeeded.
 	ClaimPassRun(ctx context.Context, pass, holder string, now time.Time, interval time.Duration) (bool, error)
+	// DeploymentFlag reads the named flag, false when it was never written.
+	DeploymentFlag(ctx context.Context, name string) (bool, error)
 	// SetDeploymentFlag writes value to the named flag, which starts false,
 	// in one conditional write that applies only while the stored value
 	// differs from value. It reports whether the write changed the value.
@@ -48,7 +52,7 @@ func (s *Memory) ClaimPassRun(_ context.Context, pass, _ string, now time.Time, 
 	b := &s.background
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if last, ok := b.starts[pass]; ok && last.After(now.Add(-interval)) {
+	if last, ok := b.starts[pass]; ok && last.After(now.Add(-interval)) && !last.After(now.Add(interval)) {
 		return false, nil
 	}
 	if b.starts == nil {
@@ -56,6 +60,16 @@ func (s *Memory) ClaimPassRun(_ context.Context, pass, _ string, now time.Time, 
 	}
 	b.starts[pass] = now
 	return true, nil
+}
+
+// DeploymentFlag reads a deployment flag in the memory store.
+//
+// Spec: §13.1.3
+func (s *Memory) DeploymentFlag(_ context.Context, name string) (bool, error) {
+	b := &s.background
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.flags[name], nil
 }
 
 // SetDeploymentFlag writes a deployment flag in the memory store.
@@ -82,6 +96,13 @@ func (s *SQLite) ClaimPassRun(ctx context.Context, pass, holder string, now time
 	return claimPassRun(ctx, s.db, `?`, `background_passes`, pass, holder, now, interval)
 }
 
+// DeploymentFlag reads a deployment flag in the SQLite store.
+//
+// Spec: §13.1.3
+func (s *SQLite) DeploymentFlag(ctx context.Context, name string) (bool, error) {
+	return deploymentFlag(ctx, s.db, `?`, `deployment_flags`, name)
+}
+
 // SetDeploymentFlag writes a deployment flag in the SQLite store.
 //
 // Spec: §13.1.3
@@ -97,6 +118,13 @@ func (p *Postgres) ClaimPassRun(ctx context.Context, pass, holder string, now ti
 	return claimPassRun(ctx, p.db, `$`, `public.background_passes`, pass, holder, now, interval)
 }
 
+// DeploymentFlag reads a deployment flag in the Postgres store.
+//
+// Spec: §13.1.3
+func (p *Postgres) DeploymentFlag(ctx context.Context, name string) (bool, error) {
+	return deploymentFlag(ctx, p.db, `$`, `public.deployment_flags`, name)
+}
+
 // SetDeploymentFlag writes a deployment flag in the Postgres store.
 //
 // Spec: §13.1.3
@@ -105,8 +133,8 @@ func (p *Postgres) SetDeploymentFlag(ctx context.Context, name string, value boo
 }
 
 // claimPassRun runs the claim as one upsert whose update applies only when
-// the stored start is at least interval before now, so the affected-row count
-// says whether this claim won.
+// the stored start is at least interval before now, or more than interval
+// after it, so the affected-row count says whether this claim won.
 func claimPassRun(ctx context.Context, db *sql.DB, dialect, table, pass, holder string, now time.Time, interval time.Duration) (bool, error) {
 	// Postgres keeps microseconds, so the start and the bound are taken at
 	// that precision on every SQL store and compare as the stored values do.
@@ -119,8 +147,10 @@ func claimPassRun(ctx context.Context, db *sql.DB, dialect, table, pass, holder 
 	}
 	q := `INSERT INTO ` + target + ` (pass, started_at, holder) VALUES (` + ph(dialect, 1) + `, ` + ph(dialect, 2) + `, ` + ph(dialect, 3) + `)
 		ON CONFLICT (pass) DO UPDATE SET started_at = excluded.started_at, holder = excluded.holder
-		WHERE ` + timeKey(dialect, row+`.started_at`) + ` <= ` + ph(dialect, 4)
-	res, err := db.ExecContext(ctx, q, pass, storedTime(dialect, now), holder, timeBound(dialect, now.Add(-interval)))
+		WHERE ` + timeKey(dialect, row+`.started_at`) + ` <= ` + ph(dialect, 4) + `
+		OR ` + timeKey(dialect, row+`.started_at`) + ` > ` + ph(dialect, 5)
+	res, err := db.ExecContext(ctx, q, pass, storedTime(dialect, now), holder,
+		timeBound(dialect, now.Add(-interval)), timeBound(dialect, now.Add(interval)))
 	if err != nil {
 		return false, fmt.Errorf("store: claim a run of %s: %w", pass, err)
 	}
@@ -129,6 +159,19 @@ func claimPassRun(ctx context.Context, db *sql.DB, dialect, table, pass, holder 
 		return false, fmt.Errorf("store: claim a run of %s: %w", pass, err)
 	}
 	return n > 0, nil
+}
+
+// deploymentFlag reads the flag, false when no row holds it.
+func deploymentFlag(ctx context.Context, db *sql.DB, dialect, table, name string) (bool, error) {
+	var v bool
+	err := db.QueryRowContext(ctx, `SELECT value FROM `+table+` WHERE name = `+ph(dialect, 1), name).Scan(&v)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("store: read deployment flag %s: %w", name, err)
+	}
+	return v, nil
 }
 
 // setDeploymentFlag creates the flag as false when absent and then writes

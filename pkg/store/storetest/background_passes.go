@@ -15,8 +15,9 @@ import (
 
 // passRunClaims checks the run claim: the first claim of a pass succeeds, a
 // claim less than one interval after the last claimed start is refused, a
-// claim at exactly one interval succeeds and moves the start, and passes are
-// claimed independently.
+// claim at exactly one interval succeeds and moves the start, passes are
+// claimed independently, and a start recorded more than one interval ahead
+// of the claimer's time, as a clock far ahead records it, is claimable.
 //
 // Spec: §13.1.3
 func passRunClaims(t *testing.T, s store.Store) {
@@ -35,12 +36,21 @@ func passRunClaims(t *testing.T, s store.Store) {
 		{pass, t0.Add(iv)},
 		{pass, t0.Add(iv + time.Second)},
 		{pass, t0.Add(2 * iv)},
+		{pass, t0.Add(365 * 24 * time.Hour)},
+		{pass, t0.Add(3 * iv)},
+		{pass, t0.Add(3*iv + time.Second)},
+		{pass, t0.Add(365*24*time.Hour + iv)},
 	} {
 		ok, err := s.ClaimPassRun(ctx, c.pass, "replica-a", c.at, iv)
 		must(t, err)
 		got = append(got, ok)
 	}
-	if want := []bool{true, false, true, true, false, true}; fmt.Sprint(got) != fmt.Sprint(want) {
+	// The start recorded at +365 days lies far more than one interval after
+	// the next claimer's time, so the claim at three intervals wins and
+	// replaces it; the claim a second later is refused; and the claim at +365
+	// days and one interval comes more than one interval after the start
+	// recorded at three intervals.
+	if want := []bool{true, false, true, true, false, true, true, true, false, true}; fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Fatalf("claims = %v, want %v", got, want)
 	}
 }
@@ -98,9 +108,16 @@ func deploymentFlags(t *testing.T, s store.Store) {
 	} {
 		changed, err := s.SetDeploymentFlag(ctx, c.name, c.value, now)
 		must(t, err)
-		got = append(got, changed)
+		read, err := s.DeploymentFlag(ctx, c.name)
+		must(t, err)
+		got = append(got, changed, read)
 	}
-	if want := []bool{false, true, false, true, true, false, true}; fmt.Sprint(got) != fmt.Sprint(want) {
+	unset, err := s.DeploymentFlag(ctx, uniqueName("unset"))
+	must(t, err)
+	got = append(got, unset)
+	// Pairs of (changed, value read after the write), then the read of a
+	// flag never written.
+	if want := []bool{false, false, true, true, false, true, true, true, true, false, false, false, true, true, false}; fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Fatalf("flag changes = %v, want %v", got, want)
 	}
 }
