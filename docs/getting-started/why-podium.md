@@ -196,7 +196,7 @@ sufficient.
 
 ## How Podium compares
 
-The comparisons below cover products that catalog or distribute authored AI agent artifacts into the harnesses an organization runs. The adjacent landscape splits into the categories below. Product details are current as of November 2026.
+The comparisons below cover products that catalog or distribute authored AI agent artifacts into the harnesses an organization runs. The adjacent landscape splits into the categories below. Product details are current as of December 2026.
 
 Podium catalogs authored artifacts and delivers them to harnesses. LLM application development frameworks, evaluation suites, observability and tracing products, prompt-version-as-program-artifact tools, RAG-over-corpora knowledge bases, and agent runtimes solve different problems and are out of scope for this comparison.
 
@@ -209,9 +209,10 @@ These products store and govern agent artifacts centrally. They differ in artifa
 | **iFlytek SkillHub** ([repo](https://github.com/iflytek/skillhub)) | Apache 2.0; self-hosted | Skills | CLI download and install | None | Team namespaces with roles; review before promotion to global scope |
 | **agentregistry** ([repo](https://github.com/agentregistry-dev/agentregistry)) | Apache 2.0; self-hosted | MCP servers, agents, skills, and prompts | Generated client configuration; deployment to Kubernetes; MCP routing through agentgateway | None | Curation and publishing controls |
 | **AWS Agent Registry** ([announcement](https://aws.amazon.com/about-aws/whats-new/2026/08/aws-agent-registry-generally-available/)) | Managed (AWS) | MCP servers, A2A agent cards, skills, and custom records | Discovery from MCP-compatible IDEs | None | IAM; approval workflow; approved-only discovery |
-| **Google Cloud Agent Registry** ([docs](https://docs.cloud.google.com/agent-registry/concepts)) | Managed (Google Cloud) | Agents, MCP servers, and skills (skill governance in preview) | Discovery through the registry's search API | None | Skill governance (preview); vulnerability scanning of skills |
+| **Google Cloud Agent Registry** ([docs](https://docs.cloud.google.com/agent-registry/concepts)) | Managed (Google Cloud) | Agents, MCP servers, and skills | Discovery through the registry's search API | None | Skill governance; security scanning of skill revisions |
 | **JFrog AI Catalog** ([skills registry](https://jfrog.com/ai-catalog/skills-registry/)) | Commercial; SaaS or self-hosted | Skills, plugins, MCP servers, and models | CLI and MCP | None | Policy-driven approval; scanning; signing of approved skills |
 | **Cloudsmith AI Skills Registry** ([product](https://cloudsmith.com/product/ai-skills-registry)) | Commercial; SaaS | Skills and Claude Code plugins | A repository served as a Claude Code plugin marketplace | GitHub repositories cached as upstreams | Approved skills and versions per team; activity logging |
+| **Port** ([skills registry](https://docs.port.io/agent-management/ai-registry/skills/skills-registry/)) | Commercial; SaaS, with dedicated tenancy for enterprise customers | Skills, beside agents, prompts, and MCP servers | A virtual MCP server that lists and loads the skills a user can see | Skills ingested from GitHub and GitLab repositories | Skills visible per user; publishing through a pull request |
 | **Tessl** ([tessl.io](https://tessl.io/registry)) | Commercial; SaaS | Skills, docs, rules, and commands in tiles | Package manager; MCP tools to install | None | Workspace-scoped; evaluation of skill effect |
 | **Podium** | MIT; self-hosted in the local, single-node, or clustered deployment mode | Skills, agents, rules, hooks, MCP server registrations, and extension types | Native project files through the built-in adapters, for each artifact type a harness reads from a project directory; marketplace repositories; MCP discovery tools; SDKs | Ordered layers | Per-OIDC-group and per-user visibility evaluated per request; SCIM; multi-tenant mode |
 
@@ -222,6 +223,7 @@ These products store and govern agent artifacts centrally. They differ in artifa
 - AWS Agent Registry and Google Cloud Agent Registry fit an organization standardized on that cloud provider.
 - JFrog AI Catalog fits an organization that already governs packages in Artifactory and wants scanning and approval for skills.
 - Cloudsmith AI Skills Registry fits an organization that already hosts packages in Cloudsmith and distributes skills and plugins to Claude Code.
+- Port fits an organization that already runs Port as its developer portal and wants skills governed beside its services, agents, and MCP servers.
 - Tessl fits an organization that accepts SaaS and wants evaluation of each skill's effect on agent tasks.
 
 **Where Podium applies.** Podium applies in any of these cases:
@@ -242,9 +244,9 @@ The coding agents below offer plugin bundles and an admin-managed private market
 | Product | Coverage |
 |:--|:--|
 | **Claude** private plugin marketplaces with managed settings ([docs](https://code.claude.com/docs/en/plugins/org)) | Claude Code, Claude Desktop, and Claude Cowork; admin allowlists of marketplace sources through managed settings |
-| **Cursor** team marketplaces ([docs](https://cursor.com/docs/plugins)) | Cursor; a team marketplace imported from a GitHub repository; per-plugin install modes Default Off, Default On, and Required |
+| **Grok Build** (formerly Cursor) team marketplaces ([docs](https://docs.grok.com/build/agents-window/plugins)) | The Grok Build desktop app, which Cursor became in November 2026; a team marketplace imported from a GitHub, GitLab, Bitbucket, or Azure DevOps repository; per-plugin install modes Default Off, Default On, and Required |
 | **OpenAI Codex** workspace plugins ([help article](https://help.openai.com/en/articles/20001256)) | Codex and ChatGPT; a public or private GitHub marketplace imported with daily sync; per-role installation policy |
-| **GitHub Copilot** enterprise-managed plugins ([changelog](https://github.blog/changelog/2026-05-06-enterprise-managed-plugins-in-github-copilot-cli-are-now-in-public-preview/)) | Copilot CLI; marketplaces defined in the enterprise's `.github-private` repository; installation on sign-in; plugins that bundle agents, hooks, skills, and MCP servers (public preview) |
+| **GitHub Copilot** enterprise-managed plugins ([changelog](https://github.blog/changelog/2026-10-28-repository-plugin-defaults-and-enterprise-plugin-controls-generally-available/)) | Copilot CLI, VS Code, and the GitHub Copilot app; approved marketplaces and required or blocked plugins through enterprise managed settings; plugins that bundle agents, hooks, skills, and MCP servers |
 
 **Where they apply.** A vendor marketplace fits an organization that sanctions a single coding agent.
 
