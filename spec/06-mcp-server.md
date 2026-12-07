@@ -10,7 +10,7 @@ A single Go binary serves every deployment context. The host configures it via e
 
 ### 6.1.1 Tool Result Format
 
-A `tools/call` response is an MCP `CallToolResult`. The bridge carries the meta-tool's result in two fields. `structuredContent` holds the typed domain object, the fields documented in §5 (such as `results` and `total_matched` for `search_artifacts`, or `id`, `manifest_body`, and `materialized_at` for `load_artifact`). `content` holds the same object serialized as a single JSON text block, so a host that renders `result.content` (Claude Code, Claude Desktop, Cursor, VS Code) displays the output to the model. A `CallToolResult` with no `content` block renders as empty, and the model receives no tool output.
+A `tools/call` response is an MCP `CallToolResult`. The bridge carries the meta-tool's result in two fields. `structuredContent` holds the typed domain object, the fields documented in §5 (such as `results` and `total_matched` for `search_artifacts`, or `id`, `manifest_body`, and `materialized_at` for `load_artifact`). `content` holds the same object serialized as a single JSON text block, so a host that renders `result.content`, such as Claude Code, Claude Desktop, the Grok Build (formerly Cursor) desktop app, or VS Code, displays the output to the model. A `CallToolResult` with no `content` block renders as empty, and the model receives no tool output.
 
 `isError` is set to `true` when the domain object is a §6.10 error envelope, so the host marks the call as failed. A tool-level failure is reported as a `CallToolResult` with `isError: true`. For `tools/call`, a JSON-RPC `error` is reserved for protocol faults such as an unknown method or malformed parameters. A result for `registry.client_version_unsupported` (§7.2.3) differs in one respect: its `content` text block is the rendered message alone, so the host shows the upgrade notice as the output of the call, and `structuredContent` carries the envelope.
 
@@ -433,7 +433,7 @@ The target for each type, by adapter (paths are project-relative; `<n>` is the a
 Notes on partial and migrating surfaces:
 
 - Codex custom prompts are user-scope (`~/.codex/prompts/`) and are being folded into skills. Codex has no project-scope command file, so a user-invoked skill reaches Codex as a skill with its `agents/openai.yaml`.
-- Hermes reads project-level `.cursor/rules/*.mdc`, `AGENTS.md`, and `.cursorrules`, so its `rule` output reuses the Cursor `.mdc` format. Its skill, hook, and MCP surfaces live under user-scope `~/.hermes/`, so they are `✗` for project-level materialization.
+- Hermes reads project-level `.cursor/rules/*.mdc`, `AGENTS.md`, and `.cursorrules`, so its `rule` output reuses the Cursor `.mdc` rule format, which the Grok Build desktop app keeps. Its skill, hook, and MCP surfaces live under user-scope `~/.hermes/`, so they are `✗` for project-level materialization.
 - Claude Desktop configures MCP servers at user or operating-system scope (`claude_desktop_config.json`, or a `.mcpb` bundle) and exposes no project-level surface, so project materialization produces no Claude Desktop output. Configure it out of band.
 - OpenCode hooks are JavaScript or TypeScript plugin modules and Pi hooks are extension code, so `hook` is `✗` for both.
 
@@ -450,7 +450,7 @@ Notes on partial and migrating surfaces:
 | `opencode` | none (npm packages only) | n/a | n/a | no |
 | `none` | none (raw canonical output) | n/a | n/a | no |
 
-Claude Code, Claude Desktop, and Claude Cowork read the same `.claude-plugin/marketplace.json`, so one Claude marketplace serves all three. The Claude, Codex, and Cursor manifests sit at distinct fixed locations, so they do not collide and can coexist in one repository, each read only by its own harness. OpenCode distributes through npm packages and `none` writes raw canonical output, so neither is a publish target.
+Claude Code, Claude Desktop, and Claude Cowork read the same `.claude-plugin/marketplace.json`, so one Claude marketplace serves all three. The Claude, Codex, and Grok Build manifests sit at distinct fixed locations, so they do not collide and can coexist in one repository, each read only by its own harness. OpenCode distributes through npm packages and `none` writes raw canonical output, so neither is a publish target.
 
 `claude-cowork` is a publish consumer of the Claude marketplace and has no project-scope materialization output. A `skill`, `agent`, `rule`, `hook`, or `mcp-server` artifact on `claude-cowork` is a `✗` cell, which both `podium sync` and `load_artifact` fail per §6.9. A cowork user obtains those artifacts by importing the published Claude marketplace.
 
@@ -521,11 +521,11 @@ Rule modes (`type: rule`), hook events (`type: hook`), and skill invocation (`ty
 | `hook_event` (any)    | ✓           | ✗              | ✗             | ⚠      | ✓     | ✗        | ✓      | ✗   | ✗      |
 | `invocation: user`    | ✓           | ✗              | ✗             | ✓      | ✓     | ⚠        | ⚠      | ✓   | ✗      |
 
-A rule mode is ✓ where the adapter produces native per-file or per-mode scoping, and ⚠ where the rule degrades to an always-loaded block. Cursor and Hermes write `.cursor/rules/*.mdc`, which carry every mode natively. Claude Code writes `.claude/rules/` files: `always` loads at launch (native), `glob` uses the native `paths:` list (native), and `auto` and `explicit` fall back to a load-always file because Claude Code has no description-attach or mention-only rule mode. The `AGENTS.md` and `GEMINI.md` inject harnesses (codex, opencode, gemini, pi) honor `always` natively and degrade the scoped modes to the always-loaded block.
+A rule mode is ✓ where the adapter produces native per-file or per-mode scoping, and ⚠ where the rule degrades to an always-loaded block. The `cursor` and `hermes` adapters write `.cursor/rules/*.mdc`, which carry every mode natively. Claude Code writes `.claude/rules/` files: `always` loads at launch (native), `glob` uses the native `paths:` list (native), and `auto` and `explicit` fall back to a load-always file because Claude Code has no description-attach or mention-only rule mode. The `AGENTS.md` and `GEMINI.md` inject harnesses (codex, opencode, gemini, pi) honor `always` natively and degrade the scoped modes to the always-loaded block.
 
 The `invocation: user` row is ✓ where the adapter writes the harness's user-only skill control, ⚠ where it writes the harness's native command file instead, and ✗ where the harness has no project-scope skill surface. It grades adapter output, and the harness determines runtime behavior.
 
-The `hook_event` row summarizes hook support at the field level. Per-event coverage (which canonical events from §4.3.5 each adapter translates) is tracked in the adapter implementation rather than in this spec; the row marks ✓ when the adapter config-merges the common events (`session_start`, `session_end`, `pre_tool_use`, `post_tool_use`, `stop`, `pre_compact`) and ⚠ when only a subset translates. Cursor is ⚠ because it exposes per-category subtype events (`beforeShellExecution` and the like) rather than the generic tool events. For the harness's own current event surface, refer to the harness's documentation.
+The `hook_event` row summarizes hook support at the field level. Per-event coverage (which canonical events from §4.3.5 each adapter translates) is tracked in the adapter implementation rather than in this spec; the row marks ✓ when the adapter config-merges the common events (`session_start`, `session_end`, `pre_tool_use`, `post_tool_use`, `stop`, `pre_compact`) and ⚠ when only a subset translates. The `cursor` adapter is ⚠ because the Grok Build desktop app exposes per-category subtype events (`beforeShellExecution` and the like) rather than the generic tool events. For the harness's own current event surface, refer to the harness's documentation.
 
 ## 6.8 Process Model
 
@@ -790,7 +790,7 @@ The Podium MCP server is a stdio binary the host spawns alongside its other MCP 
 }
 ```
 
-**Cursor** (Settings → MCP, or `~/.cursor/mcp.json`):
+**Grok Build desktop app** (Settings → MCP, or `~/.cursor/mcp.json`):
 
 ```json
 {
