@@ -13,8 +13,8 @@ An enterprise-grade registry for reusable agent skills and other artifacts.
 
 Podium stores skills, agents, rules, hooks, and MCP server registrations as
 canonical artifacts. By default, a Podium server signs every artifact and every
-delivery, and the MCP server and `podium sync` verify the signature before use,
-so content changed in storage or in transit is refused. A layer can also require that its own CI
+delivery, and the MCP server and `podium sync` against a server verify the
+signature before use, so content changed in storage or in transit is refused. A layer can also require that its own CI
 signed the skills. The server decides which callers can see each artifact and
 records every load and search in an audit log. Podium delivers each artifact
 into the native format of every harness that uses it.
