@@ -1,4 +1,4 @@
-import { writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
@@ -252,6 +252,115 @@ describe("include options", () => {
     expect(body).toContain("[spec](spec/01.md)");
     expect(body).toContain("[the site](https://example.test/x)");
     expect(body).toContain("[kept](docs/deployment/upgrade.md)");
+  });
+
+  function rebasedBody(notes: string[]): string {
+    const corpus = makeCorpus({ "about/changelog.md": pageWith("include: NOTES.md") });
+    writeFileSync(join(corpus.repoRoot, "NOTES.md"), [...notes, ""].join("\n"));
+    const { pages } = discover(corpus.config);
+    const body = pages.find((entry) => entry.source === "about/changelog.md")?.body ?? "";
+    corpus.dispose();
+    return body;
+  }
+
+  it("leaves a link inside an inline code span as written", () => {
+    const body = rebasedBody([
+      "Write `[quoted](docs/a.md)` or ``[double `tick`](docs/a.md)``, and see [`podium sync`](docs/b.md).",
+      "An unmatched ` backtick leaves [this](docs/c.md) a link.",
+    ]);
+
+    expect(body).toContain("`[quoted](docs/a.md)`");
+    expect(body).toContain("``[double `tick`](docs/a.md)``");
+    expect(body).toContain("[`podium sync`](../b.md)");
+    expect(body).toContain("[this](../c.md)");
+  });
+
+  it("closes a fence only on a run of its own character at least as long as the opening one", () => {
+    const body = rebasedBody([
+      "````markdown",
+      "```",
+      "[in-long](docs/a.md)",
+      "````",
+      "",
+      "~~~",
+      "```",
+      "[in-tilde](docs/a.md)",
+      "~~~~",
+      "",
+      "[after](docs/a.md)",
+    ]);
+
+    expect(body).toContain("[in-long](docs/a.md)");
+    expect(body).toContain("[in-tilde](docs/a.md)");
+    expect(body).toContain("[after](../a.md)");
+  });
+
+  it("reads a fence indented four or more spaces, and a backtick run with backticks after it, as text", () => {
+    const body = rebasedBody([
+      "```x```",
+      "[after-inline](docs/a.md)",
+      "",
+      "    ```",
+      "[after-indented](docs/a.md)",
+      "",
+      "```text",
+      "    ```",
+      "[still-fenced](docs/a.md)",
+      "   ```",
+      "[closed](docs/a.md)",
+    ]);
+
+    expect(body).toContain("[after-inline](../a.md)");
+    expect(body).toContain("[after-indented](../a.md)");
+    expect(body).toContain("[still-fenced](docs/a.md)");
+    expect(body).toContain("[closed](../a.md)");
+  });
+
+  it("rebases reference definitions", () => {
+    const body = rebasedBody([
+      "See [the notes][notes].",
+      "",
+      "[notes]: docs/deployment/upgrade.md#steps",
+      '[titled]: docs/a.md "The title"',
+      "[angled]: <docs/a b.md>",
+      "[external]: https://example.test/x",
+      "[spec]: spec/01.md",
+    ]);
+
+    expect(body).toContain("[notes]: ../deployment/upgrade.md#steps");
+    expect(body).toContain('[titled]: ../a.md "The title"');
+    expect(body).toContain("[angled]: <../a b.md>");
+    expect(body).toContain("[external]: https://example.test/x");
+    expect(body).toContain("[spec]: spec/01.md");
+  });
+
+  it("rebases a link that carries a title or an angle-bracketed destination", () => {
+    const body = rebasedBody([
+      `See [double](docs/a.md "Double"), [single](docs/a.md 'Single'), [paren](docs/a.md (Paren)), and [angled](<docs/a b.md>).`,
+    ]);
+
+    expect(body).toContain('[double](../a.md "Double")');
+    expect(body).toContain("[single](../a.md 'Single')");
+    expect(body).toContain("[paren](../a.md (Paren))");
+    expect(body).toContain("[angled](<../a b.md>)");
+  });
+
+  it("rebases links into the configured documentation directory rather than docs/", () => {
+    const corpus = makeCorpus({});
+    const docsDir = join(corpus.repoRoot, "handbook");
+    mkdirSync(join(docsDir, "about"), { recursive: true });
+    writeFileSync(join(docsDir, "about/changelog.md"), pageWith("include: NOTES.md"));
+    writeFileSync(
+      join(corpus.repoRoot, "NOTES.md"),
+      "# Notes\n\nSee [inside](handbook/guide.md) and [outside](docs/guide.md).\n",
+    );
+
+    const { pages } = discover(configFor(corpus.repoRoot, docsDir));
+    const body = pages.find((entry) => entry.source === "about/changelog.md")?.body ?? "";
+    corpus.dispose();
+
+    expect(body).toContain("[inside](../guide.md)");
+    expect(body).toContain("[outside](docs/guide.md)");
   });
 
   it("does not read a hash inside a fenced block as a heading", () => {
