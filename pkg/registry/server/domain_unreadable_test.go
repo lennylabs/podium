@@ -113,11 +113,11 @@ func (s domainStoreFault) ListDomains(ctx context.Context, tenantID string) ([]s
 	return s.Store.ListDomains(ctx, tenantID)
 }
 
-func (s domainStoreFault) PutDomain(ctx context.Context, rec store.DomainRecord, claim string) error {
+func (s domainStoreFault) PutDomain(ctx context.Context, rec store.DomainRecord, claim string, events ...store.EventRecord) error {
 	if s.putErr != nil {
 		return s.putErr
 	}
-	return s.Store.PutDomain(ctx, rec, claim)
+	return s.Store.PutDomain(ctx, rec, claim, events...)
 }
 
 // TestDomain_StoreFailuresEndTheCycle pins the outcomes of a DOMAIN.md store

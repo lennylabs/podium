@@ -230,13 +230,13 @@ func (s *claimTaker) SoftDeleteArtifacts(ctx context.Context, tenantID, layerID 
 	return s.Memory.SoftDeleteArtifacts(ctx, tenantID, layerID, ids, at, claim)
 }
 
-func (s *claimTaker) RecordLayerIngest(ctx context.Context, tenantID, layerID, claim, ref string, at *time.Time) error {
+func (s *claimTaker) RecordLayerIngest(ctx context.Context, tenantID, layerID, claim, ref string, at *time.Time, events ...store.EventRecord) error {
 	if s.at == "record" {
 		if _, _, err := s.ClaimLayerIngest(ctx, tenantID, layerID, "later"); err != nil {
 			return err
 		}
 	}
-	return s.Memory.RecordLayerIngest(ctx, tenantID, layerID, claim, ref, at)
+	return s.Memory.RecordLayerIngest(ctx, tenantID, layerID, claim, ref, at, events...)
 }
 
 // Spec: §7.3.1 (Removed artifacts), §4.7.2 — the freeze check before the

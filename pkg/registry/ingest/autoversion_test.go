@@ -80,14 +80,14 @@ func (s *interveningStore) PutManifest(ctx context.Context, mr store.ManifestRec
 }
 
 // PutManifestClaimed is the put an ingest cycle makes.
-func (s *interveningStore) PutManifestClaimed(ctx context.Context, mr store.ManifestRecord, claim string) error {
+func (s *interveningStore) PutManifestClaimed(ctx context.Context, mr store.ManifestRecord, claim string, events ...store.EventRecord) error {
 	s.puts++
 	if s.beforePut != nil {
 		if err := s.beforePut(ctx, mr); err != nil {
 			return err
 		}
 	}
-	return s.Store.PutManifestClaimed(ctx, mr, claim)
+	return s.Store.PutManifestClaimed(ctx, mr, claim, events...)
 }
 
 func (s *interveningStore) ListLayerManifests(ctx context.Context, tenantID, layerID string, includeDeleted bool) ([]store.ManifestRecord, error) {
