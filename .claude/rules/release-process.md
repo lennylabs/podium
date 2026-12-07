@@ -91,7 +91,7 @@ git push origin release/X.Y.x
 # open the PR, merge it, then tag vX.Y.Z+1 from release/X.Y.x
 ```
 
-Merge the fix back into `main` when it is not already there. When the patch release is its own rollback floor, the merge back raises `RollbackFloor` and `FloorLevel` in `pkg/store/rollback_floor.go` on `main` to at least the patch version, so the next release does not refuse the stores the patch release wrote.
+Merge the fix back into `main` when it is not already there. When the patch release raised `RollbackFloor` or `FloorLevel` in `pkg/store/rollback_floor.go`, the merge back raises them on `main` to at least the patch release's values, so the next release does not refuse the stores the patch release wrote. When a later series has already shipped, every later series that operators may upgrade to needs its own patch release with the raised values, because a shipped release refuses the stores the patch release wrote, and the patch release's upgrade notes name the releases an operator can upgrade to from it.
 
 A patch release reviews the built-in client minimums in `pkg/clientfloor/builtin.go` and the rollback floor in `pkg/store/rollback_floor.go` as step 3 of the prep PR states. A fix normally leaves both unchanged, and the release's upgrade notes still state them. A fix that adds a key migration or a stored-value rewrite makes the patch release its own rollback floor.
 
