@@ -23,6 +23,7 @@ Manual steps that supplement the automated workflows. Each item lists what to do
 | Thing                  | Why no secret needed                                           |
 | :--------------------- | :------------------------------------------------------------- |
 | PyPI uploads           | OIDC via Trusted Publisher, bound on PyPI's side               |
+| npm uploads            | OIDC via npm trusted publishing, bound on npm's side           |
 | Codecov uploads        | The Codecov GitHub App grants OIDC-based access                |
 | GHCR container pushes  | `GITHUB_TOKEN` already has `packages: write` per the workflow  |
 | Postgres / MinIO in CI | Service containers set their own credentials inline            |
@@ -35,6 +36,7 @@ Manual steps that supplement the automated workflows. Each item lists what to do
 | `pypi` environment               | Settings → Environments → New environment    |
 | Codecov GitHub App               | github.com/apps/codecov → Install on repo    |
 | PyPI Trusted Publisher binding   | pypi.org → manage project → publishing       |
+| npm trusted publisher            | npmjs.com → package settings → Trusted Publisher |
 | `lennylabs/homebrew-tap` repo    | New public repo seeded from `tmp/homebrew-tap/` |
 | `lennylabs/scoop-bucket` repo    | New public repo seeded from `tmp/scoop-bucket/` |
 | GHCR package visibility (public) | github.com/lennylabs/podium/pkgs/container/podium-server → Package settings |
@@ -79,18 +81,26 @@ The `publish-py` job pins itself to `environment: pypi` so the trusted-publisher
 1. Go to repo Settings → Environments → New environment → `pypi`.
 2. Optional: require manual approval before deploys to this environment if you want a human gate before each PyPI upload.
 
-### [x] Configure npm trusted publishing
+### [ ] Configure npm trusted publishing
 
-The `publish-ts` job publishes `@lennylabs/podium-sdk` through npm trusted publishing. npm exchanges the job's GitHub Actions OIDC token for a short-lived publish credential, so no npm token is stored in the repository and none expires. Trusted publishing needs npm 11.5.1 or later, which the job installs.
+The `publish-ts` job publishes `@lennylabs/podium-sdk` through npm trusted publishing. npm exchanges the job's GitHub Actions OIDC token for a short-lived publish credential, so the repository stores no npm token and no credential expires between releases. Trusted publishing needs npm 11.5.1 or later, which the job installs.
+
+A newly created trusted publisher must complete its first successful publish within 2 days, or npm expires it, and an expired one can no longer be used or edited. Create it within the 2 days before the release tag is pushed.
 
 1. npmjs.com → the `@lennylabs/podium-sdk` package → **Settings** → **Trusted Publisher** → **GitHub Actions**.
-2. Organization or user: `lennylabs`. Repository: `podium`. Workflow filename: `release.yml`. Environment: leave empty.
-3. Save.
-4. After a release has published through trusted publishing, set **Publishing access** on the same page to **Require two-factor authentication and disallow tokens**, revoke the npm access token the job used before, and delete the `NPM_TOKEN` repository secret with `gh secret delete NPM_TOKEN`.
+2. Organization or user: `lennylabs`. Repository: `podium`. Workflow filename: `release.yml`. Environment: leave empty. Allowed actions: select `npm publish`.
+3. Save. The same configuration from the command line, with npm 11.15 or later and a logged-in maintainer account:
 
-A trusted publisher can be configured only on a package that already exists, so the package's first version was published with a token. A renamed workflow file or a move of the repository needs the trusted publisher updated to match, or `npm publish` fails.
+   ```bash
+   npm trust github @lennylabs/podium-sdk --repo lennylabs/podium --file release.yml --allow-publish
+   npm trust list @lennylabs/podium-sdk
+   ```
 
-> **Publishing manually from a laptop?** That uses your interactive login. If 2FA is enforced on the account, run `npm publish --access public --otp=123456` with the current 6-digit code from your authenticator app, or run `npm publish --access public` and respond when prompted. With **disallow tokens** set, an interactive publish still works with 2FA.
+4. After a release has published through trusted publishing, set **Publishing access** on the same page to **Require two-factor authentication and disallow tokens**, revoke the npm access token that the job used before, and delete the `NPM_TOKEN` repository secret with `gh secret delete NPM_TOKEN`. The workflow no longer reads the secret, so it matters only to a revert of the workflow change.
+
+A trusted publisher can be configured only on a package that already exists, which the reservation below covers. A trusted publisher cannot be edited: after an expiry, a renamed workflow file, or a moved repository, revoke it, create a new one, and publish within 2 days.
+
+> **Manual publish from a workstation.** A maintainer's interactive `npm login` session publishes with a two-factor code: `npm publish --access public --otp=123456`, or `npm publish --access public` with a response to the prompt. **Disallow tokens** leaves this path open.
 
 ### [x] Create the `@lennylabs` npm organization
 
@@ -119,7 +129,7 @@ npm publish --access public            # creates @lennylabs/podium-sdk on npm
 
 `--access public` is required for scoped packages — they default to private, which is a paid feature.
 
-**Or let the release workflow do it**. Configure `NPM_TOKEN`, push a tag, and the `publish-ts` job runs the same `npm publish --access public`. The first run reserves the package; subsequent tags publish updates.
+The release workflow cannot create the package, because npm trusted publishing applies only to a package that already exists.
 
 ### [ ] Confirm GHCR access and make the package public
 

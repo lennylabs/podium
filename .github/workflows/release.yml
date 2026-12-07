@@ -557,10 +557,29 @@ jobs:
           sed -i "s/^export const EMBEDDED_ROOT_DATE = \"\";/export const EMBEDDED_ROOT_DATE = \"${DATE}\";/" src/attest/root_date.ts
           grep -q "EMBEDDED_ROOT_DATE = \"${DATE}\"" src/attest/root_date.ts
       - name: Publish
+        # npm 11 refuses to publish a pre-release, or a version below the
+        # current latest, without an explicit dist-tag, so the step names
+        # one: `next` for a pre-release tag (vX.Y.Z-rc.N), `latest` for a
+        # version above the published latest, and `release-X.Y` for a patch
+        # to an older series, which leaves `latest` on the newer release.
         working-directory: sdks/podium-ts
         run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          case "${VERSION}" in
+            *-*) DIST_TAG=next ;;
+            *)
+              LATEST="$(npm view @lennylabs/podium-sdk dist-tags.latest)"
+              HIGHEST="$(printf '%s\n%s\n' "${LATEST}" "${VERSION}" | sort -V | tail -n 1)"
+              if [ "${HIGHEST}" = "${VERSION}" ] && [ "${VERSION}" != "${LATEST}" ]; then
+                DIST_TAG=latest
+              else
+                DIST_TAG="release-$(echo "${VERSION}" | cut -d. -f1,2)"
+              fi
+              ;;
+          esac
+          echo "Publishing ${VERSION} with dist-tag ${DIST_TAG}"
           npm install
-          npm publish --provenance --access public
+          npm publish --provenance --access public --tag "${DIST_TAG}"
 
   # Build + push multi-arch container images for podium-server.
   # Requires a Dockerfile at repo root.
