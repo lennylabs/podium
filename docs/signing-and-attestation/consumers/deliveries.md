@@ -6,7 +6,7 @@ description: "Configures podium-mcp, podium sync, and the SDKs to verify the reg
 
 # Verify deliveries
 
-This page covers the delivery signature check, which `podium-mcp` and `podium sync` run by default and an SDK runs when it holds a verification key, and the verification key set the check needs. It assumes the terms of [Signing paths and terms](../in-podium), and [Configure your harness](../../consuming/configure-your-harness#set-up-the-mcp-server) covers the rest of the MCP server setup.
+This page covers the delivery signature check, which `podium-mcp` and `podium sync` against a server run by default and an SDK runs when it holds a verification key, and the verification key set the check needs. It assumes the terms of [Signing paths and terms](../in-podium), and [Configure your harness](../../consuming/configure-your-harness#set-up-the-mcp-server) covers the rest of the MCP server setup.
 
 ---
 
