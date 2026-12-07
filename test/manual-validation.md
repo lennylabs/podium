@@ -22813,7 +22813,8 @@ the `qdrant/qdrant:v1.12.4` image, `curl`, and `jq`. The scenario binds
 127.0.0.1:8726, 127.0.0.1:8727, and 127.0.0.1:8728 for the replicas and
 publishes its Qdrant container on 127.0.0.1:8729. Qdrant runs without its
 inference service, so every outbox write with the inference model fails and
-the outbox lags. Run time is about 15 minutes.
+the outbox lags. Run time is about 15 minutes, and longer when the backoff of
+the failing outbox rows has grown, which step 4 waits out.
 
 **Steps.**
 
@@ -22854,6 +22855,12 @@ the outbox lags. Run time is about 15 minutes.
    deferrals() { cat "$WORK"/audit-*.log 2>/dev/null | grep -c '"type":"layer.purge_deferred"'; }
    claims() { cat "$WORK"/a.log "$WORK"/b.log "$WORK"/c.log 2>/dev/null | grep -c 'store retention: sweep claimed by'; }
    psqlq() { docker exec podium-postgres psql -tA -U podium -d "$DB" -c "$1"; }
+   lag_state() { psqlq "SELECT value FROM public.deployment_flags WHERE name = 'vector_outbox_lagging'"; }
+   wait_outbox_retry() {
+     s="$(psqlq "SELECT COALESCE(CEIL(EXTRACT(EPOCH FROM max(next_retry_at) - now())), 0)::int FROM public.vector_pending")"
+     [ "$s" -gt 0 ] 2>/dev/null && sleep "$s"
+     sleep 5
+   }
    ```
 
    **Expect.** `ok` from the collection creation.
@@ -22865,9 +22872,9 @@ the outbox lags. Run time is about 15 minutes.
    start_replica a 8726 && start_replica b 8727 && start_replica c 8728 && echo "three replicas serving"
    podium layer register --registry http://127.0.0.1:8726 --id team --local "$WORK/root/team" --public > /dev/null && echo registered
    podium layer reingest --registry http://127.0.0.1:8726 team > /dev/null && echo ingested
-   sleep 15
+   sleep 8
    echo "lag events: $(lag_events)"
-   psqlq "SELECT value FROM public.deployment_flags WHERE name = 'vector_outbox_lagging'"
+   lag_state
    ```
 
    **Expect.** `three replicas serving`, `registered`, `ingested`, `lag
@@ -22879,7 +22886,7 @@ the outbox lags. Run time is about 15 minutes.
 
    ```bash
    stop_replica b && start_replica b 8727 && echo "b restarted"
-   sleep 10
+   sleep 5
    echo "lag events: $(lag_events)"
    ```
 
@@ -22887,15 +22894,20 @@ the outbox lags. Run time is about 15 minutes.
    the outbox lags records no event (§13.1.3).
 
 4. Unregister the layer, which holds its outbox rows, and wait for the lagging
-   state to clear. Then restore the layer and wait for the next entry.
+   state to clear. Then restore the layer and wait for the next entry. A row
+   is checked again only at its `next_retry_at`, which moves further out with
+   each failed attempt, so the step waits for the latest one in the outbox
+   before each check rather than for a fixed time.
 
    ```bash
    podium layer unregister --registry http://127.0.0.1:8726 team > /dev/null && echo unregistered
-   for i in $(seq 1 90); do [ "$(psqlq "SELECT value FROM public.deployment_flags WHERE name = 'vector_outbox_lagging'")" = f ] && break; sleep 2; done
-   echo "state: $(psqlq "SELECT value FROM public.deployment_flags WHERE name = 'vector_outbox_lagging'"), lag events: $(lag_events)"
+   wait_outbox_retry
+   for i in $(seq 1 30); do [ "$(lag_state)" = f ] && break; sleep 2; done
+   echo "state: $(lag_state), lag events: $(lag_events)"
    podium layer restore --registry http://127.0.0.1:8726 team > /dev/null && echo restored
-   for i in $(seq 1 90); do [ "$(lag_events)" -ge 2 ] && break; sleep 2; done
-   sleep 10
+   wait_outbox_retry
+   for i in $(seq 1 30); do [ "$(lag_events)" -ge 2 ] && break; sleep 2; done
+   sleep 5
    echo "lag events: $(lag_events)"
    ```
 
