@@ -204,9 +204,11 @@ export function Landing(props: { config: SiteConfig }): React.ReactElement {
                 <div className="l-card-art">
                   <Diagram />
                 </div>
-                <div className="l-card-text">
+                <div className="l-card-head">
                   <p className="l-card-number">{card.number}</p>
                   <h3 className="l-card-title">{card.title}</h3>
+                </div>
+                <div className="l-card-text">
                   {card.body.map((paragraph) => (
                     <p className="l-card-body" key={paragraph}>
                       {paragraph}

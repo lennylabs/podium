@@ -478,10 +478,10 @@ describe("Landing", () => {
       "Domains and subdomains",
       "Materialization and discovery",
       "Layered composition",
-      "End-to-end tamper protection",
       "Access control and audit",
       "Usage metrics",
       "Overlap detection",
+      "End-to-end tamper protection",
     ]);
     expect(grid.match(/<svg class="l-dg"/g)).toHaveLength(titles.length);
   });

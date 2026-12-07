@@ -332,42 +332,39 @@ export const landing: LandingContent = {
         number: "03",
         title: "Layered composition",
         body: [
-          "Compose the catalog from multiple independent sources with deterministic merge and explicit precedence.",
-          "Use your own Git repos as sources.",
+          "Compose the catalog from multiple independent sources with deterministic merge and explicit precedence. Use your own Git repos as sources.",
         ],
         diagram: "layers",
       },
       {
         number: "04",
-        title: "End-to-end tamper protection",
-        body: [
-          "Every artifact and every delivery is signed, and each client verifies it before use, so content altered in storage or in transit is refused.",
-          "Turn on author attestation and the chain starts at your own CI: the registry and every client check that your CI signed what they serve.",
-        ],
-        diagram: "security",
-      },
-      {
-        number: "05",
         title: "Access control and audit",
         body: [
-          "Decide who can see each layer with roles, token scopes, and group sync from your identity provider.",
-          "An audit log records every search, load, and change.",
+          "Decide who sees each layer with roles, scopes, and group sync. An audit log records every search, load, and change.",
         ],
         diagram: "access",
       },
       {
-        number: "06",
+        number: "05",
         title: "Usage metrics",
         body: ["See how often each artifact is searched for and downloaded."],
         diagram: "usage",
       },
       {
-        number: "07",
+        number: "06",
         title: "Overlap detection",
         body: [
           "Podium flags skills an agent could mix up: copies, or the same meaning in different words.",
         ],
         diagram: "overlap",
+      },
+      {
+        number: "07",
+        title: "End-to-end tamper protection",
+        body: [
+          "Every artifact and delivery is signed, and each client verifies it before use. Optionally, your own CI can sign skills too.",
+        ],
+        diagram: "security",
       },
     ],
   },
