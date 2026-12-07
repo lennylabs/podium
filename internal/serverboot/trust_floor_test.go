@@ -15,6 +15,7 @@ import (
 
 	"github.com/lennylabs/podium/internal/clock"
 	"github.com/lennylabs/podium/pkg/audit"
+	"github.com/lennylabs/podium/pkg/layer"
 	"github.com/lennylabs/podium/pkg/registry/ingest"
 	"github.com/lennylabs/podium/pkg/store"
 	"github.com/lennylabs/podium/pkg/store/storetest"
@@ -147,6 +148,46 @@ func TestTrustFloors_Sources(t *testing.T) {
 	single := (&Config{trustFloor: trustFloorSetting{floor: store.TrustFloor{Mode: "require"}}}).trustFloors(nil)
 	if f, err := single(ctx, "any"); err != nil || f.Mode != "require" {
 		t.Errorf("single-tenant floor = %+v, %v", f, err)
+	}
+}
+
+// Spec: §4.7.11 (Tenant trust floor) — the registry's floor source applies
+// every floor rule on read under the instances sigstore.instances
+// configures: a tenant row that names an unknown required type, or an
+// entry naming an instance the registry does not configure, is a floor it
+// cannot read, on a multi-tenant registry and for the floor setting of a
+// single-tenant one, and a row naming a configured instance reads as
+// stored.
+func TestTrustFloors_StoredFloorBreakingARuleFailsClosed(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	mem := store.NewMemory()
+	github := store.TrustFloorSigner{Issuer: "https://token.actions.githubusercontent.com", Instance: "github"}
+	unconfigured := github
+	unconfigured.Instance = "acme-sigstore"
+	for _, tn := range []store.Tenant{
+		{ID: "types", Name: "types", TrustFloor: store.TrustFloor{Mode: "warn", RequireTypes: []string{"hooks"}}},
+		{ID: "removed", Name: "removed", TrustFloor: store.TrustFloor{Mode: "require", Signers: []store.TrustFloorSigner{unconfigured}}},
+		{ID: "ok", Name: "ok", TrustFloor: store.TrustFloor{Mode: "require", Signers: []store.TrustFloorSigner{github}}},
+	} {
+		if err := mem.CreateTenant(ctx, tn); err != nil {
+			t.Fatal(err)
+		}
+	}
+	instances := attestationConfig{files: []fileInstance{{name: "github", fromConfig: true}}}
+	multi := (&Config{multiTenant: true, attestation: instances}).trustFloors(mem)
+	for tenant, want := range map[string]string{"types": `require_types[0] "hooks"`, "removed": `"acme-sigstore"`} {
+		if f, err := multi.Floor(ctx, tenant); !errors.Is(err, layer.ErrTrustFloor) || !strings.Contains(err.Error(), want) || !f.IsZero() {
+			t.Errorf("tenant %s: floor = %+v, %v; want ErrTrustFloor naming %s", tenant, f, err, want)
+		}
+	}
+	if f, err := multi.Floor(ctx, "ok"); err != nil || f.Mode != "require" || len(f.Signers) != 1 {
+		t.Errorf("tenant ok: floor = %+v, %v", f, err)
+	}
+	single := (&Config{attestation: instances, trustFloor: trustFloorSetting{floor: store.TrustFloor{Mode: "require",
+		Signers: []store.TrustFloorSigner{unconfigured}}}}).trustFloors(nil)
+	if _, err := single.Floor(ctx, "default"); !errors.Is(err, layer.ErrTrustFloor) {
+		t.Errorf("single-tenant floor naming an unconfigured instance = %v, want ErrTrustFloor", err)
 	}
 }
 

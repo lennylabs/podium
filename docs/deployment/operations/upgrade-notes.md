@@ -8,6 +8,16 @@ description: "Release-specific upgrade steps, newest release first, with the 0.8
 
 This page lists the upgrade steps that belong to one release, newest release first. [Upgrading](upgrading) gives the general procedure that every upgrade follows. Each release's entry in `CHANGELOG.md` is the authoritative statement of its changes.
 
+## 0.8.1 (unreleased)
+
+### Stored tenant floors that break a floor rule
+
+A multi-tenant registry now applies every [floor rule](../../signing-and-attestation/registry/tenant-floor#refused-floors) to the trust floor it reads from a tenant row. 0.8.0 applied only the mode rules on read, so it applied a floor as stored when the floor named an unknown or repeated required type, a signer entry with no issuer or with both owner members, or an instance that `sigstore.instances` does not configure. The last case arises when an operator removes an instance from `sigstore.instances` after a tenant floor named it.
+
+After the upgrade, the registry cannot read such a floor. The ingest cycles of the tenant's layers fail, and loads of their verified versions, layer registrations, trust updates, and the trust floor read answer `500 registry.unavailable`. The start logs a warning that names the tenant and the rule, and a start exits with that error when the floor belongs to the `default` tenant.
+
+Before the upgrade, list the floor of each tenant with `GET /v1/admin/tenants` as the operator, and correct each floor that breaks a rule with `PATCH /v1/admin/tenants/{id}`. Before removing an instance from `sigstore.instances`, remove it from every tenant floor that names it.
+
 ## 0.8.0
 
 0.8.0 is a rollback floor. Every 0.7.0 process stops before the first 0.8.0 process starts, and a rollback to 0.7.0 restores the backup that the upgrade takes, as [Rollback floor for per-layer keys](#rollback-floor-for-per-layer-keys) describes. The rollback notes below concern consumers, such as podium-mcp, `podium sync`, the SDKs, and the CLI. Rollback step 6 lists the changes a consumer needs after a restore.

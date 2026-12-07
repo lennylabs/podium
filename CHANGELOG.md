@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- **Stored tenant trust floors that break a floor rule fail closed**: a multi-tenant registry applied the trust floor of a tenant row as stored when the floor named an unknown or repeated required type, a signer entry with no issuer or with both owner members, or a Sigstore instance that `sigstore.instances` does not configure, such as an instance an operator removed after setting the floor. The registry now treats such a floor as a floor it cannot read, as it already treated a floor whose mode it cannot read (§4.7.11): the ingest cycles of the tenant's layers fail before they write anything, loads of their verified versions, layer registrations, trust updates, and `GET /v1/layers/trust_floor` answer `500 registry.unavailable`, and a start exits when the `default` tenant holds such a floor. See the [upgrade notes](docs/deployment/operations/upgrade-notes.md#stored-tenant-floors-that-break-a-floor-rule).
+
 ## [0.8.0] - 2026-12-07
 
 ### Added

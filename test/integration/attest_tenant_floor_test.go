@@ -43,8 +43,9 @@ const floorOrgHeader = "X-Test-Org"
 
 // newFloorFixture wires a multi-tenant registry over the serving fixture's
 // store, as serverboot wires one: the floor of a tenant is its tenant
-// object's, the tenant endpoints know the github instance, and a floor
-// change re-evaluates the tenant's layers.
+// object's, checked on read under the github instance that the tenant
+// endpoints know as well, and a floor change re-evaluates the tenant's
+// layers.
 func newFloorFixture(t *testing.T) *floorFixture {
 	t.Helper()
 	ctx := context.Background()
@@ -56,14 +57,14 @@ func newFloorFixture(t *testing.T) *floorFixture {
 	if err := st.GrantAdmin(ctx, store.AdminGrant{UserID: floorDave, OrgID: "default"}); err != nil {
 		t.Fatal(err)
 	}
-	cfg.Floors = func(ctx context.Context, tenantID string) (store.TrustFloor, error) {
+	known := layer.TrustInstances(func(n string) bool { return n == "github" })
+	cfg.Floors = layer.TrustFloors(func(ctx context.Context, tenantID string) (store.TrustFloor, error) {
 		tn, err := st.GetTenant(ctx, tenantID)
 		if errors.Is(err, store.ErrTenantNotFound) {
 			return store.TrustFloor{}, nil
 		}
 		return tn.TrustFloor, err
-	}
-	known := layer.TrustInstances(func(n string) bool { return n == "github" })
+	}).Checked(known)
 	verify := func(r *http.Request) (layer.Identity, error) {
 		user := r.Header.Get(asUserHeader)
 		return layer.Identity{Sub: user, Email: user, OrgID: r.Header.Get(floorOrgHeader), IsAuthenticated: user != ""}, nil
@@ -280,4 +281,87 @@ func jsonEqual(a, b any) bool {
 	x, _ := json.Marshal(a)
 	y, _ := json.Marshal(b)
 	return bytes.Equal(x, y)
+}
+
+// Spec: §4.7.11 (Tenant trust floor), §7.3.1 (Layer trust policy, Trust
+// floor read), §6.10 (Internal failures) — a tenant row that breaks a floor
+// rule the store does not decide, as a row edited by hand or a floor naming
+// an instance an operator has since removed holds it, is a floor the
+// registry cannot read. An ingest cycle fails before it writes anything, a
+// load of a verified version, a layer registration, a trust update, and
+// the trust floor read answer 500 registry.unavailable, and none of them
+// applies the floor as stored. A floor update that repairs the row restores
+// the verified outcome.
+func TestTenantFloor_StoredFloorBreakingARuleIsUnreadable(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name  string
+		floor store.TrustFloor
+	}{
+		{"unknown required type", store.TrustFloor{Mode: "warn", RequireTypes: []string{"hooks"}}},
+		{"unconfigured instance", store.TrustFloor{Mode: "require",
+			Signers: []store.TrustFloorSigner{{Issuer: sh.DefaultIssuer, Instance: "acme-sigstore"}}}},
+	} {
+		f := newFloorFixture(t)
+		tn, err := f.st.GetTenant(ctx, "default")
+		if err != nil {
+			t.Fatal(err)
+		}
+		tn.TrustFloor = tc.floor
+		if err := f.st.UpdateTenant(ctx, tn); err != nil {
+			t.Fatalf("%s: write the row: %v", tc.name, err)
+		}
+
+		status, raw := f.call(t, http.MethodGet, "/v1/load_artifact?id=finance/pay", floorAlice, "")
+		if status != http.StatusInternalServerError || errCode(raw) != "registry.unavailable" {
+			t.Errorf("%s: load = %d %s, want 500 registry.unavailable", tc.name, status, raw)
+		}
+
+		before, _ := f.st.ListManifests(ctx, "default")
+		recBefore, _ := f.st.GetLayerConfig(ctx, "default", "team")
+		claim, _, claimed, err := ingest.ClaimLayer(ctx, f.st, "default", "team")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = ingest.Ingest(ctx, f.st, ingest.Request{TenantID: "default", LayerID: "team", IngestClaim: claim,
+			Files: source.ConfinedFS(claimed.LocalPath), Attestation: f.cfg.Cycle(claimed, claim)})
+		after, _ := f.st.ListManifests(ctx, "default")
+		recAfter, _ := f.st.GetLayerConfig(ctx, "default", "team")
+		if err == nil || errors.Is(err, ingest.ErrAttestationRefused) || !errors.Is(err, layer.ErrTrustFloor) ||
+			len(after) != len(before) || recAfter.Status != recBefore.Status {
+			t.Errorf("%s: cycle = %v, versions %d -> %d, record %q -> %q", tc.name, err, len(before), len(after), recBefore.Status, recAfter.Status)
+		}
+
+		signer := `{"issuer":"` + sh.DefaultIssuer + `","identity":"` + sh.DefaultSAN + `","instance":"github"}`
+		for _, req := range []struct{ method, path, body string }{
+			{http.MethodPost, "/v1/layers", `{"id":"scratch","source_type":"local","local_path":"` + t.TempDir() +
+				`","trust_mode":"none"}`},
+			{http.MethodPut, "/v1/layers/update?id=team", `{"trust_mode":"none","trust_requirements":[{"signers":[` + signer + `]}]}`},
+		} {
+			status, raw := f.call(t, req.method, req.path, floorDave, req.body)
+			if status != http.StatusInternalServerError || errCode(raw) != "registry.unavailable" {
+				t.Errorf("%s: %s %s = %d %s, want 500 registry.unavailable", tc.name, req.method, req.path, status, raw)
+			}
+		}
+		if _, err := f.st.GetLayerConfig(ctx, "default", "scratch"); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("%s: the refused registration stored the layer: %v", tc.name, err)
+		}
+		if lc, _ := f.st.GetLayerConfig(ctx, "default", "team"); lc.TrustMode != "require" {
+			t.Errorf("%s: the refused update stored trust_mode %q", tc.name, lc.TrustMode)
+		}
+
+		status, raw = f.readFloor(t, floorDave, "default")
+		if status != http.StatusInternalServerError || errCode(raw) != "registry.unavailable" || bytes.Contains(raw, []byte("trust_floor_mode")) {
+			t.Errorf("%s: trust floor read = %d %s, want 500 registry.unavailable", tc.name, status, raw)
+		}
+
+		status, out := f.patchFloor(t, floorOlivia, `{"trust_floor_mode":"","trust_floor_require_types":null,"trust_floor_signers":null}`)
+		if status != http.StatusOK {
+			t.Fatalf("%s: repair = %d %v", tc.name, status, out)
+		}
+		if o := f.outcome(t); o.Outcome != "verified" {
+			t.Errorf("%s: outcome after the repair = %+v", tc.name, o)
+		}
+	}
 }

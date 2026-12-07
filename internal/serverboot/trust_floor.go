@@ -182,10 +182,19 @@ func (s trustFloorSetting) origin() string {
 // the floor setting of the process on a single-tenant one. A tenant the
 // store does not hold has no record that could carry a floor, so it reads
 // as no floor; any other read failure is returned, and every caller fails
-// closed on it.
+// closed on it. Every floor read is checked against the floor rules under
+// the configured Sigstore instances, so a stored floor that breaks one,
+// such as a tenant row edited by hand or one naming an instance removed
+// from sigstore.instances after the floor was set, fails closed as well.
 //
 // Spec: §4.7.11 (Tenant trust floor)
 func (c *Config) trustFloors(st store.Store) layer.TrustFloors {
+	return c.storedTrustFloors(st).Checked(c.trustInstanceKnown)
+}
+
+// storedTrustFloors returns the floor as the registry stores it: the tenant
+// object's floor, or the floor setting of the process.
+func (c *Config) storedTrustFloors(st store.Store) layer.TrustFloors {
 	if c.multiTenant {
 		return func(ctx context.Context, tenantID string) (store.TrustFloor, error) {
 			t, err := st.GetTenant(ctx, tenantID)
