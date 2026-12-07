@@ -327,7 +327,9 @@ From 0.8.0, the replicas that share one store run one store retention sweep per 
 - Each replica tries to claim the sweep at its start and every tenth of the interval, and sweeps only when its claim succeeds. A start sweeps at once only when no sweep started within the last interval, so after a restart the next sweep can come up to one interval later. With one replica, the sweep still runs once per interval.
 - An alert that counted one `layer.purge_deferred` per replica and sweep now receives one per sweep, from the replica that claimed it. `podium_layer_purge_deferred_total` counts on that replica only, so sum the counter across replicas.
 - A replica that starts while the outbox lags records no `vector.outbox_lagging`. The outbox leaves the lagging state when a drain pass finds the depth and the age both below their thresholds, and the next entry records one event.
-- The claim compares the clocks of the replicas. A replica whose clock runs ahead of the others claims the next sweep early by the difference, so keep the replicas' clocks synchronized.
+- The claim compares the clocks of the replicas. A replica whose clock runs ahead of the others claims the next sweep early by the difference, so keep the replicas' clocks synchronized. A claim recorded by a clock more than one interval ahead blocks the sweep only until the other replicas' time is more than one interval before it.
+- The claim records the replica's name: `PODIUM_REPLICA_NAME` when it is set, and otherwise the host name and an identifier the process generates at its start. The name is stored in the metadata store and written to the log at each claim, so set `PODIUM_REPLICA_NAME` where host names carry personal or internal names.
+- Give every replica the same `PODIUM_VECTOR_OUTBOX_LAG_DEPTH` and `PODIUM_VECTOR_OUTBOX_LAG_AGE_SECONDS`. Replicas whose thresholds differ change the shared lagging state at their passes and record a `vector.outbox_lagging` at each change to lagging, which also happens during a rolling change of the thresholds.
 
 ### Session pins per tenant and caller
 
