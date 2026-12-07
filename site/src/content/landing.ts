@@ -471,7 +471,7 @@ export const landing: LandingContent = {
       {
         icon: "sparkle",
         name: "Embeddings",
-        builtIn: "BM25 only",
+        builtIn: "ollama, falling back to BM25",
         alternatives: ["OpenAI", "Voyage", "Cohere", "Ollama"],
         note: "A provider is configured by default (ollama, or openai on Postgres) but ships in no binary, so hybrid search needs it reachable. Or let Pinecone, Weaviate, or Qdrant embed on ingest. Vectors are fused with BM25 hits via reciprocal rank fusion.",
       },
@@ -501,7 +501,7 @@ export const landing: LandingContent = {
         name: "Layer sources",
         builtIn: "Git and local paths",
         alternatives: ["Custom via SPI"],
-        note: "S3 buckets, OCI registries, HTTP archives.",
+        note: "A custom provider can read S3 buckets, OCI registries, or HTTP archives. Podium ships the git and local providers only.",
       },
       {
         icon: "scroll",

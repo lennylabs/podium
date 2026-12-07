@@ -42,7 +42,7 @@ gives the full sequence.
 podium verify --registry https://podium.acme.com finance/close-books
 ```
 
-`podium verify` resolves the key set as `podium sync` does and writes `verify ok` on standard error when the served record reproduces its delivery hash, the delivery signature verifies, and the request binding passes. For `podium-mcp`, a load that passes returns the artifact, and a start that resolves no usable key refuses with `config.signature_provider_unavailable`.
+`podium verify` resolves the key set as `podium sync` does and writes `verify ok` on standard error when the served record reproduces its delivery hash, the delivery signature verifies, the request binding passes, and the consumer attestation policy does not refuse the record under `require`. For `podium-mcp`, a load that passes returns the artifact, and a start that resolves no usable key refuses with `config.signature_provider_unavailable`.
 
 ---
 
@@ -131,8 +131,10 @@ protection, which only the MCP server runs.
 
 ### Signature policy
 
-`PODIUM_VERIFY_SIGNATURES` takes `always` or `never`. When the variable is
-unset, the MCP server reads `defaults.verify_signatures` from the merged
+`PODIUM_VERIFY_SIGNATURES`, the `--verify-signatures` flag of `podium-mcp`, and
+the `verify-signatures` configuration-file key take `always` or `never`, with
+the flag over the key and the key over the variable. When none of them is set,
+the MCP server reads `defaults.verify_signatures` from the merged
 `sync.yaml` files, and when that is unset too, the policy is `always`. Any other
 value refuses the start.
 
@@ -207,8 +209,9 @@ a valid signature.
   copy of the artifact, is accepted. A version 2 load names no layer, so it is
   compared with the greatest reference of every layer, the reserved key
   included.
-- When the serving layer of an accepted version 3 `latest` load differs from the
-  layer of the previous one for the same artifact and account, the MCP server
+- When the serving layer of an accepted version 3 `latest` load that names no
+  layer differs from the layer of the previous such load for the same artifact
+  and account, the MCP server
   writes a line such as
   `podium-mcp: finance/ap/pay-invoice: served from layer "team-finance" (was "alice-personal")`
   on standard error. The comparison covers the loads since the MCP server
@@ -371,7 +374,7 @@ record reads nothing more from object storage, and it stores neither digest.
 
 ### Signature settings
 
-The following variables are read from the environment only.
+`PODIUM_SIGNATURE_VERIFY_KEY` and `PODIUM_SIGN_KEY_PATH` are read from the environment only. The `--signature-provider` flag and the `signature-provider` configuration-file key of `podium-mcp` take precedence over `PODIUM_SIGNATURE_PROVIDER`, with the flag over the key.
 
 - **`PODIUM_SIGNATURE_PROVIDER`.** The verifier: `registry-managed` (default) or
   `noop`. Under `always`, `noop` refuses the start with

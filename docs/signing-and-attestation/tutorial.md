@@ -98,7 +98,7 @@ The layer object that `podium layer show` prints carries the policy and the atte
   "attestation_status": "ok",
 ```
 
-`"attestation_status": "ok"` means the bundles met the policy. Under `warn` any other status is recorded while the content is still ingested, and `podium layer show` prints the next step on standard error. [Troubleshooting](troubleshooting#podium-layer-show-and-podium-layer-reingest) lists each code. Fix every status other than `ok` before the next step.
+`"attestation_status": "ok"` means the bundles met the policy. Under `warn`, a status from a failed check is recorded while the content is still ingested, apart from an artifact of a type that `trust_require_types` lists, which is withheld. `ingest.attestation_policy_invalid` refuses the ingest in every mode, and `ingest.source_unreachable` means the registry fetched nothing. `podium layer show` prints the next step on standard error. [Troubleshooting](troubleshooting#podium-layer-show-and-podium-layer-reingest) lists each code. Fix every status other than `ok` before the next step.
 
 ## 5. Switch to `require`
 

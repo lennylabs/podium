@@ -83,7 +83,7 @@ Update each such layer's policy with `podium layer update` until it meets the fl
 
 ## Read the floor
 
-A tenant admin reads the floor of the tenant, and the layers whose policy it makes invalid, with [`GET /v1/layers/trust_floor`](../../reference/http-api#read-the-trust-floor). The read changes nothing, and only the operator sets the floor. On a registry with no identity provider configured every caller reads it, and on a registry in public mode a request that carries `X-Podium-Operator-Token` reads it. Every other caller, including the owner of a user-defined layer, is refused with `403 auth.forbidden`.
+A tenant admin reads the floor of the tenant, and the layers whose policy it makes invalid, with [`GET /v1/layers/trust_floor`](../../reference/http-api#read-the-trust-floor). The read changes nothing, and only the operator sets the floor. On a registry with no identity provider configured every caller reads it, and on a registry in public mode a request that carries `X-Podium-Operator-Token` reads it. Every other caller, including the owner of a user-defined layer, is refused with `403 auth.forbidden`. A credential that fails verification is refused with its own error code, and a verified organization that names no provisioned tenant is refused with `auth.tenant_unknown`.
 
 ```json
 {

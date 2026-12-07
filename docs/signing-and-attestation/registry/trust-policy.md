@@ -190,7 +190,7 @@ A party who serves the tracked ref can remove a second signer's bundle from a si
 With `trust_require_types`, a layer runs under `warn` while the types it lists are enforced. An artifact of a listed type that fails a requirement is dropped under `warn` as under `require`. When the layer step fails under `warn`, every artifact of a listed type is withheld: the cycle stores no version of it, reports it with the layer step's code, counts it in `attestation_dropped`, and removes no stored version of a listed type, so an unsigned or replayed state can neither change nor remove a hook. Each entry is a type the registry knows. A policy that lists a type needs a requirement and a `trust_mode` other than `none`. An artifact counts as a listed type when its manifest declares one or when the version the registry serves for its ID is of one, so a snapshot that declares a stored hook an `agent` is held to the hook's rule.
 
 > [!WARNING]
-> `trust_require_types` enforces nothing while the layer's mode resolves to `none`, which runs no attestation step. A layer with an empty `trust_mode` takes `PODIUM_LAYER_TRUST_DEFAULT`, so its list applies only while the default is `warn` or `require`. A registration or an update that leaves a layer in that state answers with a warning.
+> `trust_require_types` enforces nothing while the layer's mode resolves to `none`, which runs no attestation step. A layer with an empty `trust_mode` takes the stricter of the [tenant trust floor](tenant-floor)'s mode and `PODIUM_LAYER_TRUST_DEFAULT`, so its list applies only while one of them is `warn` or `require`. A registration or an update that leaves a layer in that state answers with a warning.
 
 ### Key-based signers
 
@@ -244,7 +244,7 @@ The registry derives the binding only from a repository URL of the form `https:/
 
 A registration or an update whose policy breaks one of these rules is refused with `registry.invalid_argument`, and a declared layer whose policy breaks one refuses the registry start with `config.invalid_layer_trust`:
 
-- A `trust_mode` of `warn` or `require` needs a requirement, and a requirement needs at least one signer. At the layer endpoints an empty `trust_mode` counts as `PODIUM_LAYER_TRUST_DEFAULT`, so while the default is `warn` or `require`, a registration or an update that leaves a layer with no mode and no requirement is refused. A declared layer in that state starts, and the start log names it.
+- A `trust_mode` of `warn` or `require` needs a requirement, and a requirement needs at least one signer. At the layer endpoints an empty `trust_mode` counts as the stricter of the tenant trust floor's mode and `PODIUM_LAYER_TRUST_DEFAULT`, so while either is `warn` or `require`, a registration or an update that leaves a layer with no mode and no requirement is refused. A declared layer in that state starts, and the start log names it.
 - A policy with several requirements sets `covers_layer: true` on exactly one of them, and that requirement does not set `optional: true`.
 - Each entry of `trust_require_types` names an artifact type the registry knows, no entry is listed twice, and a policy that lists a type has a requirement and a `trust_mode` other than `none`.
 - A signer names an `issuer` and an `identity`, and the binding rules above hold after the derivation. A [key-based signer](#key-based-signers) names a `public_key` that holds one PEM block of an ECDSA P-256 key and no other member, an `instance` included.

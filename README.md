@@ -13,8 +13,8 @@ An enterprise-grade registry for reusable agent skills and other artifacts.
 
 Podium stores skills, agents, rules, hooks, and MCP server registrations as
 canonical artifacts. By default, a Podium server signs every artifact and every
-delivery, and the client verifies the signature before use, so content changed in
-storage or in transit is refused. A layer can also require that its own CI
+delivery, and the MCP server and `podium sync` verify the signature before use,
+so content changed in storage or in transit is refused. A layer can also require that its own CI
 signed the skills. The server decides which callers can see each artifact and
 records every load and search in an audit log. Podium delivers each artifact
 into the native format of every harness that uses it.
@@ -208,7 +208,7 @@ selectable per deployment.
 | Vector index | `sqlite-vec` | `pgvector`, Pinecone, Weaviate Cloud, and Qdrant Cloud |
 | Embeddings | `ollama`, falling back to BM25 when unreachable | OpenAI, Voyage, Cohere, and Ollama, or a self-embedding vector backend |
 | Overlap detection | Word-based checks | A semantic check over the vector index and embeddings above |
-| Author attestation | Off; a layer that requires it verifies against the Sigstore public-good instance through an embedded trusted root | Private Sigstore instances and ECDSA P-256 key-based signers |
+| Author attestation | Off; a layer that turns it on verifies against the Sigstore public-good instance, whose trusted root ships in the binary and is refreshed through TUF | Private Sigstore instances and ECDSA P-256 key-based signers |
 | Identity | None | `oidc-jwt`, `trusted-headers`, and `injected-session-token` |
 | Layer sources | Git and local paths | Custom sources through the `LayerSourceProvider` SPI |
 | Audit log | Hash-chained file | stdout, HTTP receivers, and an OpenTelemetry Collector |

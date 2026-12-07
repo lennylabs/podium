@@ -59,9 +59,11 @@ An argument of the form `<id>@layer:<layer-ref>` checks that layer's copy and re
 
 The command loads the policy that `podium sync` loads before it does anything
 else, and it exits with status 2 when the policy does not load. It exits with
-status 1 when the response does not decode, the record does not reproduce its
-delivery hash, the binding or the delivery signature fails, or the check
-refuses the record under `require`. Standard error carries `verify ok` only
+status 1 when the response does not decode or carries a delivery record of a
+later version than the command reads, the record does not reproduce its
+delivery hash, the response carries no delivery signature, the signature
+provider or the key set does not load, the binding or a signature fails, or the
+check refuses the record under `require`. Standard error carries `verify ok` only
 when the command exits with status 0.
 
 A record that does not reproduce its delivery hash fails with

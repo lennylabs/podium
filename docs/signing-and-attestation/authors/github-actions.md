@@ -158,7 +158,7 @@ The preset registers nothing in the following cases. Except after a rename, it p
 - Each `--root` names one layer root of the repository, and the workflow signs every root in one run. Without `--root`, the top of the repository is the layer root. Each segment of a root holds only ASCII letters, digits, `.`, `_`, and `-`.
 - The command refuses to replace an existing workflow file. `--force` replaces it.
 - `GH_TOKEN` or `GITHUB_TOKEN` supplies a token for the request. A public repository needs none. `PODIUM_GITHUB_API_TIMEOUT` sets the deadline of the request, 30 seconds by default.
-- When the request fails, the command writes the workflow and states that it could not read the repository's visibility.
+- When the request fails, the command takes the default branch from `refs/remotes/origin/HEAD`, writes the workflow, and states that it could not read the repository's visibility. When the repository also holds no `refs/remotes/origin/HEAD`, the command writes nothing and exits with status 1.
 - The workflow installs the `podium` release whose version wrote it. The release binaries carry build provenance attestations from 0.8.0 on, and the workflow verifies them, so a workflow written by an earlier version, such as a build from source, installs 0.8.0. Releases before 0.8.0 cannot be installed by the workflow.
 
 [`podium attest init`](../../reference/cli#podium-attest-init) in the CLI reference lists the flags and exit statuses.
@@ -443,7 +443,7 @@ In both cases, start the workflow by hand on `main`, with the *Run workflow* but
 gh workflow run podium-attest.yml --ref main
 ```
 
-A rewrite of `main` needs no change to the workflow. The next run signs the new tip, and its commit on `podium/signed` has the previous tip and the new `main` as parents, so the push stays a fast-forward.
+A rewrite of `main` needs no change to the workflow. The next run signs the new tip, and its commit on `podium/signed` has the previous tip and the new `main` as parents, so the push stays a fast-forward. The registry refuses the new signed state with `ingest.attestation_stale` and the constraint `not_descendant` until an operator runs `podium layer reingest <id> --reset-attestation-mark --to-commit <sha>`, naming the new tip.
 
 ### Protect the signed branch
 

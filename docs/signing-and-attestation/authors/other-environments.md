@@ -124,7 +124,7 @@ podium attest check --root skills --requirements requirements.json
 
 ## Several signers
 
-A layer can require a second signer, such as a scanner that signs only a passing result, beside the build signer. Each signer writes and signs its own statements over the same subjects and imports its own bundles. `podium attest import` removes the bundles that no longer match the layer and the bundles that the new ones supersede, which are bundles of the same predicate type and the same certificate issuer and identity, or, for key-signed bundles, of the same key. A bundle of the other signer stays while one of its subjects matches the layer.
+A layer can require a second signer, such as a scanner that signs only a passing result, beside the build signer. Each signer writes and signs its own statements over the same subjects and imports its own bundles. `podium attest import` removes the bundles that no longer match the layer and the bundles that the new ones supersede. A bundle is superseded when the new bundles of its predicate type and its certificate issuer and identity, or, for a key-signed bundle, of its key, together list every one of its subjects that matches the layer. A bundle of the other signer stays while one of its subjects matches the layer.
 
 - The second signer's statements use a predicate type of their own when both signers receive the same certificate identity, as two jobs of one GitHub workflow do. `podium attest --predicate-type <uri>` sets the type of the statements it writes.
 - The second signer publishes after the first, on the same ref, and keeps the first signer's bundles in the directory.
