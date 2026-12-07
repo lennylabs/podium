@@ -104,7 +104,7 @@ func TestClientHeader_CLIRequestHelpers(t *testing.T) {
 }
 
 // Spec: §7.2.2 — podium status identifies as the CLI on the §3.5 scope
-// preview and sends no client value on the /healthz probe.
+// preview and sends no client value on the /healthz and /readyz probes.
 func TestClientHeader_StatusScopePreview(t *testing.T) {
 	s := newCLIClientServer(t)
 	isolateClientResolution(t, func() {
@@ -118,6 +118,9 @@ func TestClientHeader_StatusScopePreview(t *testing.T) {
 	assertClient(t, "status scope preview", s.clientOn(t, "/v1/scope/preview"), cliWant())
 	if got := s.clientOn(t, "/healthz"); got != "" {
 		t.Errorf("/healthz X-Podium-Client = %q, want none", got)
+	}
+	if got := s.clientOn(t, "/readyz"); got != "" {
+		t.Errorf("/readyz X-Podium-Client = %q, want none", got)
 	}
 }
 

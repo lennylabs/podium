@@ -218,23 +218,24 @@ func TestQuotaTenant_IsolationOnTheBinary(t *testing.T) {
 }
 
 // qtAuditVolumePerTenant runs case (f). With PODIUM_QUOTA_AUDIT_VOLUME_PER_DAY
-// unset the deployment default is 0, so only initech-<run>'s own budget of 1
-// is enforced. bob's globex events must not count against initech, and one
-// of dave's own events must spend initech's budget. dave holds no admin
-// grant, so his layer is an owner-arm user-defined layer with a network git
-// source under .invalid, whose reingest passes the gate and then fails to
-// fetch.
+// unset the deployment default is 0, so only initech-<run>'s own budget of 3
+// is enforced. Every event a request of initech emits counts against it,
+// including the registration of dave's layer, while bob's globex events must
+// not. dave holds no admin grant, so his layer is an owner-arm user-defined
+// layer with a network git source under .invalid, whose reingest passes the
+// gate and then fails to fetch.
 func qtAuditVolumePerTenant(t *testing.T, srv *serverProc, carol, bob http.Header, secret, run string) {
 	t.Helper()
 	initech := "initech-" + run
-	qtCreateTenant(t, srv, carol, initech, map[string]any{"audit_volume_per_day": 1})
+	qtCreateTenant(t, srv, carol, initech, map[string]any{"audit_volume_per_day": 3})
 	dave := qtCaller(secret, "dave-"+run+"@acme.com", initech)
 	layerID := "quota-av-" + run
 	evRegisterUserLayer(t, srv, dave, layerID)
 
 	// Case (e) left globex at search_qps 1 with bob's bucket spent. Spacing
 	// the searches lets each pass the limiter and reach core.SearchArtifacts,
-	// which emits the audit event the meter records under globex.
+	// which emits the audit event the meter records under globex. Counted
+	// against initech, bob's 3 events alone would spend its budget.
 	for i := 0; i < 3; i++ {
 		time.Sleep(1100 * time.Millisecond)
 		st, body := apiDoAs(t, http.MethodGet, srv.BaseURL+qtSearchPath, bob, nil)
@@ -247,12 +248,17 @@ func qtAuditVolumePerTenant(t *testing.T, srv *serverProc, carol, bob http.Heade
 		t.Fatalf("dave's first reingest: HTTP %d %s; bob's globex events counted against initech\nbody: %s", st, qtCode(body), body)
 	}
 
-	st, body = apiDoAs(t, http.MethodGet, srv.BaseURL+qtSearchPath, dave, nil)
-	apiWantStatus(t, st, 200, "dave's search", body)
-
-	st, body = apiDoAs(t, http.MethodPost, reingest, dave, nil)
-	if st != http.StatusTooManyRequests || qtCode(body) != "quota.audit_volume_exceeded" {
-		t.Fatalf("dave's reingest after spending initech's budget: HTTP %d %s, want 429 quota.audit_volume_exceeded\nbody: %s\nlog:\n%s",
-			st, qtCode(body), body, srv.log())
+	// dave's own events, the registration, any events of the failed
+	// reingest, and his searches, spend initech's budget of 3 within a few
+	// requests.
+	for i := 0; i < 3; i++ {
+		st, body = apiDoAs(t, http.MethodGet, srv.BaseURL+qtSearchPath, dave, nil)
+		apiWantStatus(t, st, 200, "dave's search", body)
+		st, body = apiDoAs(t, http.MethodPost, reingest, dave, nil)
+		if st == http.StatusTooManyRequests && qtCode(body) == "quota.audit_volume_exceeded" {
+			return
+		}
 	}
+	t.Fatalf("dave's reingest after spending initech's budget: HTTP %d %s, want 429 quota.audit_volume_exceeded\nbody: %s\nlog:\n%s",
+		st, qtCode(body), body, srv.log())
 }

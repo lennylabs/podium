@@ -399,8 +399,9 @@ The MCP server exposes these tools to harnesses that speak MCP:
 The MCP server advertises further entries in `tools/list` beside the
 meta-tools:
 
-- `health` reports registry connectivity, the observed mode, cache size, and
-  the last successful call.
+- `health` reports registry connectivity, the observed mode (`ready`,
+  `read_only`, `degraded`, `public`, or `unreachable`), the dependencies the
+  registry names as degraded, cache size, and the last successful call.
 - `scope_preview` reports aggregate counts for the caller's effective view
   (total artifacts, counts by type, and counts by sensitivity) for operators
   and reviewers. It returns `config.scope_preview_disabled` on a tenant whose

@@ -103,15 +103,15 @@ func TestAuditEmitter_SampledEventNeverReachesStream(t *testing.T) {
 // Spec: §4.7.8
 func TestWrapAuditVolume_RecordsPerTenant(t *testing.T) {
 	t.Parallel()
-	meter := server.NewAuditVolumeMeter()
+	meter := newTestMeter()
 	reg := core.New(store.NewMemory(), "bound", nil)
 	emit := wrapAuditVolume(meter, reg.TenantFor, func(context.Context, core.AuditEvent) {})
 
 	emit(core.ContextWithTenant(t.Context(), "tenant-a"), core.AuditEvent{Type: "artifacts.searched"})
-	if meter.Allow("tenant-a", 1) {
+	if meterAllows(t, meter, "tenant-a", 1) {
 		t.Error("Allow(tenant-a, 1) = true after one event under tenant-a, want false")
 	}
-	if !meter.Allow("tenant-b", 1) {
+	if !meterAllows(t, meter, "tenant-b", 1) {
 		t.Error("Allow(tenant-b, 1) = false, want true: tenant-a's event must not count against tenant-b")
 	}
 }
@@ -124,14 +124,14 @@ func TestWrapAuditVolume_RecordsPerTenant(t *testing.T) {
 func TestWrapAuditVolume_ProductionResolver(t *testing.T) {
 	t.Parallel()
 	const bound = "bound-tenant"
-	meter := server.NewAuditVolumeMeter()
+	meter := newTestMeter()
 	reg := core.New(store.NewMemory(), bound, nil)
 	emit := wrapAuditVolume(meter, reg.TenantFor, nil)
 
 	emit(core.ContextWithTenant(t.Context(), "tenant-a"), core.AuditEvent{Type: "artifacts.searched"})
 	emit(t.Context(), core.AuditEvent{Type: "artifacts.searched"})
 	for _, tenant := range []string{"tenant-a", bound} {
-		if !meter.Allow(tenant, 2) || meter.Allow(tenant, 1) {
+		if !meterAllows(t, meter, tenant, 2) || meterAllows(t, meter, tenant, 1) {
 			t.Errorf("%s: want a count of exactly 1", tenant)
 		}
 	}
@@ -143,13 +143,13 @@ func TestWrapAuditVolume_ProductionResolver(t *testing.T) {
 // Spec: §4.7.8
 func TestWrapAuditVolume_NilBaseRecordsWithoutLimit(t *testing.T) {
 	t.Parallel()
-	meter := server.NewAuditVolumeMeter()
+	meter := newTestMeter()
 	reg := core.New(store.NewMemory(), "bound", nil)
 	emit := wrapAuditVolume(meter, reg.TenantFor, nil)
 	ctx := core.ContextWithTenant(t.Context(), "tenant-a")
 	emit(ctx, core.AuditEvent{Type: "artifacts.searched"})
 	emit(ctx, core.AuditEvent{Type: "artifacts.searched"})
-	if meter.Allow("tenant-a", 2) {
+	if meterAllows(t, meter, "tenant-a", 2) {
 		t.Error("Allow(tenant-a, 2) = true after two events, want false")
 	}
 }
@@ -162,7 +162,7 @@ func searchLabelAndMeter(t *testing.T, id layer.Identity, opts ...server.Option)
 	t.Helper()
 	const unrouted = "podium:unrouted"
 	sink := audit.NewMemory()
-	meter := server.NewAuditVolumeMeter()
+	meter := newTestMeter()
 	reg := core.New(store.NewMemory(), unrouted, nil)
 	reg.WithAudit(wrapAuditVolume(meter, reg.TenantFor, auditEmitterFor(sink, nil, nil)))
 	opts = append([]server.Option{
@@ -189,14 +189,17 @@ func searchLabelAndMeter(t *testing.T, id layer.Identity, opts ...server.Option)
 }
 
 // countedOnce reports whether meter holds exactly one event under tenant.
-func countedOnce(meter *server.AuditVolumeMeter, tenant string) bool {
-	return meter.Allow(tenant, 2) && !meter.Allow(tenant, 1)
+func countedOnce(t *testing.T, meter *server.AuditVolumeMeter, tenant string) bool {
+	t.Helper()
+	return meterAllows(t, meter, tenant, 2) && !meterAllows(t, meter, tenant, 1)
 }
 
 // auditEmitterFor labels a routed request's event with the routed tenant,
 // which is also the audit-volume meter key. An unrouted multi-tenant request,
-// anonymous or from an organization with no tenant, records no tenant while
-// the meter keys it under podium:unrouted (Decision 10 of proposal 0051).
+// anonymous or from an organization with no tenant, records no tenant and
+// counts against no tenant's audit volume: the meter does not count it under
+// the podium:unrouted binding, which no layer belongs to and which the shared
+// counts in the metadata store must never hold.
 //
 // Spec: §8.1, §6.3.1, §4.7.8
 func TestAuditEmitterFor_TenantLabelAndMeterKey(t *testing.T) {
@@ -218,8 +221,8 @@ func TestAuditEmitterFor_TenantLabelAndMeterKey(t *testing.T) {
 		wantMeter string
 	}{
 		{"routed", alice("acme.com"), []server.Option{server.WithTenantRouter(router, false)}, "acme", "acme"},
-		{"unrouted under a router", alice("globex.com"), []server.Option{server.WithTenantRouter(router, false)}, "", "podium:unrouted"},
-		{"anonymous under a router", layer.Identity{}, []server.Option{server.WithTenantRouter(router, false)}, "", "podium:unrouted"},
+		{"unrouted under a router", alice("globex.com"), []server.Option{server.WithTenantRouter(router, false)}, "", ""},
+		{"anonymous under a router", layer.Identity{}, []server.Option{server.WithTenantRouter(router, false)}, "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -227,7 +230,13 @@ func TestAuditEmitterFor_TenantLabelAndMeterKey(t *testing.T) {
 			if label != tc.wantLabel {
 				t.Errorf("record tenant = %q, want %q", label, tc.wantLabel)
 			}
-			if !countedOnce(meter, tc.wantMeter) {
+			if tc.wantMeter == "" {
+				if !meterAllows(t, meter, multiTenantUnrouted, 1) {
+					t.Errorf("meter counted an unrouted event under %q", multiTenantUnrouted)
+				}
+				return
+			}
+			if !countedOnce(t, meter, tc.wantMeter) {
 				t.Errorf("meter did not count the event under %q", tc.wantMeter)
 			}
 		})

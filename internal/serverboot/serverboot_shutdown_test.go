@@ -29,7 +29,7 @@ func TestServeUntilShutdown_GracefulOnCancel(t *testing.T) {
 	srv := &http.Server{Handler: http.NewServeMux()}
 	ctx, cancel := context.WithCancel(context.Background())
 	errc := make(chan error, 1)
-	go func() { errc <- serveUntilShutdown(ctx, func() {}, srv, ln, defaultShutdownTimeout) }()
+	go func() { errc <- serveUntilShutdown(ctx, func() {}, srv, ln, defaultShutdownTimeout, nil) }()
 	if !dialOK(addr, 2*time.Second) {
 		t.Fatal("server did not start listening")
 	}
@@ -55,7 +55,7 @@ func TestServeUntilShutdown_ReturnsServeError(t *testing.T) {
 	}
 	_ = ln.Close() // Serve returns immediately on a closed listener.
 	srv := &http.Server{Handler: http.NewServeMux()}
-	if err := serveUntilShutdown(context.Background(), func() {}, srv, ln, defaultShutdownTimeout); err == nil {
+	if err := serveUntilShutdown(context.Background(), func() {}, srv, ln, defaultShutdownTimeout, nil); err == nil {
 		t.Error("want an error from a listener that cannot accept, got nil")
 	}
 }

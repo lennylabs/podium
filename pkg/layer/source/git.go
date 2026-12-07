@@ -156,8 +156,14 @@ func readSnapshotTree(ctx context.Context, repo *git.Repository, cfg LayerConfig
 	if err != nil {
 		return plumbing.ZeroHash, nil, fmt.Errorf("%w: tree %q: %v", ErrSourceUnreachable, hash, err)
 	}
-	if cfg.Root != "" {
-		tree, err = tree.Tree(strings.TrimPrefix(cfg.Root, "/"))
+	// A root names its subpath with the leading and trailing / characters
+	// removed, the form the layer subject name is built from (§4.7.6) and the
+	// one `podium attest --commit` reads, so root: artifacts/ in the §4.6
+	// config schema narrows the snapshot as root: artifacts does. No further
+	// normalization applies: a root with an empty or a "." segment names no
+	// directory here, as it names no layer subject.
+	if sub := strings.Trim(cfg.Root, "/"); sub != "" {
+		tree, err = tree.Tree(sub)
 		if err != nil {
 			return plumbing.ZeroHash, nil, fmt.Errorf("%w: subtree %q: %v", ErrSourceUnreachable, cfg.Root, err)
 		}

@@ -399,6 +399,56 @@ func TestGit_RootNarrowsToSubtree(t *testing.T) {
 	}
 }
 
+// Spec: §4.6, §4.7.6 — a root names the subpath with its leading and trailing
+// / characters removed, the form the layer subject name is built from, so the
+// root: artifacts/ of the §4.6 config schema narrows the snapshot as
+// root: artifacts does. No further normalization applies: a root that then
+// holds an empty or a "." segment names no directory of the tree, as it names
+// no layer subject that `podium attest` writes.
+func TestGit_RootIgnoresLeadingAndTrailingSlashes(t *testing.T) {
+	t.Parallel()
+	url, cleanup := repoFactory(t, map[string]string{
+		"top.txt":                     "outside",
+		"shared/x/ARTIFACT.md":        "---\ntype: agent\nversion: 1.0.0\n---\n\n",
+		"shared/nested/y/ARTIFACT.md": "---\ntype: agent\nversion: 1.0.0\n---\n\n",
+	})
+	defer cleanup()
+
+	for _, tc := range []struct {
+		root, want string
+	}{
+		{root: "shared/", want: "x/ARTIFACT.md"},
+		{root: "/shared/", want: "x/ARTIFACT.md"},
+		{root: "/shared", want: "x/ARTIFACT.md"},
+		{root: "shared//", want: "x/ARTIFACT.md"},
+		{root: "shared/nested/", want: "y/ARTIFACT.md"},
+		{root: "/", want: "top.txt"},
+	} {
+		t.Run(tc.root, func(t *testing.T) {
+			snap, err := (source.Git{}).Snapshot(context.Background(), source.LayerConfig{
+				Repo: url, Ref: "master", Root: tc.root,
+			})
+			if err != nil {
+				t.Fatalf("Snapshot(root=%q): %v", tc.root, err)
+			}
+			if _, err := fs.ReadFile(snap.Files, tc.want); err != nil {
+				t.Errorf("root=%q: read %s: %v", tc.root, tc.want, err)
+			}
+		})
+	}
+
+	for _, root := range []string{"shared//nested", "./shared", "shared/./nested"} {
+		t.Run(root, func(t *testing.T) {
+			_, err := (source.Git{}).Snapshot(context.Background(), source.LayerConfig{
+				Repo: url, Ref: "master", Root: root,
+			})
+			if !errors.Is(err, source.ErrSourceUnreachable) {
+				t.Errorf("Snapshot(root=%q) = %v, want ErrSourceUnreachable", root, err)
+			}
+		})
+	}
+}
+
 // closedPortAddr returns a loopback host:port that refuses connections. The
 // listener that reserved the port is closed before the address is returned.
 func closedPortAddr(t *testing.T) string {

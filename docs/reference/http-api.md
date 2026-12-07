@@ -1807,6 +1807,8 @@ An artifact whose `ARTIFACT.md` or `SKILL.md` frontmatter does not parse is reje
 | `409 ingest.immutable_violation` | The cycle accepted no artifact, classified none unchanged, and has a same-version conflict. `details.conflicts` carries the entries the `conflicts` field describes. |
 | `422 ingest.lint_failed` | The cycle accepted no artifact, classified none unchanged, and has a lint failure and no conflict. |
 | `422 ingest.attestation_*` | The layer's [trust policy](../signing-and-attestation/registry/ingest) refused the cycle under `require`, or the policy is invalid. The envelope carries the refusal's `details`, and the cycle stored and removed nothing. The [error codes](error-codes#attestation-codes) list each code. |
+| `429 quota.audit_volume_exceeded` | The layer's tenant spent its daily audit-volume cap across every replica. The cycle does not run until the UTC day changes. |
+| `503 registry.unavailable` | The registry could not read the tenant's shared audit-volume count, so the cycle did not run. The envelope carries the `trace_id` under which the registry log records the store's error. |
 
 Neither the `409` nor the `422` envelope carries a `rejected` array, so it reports none of the cycle's other drops and no `details`.
 
@@ -2189,6 +2191,7 @@ GET /v1/quota
 **Notes.**
 
 - A change made through `PATCH /v1/admin/tenants/{id}` applies from the tenant's next request. A changed rate does not refill the tenant's unspent allowance.
+- Each replica enforces `search_qps` and `materialize_rate` on the requests it serves, so a deployment of N replicas admits up to N times each rate. `audit_volume_per_day` is enforced against one count shared by every replica. [Quotas across replicas](../deployment/modes/clustered#quotas-across-replicas) describes both.
 - Each item of a bulk load (`POST /v1/artifacts:batchLoad`) counts against the materialization rate. The [bulk-load section](#load_artifacts-bulk) describes how a refused item is reported.
 
 ---
@@ -2705,13 +2708,26 @@ Reports readiness for load-balancer rotation.
 GET /readyz
 ```
 
-**Response.** `{ "mode": "ready" | "read_only" | "not_ready", "replication_lag_seconds": <n> }`.
+**Response.** `{ "mode": "ready" | "read_only" | "degraded" | "not_ready", "replication_lag_seconds": <n>, "degraded": ["object_store"] }`.
 
-| `mode` | Status | Meaning |
-|:--|:--|:--|
-| `ready` | `200` | The registry stays in rotation. |
-| `read_only` | `200` | The registry stays in rotation. |
-| `not_ready` | `503` | A dependency probe is failing. |
+Each request runs two probes concurrently: a read of the metadata store, and, when an object store is configured, a read of an object that need not exist. Each probe has its own deadline of 2 seconds. A probe that returns an error, or that has not answered when the deadline passes, has failed, so the endpoint answers within about 2 seconds whatever a dependency does. A probe runs at most once at a time: a request that arrives while a probe is still running waits for that run until its own deadline rather than starting another, so a dependency that never answers holds one connection however often the endpoint is checked. The first row of the table below that applies selects the mode.
+
+| `mode` | Status | Condition | Meaning |
+|:--|:--|:--|:--|
+| `not_ready` | `503` | The registry is draining for a stop, or the metadata-store probe failed. | The registry is leaving rotation, or cannot answer catalog requests, and a load balancer takes it out of rotation. |
+| `read_only` | `200` | The registry is in [read-only mode](#read-only-mode). | The registry stays in rotation to serve reads and refuses writes. |
+| `degraded` | `200` | The object-store probe failed. | The registry stays in rotation. Searches, full loads of artifacts whose bundled resources are all inline and whose manifest document is within the 256 KiB inline cutoff, HEAD revalidations, and conditional GETs whose `If-None-Match` matches succeed. A load that needs object storage fails with `registry.unavailable`. |
+| `ready` | `200` | Otherwise. | The registry stays in rotation. |
+
+After its first stop signal, the registry answers `not_ready` with `503` for `PODIUM_SHUTDOWN_DRAIN_DELAY` ahead of every probe result. It runs no probe and no replication-lag read then, so the body carries `replication_lag_seconds: 0` and no `degraded` member. It keeps serving every other request and sends `Connection: close` on each response, so a load balancer takes it out of rotation before it stops accepting connections. `/healthz` answers as before during the delay. [Shutdown](configuration#shutdown) describes the stop.
+
+`replication_lag_seconds` is the observed replication lag, `0` with no read replica. `degraded` names each failed dependency that the registry serves through. `object_store` is the only such dependency. The list appears in every mode, so a `read_only` or `not_ready` body names a failed object store as well, and the body carries no `degraded` member when the object-store probe succeeded or no object store is configured.
+
+The endpoint probes no other dependency. A failure of the vector backend, the embedding provider, the identity provider, an audit destination, an outbound webhook receiver, or a Git provider leaves the mode unchanged.
+
+A replica whose own path to the object store fails while other replicas reach it also reports `degraded` and stays in rotation, and it refuses the loads that need object storage. The registry cannot tell that case from an outage of the shared object store, which fails every replica at once. A load balancer that matches the response body can take a `degraded` replica out of rotation.
+
+Give the health check of a load balancer or a Kubernetes readiness probe a timeout above 2 seconds. A failing object-store probe can take the whole deadline, because the S3 client retries a refused connection and an object store that stops answering never replies, so a shorter timeout gives up on the request and every replica leaves rotation together. The Helm chart's readiness probe allows 3 seconds.
 
 ---
 

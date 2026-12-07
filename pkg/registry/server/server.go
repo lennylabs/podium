@@ -120,11 +120,21 @@ type Server struct {
 	// and /readyz consult it. Optional; nil leaves both endpoints
 	// reporting "ready".
 	mode *ModeTracker
-	// readiness holds the §13.9 dependency probes /readyz runs at
-	// request time (metadata store, object storage). A failing probe
-	// downgrades /readyz to not_ready (503). Empty leaves /readyz
-	// reporting ready / read_only from the mode tracker alone.
-	readiness []ReadinessCheck
+	// storeReadiness is the §13.9 metadata-store probe /readyz runs at
+	// request time; its failure reports not_ready (503). Nil skips it.
+	storeReadiness ReadinessCheck
+	// degradingReadiness holds the §13.9 probes of dependencies the
+	// registry serves through (the object store); a failure reports
+	// degraded (200) and names the dependency in the body's degraded list.
+	degradingReadiness []namedReadinessCheck
+	// storeFlight and lagFlight hold the metadata-store probe and the
+	// replication-lag read to one call in flight each (readiness_flight.go).
+	storeFlight flight[error]
+	lagFlight   flight[int]
+	// draining reports the §13.12 drain delay that precedes a shutdown.
+	// While it reports true, /readyz answers not_ready (503) and runs no
+	// probe. Nil never drains.
+	draining func() bool
 	// lag reports the §13.2.1 observed replication lag in seconds for
 	// /readyz and the X-Podium-Read-Only-Lag-Seconds header. Nil
 	// reports 0 (the genuine value for a standalone deployment with
@@ -144,17 +154,6 @@ type Server struct {
 	latency LatencyObserver
 }
 
-// readyProbeTimeout bounds the §13.9 dependency probes so a hung
-// metadata-store or object-store call can never block the /readyz
-// handler past this deadline.
-const readyProbeTimeout = 2 * time.Second
-
-// ReadinessCheck probes one dependency for §13.9 readiness. It returns
-// nil when the dependency is reachable and a non-nil error describing
-// the outage otherwise. Checks must honor ctx cancellation so /readyz
-// stays bounded.
-type ReadinessCheck func(ctx context.Context) error
-
 // LagReporter returns the §13.2.1 observed replication lag in seconds.
 // A standalone deployment with no replica reports 0; a standard
 // deployment wires a reporter backed by the replica's replay
@@ -165,14 +164,6 @@ type LagReporter func(ctx context.Context) int
 // /readyz reflect the read-only / ready state.
 func WithMode(m *ModeTracker) Option {
 	return func(s *Server) { s.mode = m }
-}
-
-// WithReadinessChecks installs the §13.9 dependency probes consulted by
-// /readyz. Each check pings one dependency (the metadata store, object
-// storage); any failing check makes /readyz report not_ready and answer
-// 503 so a load balancer pulls the registry out of rotation.
-func WithReadinessChecks(checks ...ReadinessCheck) Option {
-	return func(s *Server) { s.readiness = append(s.readiness, checks...) }
 }
 
 // WithLagReporter installs the §13.2.1 replication-lag source threaded
@@ -853,51 +844,6 @@ func (s *Server) modeBanner() string {
 		return "read_only"
 	}
 	return "ready"
-}
-
-// ReadyResponse describes /readyz output (§13.9).
-type ReadyResponse struct {
-	Mode               string `json:"mode"`
-	ReplicationLagSecs int    `json:"replication_lag_seconds"`
-}
-
-// handleReady answers /readyz per §13.9. The status code follows
-// load-balancer conventions: ready / read_only return 200 (the
-// registry stays in rotation), not_ready returns 503. The body
-// always carries the observed replication lag in seconds (0 for a
-// standalone deployment with no replica).
-func (s *Server) handleReady(w http.ResponseWriter, r *http.Request) {
-	ctx, cancel := context.WithTimeout(r.Context(), readyProbeTimeout)
-	defer cancel()
-	mode := s.readyMode(ctx)
-	resp := ReadyResponse{Mode: mode, ReplicationLagSecs: s.replicationLagSeconds(ctx)}
-	status := http.StatusOK
-	if mode == "not_ready" {
-		status = http.StatusServiceUnavailable
-	}
-	writeJSON(w, status, resp)
-}
-
-// readyMode computes the §13.9 /readyz state, which the spec restricts
-// to ready, read_only, or not_ready (public mode is a /healthz signal,
-// not a readiness state, so it is intentionally absent here). The
-// precedence is: not_ready when any §13.9 dependency probe fails (a hard
-// outage takes the registry out of rotation), then read_only when the
-// §13.2.1 tracker has flipped (degraded but still serving reads), then
-// ready.
-func (s *Server) readyMode(ctx context.Context) string {
-	for _, check := range s.readiness {
-		if check == nil {
-			continue
-		}
-		if err := check(ctx); err != nil {
-			return ModeNotReady.String()
-		}
-	}
-	if s.mode != nil && s.mode.Get() == ModeReadOnly {
-		return ModeReadOnly.String()
-	}
-	return ModeReady.String()
 }
 
 // replicationLagSeconds returns the §13.2.1 observed replication lag.

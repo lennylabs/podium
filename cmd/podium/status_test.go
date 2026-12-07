@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Spec: §13.2.2 — `podium status` surfaces the registry's mode
@@ -47,6 +48,98 @@ func TestStatus_SurfacesReadOnlyMode(t *testing.T) {
 	})
 	if !strings.Contains(out, "registry mode:      read_only") {
 		t.Errorf("status output missing read_only marker:\n%s", out)
+	}
+}
+
+// statusAgainst runs `podium status` against a stub whose /healthz answers
+// ready and whose /readyz answers readyStatus with readyBody.
+func statusAgainst(t *testing.T, readyStatus int, readyBody string) string {
+	t.Helper()
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/healthz":
+			_, _ = w.Write([]byte(`{"mode":"ready"}`))
+		case "/readyz":
+			w.WriteHeader(readyStatus)
+			_, _ = w.Write([]byte(readyBody))
+		default:
+			_, _ = w.Write([]byte(`{}`))
+		}
+	}))
+	defer ts.Close()
+	t.Setenv("PODIUM_REGISTRY", ts.URL)
+	return captureStdout(t, func() {
+		if rc := statusCmd(nil); rc != 0 {
+			t.Errorf("rc = %d, want 0", rc)
+		}
+	})
+}
+
+// Spec: §13.9 — `podium status` prints the /readyz mode followed by the
+// names in its degraded list, beside the /healthz mode.
+func TestStatus_PrintsDegradedReadiness(t *testing.T) {
+	out := statusAgainst(t, http.StatusOK, `{"mode":"degraded","replication_lag_seconds":0,"degraded":["object_store"]}`)
+	if !strings.Contains(out, "readiness:          degraded (object_store)\n") {
+		t.Errorf("status output missing the degraded readiness line:\n%s", out)
+	}
+	if !strings.Contains(out, "registry mode:      ready") {
+		t.Errorf("status output missing the /healthz mode:\n%s", out)
+	}
+}
+
+// Spec: §13.9 — a ready registry prints its readiness mode with no list,
+// and a not_ready answer prints not_ready.
+func TestStatus_PrintsReadyAndNotReadyReadiness(t *testing.T) {
+	if out := statusAgainst(t, http.StatusOK, `{"mode":"ready","replication_lag_seconds":0}`); !strings.Contains(out, "readiness:          ready\n") {
+		t.Errorf("ready: status output missing readiness line:\n%s", out)
+	}
+	if out := statusAgainst(t, http.StatusServiceUnavailable, `{"mode":"not_ready","replication_lag_seconds":0}`); !strings.Contains(out, "readiness:          not_ready\n") {
+		t.Errorf("not_ready: status output missing readiness line:\n%s", out)
+	}
+}
+
+// Spec: §13.9 — a /readyz answer without a body the command can read
+// prints the HTTP status in place of the mode.
+func TestStatus_PrintsReadinessStatusWithoutABody(t *testing.T) {
+	out := statusAgainst(t, http.StatusBadGateway, `<html>bad gateway</html>`)
+	if !strings.Contains(out, "readiness:          HTTP 502\n") {
+		t.Errorf("status output missing the HTTP status readiness line:\n%s", out)
+	}
+}
+
+// Spec: §13.9 — the /readyz probe has its own budget, so a slow /healthz
+// followed by a degraded /readyz that takes the whole 2-second probe
+// deadline still prints the readiness line.
+func TestStatus_ReadinessHasItsOwnBudget(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/healthz":
+			time.Sleep(1200 * time.Millisecond)
+			_, _ = w.Write([]byte(`{"mode":"ready"}`))
+		case "/readyz":
+			time.Sleep(2 * time.Second)
+			_, _ = w.Write([]byte(`{"mode":"degraded","replication_lag_seconds":0,"degraded":["object_store"]}`))
+		default:
+			_, _ = w.Write([]byte(`{}`))
+		}
+	}))
+	defer ts.Close()
+	t.Setenv("PODIUM_REGISTRY", ts.URL)
+	out := captureStdout(t, func() { _ = statusCmd(nil) })
+	if !strings.Contains(out, "readiness:          degraded (object_store)\n") {
+		t.Errorf("status output lacks the readiness line after a slow /healthz:\n%s", out)
+	}
+}
+
+// Spec: §13.9 — an unreachable registry prints no readiness line; the
+// reachability line reports the failure.
+func TestStatus_UnreachableRegistryPrintsNoReadiness(t *testing.T) {
+	t.Setenv("PODIUM_REGISTRY", "http://127.0.0.1:1")
+	out := captureStdout(t, func() { _ = statusCmd(nil) })
+	if strings.Contains(out, "readiness:") {
+		t.Errorf("status output carries a readiness line for an unreachable registry:\n%s", out)
 	}
 }
 

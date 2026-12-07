@@ -2,7 +2,9 @@ package integration
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http/httptest"
 	"os/exec"
 	"testing"
@@ -15,11 +17,12 @@ import (
 
 // healthToolResult mirrors the §13.9 health tool payload on the wire.
 type healthToolResult struct {
-	Registry           string `json:"registry"`
-	Connected          bool   `json:"connected"`
-	Mode               string `json:"mode"`
-	CacheSize          int    `json:"cache_size"`
-	LastSuccessfulCall string `json:"last_successful_call"`
+	Registry           string   `json:"registry"`
+	Connected          bool     `json:"connected"`
+	Mode               string   `json:"mode"`
+	Degraded           []string `json:"degraded"`
+	CacheSize          int      `json:"cache_size"`
+	LastSuccessfulCall string   `json:"last_successful_call"`
 }
 
 // runHealthTool drives the real podium-mcp binary through a single
@@ -116,6 +119,29 @@ func TestPodiumMCP_HealthToolReportsPublicMode(t *testing.T) {
 	}
 	if !res.Connected {
 		t.Errorf("connected = false, want true (public registry answered)")
+	}
+}
+
+// Spec: §13.9 — against a registry whose object-store probe fails, the
+// real podium-mcp binary reports mode degraded, connected, with the
+// registry's degraded list naming object_store.
+func TestPodiumMCP_HealthToolReportsDegraded(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	srv, err := server.NewFromFilesystem(dir, server.WithDegradingReadiness(server.DependencyObjectStore,
+		func(context.Context) error { return errors.New("object store unreachable") }))
+	if err != nil {
+		t.Fatalf("server.NewFromFilesystem: %v", err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+
+	res := runHealthTool(t, ts.URL)
+	if res.Mode != "degraded" || !res.Connected {
+		t.Fatalf("health = (%q, connected %v), want (degraded, true)", res.Mode, res.Connected)
+	}
+	if len(res.Degraded) != 1 || res.Degraded[0] != "object_store" {
+		t.Errorf("degraded = %v, want [object_store]", res.Degraded)
 	}
 }
 
