@@ -16708,7 +16708,7 @@ release prep commit, because an untagged build reports the previous
 release's version in `X-Podium-Client` and a minimum equal to the release
 being prepared would refuse the `podium-mcp` built from the same source.
 On a build whose `podium version` prints a version below `0.8.0`, such as
-an untagged build of `main` (`v0.7.0-<n>-g<commit>`), the built-in `mcp`
+an untagged build of `main` (`0.7.0+<n>.g<commit>`), the built-in `mcp`
 minimum is absent, so the step 2 refusal of `mcp` 0.7.0, the step 5 refusal
 of `mcp=0.7.0`, and the `mcp=0.8.0` entry of the step 5 `config show` line
 do not apply. Record those three checks as skipped for such a build. The
@@ -16789,7 +16789,7 @@ starts step 5 expects to be refused, and 127.0.0.1:8628 for a stub.
    done
    A1=$(wc -l < "$WORK/audit.log")
    echo "audit lines added by refusals: $((A1 - A0))"
-   for V in 'name=cli&version=0.9.0' 'name=cli&version=0.9.0+build.7' 'name=cli&version=vv0.1.0' 'name=cli' \
+   for V in 'name=cli&version=0.9.0' 'name=cli&version=0.9.0%2Bbuild.7' 'name=cli&version=vv0.1.0' 'name=cli' \
             'name=sdk&version=0.1.0' 'name=other&version=0.1.0' 'name=CLI&version=0.1.0'; do
      printf '%s -> ' "$V"; probe "$V" "$BAD"
    done
@@ -16811,8 +16811,9 @@ starts step 5 expects to be refused, and 127.0.0.1:8628 for a stub.
    runs before the registry verifies the token. The audit line count does
    not move (`audit lines added by refusals: 0`). The seven admitted values,
    which are the minimum itself, the minimum with build metadata, a version
-   with two leading `v` characters, which does not parse, no `version`, a name with no minimum, another
-   name, and `CLI`, which is compared exactly and is not `cli`, each print
+   with two leading `v` characters (it does not parse), no `version`, a name
+   with no minimum, another name, and `CLI`, which is compared exactly and is
+   not `cli`, each print
    `401 {"code": "auth.untrusted_runtime", ...}`, as does the request with no
    header: they pass the floor and reach authentication, which refuses the
    token. The log holds exactly three `client floor` lines, one per refusal,
