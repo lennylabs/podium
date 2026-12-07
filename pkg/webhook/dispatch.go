@@ -1,0 +1,211 @@
+package webhook
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log"
+	"time"
+
+	"github.com/lennylabs/podium/pkg/store"
+)
+
+// Run is the replica's dispatcher. It makes a pass when woken and every
+// poll interval until ctx ends: it expands stored event records, forms the
+// batches of closed debounce windows, and claims due delivery records for
+// the free attempt slots. The registry passes a context that ends when its
+// shutdown begins, so a stopping replica expands, forms, and claims nothing
+// more, while the attempts it claimed run under Ctx (§13.12).
+//
+// Spec: §7.3.2 (Expansion, Delivery), §13.12 (Shutdown)
+func (w *Worker) Run(ctx context.Context) {
+	w.init()
+	ticker := time.NewTicker(w.pollInterval())
+	defer ticker.Stop()
+	for {
+		w.Pass(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		case <-w.wake:
+		}
+	}
+}
+
+// Pass runs one dispatcher pass. It is exported for tests that drive the
+// dispatcher step by step; Run calls it.
+func (w *Worker) Pass(ctx context.Context) {
+	w.init()
+	if ctx.Err() != nil {
+		return
+	}
+	if err := w.expand(ctx); err != nil && ctx.Err() == nil {
+		log.Printf("webhook: expand event records: %v", err)
+	}
+	if err := w.formBatches(ctx); err != nil && ctx.Err() == nil {
+		log.Printf("webhook: form debounce batches: %v", err)
+	}
+	if err := w.claim(ctx); err != nil && ctx.Err() == nil {
+		log.Printf("webhook: claim deliveries: %v", err)
+	}
+}
+
+// expand expands one page of event records, one transaction per tenant. A
+// full page wakes the next pass at once.
+func (w *Worker) expand(ctx context.Context) error {
+	refs, err := w.Store.ListWebhookEvents(ctx, eventPage)
+	if err != nil {
+		return err
+	}
+	var tenants []string
+	byTenant := map[string][]string{}
+	for _, r := range refs {
+		if _, seen := byTenant[r.TenantID]; !seen {
+			tenants = append(tenants, r.TenantID)
+		}
+		byTenant[r.TenantID] = append(byTenant[r.TenantID], r.ID)
+	}
+	for _, t := range tenants {
+		if _, err := w.Store.ExpandWebhookEvents(ctx, t, byTenant[t]); err != nil {
+			return err
+		}
+	}
+	if len(refs) == eventPage {
+		w.Wake()
+	}
+	return nil
+}
+
+// formBatches forms the batch of every closed window: it gathers the
+// receiver's window records, and commits the batch in place of them, or
+// removes them without a batch when the receiver is gone or disabled.
+//
+// Spec: §7.3.2 (Per-receiver debounce window)
+func (w *Worker) formBatches(ctx context.Context) error {
+	now := w.now()
+	windows, err := w.Store.DueWebhookWindows(ctx, now)
+	if err != nil {
+		return err
+	}
+	for _, win := range windows {
+		recs, err := w.Store.WebhookWindowRecords(ctx, win.TenantID, win.ReceiverID)
+		if err != nil {
+			return err
+		}
+		if len(recs) == 0 {
+			continue
+		}
+		ids := make([]string, len(recs))
+		for i, r := range recs {
+			ids[i] = r.ID
+		}
+		var batch *store.WebhookDelivery
+		r, err := w.Store.GetWebhookReceiver(ctx, win.TenantID, win.ReceiverID)
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+		case err != nil:
+			return err
+		case !r.Disabled:
+			b, err := buildBatch(win.TenantID, win.ReceiverID, recs, now)
+			if err != nil {
+				return err
+			}
+			batch = &b
+		}
+		if _, err := w.Store.CommitWebhookBatch(ctx, win.TenantID, win.ReceiverID, ids, batch); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// claim claims due records for the free attempt slots and starts an attempt
+// for each.
+func (w *Worker) claim(ctx context.Context) error {
+	free := cap(w.sem) - len(w.sem)
+	if free <= 0 {
+		return nil
+	}
+	now := w.now()
+	claimed, err := w.Store.ClaimWebhookDeliveries(ctx, now, now.Add(2*w.attemptTimeout()), free)
+	if err != nil {
+		return err
+	}
+	for _, d := range claimed {
+		w.sem <- struct{}{}
+		d := d
+		run := func() {
+			defer func() { <-w.sem }()
+			w.attempt(d)
+		}
+		if w.Go == nil {
+			go run()
+			continue
+		}
+		if !w.Go("webhook delivery", run) {
+			<-w.sem
+			log.Printf("webhook: delivery %s of %s (trace %s) to receiver %s not started: the registry stopped; it is attempted again once its claim lapses",
+				d.ID, d.EventType, traceOf(d.Body), d.ReceiverID)
+		}
+	}
+	return nil
+}
+
+// attempt makes one attempt of d and records its outcome, unless the
+// shutdown deadline cut it, in which case it writes nothing and its claim
+// lapses.
+//
+// Spec: §7.3.2 (Delivery), §13.12 (Shutdown)
+func (w *Worker) attempt(d store.WebhookDelivery) {
+	ctx := w.lifecycle()
+	r, err := w.Store.GetWebhookReceiver(ctx, d.TenantID, d.ReceiverID)
+	switch {
+	case errors.Is(err, store.ErrNotFound) || (err == nil && r.Disabled):
+		// A record whose receiver is deleted or disabled is removed without
+		// a delivery.
+		w.finish(ctx, d, nil)
+		return
+	case err != nil:
+		if ctx.Err() == nil {
+			log.Printf("webhook: delivery %s to receiver %s: read the receiver: %v", d.ID, d.ReceiverID, err)
+		}
+		return
+	}
+	actx, cancel := context.WithTimeout(ctx, w.attemptTimeout())
+	sendErr := w.postOnce(actx, r, d)
+	cancel()
+	if ctx.Err() != nil {
+		log.Printf("webhook: delivery %s of %s (trace %s) to receiver %s stopped at the shutdown deadline before it finished; it is attempted again once its claim lapses",
+			d.ID, d.EventType, traceOf(d.Body), d.ReceiverID)
+		return
+	}
+	now := w.now()
+	backoff := w.backoff()
+	switch {
+	case sendErr == nil:
+		w.finish(ctx, d, &store.WebhookOutcome{Success: true, At: now})
+	case errors.Is(sendErr, ErrUnreachable) && d.Attempts < len(backoff):
+		if _, err := w.Store.RescheduleWebhookDelivery(ctx, d, now.Add(backoff[d.Attempts])); err != nil {
+			log.Printf("webhook: delivery %s: reschedule: %v", d.ID, err)
+		}
+	default:
+		log.Printf("webhook: delivery %s of %s (trace %s) to receiver %s failed: %v", d.ID, d.EventType, traceOf(d.Body), d.ReceiverID, sendErr)
+		w.finish(ctx, d, &store.WebhookOutcome{At: now, MaxFailures: w.maxFailures()})
+	}
+}
+
+func (w *Worker) finish(ctx context.Context, d store.WebhookDelivery, outcome *store.WebhookOutcome) {
+	if _, err := w.Store.FinishWebhookDelivery(ctx, d, outcome); err != nil && ctx.Err() == nil {
+		log.Printf("webhook: delivery %s: finish: %v", d.ID, err)
+	}
+}
+
+// traceOf reads the trace_id of a stored body for a log line.
+func traceOf(body []byte) string {
+	var b struct {
+		TraceID string `json:"trace_id"`
+	}
+	_ = json.Unmarshal(body, &b)
+	return b.TraceID
+}

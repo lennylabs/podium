@@ -9,13 +9,14 @@ import (
 	"testing"
 
 	"github.com/lennylabs/podium/pkg/registry/server"
+	"github.com/lennylabs/podium/pkg/store"
 	"github.com/lennylabs/podium/pkg/webhook"
 )
 
 func setupWebhook(t *testing.T, id string) (*server.Server, string, func()) {
 	t.Helper()
-	wstore := webhook.NewMemoryStore()
-	_ = wstore.Put(context.Background(), webhook.Receiver{
+	wstore := store.NewMemory()
+	_ = wstore.CreateWebhookReceiver(context.Background(), store.WebhookReceiver{
 		ID: id, TenantID: "default",
 		URL: "https://example.test/" + id, Secret: "shh",
 		EventFilter: []string{"artifact.published"},

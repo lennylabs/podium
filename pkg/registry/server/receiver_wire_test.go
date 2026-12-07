@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/lennylabs/podium/pkg/registry/server"
+	"github.com/lennylabs/podium/pkg/store"
 	"github.com/lennylabs/podium/pkg/webhook"
 )
 
@@ -136,7 +137,7 @@ func getReceiver(t *testing.T, base, id string) map[string]json.RawMessage {
 // creating response alone.
 func TestReceiverWire_NamesTheSpecMembersOnEveryPath(t *testing.T) {
 	t.Parallel()
-	wstore := webhook.NewMemoryStore()
+	wstore := store.NewMemory()
 	worker := &webhook.Worker{Store: wstore, HTTPClient: http.DefaultClient}
 	_, ts := bootWebhookRegistry(t, server.WithWebhooks(worker))
 	t.Cleanup(ts.Close)
@@ -186,12 +187,12 @@ func TestReceiverWire_NamesTheSpecMembersOnEveryPath(t *testing.T) {
 	// this proposal does not stage, so the departure from a byte-for-byte
 	// replay is recorded under the proposal's TEST-4 and the store read-back
 	// below measures what the round trip does write.
-	stored, err := wstore.Get(context.Background(), "default", id)
+	stored, err := wstore.GetWebhookReceiver(context.Background(), "default", id)
 	if err != nil {
 		t.Fatalf("read the receiver back out of the store: %v", err)
 	}
 	stored.FailureCount = 7
-	if err := wstore.Put(context.Background(), stored); err != nil {
+	if err := wstore.CreateWebhookReceiver(context.Background(), stored); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
 	update := map[string]json.RawMessage{}
@@ -219,7 +220,7 @@ func TestReceiverWire_NamesTheSpecMembersOnEveryPath(t *testing.T) {
 	// minted secret survives because the body named none. The failure budget is
 	// cleared because the read-back carries "disabled": false and re-enabling
 	// resets the counter, which is behaviour this step leaves unchanged.
-	after, err := wstore.Get(context.Background(), "default", id)
+	after, err := wstore.GetWebhookReceiver(context.Background(), "default", id)
 	if err != nil {
 		t.Fatalf("read the receiver back out of the store: %v", err)
 	}
@@ -235,7 +236,7 @@ func TestReceiverWire_NamesTheSpecMembersOnEveryPath(t *testing.T) {
 // key, and the response reports the rotated value under the mask.
 func TestReceiverWire_UpdateRotatesTheSecretWhenTheBodyNamesANewOne(t *testing.T) {
 	t.Parallel()
-	wstore := webhook.NewMemoryStore()
+	wstore := store.NewMemory()
 	worker := &webhook.Worker{Store: wstore, HTTPClient: http.DefaultClient}
 	_, ts := bootWebhookRegistry(t, server.WithWebhooks(worker))
 	t.Cleanup(ts.Close)
@@ -253,7 +254,7 @@ func TestReceiverWire_UpdateRotatesTheSecretWhenTheBodyNamesANewOne(t *testing.T
 	if got := receiverString(t, receiverObject(t, body), "secret"); got != "***" {
 		t.Errorf("update secret = %q, want the masked value", got)
 	}
-	stored, err := wstore.Get(context.Background(), "default", id)
+	stored, err := wstore.GetWebhookReceiver(context.Background(), "default", id)
 	if err != nil {
 		t.Fatalf("read the receiver back out of the store: %v", err)
 	}
@@ -267,24 +268,24 @@ func TestReceiverWire_UpdateRotatesTheSecretWhenTheBodyNamesANewOne(t *testing.T
 // keeps applying the fields the body carries.
 func TestReceiverWire_ReEnableClearsTheFailureCount(t *testing.T) {
 	t.Parallel()
-	wstore := webhook.NewMemoryStore()
+	wstore := store.NewMemory()
 	worker := &webhook.Worker{Store: wstore, HTTPClient: http.DefaultClient}
 	_, ts := bootWebhookRegistry(t, server.WithWebhooks(worker))
 	t.Cleanup(ts.Close)
 
 	ctx := context.Background()
-	rec := webhook.Receiver{
+	rec := store.WebhookReceiver{
 		ID: "wh-disabled", TenantID: "default", URL: "https://example.test/receiver",
 		Secret: "k", Disabled: true, FailureCount: 31,
 	}
-	if err := wstore.Put(ctx, rec); err != nil {
+	if err := wstore.CreateWebhookReceiver(ctx, rec); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
 	resp, body := mustPut(t, ts.URL, "/v1/webhooks/wh-disabled", map[string]any{"disabled": false})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("PUT status = %d: %s", resp.StatusCode, body)
 	}
-	stored, err := wstore.Get(ctx, "default", "wh-disabled")
+	stored, err := wstore.GetWebhookReceiver(ctx, "default", "wh-disabled")
 	if err != nil {
 		t.Fatalf("Get: %v", err)
 	}
@@ -303,7 +304,7 @@ func TestReceiverWire_ReEnableClearsTheFailureCount(t *testing.T) {
 // path, and the object still carries no tenant identifier.
 func TestReceiverWire_OmitsDebounceWhenTheReceiverSetsNone(t *testing.T) {
 	t.Parallel()
-	worker := &webhook.Worker{Store: webhook.NewMemoryStore(), HTTPClient: http.DefaultClient}
+	worker := &webhook.Worker{Store: store.NewMemory(), HTTPClient: http.DefaultClient}
 	_, ts := bootWebhookRegistry(t, server.WithWebhooks(worker))
 	t.Cleanup(ts.Close)
 
@@ -347,12 +348,12 @@ func TestReceiverWire_StoredOffsetTimestampsAreEmittedInUTC(t *testing.T) {
 	t.Parallel()
 	zone := time.FixedZone("IST", 5*3600+1800)
 	stamp := time.Date(2026, 6, 30, 12, 0, 0, 0, zone)
-	wstore := webhook.NewMemoryStore()
-	rec := webhook.Receiver{
+	wstore := store.NewMemory()
+	rec := store.WebhookReceiver{
 		ID: "wh-seeded", TenantID: "default", URL: "https://example.test/receiver",
 		Secret: "k", CreatedAt: stamp, LastDelivery: stamp, LastFailure: stamp,
 	}
-	if err := wstore.Put(context.Background(), rec); err != nil {
+	if err := wstore.CreateWebhookReceiver(context.Background(), rec); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
 	worker := &webhook.Worker{Store: wstore, HTTPClient: http.DefaultClient}
@@ -388,39 +389,57 @@ func TestReceiverWire_WorkerWrittenStampsAreEmittedInUTC(t *testing.T) {
 	}))
 	t.Cleanup(succeeding.Close)
 
-	wstore := webhook.NewMemoryStore()
+	wstore := store.NewMemory()
 	worker := &webhook.Worker{
 		Store:      wstore,
 		HTTPClient: failing.Client(),
 		Now:        func() time.Time { return now },
 	}
 	ctx := context.Background()
-	rec := webhook.Receiver{
+	rec := store.WebhookReceiver{
 		ID: "wh-worker", TenantID: "default", URL: failing.URL, Secret: "k",
 		EventFilter: []string{"artifact.published"}, CreatedAt: now,
 	}
-	if err := wstore.Put(ctx, rec); err != nil {
+	if err := wstore.CreateWebhookReceiver(ctx, rec); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
-	if err := worker.Deliver(ctx, "default", "artifact.published", "tr-1", nil, map[string]any{}); err != nil {
-		t.Fatalf("Deliver against the failing sink: %v", err)
-	}
-	stored, err := wstore.Get(ctx, "default", "wh-worker")
+	deliverOne(t, worker, wstore, "tr-1", func(r store.WebhookReceiver) bool { return !r.LastFailure.IsZero() })
+	stored, err := wstore.GetWebhookReceiver(ctx, "default", "wh-worker")
 	if err != nil {
 		t.Fatalf("Get: %v", err)
 	}
-	if stored.LastFailure.IsZero() {
-		t.Fatal("the failing delivery recorded no last_failure")
-	}
 	stored.URL = succeeding.URL
-	if err := wstore.Put(ctx, stored); err != nil {
+	if err := wstore.CreateWebhookReceiver(ctx, stored); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
-	if err := worker.Deliver(ctx, "default", "artifact.published", "tr-2", nil, map[string]any{}); err != nil {
-		t.Fatalf("Deliver against the succeeding sink: %v", err)
-	}
+	worker.HTTPClient = succeeding.Client()
+	deliverOne(t, worker, wstore, "tr-2", func(r store.WebhookReceiver) bool { return !r.LastDelivery.IsZero() })
 
 	_, ts := bootWebhookRegistry(t, server.WithWebhooks(worker))
 	t.Cleanup(ts.Close)
 	assertUTC(t, "read", getReceiver(t, ts.URL, "wh-worker"))
+}
+
+// deliverOne records one artifact.published event for the default tenant,
+// runs a dispatcher pass, and waits until the receiver wh-worker satisfies
+// done, which the attempt's outcome makes true.
+func deliverOne(t *testing.T, worker *webhook.Worker, st *store.Memory, trace string, done func(store.WebhookReceiver) bool) {
+	t.Helper()
+	ctx := context.Background()
+	ev, err := webhook.NewEvent("default", "artifact.published", trace, nil, map[string]any{}, worker.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordWebhookEvents(ctx, ev); err != nil {
+		t.Fatal(err)
+	}
+	worker.Pass(ctx)
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if r, err := st.GetWebhookReceiver(ctx, "default", "wh-worker"); err == nil && done(r) {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("delivery %s recorded no outcome", trace)
 }

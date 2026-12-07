@@ -150,6 +150,8 @@ var durationEnvs = []string{
 	"PODIUM_MIGRATION_OBJECT_READ_TIMEOUT",
 	"PODIUM_WEB_UI_AUTH_TRANSACTION_TTL",
 	"PODIUM_WEB_UI_OAUTH_EXCHANGE_TIMEOUT",
+	"PODIUM_WEBHOOK_ATTEMPT_TIMEOUT",
+	"PODIUM_WEBHOOK_POLL_INTERVAL",
 }
 
 // intEnvError is the config.invalid refusal of an integer setting whose
@@ -271,7 +273,7 @@ var exemptEnvs = map[string]string{
 	"PODIUM_OAUTH_AUTHORIZATION_ENDPOINT":        "advertised to clients only; token verification does not read it",
 	"PODIUM_PUBLIC_URL":                          "unset advertises http://<bind>",
 	"PODIUM_SCIM_STORE_PATH":                     "unset imports no earlier directory file",
-	"PODIUM_WEBHOOK_STORE_PATH":                  "unset keeps the webhook receivers in the default store",
+	"PODIUM_WEBHOOK_STORE_PATH":                  "not read; a start where it holds a value logs that its receivers are not registered",
 	"PODIUM_TRACING":                             "unset exports no traces",
 	"PODIUM_WEB_UI":                              "unset serves no web UI",
 	"PODIUM_WEB_UI_OAUTH_SCOPES":                 "unset requests the default scope set",

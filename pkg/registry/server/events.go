@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"log"
 	"maps"
 	"net/http"
 	"strings"
@@ -12,6 +13,8 @@ import (
 
 	"github.com/lennylabs/podium/pkg/layer"
 	"github.com/lennylabs/podium/pkg/registry/core"
+	"github.com/lennylabs/podium/pkg/store"
+	"github.com/lennylabs/podium/pkg/webhook"
 )
 
 // eventBus is the in-process pub/sub the §7.6 subscribe path uses.
@@ -235,13 +238,15 @@ func (s *Server) deliverable(ctx context.Context, ev registryEvent, id layer.Ide
 // attribute (actor). When ctx carries no metadata the trace id is
 // empty and actor is an empty object, keeping the wire schema stable.
 //
-// When a §7.3.2 outbound webhook worker is wired (WithWebhooks),
-// this also fans the event out to every matching receiver
-// asynchronously. The receiver pool is the receivers of the scope's
-// tenant (scope.TenantID), and an event with no tenant reaches no
-// receiver. Within that pool, each receiver's event filter is the only
-// narrowing applied, and the §7.6 layer and path conditions do not apply
-// to receivers (§7.3.2).
+// When a §7.3.2 outbound webhook worker is wired (WithWebhooks), an event
+// of a type that the registry records in the transaction of its change
+// (webhook.RecordedWithChange; the ingest paths pass that record to their
+// store write through WebhookEvent) only wakes the dispatcher here, and an
+// event of any other type, which is layer.config_changed, is recorded now,
+// after its change committed, before PublishEvent returns. An event with no
+// tenant reaches no receiver. Receivers are matched when the dispatcher
+// expands the record, and their event filter is the only narrowing applied;
+// the §7.6 layer and path conditions do not apply to receivers (§7.3.2).
 //
 // scope names the tenant and layers the event concerns. The stream
 // evaluates it per subscriber at delivery, so publishing performs no
@@ -259,17 +264,13 @@ func (s *Server) PublishEvent(ctx context.Context, scope core.EventScope, eventT
 	traceID := meta.TraceID
 	actor := actorFromMeta(meta, ok)
 	if s.webhooks != nil {
-		// Fire outbound deliveries asynchronously so a slow receiver
-		// never blocks the publisher. Worker.Deliver fans the event out
-		// to every matching receiver of the event's tenant
-		// (scope.TenantID), delivering the
-		// single-event body to a windowless receiver and routing a
-		// debounced receiver into its trailing window for one batch
-		// delivery (§7.3.2). The worker's lifecycle context, rather than
-		// the request's, bounds the delivery, and the worker starts it
-		// through the registry's background writers, so the shutdown waits
-		// for it (§13.12).
-		s.webhooks.DeliverAsync(scope.TenantID, eventType, traceID, actor, data)
+		// Spec: §7.3.2 (Event records) — the ingest events committed their
+		// record with their change; every other event is recorded now, after
+		// its commit, in a transaction of its own.
+		if !webhook.RecordedWithChange(eventType) {
+			s.webhooks.Record(ctx, scope.TenantID, eventType, traceID, actor, data)
+		}
+		s.webhooks.Wake()
 	}
 	s.events.publish(registryEvent{
 		Event:     eventType,
@@ -279,6 +280,26 @@ func (s *Server) PublishEvent(ctx context.Context, scope core.EventScope, eventT
 		Data:      data,
 		audience:  s.core.NewEventAudience(scope),
 	})
+}
+
+// WebhookEvent builds the §7.3.2 event record of an event that an ingest
+// path stores in the transaction of the change the event reports, with the
+// trace ID and actor of the request on ctx, as PublishEvent stamps them. It
+// reports false when no webhook worker is wired or the event has no tenant,
+// and then the caller records nothing.
+//
+// Spec: §7.3.2 (Event records)
+func (s *Server) WebhookEvent(ctx context.Context, scope core.EventScope, eventType string, data map[string]any) (store.EventRecord, bool) {
+	if s.webhooks == nil || scope.TenantID == "" {
+		return store.EventRecord{}, false
+	}
+	meta, ok := AuditMetaFromContext(ctx)
+	ev, err := webhook.NewEvent(scope.TenantID, eventType, meta.TraceID, actorFromMeta(meta, ok), data, time.Now())
+	if err != nil {
+		log.Printf("webhook: event %s (trace %s) in tenant %s not recorded: %v", eventType, meta.TraceID, scope.TenantID, err)
+		return store.EventRecord{}, false
+	}
+	return ev, true
 }
 
 // actorFromMeta renders the §7.3.2 webhook `actor` object from the

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/lennylabs/podium/pkg/registry/server"
+	"github.com/lennylabs/podium/pkg/store"
 	"github.com/lennylabs/podium/pkg/webhook"
 )
 
@@ -34,8 +35,8 @@ func webhookError(t *testing.T, resp *http.Response) (string, string) {
 // the read-only check or any store access.
 func TestWebhookReceiverCRUD_NonAdminForbidden(t *testing.T) {
 	t.Parallel()
-	wstore := webhook.NewMemoryStore()
-	if err := wstore.Put(context.Background(), webhook.Receiver{
+	wstore := store.NewMemory()
+	if err := wstore.CreateWebhookReceiver(context.Background(), store.WebhookReceiver{
 		ID: "wh-1", TenantID: "default", URL: "https://example.test/hook", Secret: "shh",
 	}); err != nil {
 		t.Fatalf("seed receiver: %v", err)
@@ -84,7 +85,7 @@ func TestWebhookReceiverCRUD_NonAdminForbidden(t *testing.T) {
 // auth.forbidden rather than registry.read_only.
 func TestWebhookReceiverCreate_AdminGateBeforeReadOnly(t *testing.T) {
 	t.Parallel()
-	worker := &webhook.Worker{Store: webhook.NewMemoryStore()}
+	worker := &webhook.Worker{Store: store.NewMemory()}
 	mode := server.NewModeTracker()
 	mode.Set(server.ModeReadOnly)
 	_, ts := bootRegistry(t, server.WithWebhooks(worker), server.WithMode(mode))
@@ -109,7 +110,7 @@ func TestWebhookReceiverCreate_AdminGateBeforeReadOnly(t *testing.T) {
 // reports the parsed window back to the worker store.
 func TestWebhookReceiverCreate_DebounceStored(t *testing.T) {
 	t.Parallel()
-	wstore := webhook.NewMemoryStore()
+	wstore := store.NewMemory()
 	worker := &webhook.Worker{Store: wstore}
 	_, ts := bootWebhookRegistry(t, server.WithWebhooks(worker))
 	t.Cleanup(ts.Close)
@@ -133,7 +134,7 @@ func TestWebhookReceiverCreate_DebounceStored(t *testing.T) {
 	if err := json.NewDecoder(resp.Body).Decode(&created); err != nil {
 		t.Fatalf("decode create response: %v", err)
 	}
-	rec, err := wstore.Get(context.Background(), "default", created.ID)
+	rec, err := wstore.GetWebhookReceiver(context.Background(), "default", created.ID)
 	if err != nil {
 		t.Fatalf("Get receiver: %v", err)
 	}
@@ -146,7 +147,7 @@ func TestWebhookReceiverCreate_DebounceStored(t *testing.T) {
 // registry.invalid_argument naming the debounce field.
 func TestWebhookReceiverCreate_DebounceInvalid(t *testing.T) {
 	t.Parallel()
-	worker := &webhook.Worker{Store: webhook.NewMemoryStore()}
+	worker := &webhook.Worker{Store: store.NewMemory()}
 	_, ts := bootWebhookRegistry(t, server.WithWebhooks(worker))
 	t.Cleanup(ts.Close)
 
@@ -175,7 +176,7 @@ func TestWebhookReceiverCreate_DebounceInvalid(t *testing.T) {
 // registry.invalid_argument; a trailing window cannot run backward.
 func TestWebhookReceiverCreate_DebounceNegative(t *testing.T) {
 	t.Parallel()
-	worker := &webhook.Worker{Store: webhook.NewMemoryStore()}
+	worker := &webhook.Worker{Store: store.NewMemory()}
 	_, ts := bootWebhookRegistry(t, server.WithWebhooks(worker))
 	t.Cleanup(ts.Close)
 
@@ -204,9 +205,9 @@ func TestWebhookReceiverCreate_DebounceNegative(t *testing.T) {
 // the stored window.
 func TestWebhookReceiverUpdate_DebounceStored(t *testing.T) {
 	t.Parallel()
-	wstore := webhook.NewMemoryStore()
+	wstore := store.NewMemory()
 	const id = "wh-debounce"
-	if err := wstore.Put(context.Background(), webhook.Receiver{
+	if err := wstore.CreateWebhookReceiver(context.Background(), store.WebhookReceiver{
 		ID: id, TenantID: "default", URL: "https://example.test/hook", Secret: "shh",
 	}); err != nil {
 		t.Fatalf("seed receiver: %v", err)
@@ -227,7 +228,7 @@ func TestWebhookReceiverUpdate_DebounceStored(t *testing.T) {
 		buf, _ := io.ReadAll(resp.Body)
 		t.Fatalf("status = %d: %s", resp.StatusCode, buf)
 	}
-	rec, err := wstore.Get(context.Background(), "default", id)
+	rec, err := wstore.GetWebhookReceiver(context.Background(), "default", id)
 	if err != nil {
 		t.Fatalf("Get receiver: %v", err)
 	}
@@ -240,9 +241,9 @@ func TestWebhookReceiverUpdate_DebounceStored(t *testing.T) {
 // rejected with registry.invalid_argument naming the debounce field.
 func TestWebhookReceiverUpdate_DebounceInvalid(t *testing.T) {
 	t.Parallel()
-	wstore := webhook.NewMemoryStore()
+	wstore := store.NewMemory()
 	const id = "wh-debounce-bad"
-	if err := wstore.Put(context.Background(), webhook.Receiver{
+	if err := wstore.CreateWebhookReceiver(context.Background(), store.WebhookReceiver{
 		ID: id, TenantID: "default", URL: "https://example.test/hook", Secret: "shh",
 	}); err != nil {
 		t.Fatalf("seed receiver: %v", err)
@@ -280,7 +281,7 @@ func TestWebhookReceiverCreate_SSRFRejectsLoopback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewURLPolicy: %v", err)
 	}
-	worker := &webhook.Worker{Store: webhook.NewMemoryStore(), URLPolicy: policy}
+	worker := &webhook.Worker{Store: store.NewMemory(), URLPolicy: policy}
 	_, ts := bootWebhookRegistry(t, server.WithWebhooks(worker))
 	t.Cleanup(ts.Close)
 
@@ -310,7 +311,7 @@ func TestWebhookReceiverCreate_SSRFRejectsHTTP(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewURLPolicy: %v", err)
 	}
-	worker := &webhook.Worker{Store: webhook.NewMemoryStore(), URLPolicy: policy}
+	worker := &webhook.Worker{Store: store.NewMemory(), URLPolicy: policy}
 	_, ts := bootWebhookRegistry(t, server.WithWebhooks(worker))
 	t.Cleanup(ts.Close)
 
@@ -332,9 +333,9 @@ func TestWebhookReceiverCreate_SSRFRejectsHTTP(t *testing.T) {
 // the edit changes it, so a receiver cannot be moved to a disallowed target.
 func TestWebhookReceiverUpdate_SSRFRejectsLoopback(t *testing.T) {
 	t.Parallel()
-	wstore := webhook.NewMemoryStore()
+	wstore := store.NewMemory()
 	const id = "wh-ssrf"
-	if err := wstore.Put(context.Background(), webhook.Receiver{
+	if err := wstore.CreateWebhookReceiver(context.Background(), store.WebhookReceiver{
 		ID: id, TenantID: "default", URL: "https://example.test/hook", Secret: "shh",
 	}); err != nil {
 		t.Fatalf("seed receiver: %v", err)
@@ -367,7 +368,7 @@ func TestWebhookReceiverUpdate_SSRFRejectsLoopback(t *testing.T) {
 	}
 
 	// The rejected edit left the stored URL unchanged.
-	rec, err := wstore.Get(context.Background(), "default", id)
+	rec, err := wstore.GetWebhookReceiver(context.Background(), "default", id)
 	if err != nil {
 		t.Fatalf("Get receiver: %v", err)
 	}
@@ -385,7 +386,7 @@ func TestWebhookReceiverCreate_SSRFAllowlistedHostAccepted(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewURLPolicy: %v", err)
 	}
-	worker := &webhook.Worker{Store: webhook.NewMemoryStore(), URLPolicy: policy}
+	worker := &webhook.Worker{Store: store.NewMemory(), URLPolicy: policy}
 	_, ts := bootWebhookRegistry(t, server.WithWebhooks(worker))
 	t.Cleanup(ts.Close)
 
@@ -406,7 +407,7 @@ func TestWebhookReceiverCreate_SSRFAllowlistedHostAccepted(t *testing.T) {
 // would re-check at delivery.
 func TestWebhookReceiverCreate_NilPolicySkipsCheck(t *testing.T) {
 	t.Parallel()
-	worker := &webhook.Worker{Store: webhook.NewMemoryStore()} // URLPolicy nil
+	worker := &webhook.Worker{Store: store.NewMemory()} // URLPolicy nil
 	_, ts := bootWebhookRegistry(t, server.WithWebhooks(worker))
 	t.Cleanup(ts.Close)
 

@@ -215,7 +215,7 @@ func TestAdminReembed_UnauthenticatedDeploymentAdmitted(t *testing.T) {
 // /v1/admin/grants or the webhook receiver CRUD.
 func TestAdminReembed_CarveOutDoesNotReopenOtherAdminRoutes(t *testing.T) {
 	t.Parallel()
-	worker := &webhook.Worker{Store: webhook.NewMemoryStore(), HTTPClient: http.DefaultClient}
+	worker := &webhook.Worker{Store: store.NewMemory(), HTTPClient: http.DefaultClient}
 	ts := bootRegistryWithAdmin(t, "", nil,
 		server.WithUnauthenticatedReembed(), server.WithWebhooks(worker))
 

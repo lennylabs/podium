@@ -62,6 +62,7 @@ func buildReingestRunner(
 		opts := ingest.SourceIngestOptions{
 			Linter:        ingestLinter(cfg.allowPerDomain()),
 			PublishEvent:  srv.PublishEvent,
+			WebhookEvent:  srv.WebhookEvent,
 			ResourcePut:   resourcePut,
 			CallerID:      caller,
 			FreezeWindows: applyBreakGlass(cfg.freezeWindows, bg),
