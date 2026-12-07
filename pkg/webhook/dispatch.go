@@ -117,7 +117,10 @@ func (w *Worker) formBatches(ctx context.Context) error {
 func (w *Worker) formBatch(ctx context.Context, win store.WebhookDueWindow, now time.Time) error {
 	for range batchAttempts {
 		recs, err := w.Store.WebhookWindowRecords(ctx, win.TenantID, win.ReceiverID)
-		if err != nil || len(recs) == 0 {
+		if err != nil || len(recs) == 0 || !windowClosed(recs, now) {
+			// A window that another replica's batch replaced since the due
+			// check can hold only the records of the next window, which
+			// closes at its own time.
 			return err
 		}
 		ids := make([]string, len(recs))
@@ -147,6 +150,19 @@ func (w *Worker) formBatch(ctx context.Context, win store.WebhookDueWindow, now 
 		}
 	}
 	return nil
+}
+
+// windowClosed reports whether the earliest close time among recs has
+// passed at now (§7.3.2: a window closes at the earliest close time among
+// its records).
+func windowClosed(recs []store.WebhookDelivery, now time.Time) bool {
+	earliest := recs[0].CloseAt
+	for _, r := range recs[1:] {
+		if r.CloseAt.Before(earliest) {
+			earliest = r.CloseAt
+		}
+	}
+	return !earliest.After(now)
 }
 
 // claim claims due records for the free attempt slots and starts an attempt

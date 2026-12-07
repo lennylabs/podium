@@ -765,3 +765,222 @@ func TestPass_RecordStoredBeforeTheBatchCommitJoinsTheBatch(t *testing.T) {
 		t.Errorf("batch count = %d (%v), want 2", env.Count, err)
 	}
 }
+
+// competingFormer stands in for another replica: right after this
+// replica's first read of the window, it commits that window's batch and
+// expands a fresh event, which opens the receiver's next window.
+type competingFormer struct {
+	*store.Memory
+	once  sync.Once
+	fresh store.EventRecord
+}
+
+func (s *competingFormer) WebhookWindowRecords(ctx context.Context, tenantID, receiverID string) ([]store.WebhookDelivery, error) {
+	recs, err := s.Memory.WebhookWindowRecords(ctx, tenantID, receiverID)
+	s.once.Do(func() {
+		ids := make([]string, len(recs))
+		for i, r := range recs {
+			ids[i] = r.ID
+		}
+		_, _ = s.CommitWebhookBatch(ctx, tenantID, receiverID, ids, nil)
+		_ = s.RecordWebhookEvents(ctx, s.fresh)
+		_, _ = s.ExpandWebhookEvents(ctx, tenantID, []string{s.fresh.ID})
+	})
+	return recs, err
+}
+
+// Spec: §7.3.2 (Per-receiver debounce window) — when another replica forms
+// the window's batch between this replica's read and its commit, the
+// re-read finds only the next window's record, which closes one debounce
+// later, and this replica neither batches nor removes it.
+func TestPass_CompetingFormerDoesNotCloseTheNextWindowEarly(t *testing.T) {
+	t.Parallel()
+	s := newSink(t, false, nil)
+	h := newHarness(t, s.srv.Client(), store.WebhookReceiver{ID: "ci", URL: s.srv.URL, Secret: "k", Debounce: time.Minute})
+	h.record(t, "layer.ingested", map[string]any{"layer": "a"})
+	h.w.Pass(context.Background())
+	h.clk.advance(2 * time.Minute)
+	fresh, err := webhook.NewEvent("t", "layer.ingested", "", nil, map[string]any{"layer": "b"}, h.clk.now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.w.Store = &competingFormer{Memory: h.st, fresh: fresh}
+	h.w.Pass(context.Background())
+	recs, _ := h.st.WebhookWindowRecords(context.Background(), "t", "ci")
+	if s.count() != 0 || len(recs) != 1 {
+		t.Errorf("deliveries %d, window records left %d; want 0 and the next window's 1", s.count(), len(recs))
+	}
+}
+
+// commitNeverApplies refuses every batch commit, as a window that another
+// replica changes before each commit would.
+type commitNeverApplies struct {
+	*store.Memory
+	commits int
+}
+
+func (s *commitNeverApplies) CommitWebhookBatch(context.Context, string, string, []string, *store.WebhookDelivery) (bool, error) {
+	s.commits++
+	return false, nil
+}
+
+// notFoundReceiver answers every receiver read with ErrNotFound while the
+// receiver's records stay stored, as a delete that commits between the read
+// of the records and the read of the receiver leaves them.
+type notFoundReceiver struct{ *store.Memory }
+
+func (notFoundReceiver) GetWebhookReceiver(context.Context, string, string) (store.WebhookReceiver, error) {
+	return store.WebhookReceiver{}, store.ErrNotFound
+}
+
+// rescheduleFails fails every reschedule of a delivery.
+type rescheduleFails struct{ *store.Memory }
+
+func (rescheduleFails) RescheduleWebhookDelivery(context.Context, store.WebhookDelivery, time.Time) (bool, error) {
+	return false, errBroken
+}
+
+// Spec: §7.3.2 (Per-receiver debounce window, Delivery) — a window whose
+// commit keeps finding it changed is tried batchAttempts times in a pass
+// and then left for the next pass; a window whose receiver reads as gone is
+// removed without a batch; a formation whose receiver read fails is logged
+// and leaves the window; and a reschedule that fails is logged and leaves
+// the record for its claim to lapse.
+func TestPass_BatchFormationEdges(t *testing.T) {
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	defer log.SetOutput(io.Discard)
+	s := newSink(t, false, func(int) int { return http.StatusServiceUnavailable })
+	h := newHarness(t, s.srv.Client(), store.WebhookReceiver{ID: "ci", URL: s.srv.URL, Secret: "k", Debounce: time.Minute})
+	h.record(t, "layer.ingested", map[string]any{"layer": "a"})
+	h.w.Pass(context.Background())
+	h.clk.advance(time.Minute)
+
+	never := &commitNeverApplies{Memory: h.st}
+	h.w.Store = never
+	h.w.Pass(context.Background())
+	if recs, _ := h.st.WebhookWindowRecords(context.Background(), "t", "ci"); never.commits != 3 || len(recs) != 1 || s.count() != 0 {
+		t.Fatalf("a window that never commits: %d commits, %d records, %d deliveries; want 3, 1, 0", never.commits, len(recs), s.count())
+	}
+
+	h.w.Store = receiverReadFails{h.st}
+	h.w.Pass(context.Background())
+	if !strings.Contains(buf.String(), "form the batch of receiver ci in tenant t") {
+		t.Errorf("a failed formation was not logged: %q", buf.String())
+	}
+
+	h.w.Store = rescheduleFails{h.st}
+	h.w.Pass(context.Background())
+	if s.count() != 1 || !strings.Contains(buf.String(), "reschedule") {
+		t.Errorf("a failed reschedule: %d deliveries, log %q", s.count(), buf.String())
+	}
+
+	h.record(t, "layer.ingested", map[string]any{"layer": "b"})
+	h.w.Store = h.st
+	h.w.Pass(context.Background())
+	h.clk.advance(time.Minute)
+	h.w.Store = notFoundReceiver{h.st}
+	h.w.Pass(context.Background())
+	if recs, _ := h.st.WebhookWindowRecords(context.Background(), "t", "ci"); len(recs) != 0 {
+		t.Errorf("window records of a receiver read as gone = %d, want 0", len(recs))
+	}
+}
+
+// cancelOnExpand cancels the pass's context and fails, as a store call that
+// a stopping registry's shutdown cuts does.
+type cancelOnExpand struct {
+	*store.Memory
+	cancel context.CancelFunc
+}
+
+func (s cancelOnExpand) ExpandWebhookEvents(context.Context, string, []string) (int, error) {
+	s.cancel()
+	return 0, context.Canceled
+}
+
+func (s cancelOnExpand) WebhookWindowRecords(context.Context, string, string) ([]store.WebhookDelivery, error) {
+	s.cancel()
+	return nil, context.Canceled
+}
+
+// Spec: §7.3.2 (Per-receiver debounce window, Delivery), §13.12 (Shutdown) —
+// a window closes at the earliest close time among its records, also when a
+// later record closes first; a record whose stored body is not JSON fails
+// its window's formation, which is logged; a pass whose context ends inside
+// a store call stops without logging; and a pass with no free attempt slot
+// claims nothing.
+func TestPass_WindowAndClaimEdges(t *testing.T) {
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	defer log.SetOutput(io.Discard)
+	s := newSink(t, false, nil)
+	h := newHarness(t, s.srv.Client(), store.WebhookReceiver{ID: "ci", URL: s.srv.URL, Secret: "k", Debounce: time.Hour})
+	ctx := context.Background()
+	h.record(t, "layer.ingested", map[string]any{"layer": "a"})
+	h.w.Pass(ctx)
+	short := time.Minute
+	if _, err := h.st.UpdateWebhookReceiver(ctx, "t", "ci", store.WebhookReceiverPatch{Debounce: &short}); err != nil {
+		t.Fatal(err)
+	}
+	h.clk.advance(time.Second)
+	h.record(t, "layer.ingested", map[string]any{"layer": "b"})
+	h.w.Pass(ctx)
+	h.clk.advance(time.Minute)
+	h.w.Pass(ctx)
+	if s.count() != 1 {
+		t.Fatalf("batches at the later record's earlier close = %d, want 1", s.count())
+	}
+
+	if err := h.st.RecordWebhookEvents(ctx, store.EventRecord{TenantID: "t", ID: "bad", Type: "layer.ingested", Body: []byte("not json"), RecordedAt: h.clk.now()}); err != nil {
+		t.Fatal(err)
+	}
+	h.w.Pass(ctx)
+	h.clk.advance(time.Minute)
+	h.w.Pass(ctx)
+	if !strings.Contains(buf.String(), "form the batch of receiver ci in tenant t") || s.count() != 1 {
+		t.Errorf("a window with a body that is not JSON: %d deliveries, log %q", s.count(), buf.String())
+	}
+
+	buf.Reset()
+	h.record(t, "domain.published", map[string]any{"domain": "finance"})
+	stopping, cancel := context.WithCancel(ctx)
+	h.w.Store = cancelOnExpand{Memory: h.st, cancel: cancel}
+	h.w.Pass(stopping)
+	stopping, cancel = context.WithCancel(ctx)
+	h.w.Store = cancelOnExpand{Memory: h.st, cancel: cancel}
+	if err := h.st.DeleteWebhookReceiver(ctx, "t", "ci"); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.st.CreateWebhookReceiver(ctx, store.WebhookReceiver{TenantID: "t", ID: "w", URL: s.srv.URL, Secret: "k", Debounce: time.Second}); err != nil {
+		t.Fatal(err)
+	}
+	h.w.Store = h.st
+	h.record(t, "layer.ingested", map[string]any{"layer": "c"})
+	h.w.Pass(ctx)
+	h.clk.advance(time.Minute)
+	h.w.Store = cancelOnExpand{Memory: h.st, cancel: cancel}
+	h.w.Pass(stopping)
+	if buf.String() != "" {
+		t.Errorf("a pass whose context ended logged %q", buf.String())
+	}
+
+	release := make(chan struct{})
+	busy := &webhook.Worker{Store: h.st, HTTPClient: s.srv.Client(), MaxConcurrent: 1,
+		Go: func(_ string, fn func()) bool { go func() { <-release; fn() }(); return true }}
+	h.record(t, "layer.ingested", map[string]any{"layer": "d"})
+	if err := h.st.CreateWebhookReceiver(ctx, store.WebhookReceiver{TenantID: "t", ID: "plain", URL: s.srv.URL, Secret: "k"}); err != nil {
+		t.Fatal(err)
+	}
+	h.record(t, "layer.ingested", map[string]any{"layer": "e"})
+	before := s.count()
+	busy.Pass(ctx)
+	busy.Pass(ctx)
+	close(release)
+	deadline := time.Now().Add(3 * time.Second)
+	for s.count() == before && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if s.count() != before+1 {
+		t.Errorf("deliveries with one attempt slot over two passes = %d, want %d", s.count(), before+1)
+	}
+}
