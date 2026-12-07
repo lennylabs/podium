@@ -88,7 +88,7 @@ func TestRollbackFloor_ErrorText(t *testing.T) {
 	only := &FloorError{Unparsable: []string{"rollback-floor/next"}, Level: "0.8.0"}
 	got := strings.Join([]string{both.Error(), both.Floor(), only.Subject(), only.Floor()}, "\n")
 	want := strings.Join([]string{
-		"store: the store records a key migration or a rollback floor this build does not know: the rollback floor 0.9.0, above this build's floor level 0.8.0 and the floor record rollback-floor/next, whose version does not parse as MAJOR.MINOR.PATCH",
+		"store: the store records a key migration or a rollback floor this build does not know: the rollback floor 0.9.0, above this build's floor level 0.8.0, and the floor record rollback-floor/next, whose version does not parse as MAJOR.MINOR.PATCH",
 		"0.9.0",
 		"the floor record rollback-floor/next, whose version does not parse as MAJOR.MINOR.PATCH; this build's floor level is 0.8.0",
 		"rollback-floor/next",

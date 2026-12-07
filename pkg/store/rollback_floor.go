@@ -88,7 +88,7 @@ func (e *FloorError) Subject() string {
 	if len(e.Unparsable) > 0 {
 		parts = append(parts, "the floor record "+strings.Join(e.Unparsable, ", ")+", whose version does not parse as MAJOR.MINOR.PATCH")
 	}
-	subject := strings.Join(parts, " and ")
+	subject := strings.Join(parts, ", and ")
 	if e.Highest == "" {
 		subject += "; this build's floor level is " + e.Level
 	}
