@@ -51,8 +51,8 @@ script bundled beside a `SKILL.md` reaches every layout the manifest reaches.
 
 To try Podium before reading about it, start with the
 [quickstart](getting-started/quickstart). It writes one skill into a local
-catalog and materializes it into Claude Code and Grok Build with `podium init` and
-`podium sync`, with no server.
+catalog and materializes it into Claude Code and Grok Build with `podium init`
+and `podium sync`, with no server.
 
 ---
 

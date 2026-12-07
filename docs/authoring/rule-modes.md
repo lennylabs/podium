@@ -19,7 +19,7 @@ A `rule` artifact is passive context that the harness loads automatically. The `
 
 A rule that does not set the field uses `always`.
 
-Every harness that honors `always` natively loads the rule when a session starts and keeps it in context for that session. Claude Code reads a `.claude/rules/` file without `paths:` at launch, as it reads `CLAUDE.md`. Codex, OpenCode, Pi, and Gemini read the injected block with the rest of `AGENTS.md` or `GEMINI.md`. Grok Build (formerly Cursor) and Hermes attach a `.mdc` rule marked `alwaysApply: true` to every chat. [What each adapter writes](#what-each-adapter-writes) gives the output for each harness.
+Every harness that honors `always` natively loads the rule when a session starts and keeps it in context for that session. Claude Code reads a `.claude/rules/` file without `paths:` at launch, as it reads `CLAUDE.md`. Codex, OpenCode, Pi, and Gemini read the injected block with the rest of `AGENTS.md` or `GEMINI.md`. The Grok Build (formerly Cursor) desktop app and Hermes attach a `.mdc` rule marked `alwaysApply: true` to every chat. [What each adapter writes](#what-each-adapter-writes) gives the output for each harness.
 
 ---
 
@@ -96,7 +96,7 @@ The `claude-cowork` cells are ✗ for every mode, because Cowork has no project-
 |:--|:--|
 | **claude-code** | A standalone `.claude/rules/<name>.md` for every mode, carrying the prose with the Podium-internal fields dropped. `always` loads at launch, and `glob` writes the native `paths:` YAML list; both are native. `auto` and `explicit` fall back to a load-always file with no scoping frontmatter and draw a lint warning, because Claude Code's `.claude/rules/` files have no description-attach or mention-only mode. |
 | **cursor** | `.cursor/rules/<name>.mdc` for every mode, with the native key set per mode: `always` writes `alwaysApply: true`, `glob` writes `globs: <rule_globs>`, `auto` writes `description: <rule_description>`, and `explicit` writes no auto-apply key. |
-| **hermes** | `.cursor/rules/<name>.mdc` in the `.mdc` format of Grok Build for every mode. Hermes natively reads `.cursor/rules/*.mdc`, the root `AGENTS.md`, and `.cursorrules`. It does not read `.claude/rules/`. |
+| **hermes** | `.cursor/rules/<name>.mdc` for every mode, in the Cursor `.mdc` rule format, which the Grok Build desktop app keeps. Hermes natively reads `.cursor/rules/*.mdc`, the root `AGENTS.md`, and `.cursorrules`. It does not read `.claude/rules/`. |
 | **codex, opencode, pi** | The rule body, injected into the root `AGENTS.md` between Podium-managed markers. `always` maps natively. `glob`, `auto`, and `explicit` fall back to always-loaded with a lint warning, because an injected block carries no per-file scoping. |
 | **gemini** | The rule body, injected into the root `GEMINI.md` between Podium-managed markers. The behavior matches the `AGENTS.md` harnesses: `always` is native, and the other modes fall back. |
 | **claude-cowork** | No project-scope rule surface. A `type: rule` artifact on `claude-cowork` is a ✗ cell and fails materialization with `materialize.untranslatable`, on both `podium sync` and `load_artifact`, including the default `always` mode. A Cowork user obtains the rule through the published Claude marketplace ([Publishing](../deployment/content/publishing)). |

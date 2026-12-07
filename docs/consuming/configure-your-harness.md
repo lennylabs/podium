@@ -692,7 +692,11 @@ published Claude marketplace.
 The Cursor IDE became the Grok Build desktop app on 30 November 2026. The app
 reads the `.cursor-plugin/` manifests that the `cursor` harness writes, and its
 vendor states that it keeps the `.cursor/` paths, so the `cursor` harness
-serves it.
+serves it. The `cursor` harness targets the Grok Build desktop app and the
+legacy `cursor-agent` CLI. The Grok Build Terminal UI, the `grok` command,
+reads skills, rules, hooks, and plugins from `.grok/` paths that the harness
+does not write. The Terminal UI also reads `.md` rules in `.cursor/rules/`, but
+it does not read the `.mdc` rules that the harness writes there.
 
 **MCP server.** Add the entry to the project-level `.cursor/mcp.json`, or under
 Settings → MCP or in `~/.cursor/mcp.json` for every project.
@@ -714,14 +718,14 @@ Settings → MCP or in `~/.cursor/mcp.json` for every project.
 }
 ```
 
-In the Grok Build editor, Grok Build replaces `${workspaceFolder}` in the project-level
+The Grok Build desktop app replaces `${workspaceFolder}` in the project-level
 `.cursor/mcp.json` with the project root. The `cursor-agent` CLI leaves
 `${workspaceFolder}` as literal text and starts the server in the directory
 where it runs, so an entry that the CLI reads sets `PODIUM_MATERIALIZE_ROOT` to
-`.`, with `cursor-agent` started at the workspace root. The editor and the CLI read
-the same project-level file, and under the CLI the recipe's `${workspaceFolder}`
-names a directory with that literal name under the working directory, so set
-the value for the client the project uses. The user-level
+`.`, with `cursor-agent` started at the workspace root. The desktop app and the
+CLI read the same project-level file, and under the CLI the recipe's
+`${workspaceFolder}` names a directory with that literal name under the working
+directory, so set the value for the client the project uses. The user-level
 `~/.cursor/mcp.json` applies to every project, so keep a workspace root in the
 project-level file. An entry in the user-level file sets the variable to
 `none`, which returns the manifest body and writes no file to a destination.
@@ -757,21 +761,21 @@ podium sync
 - The adapter rewrites the resource reference only for a `hook`, whose
   `hook_action` points at the `.podium/resources/` bucket. An `agent` is written
   verbatim.
-- Grok Build's native hook system covers a subset of the canonical hook events. The
-  adapter maps `user_prompt_submit`, `pre_shell_execution`,
-  `pre_mcp_execution`, `pre_read_file`, `post_file_edit`, and `stop` onto
-  Grok Build's per-category hook events.
-- Grok Build has no native event for the remaining canonical events, including
-  `session_start`, `session_end`, `pre_tool_use`, and `post_tool_use`. A `hook`
-  artifact declaring one of them writes no file on Grok Build, and its bundled
-  scripts are dropped. Ingest warns for any `hook` artifact whose
-  `target_harnesses:` names cursor.
+- The native hook system of the Grok Build desktop app covers a subset of the
+  canonical hook events. The adapter maps `user_prompt_submit`,
+  `pre_shell_execution`, `pre_mcp_execution`, `pre_read_file`,
+  `post_file_edit`, and `stop` onto the app's per-category hook events.
+- The desktop app has no native event for the remaining canonical events,
+  including `session_start`, `session_end`, `pre_tool_use`, and
+  `post_tool_use`. A `hook` artifact declaring one of them writes no file on
+  the `cursor` harness, and its bundled scripts are dropped. Ingest warns for
+  any `hook` artifact whose `target_harnesses:` names cursor.
 
-**Marketplace.** Grok Build has a team marketplace. A `kind: marketplace` sync target
-writes `.cursor-plugin/marketplace.json` at the repository root and a per-plugin
-`.cursor-plugin/plugin.json` with `skills/`, `rules/*.mdc`, and `mcp.json`
-components. Import a GitHub, GitLab, Bitbucket, or Azure DevOps repository from
-the team marketplace settings.
+**Marketplace.** The Grok Build desktop app has a team marketplace. A
+`kind: marketplace` sync target writes `.cursor-plugin/marketplace.json` at the
+repository root and a per-plugin `.cursor-plugin/plugin.json` with `skills/`,
+`rules/*.mdc`, and `mcp.json` components. Import a GitHub, GitLab, Bitbucket,
+or Azure DevOps repository from the team marketplace settings.
 
 ### OpenCode
 
@@ -1058,12 +1062,12 @@ for sync.
 
 | Type | Location |
 |:--|:--|
-| `rule` | `.cursor/rules/<name>.mdc`, reusing the `.mdc` format of Grok Build. |
+| `rule` | `.cursor/rules/<name>.mdc`, in the Cursor `.mdc` rule format, which the Grok Build desktop app keeps. |
 | `skill`, `hook`, `mcp-server` | User-scope only (`~/.hermes/skills/`, `~/.hermes/config.yaml`, and similar). Not materialized at project level; exclude Hermes with `target_harnesses:` or configure these out of band. |
 
 **Behavior notes.**
 
-- Hermes reads the `.mdc` format of Grok Build, so every `rule_mode` value maps
+- Hermes reads the `.mdc` rule format, so every `rule_mode` value maps
   natively.
 - A workspace sync or `load_artifact` of a skill onto `hermes` fails with
   `materialize.untranslatable`. For a skill whose `invocation` is `user`, the

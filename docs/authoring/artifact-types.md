@@ -61,7 +61,7 @@ runtime_requirements:
 
 The agent loads a skill in one of two ways:
 
-- Through the harness's native discovery. Claude Code reads `.claude/skills/`, Grok Build (formerly Cursor) reads `.cursor/skills/`, and other harnesses read their own directories.
+- Through the harness's native discovery. Claude Code reads `.claude/skills/`, the Grok Build (formerly Cursor) desktop app reads `.cursor/skills/`, and other harnesses read their own directories.
 - Through the MCP `load_artifact` call.
 
 A skill can ship scripts that the host runtime executes. Declare `runtime_requirements:` so the host can refuse the skill when the runtime is unavailable. [Bundled resources](bundled-resources) covers the file layout, and [Hints](hints) covers the optional `effort_hint` and `model_class_hint` fields.
@@ -237,7 +237,7 @@ Materialization does not read an `mcpServers:` list in the registration's own fr
 
 ### Discovery through the MCP bridge
 
-The MCP bridge keeps `mcp-server` artifacts out of its results. Claude Desktop, Claude Code, Grok Build, and similar harnesses fix their MCP server list at startup, so a server discovered mid-session cannot be connected. The bridge's `search_artifacts`, the `load_domain` notable list, and the `resources/list` mirror leave them out, and `load_artifact` refuses one with `registry.not_found`. The SDK and `podium sync` return them, and `podium sync` materializes them into the harness's on-disk config for the next launch.
+The MCP bridge keeps `mcp-server` artifacts out of its results. Claude Desktop, Claude Code, the Grok Build desktop app, and similar harnesses fix their MCP server list at startup, so a server discovered mid-session cannot be connected. The bridge's `search_artifacts`, the `load_domain` notable list, and the `resources/list` mirror leave them out, and `load_artifact` refuses one with `registry.not_found`. The SDK and `podium sync` return them, and `podium sync` materializes them into the harness's on-disk config for the next launch.
 
 ---
 
