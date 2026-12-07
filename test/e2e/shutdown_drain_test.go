@@ -5,10 +5,13 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"runtime"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/lennylabs/podium/internal/testharness/cmdharness"
 )
 
 // drainStatus GETs path on a new connection and returns the status and
@@ -77,8 +80,8 @@ func TestShutdownDrain_ReadinessDropsBeforeTheListenerCloses(t *testing.T) {
 }
 
 // Spec: §13.12 (PODIUM_SHUTDOWN_DRAIN_DELAY) — a second stop signal during the
-// drain delay ends the process at once by the signal's default action, so no
-// shutdown begins.
+// drain delay ends the process at once with exit status 128 plus the signal
+// number, 130 for SIGINT, so no shutdown begins.
 func TestShutdownDrain_SecondSignalEndsTheProcess(t *testing.T) {
 	t.Parallel()
 	if runtime.GOOS == "windows" {
@@ -105,8 +108,8 @@ func TestShutdownDrain_SecondSignalEndsTheProcess(t *testing.T) {
 	if took := time.Since(start); took > 5*time.Second {
 		t.Errorf("the process ended %v after the second signal; want at once", took)
 	}
-	if code := srv.cmd.ProcessState.ExitCode(); code != -1 {
-		t.Errorf("exit code %d; want the signal's default action (-1)", code)
+	if code := srv.cmd.ProcessState.ExitCode(); code != 130 {
+		t.Errorf("exit code %d; want 130, 128 plus SIGINT's number", code)
 	}
 	if strings.Contains(srv.log(), "podium-server shutting down") {
 		t.Errorf("a shutdown began after the second signal\nlog:\n%s", srv.log())
@@ -182,4 +185,61 @@ func lineOf(out, key string) string {
 		}
 	}
 	return ""
+}
+
+// Spec: §13.12 (Shutdown) — the second-signal escape also ends a registry
+// that inherited SIGINT as ignored, as a background job of a non-interactive
+// shell does: two SIGINTs end it at once with status 130.
+func TestShutdownDrain_SecondSignalEndsAProcessThatInheritedSIGINTIgnored(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("the drain is driven by a stop signal, which Windows does not deliver")
+	}
+	home := t.TempDir()
+	logf, err := os.CreateTemp(t.TempDir(), "server-*.log")
+	if err != nil {
+		t.Fatalf("server log: %v", err)
+	}
+	// The shell ignores SIGINT and execs the registry, which inherits the
+	// ignored disposition.
+	cmd := exec.Command("/bin/sh", "-c", `trap "" INT; exec "$0" serve --standalone --bind 127.0.0.1:0`, cmdharness.Bin(t, "podium"))
+	cmd.Env = mergeEnv(cmdharness.IsolatedEnv(t, "HOME="+home, "PODIUM_SHUTDOWN_DRAIN_DELAY=1m")...)
+	cmd.Stdout, cmd.Stderr = logf, logf
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start server: %v", err)
+	}
+	exited := reapOnExit(cmd)
+	t.Cleanup(func() { _ = cmd.Process.Kill(); <-exited })
+	readLog := func() string { b, _ := os.ReadFile(logf.Name()); return string(b) }
+	waitLog := func(want string) {
+		t.Helper()
+		for deadline := time.Now().Add(30 * time.Second); !strings.Contains(readLog(), want); time.Sleep(20 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("the log never read %q\nlog:\n%s", want, readLog())
+			}
+		}
+	}
+	waitLog("podium-server listening on")
+	if err := cmd.Process.Signal(os.Interrupt); err != nil {
+		t.Fatalf("signal the server: %v", err)
+	}
+	waitLog("draining for 1m0s")
+	start := time.Now()
+	if err := cmd.Process.Signal(os.Interrupt); err != nil {
+		t.Fatalf("signal the server again: %v", err)
+	}
+	select {
+	case <-exited:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("a second SIGINT did not end a process that inherited SIGINT as ignored\nlog:\n%s", readLog())
+	}
+	if took := time.Since(start); took > 5*time.Second {
+		t.Errorf("the process ended %v after the second signal; want at once", took)
+	}
+	if code := cmd.ProcessState.ExitCode(); code != 130 {
+		t.Errorf("exit code %d; want 130\nlog:\n%s", code, readLog())
+	}
+	if strings.Contains(readLog(), "podium-server shutting down") {
+		t.Errorf("a shutdown began after the second signal\nlog:\n%s", readLog())
+	}
 }

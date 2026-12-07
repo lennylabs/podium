@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/lennylabs/podium/pkg/registry/server"
 )
@@ -42,5 +43,31 @@ func TestReadyz_DrainingIsNotReadyWhateverTheProbes(t *testing.T) {
 	draining.Store(false)
 	if status, body := readReadyz(t, ts.URL); status != http.StatusOK || body.Mode != "ready" {
 		t.Errorf("/readyz after the drain state clears = %d %q; want 200 ready", status, body.Mode)
+	}
+}
+
+// Spec: §13.9 — a draining registry runs no dependency probe, so /readyz
+// answers at once even while a dependency hangs.
+func TestReadyz_DrainingRunsNoProbe(t *testing.T) {
+	t.Parallel()
+	var probes atomic.Int32
+	var draining atomic.Bool
+	draining.Store(true)
+	ts, _ := newHealthFixture(t,
+		server.WithReadinessChecks(func(ctx context.Context) error {
+			probes.Add(1)
+			<-ctx.Done()
+			return ctx.Err()
+		}),
+		server.WithDraining(draining.Load))
+	start := time.Now()
+	if status, body := readReadyz(t, ts.URL); status != http.StatusServiceUnavailable || body.Mode != "not_ready" {
+		t.Errorf("/readyz while draining = %d %q; want 503 not_ready", status, body.Mode)
+	}
+	if took := time.Since(start); took > time.Second {
+		t.Errorf("/readyz while draining took %v; want an answer without the probes", took)
+	}
+	if n := probes.Load(); n != 0 {
+		t.Errorf("a draining /readyz ran %d probe(s); want none", n)
 	}
 }

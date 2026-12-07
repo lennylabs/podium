@@ -5,9 +5,12 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"os"
+	"os/signal"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/lennylabs/podium/internal/duration"
@@ -85,26 +88,41 @@ type drainer struct {
 	// active is set for the length of the delay; /readyz and the
 	// Connection: close wrapper read it on every request.
 	active atomic.Bool
+	// notify and exit are the second-signal escape's seams: notify registers
+	// a channel for the stop signals and exit ends the process. Nil selects
+	// signal.Notify and os.Exit.
+	notify func(chan<- os.Signal)
+	exit   func(int)
 }
 
-// lifecycle returns the context the registry runs under and its cancel
-// function, which the caller defers. sig is cancelled on the first stop
-// signal; stop restores the default signal handler, so a second signal during
-// the delay ends the process by its default action.
+// lifecycle returns the context the registry runs under and the release
+// function the caller defers, which ends that context and the second-signal
+// escape. sig is cancelled on the first stop signal; stop removes the
+// handler that cancelled it.
 func (d *drainer) lifecycle(sig context.Context, stop func()) (context.Context, context.CancelFunc) {
 	life, cancel := context.WithCancel(context.WithoutCancel(sig))
-	go d.watch(sig, life, cancel, stop)
-	return life, cancel
+	done := make(chan struct{})
+	go d.watch(sig, life, done, cancel, stop)
+	var once sync.Once
+	return life, func() {
+		cancel()
+		once.Do(func() { close(done) })
+	}
 }
 
-// watch waits for the signal, runs the delay when the registry serves, and
-// cancels life. It returns when life ends, so it outlives no run.
-func (d *drainer) watch(sig, life context.Context, cancel context.CancelFunc, stop func()) {
+// watch waits for the signal, arms the second-signal escape, runs the delay
+// when the registry serves, and cancels life. It returns when the run ends,
+// so it outlives no run.
+func (d *drainer) watch(sig, life context.Context, done <-chan struct{}, cancel context.CancelFunc, stop func()) {
 	select {
 	case <-sig.Done():
-	case <-life.Done():
+	case <-done:
 		return
 	}
+	// The escape registers before stop removes the first handler, so no
+	// second signal falls between the two.
+	d.escapeOnSecondSignal(done)
+	stop()
 	d.mu.Lock()
 	drain := d.armed && d.delay > 0
 	d.active.Store(drain)
@@ -113,7 +131,6 @@ func (d *drainer) watch(sig, life context.Context, cancel context.CancelFunc, st
 		cancel()
 		return
 	}
-	stop()
 	log.Printf("podium-server draining for %s before it stops accepting connections (%s)", d.delay, shutdownDrainDelayEnv)
 	t := time.NewTimer(d.delay)
 	defer t.Stop()
@@ -122,6 +139,46 @@ func (d *drainer) watch(sig, life context.Context, cancel context.CancelFunc, st
 	case <-life.Done():
 	}
 	cancel()
+}
+
+// escapeOnSecondSignal ends the process at once, with exit status 128 plus
+// the signal number, when a second SIGINT or SIGTERM arrives before the run
+// ends: during the drain delay, the request drain, or the waits. It skips
+// every remaining drain, wait, and flush. Restoring the default handler would
+// not do this for a process that inherited SIGINT as ignored, which a
+// non-interactive shell's background job and some supervisors do: the
+// restored disposition is the inherited ignore, so the second SIGINT would
+// leave the registry draining.
+//
+// Spec: §13.12 (Shutdown)
+func (d *drainer) escapeOnSecondSignal(done <-chan struct{}) {
+	notify, exit := d.notify, d.exit
+	if notify == nil {
+		notify = func(c chan<- os.Signal) { signal.Notify(c, os.Interrupt, syscall.SIGTERM) }
+	}
+	if exit == nil {
+		exit = os.Exit
+	}
+	c := make(chan os.Signal, 1)
+	notify(c)
+	go func() {
+		defer signal.Stop(c)
+		select {
+		case s := <-c:
+			code := 128 + signalNumber(s)
+			log.Printf("podium-server received a second %s; exiting with status %d", s, code)
+			exit(code)
+		case <-done:
+		}
+	}()
+}
+
+// signalNumber is s's number, 15 (SIGTERM's) for a signal that carries none.
+func signalNumber(s os.Signal) int {
+	if n, ok := s.(syscall.Signal); ok {
+		return int(n)
+	}
+	return int(syscall.SIGTERM)
 }
 
 // arm marks the registry as serving and runs announce, the listening log

@@ -882,10 +882,13 @@ type ReadyResponse struct {
 func (s *Server) handleReady(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), readyProbeTimeout)
 	defer cancel()
-	mode := s.readyMode(ctx)
-	// §13.9: a draining registry is not_ready whatever its probes report.
+	// §13.9: a draining registry is not_ready whatever its probes report, so
+	// it runs none, and answers at once even while a dependency hangs.
+	var mode string
 	if s.draining != nil && s.draining() {
 		mode = ModeNotReady.String()
+	} else {
+		mode = s.readyMode(ctx)
 	}
 	resp := ReadyResponse{Mode: mode, ReplicationLagSecs: s.replicationLagSeconds(ctx)}
 	status := http.StatusOK

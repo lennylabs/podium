@@ -7,8 +7,10 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -319,5 +321,165 @@ func TestFlushTracing_IsBounded(t *testing.T) {
 	}
 	if tracingFlushTimeout != 5*time.Second {
 		t.Errorf("tracingFlushTimeout = %v; §13.12 bounds the flush at 5s", tracingFlushTimeout)
+	}
+}
+
+// Spec: §13.12 (Shutdown) — a second stop signal ends the process at once
+// with exit status 128 plus the signal number, through a signal registration
+// of its own that the first signal arms before it removes its handler, so the
+// escape works for a process that inherited SIGINT as ignored. No signal
+// before the first arms it, and the end of the run disarms it.
+func TestDrainer_SecondSignalExitsWithTheSignalStatus(t *testing.T) {
+	for _, tc := range []struct {
+		sig  os.Signal
+		code int
+	}{{syscall.SIGINT, 130}, {syscall.SIGTERM, 143}} {
+		registered := make(chan chan<- os.Signal, 1)
+		exited := make(chan int, 1)
+		d := &drainer{delay: time.Hour,
+			notify: func(c chan<- os.Signal) { registered <- c },
+			exit:   func(code int) { exited <- code }}
+		sig, fire := context.WithCancel(context.Background())
+		var stopped atomic.Bool
+		_, release := d.lifecycle(sig, func() {
+			select {
+			case <-registered:
+				t.Error("stop ran before the escape registered")
+			default:
+			}
+			stopped.Store(true)
+		})
+		d.arm(func() {})
+		select {
+		case <-registered:
+			t.Fatal("the escape registered before the first signal")
+		case <-time.After(50 * time.Millisecond):
+		}
+		fire()
+		var c chan<- os.Signal
+		select {
+		case c = <-registered:
+		case <-time.After(2 * time.Second):
+			t.Fatal("the first signal did not arm the escape")
+		}
+		c <- tc.sig
+		select {
+		case code := <-exited:
+			if code != tc.code {
+				t.Errorf("a second %v exits with %d; want %d", tc.sig, code, tc.code)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("a second %v did not end the process", tc.sig)
+		}
+		release()
+	}
+}
+
+// Spec: §13.12 (Shutdown) — once the run ends, the escape no longer acts on
+// a signal.
+func TestDrainer_EscapeEndsWithTheRun(t *testing.T) {
+	registered := make(chan chan<- os.Signal, 1)
+	exited := make(chan int, 1)
+	d := &drainer{notify: func(c chan<- os.Signal) { registered <- c }, exit: func(code int) { exited <- code }}
+	sig, fire := context.WithCancel(context.Background())
+	_, release := d.lifecycle(sig, func() {})
+	fire()
+	c := <-registered
+	release()
+	time.Sleep(50 * time.Millisecond)
+	c <- syscall.SIGTERM
+	select {
+	case code := <-exited:
+		t.Errorf("the escape exited with %d after the run ended", code)
+	case <-time.After(200 * time.Millisecond):
+	}
+}
+
+// Spec: §13.12 (PODIUM_SHUTDOWN_DRAIN_DELAY, PODIUM_SHUTDOWN_TIMEOUT), §11 —
+// a request that starts during the drain delay and is still running when the
+// delay ends completes, while the registry refuses every new connection from
+// the end of the delay on.
+func TestServeUntilShutdown_RequestInFlightAcrossTheDelayCompletes(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	addr := ln.Addr().String()
+	entered, release := make(chan struct{}), make(chan struct{})
+	mux := http.NewServeMux()
+	mux.HandleFunc("/slow", func(w http.ResponseWriter, r *http.Request) {
+		close(entered)
+		<-release
+		_, _ = io.WriteString(w, "done")
+	})
+	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {})
+	d := &drainer{delay: 300 * time.Millisecond, notify: func(chan<- os.Signal) {}, exit: func(int) {}}
+	sig, fire := context.WithCancel(context.Background())
+	life, releaseLife := d.lifecycle(sig, func() {})
+	defer releaseLife()
+	d.arm(func() {})
+	errc := make(chan error, 1)
+	go func() {
+		errc <- serveUntilShutdown(life, func() {}, &http.Server{Handler: mux}, ln, 5*time.Second, d.draining)
+	}()
+	if !dialOK(addr, 2*time.Second) {
+		t.Fatal("the server did not start listening")
+	}
+	fire()
+	for deadline := time.Now().Add(2 * time.Second); !d.draining(); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the drain did not start")
+		}
+	}
+	type result struct {
+		body  string
+		close bool
+		err   error
+	}
+	slow := make(chan result, 1)
+	go func() {
+		resp, err := (&http.Client{Timeout: 10 * time.Second}).Get("http://" + addr + "/slow")
+		if err != nil {
+			slow <- result{err: err}
+			return
+		}
+		defer func() { _ = resp.Body.Close() }()
+		b, err := io.ReadAll(resp.Body)
+		slow <- result{body: string(b), close: resp.Close, err: err}
+	}()
+	<-entered
+	select {
+	case <-life.Done():
+	case <-time.After(3 * time.Second):
+		t.Fatal("the drain delay did not end")
+	}
+	refused := false
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		c, err := net.DialTimeout("tcp", addr, 200*time.Millisecond)
+		if err != nil {
+			refused = true
+			break
+		}
+		_ = c.Close()
+	}
+	if !refused {
+		t.Fatal("the registry accepts new connections after the drain delay")
+	}
+	select {
+	case r := <-slow:
+		t.Fatalf("the request in flight ended before its handler returned: %+v", r)
+	default:
+	}
+	close(release)
+	select {
+	case r := <-slow:
+		if r.err != nil || r.body != "done" || !r.close {
+			t.Errorf("the request in flight across the delay = %+v; want done with Connection: close", r)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the request in flight did not complete")
+	}
+	if err := <-errc; err != nil {
+		t.Errorf("serveUntilShutdown = %v; want nil after the drain", err)
 	}
 }
