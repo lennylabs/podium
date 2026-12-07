@@ -393,7 +393,7 @@ The `HarnessAdapter` translates a canonical artifact into the format a specific 
 | `claude-code`    | Anthropic Claude Code (CLI). | [code.claude.com/docs](https://code.claude.com/docs/) |
 | `claude-desktop` | Anthropic Claude Desktop (desktop chat app). | [claude.com/download](https://claude.com/download), [Skills in Claude](https://support.claude.com/en/articles/12512180-use-skills-in-claude) |
 | `claude-cowork`  | Anthropic Claude Cowork (web product for organizations, claude.ai). | [claude.com/plugins](https://claude.com/plugins), [Manage Cowork plugins](https://support.claude.com/en/articles/13837433-manage-claude-cowork-plugins-for-your-organization) |
-| `cursor`         | Cursor IDE. | [cursor.com/docs](https://cursor.com/docs) |
+| `cursor`         | Grok Build desktop app (formerly the Cursor IDE). | [docs.grok.com/build](https://docs.grok.com/build) |
 | `codex`          | OpenAI Codex (CLI and IDE). | [developers.openai.com/codex](https://developers.openai.com/codex) |
 | `gemini`         | Google Gemini CLI. | [geminicli.com/docs](https://geminicli.com/docs) |
 | `opencode`       | OpenCode. | [opencode.ai/docs](https://opencode.ai/docs) |
