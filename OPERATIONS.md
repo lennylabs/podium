@@ -15,7 +15,6 @@ Manual steps that supplement the automated workflows. Each item lists what to do
 
 | Secret             | Used by                              | Required?                                                                 |
 | :----------------- | :----------------------------------- | :------------------------------------------------------------------------ |
-| `NPM_TOKEN`        | `release.yml` → `publish-ts`         | Yes, before first release                                                 |
 | `TAP_BUCKET_TOKEN` | `release.yml` → `publish-tap-bucket` | Yes, to publish Homebrew / Scoop updates                                  |
 | `CODECOV_TOKEN`    | `test.yml` → `go` (coverage upload)  | Optional; the Codecov GitHub App handles uploads via OIDC without a token |
 
@@ -80,32 +79,18 @@ The `publish-py` job pins itself to `environment: pypi` so the trusted-publisher
 1. Go to repo Settings → Environments → New environment → `pypi`.
 2. Optional: require manual approval before deploys to this environment if you want a human gate before each PyPI upload.
 
-### [x] Add the `NPM_TOKEN` repo secret
+### [x] Configure npm trusted publishing
 
-The `publish-ts` job needs a token that can publish to the `@lennylabs` scope. npm has two flavors of token today; both work.
+The `publish-ts` job publishes `@lennylabs/podium-sdk` through npm trusted publishing. npm exchanges the job's GitHub Actions OIDC token for a short-lived publish credential, so no npm token is stored in the repository and none expires. Trusted publishing needs npm 11.5.1 or later, which the job installs.
 
-**Granular Access Token** (the modern default; what most accounts see now):
+1. npmjs.com → the `@lennylabs/podium-sdk` package → **Settings** → **Trusted Publisher** → **GitHub Actions**.
+2. Organization or user: `lennylabs`. Repository: `podium`. Workflow filename: `release.yml`. Environment: leave empty.
+3. Save.
+4. After a release has published through trusted publishing, set **Publishing access** on the same page to **Require two-factor authentication and disallow tokens**, revoke the npm access token the job used before, and delete the `NPM_TOKEN` repository secret with `gh secret delete NPM_TOKEN`.
 
-1. npmjs.com → avatar → Access Tokens → **Generate New Token** → **Granular Access Token**.
-2. Name: anything (`podium-ci`).
-3. Expiration: pick a date (max 1 year). Set a calendar reminder to rotate.
-4. Allowed IP ranges: leave empty.
-5. Packages and scopes: **Read and write** → **Specific organizations and packages** → pick the `lennylabs` org (or `@lennylabs/*`).
-6. Organizations: No access.
-7. **Allow this token to bypass two-factor authentication when publishing**: check this box. Without it, `npm publish` fails with HTTP 403 ("granular access token with bypass 2fa enabled is required").
-8. Generate, copy.
+A trusted publisher can be configured only on a package that already exists, so the package's first version was published with a token. A renamed workflow file or a move of the repository needs the trusted publisher updated to match, or `npm publish` fails.
 
-**Classic Automation token** (legacy flow; bypasses 2FA implicitly, no expiry):
-
-1. npmjs.com → avatar → Access Tokens → **Generate New Token** → look for a **Classic Token** option (sometimes behind a "Switch to legacy" toggle).
-2. Type: **Automation**.
-3. Generate, copy.
-
-In either case, add it to GitHub: repo Settings → Secrets and variables → Actions → New repository secret named `NPM_TOKEN`.
-
-Rotate the token annually or when a maintainer leaves. Granular tokens force the issue by expiring on their own; classic tokens rely on you remembering.
-
-> **Reserving the package manually from your laptop?** That uses your interactive login, not `NPM_TOKEN`. If 2FA is enforced on the account, run `npm publish --access public --otp=123456` with the current 6-digit code from your authenticator app, or run `npm publish --access public` and respond when prompted.
+> **Publishing manually from a laptop?** That uses your interactive login. If 2FA is enforced on the account, run `npm publish --access public --otp=123456` with the current 6-digit code from your authenticator app, or run `npm publish --access public` and respond when prompted. With **disallow tokens** set, an interactive publish still works with 2FA.
 
 ### [x] Create the `@lennylabs` npm organization
 

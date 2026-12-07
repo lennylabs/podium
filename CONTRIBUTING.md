@@ -102,7 +102,7 @@ add a component.
 
 ## Releases
 
-Maintainer-facing notes on cutting a release (versioning, tagging, CI workflow, patch flow) live in [`RELEASING.md`](RELEASING.md). External-system setup (PyPI Trusted Publisher, npm token, GHCR, future-infra checklist) lives in [`OPERATIONS.md`](OPERATIONS.md).
+Maintainer-facing notes on cutting a release (versioning, tagging, CI workflow, patch flow) live in [`RELEASING.md`](RELEASING.md). External-system setup (PyPI and npm trusted publishing, GHCR, future-infra checklist) lives in [`OPERATIONS.md`](OPERATIONS.md).
 
 ## Ground rules
 

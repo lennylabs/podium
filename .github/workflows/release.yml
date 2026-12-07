@@ -514,21 +514,28 @@ jobs:
         with:
           packages-dir: sdks/podium-py/dist
 
-  # Publish @lennylabs/podium-sdk to npm. Requires repo secret NPM_TOKEN (an
-  # automation token from https://www.npmjs.com/settings/<user>/tokens
-  # with permission to publish the @lennylabs scope).
+  # Publish @lennylabs/podium-sdk to npm through npm trusted publishing: npm
+  # exchanges the job's OIDC token for a publish credential, so no npm token
+  # is stored. The package's trusted publisher on npmjs.com names
+  # lennylabs/podium and this workflow file, release.yml; OPERATIONS.md has
+  # the setup.
   publish-ts:
     needs: [go, python, typescript, postgres, s3]
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      id-token: write   # npm provenance
+      id-token: write   # npm trusted publishing and provenance
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '^22.22.2'
           registry-url: 'https://registry.npmjs.org'
+      - name: Install an npm that supports trusted publishing
+        # Trusted publishing needs npm 11.5.1 or later, and Node.js 22 ships
+        # npm 10. The version is pinned so a new npm release cannot change
+        # the publish step between releases.
+        run: npm install -g npm@11.21.3
       - name: Inject version from tag
         # package.json on main carries a permanent "0.0.0-dev"
         # placeholder; the workflow rewrites it from the git tag
@@ -554,8 +561,6 @@ jobs:
         run: |
           npm install
           npm publish --provenance --access public
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
   # Build + push multi-arch container images for podium-server.
   # Requires a Dockerfile at repo root.
