@@ -38,10 +38,10 @@ func floorEnv(kv map[string]string) func(string) string {
 // comes from PODIUM_CLIENT_UPGRADE_MESSAGE over client_upgrade_message.
 func TestResolveClientFloor_Sources(t *testing.T) {
 	t.Parallel()
-	none := clientfloor.BuiltinMinimums()
+	builtin := clientfloor.BuiltinMinimums()
 	file := floorNode(t, "client_min_versions: {cli: 0.8.0, mcp: 0.9.0}\n")
 
-	c := resolveClientFloor(floorEnv(nil), file, "from the file {version}", none)
+	c := resolveClientFloor(floorEnv(nil), file, "from the file {version}", builtin)
 	if c.err() != nil {
 		t.Fatalf("file: %v", c.err())
 	}
@@ -55,7 +55,7 @@ func TestResolveClientFloor_Sources(t *testing.T) {
 	c = resolveClientFloor(floorEnv(map[string]string{
 		clientMinVersionsEnv:    "sdk=1.0.0",
 		clientUpgradeMessageEnv: "from the env {minimum}",
-	}), file, "from the file", none)
+	}), file, "from the file", builtin)
 	if c.err() != nil {
 		t.Fatalf("env: %v", c.err())
 	}
@@ -70,12 +70,12 @@ func TestResolveClientFloor_Sources(t *testing.T) {
 	// release carries a built-in minimum, as a release from 0.8.0 on does
 	// for mcp.
 	wantActive := false
-	for _, v := range none {
+	for _, v := range builtin {
 		if v != "" {
 			wantActive = true
 		}
 	}
-	c = resolveClientFloor(floorEnv(nil), yaml.Node{}, "", none)
+	c = resolveClientFloor(floorEnv(nil), yaml.Node{}, "", builtin)
 	if c.err() != nil || c.policy.Active() != wantActive {
 		t.Errorf("unset: active=%v, want %v, err=%v", c.policy.Active(), wantActive, c.err())
 	}
