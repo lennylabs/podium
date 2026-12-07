@@ -169,6 +169,17 @@ func (s *SQLite) applySchema() error {
 			name TEXT PRIMARY KEY,
 			applied_at TEXT NOT NULL
 		)`,
+		// §13.1.3 run claims of the background passes and deployment flags.
+		`CREATE TABLE IF NOT EXISTS background_passes (
+			pass TEXT PRIMARY KEY,
+			started_at TEXT NOT NULL,
+			holder TEXT NOT NULL
+		)`,
+		`CREATE TABLE IF NOT EXISTS deployment_flags (
+			name TEXT PRIMARY KEY,
+			value BOOLEAN NOT NULL,
+			changed_at TEXT NOT NULL
+		)`,
 		// §7.3.1 semantic overlap records, keyed by owner and peer, and the
 		// per-artifact computation entries.
 		sqliteOverlapRecordsTable("semantic_overlap_records"),

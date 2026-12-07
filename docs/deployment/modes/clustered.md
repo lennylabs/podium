@@ -84,6 +84,18 @@ Chain verification depends on whether the list includes a file destination:
 
 Each registry audit record carries a `tenant` attribute naming the org whose audit stream it belongs to, and a SIEM separates the per-tenant streams by filtering on it. The following records carry no tenant: records that describe the registry as a whole, operator `tenant.managed` records, records of requests that resolve to no provisioned tenant, and records written before the attribute existed.
 
+### Background work across replicas
+
+Every replica runs the registry's background passes against the one metadata store. Each pass either claims its work in the store or produces the same result however many replicas run it, and the audit event of one piece of work is recorded once, by the replica that did it.
+
+- **Store retention sweep.** The sweep that purges expired deprecated versions, unregistered layers, and removed artifacts runs once per `PODIUM_STORE_RETENTION_INTERVAL_SECONDS` for the deployment. Each replica tries to claim the sweep at its start and every tenth of the interval, and the replica whose claim succeeds runs it and records its `layer.purge_deferred` events. A sweep starts between one interval and 1.1 intervals after the previous one while any replica runs. A restarted replica sweeps at its start only when one interval has passed since the last sweep. The `background_passes` table records the start of the last claimed sweep and the replica that claimed it. The replica's name is `PODIUM_REPLICA_NAME` when it is set, and otherwise its host name and an identifier the process generates at its start. The name is stored in the metadata store and written to the log at each claim, so set `PODIUM_REPLICA_NAME` where host names carry personal or internal names.
+- **Vector outbox lag.** The lagging state of the outbox is one value in the `deployment_flags` table. A replica writes it only when the state it computes differs from the stored one, and the replica whose write changes it to lagging records `vector.outbox_lagging`, so one backlog records one event. Give every replica the same `PODIUM_VECTOR_OUTBOX_LAG_DEPTH` and `PODIUM_VECTOR_OUTBOX_LAG_AGE_SECONDS`: replicas whose thresholds differ disagree about the state and change it at their passes, and each change to lagging records an event, which also happens while a rolling change of the thresholds is under way.
+- **Usage flush.** Each replica adds its own buffered usage counts to the stored totals. Adding is commutative, so the totals cover every replica.
+- **Passes that every replica runs.** The usage retention, the vector outbox drain, the vector re-key drain, the semantic overlap sweep, and the start-time passes run on each replica. Their writes apply only while the state they read still holds, so a second run changes nothing and records nothing.
+- **Per-replica state.** Audit retention, chain-head anchoring, and verification act on each replica's own audit file, and the read-only probe tracks each replica's own mode, so each replica records its own events for them.
+
+A claim takes its time from the metadata store's clock: the database server's clock on Postgres, and on SQLite the clock of the host that runs every process of the store. The replicas' own clocks, and any skew between them, play no part in the claim. When the store's clock moves back, a start recorded before the move holds the sweep back for at most one interval.
+
 ### Freeze windows
 
 A `freeze_windows:` list under `registry:` in `registry.yaml` rejects ingest with `ingest.frozen` during critical periods, such as year-end close and release cuts. The list has no environment variable, so the registry reads it only from a `registry.yaml` file, and the Helm chart has no value that mounts one.

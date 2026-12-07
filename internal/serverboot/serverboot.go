@@ -1403,6 +1403,8 @@ func run(ctx context.Context, stop func()) error {
 	// context cannot hold the shutdown.
 	writersCtx, stopWriters := context.WithCancel(ctx)
 	writers := &backgroundWriters{timeout: cfg.shutdown.deadline()}
+	// §13.1.3: the name this process records in the run claims it wins.
+	replicaID := cfg.replicaName.resolve()
 	if bootWritersHook != nil {
 		bootWritersHook(writers)
 	}
@@ -2236,7 +2238,7 @@ func run(ctx context.Context, stop func()) error {
 	if cfg.storeRetentionInterval > 0 {
 		purgeReport.rewrite = registry
 		purgeReport.shutdownDeadline = writers.deadline
-		startStoreRetentionScheduler(writersCtx, cfg, purgeReport, writers)
+		startStoreRetentionScheduler(writersCtx, cfg, purgeReport, replicaID, writers)
 	}
 
 	// §13.2.1 read-only probe: ping the metadata store on a tick
@@ -2678,6 +2680,8 @@ type Config struct {
 	// drainDelay is the §13.12 PODIUM_SHUTDOWN_DRAIN_DELAY that precedes the
 	// shutdown.
 	drainDelay drainDelayConfig
+	// replicaName is the §13.1.3 holder name from PODIUM_REPLICA_NAME.
+	replicaName replicaNameConfig
 	// sessionPins is the §13.12 PODIUM_SESSION_PIN_LIMIT and
 	// PODIUM_SESSION_PIN_IDLE_TIMEOUT bound of the §4.7.6 session pins.
 	sessionPins sessionPinConfig
@@ -2921,6 +2925,7 @@ func (c *Config) Settings() []Setting {
 		{"request.max_body_bytes", c.requestMaxBody.display(), c.requestMaxBody.source},
 		{"shutdown.drain_delay", c.drainDelay.display(), c.drainDelay.source},
 		{"shutdown.timeout", c.shutdown.display(), c.shutdown.source},
+		{"replica_name", c.replicaName.display(), c.replicaName.source},
 		{"session_pins.limit", c.sessionPins.limitDisplay(), c.sessionPins.limitSource},
 		{"session_pins.idle_timeout", c.sessionPins.idleDisplay(), c.sessionPins.idleSource},
 		{clientMinVersionsKey, c.clientFloor.minimumsDisplay(), c.clientFloor.minSource},
@@ -3197,6 +3202,7 @@ func LoadConfig() *Config {
 		usage:           usageConfigFromEnv(envValue),
 		auditVolume:     auditVolumeConfigFromEnv(envValue),
 		shutdown:        shutdownConfigFromEnv(envValue),
+		replicaName:     replicaNameFromEnv(envValue),
 		sessionPins:     sessionPinConfigFromEnv(envValue),
 		// §13.12 self-embedding model (parsed/surfaced).
 		vectorInferenceModel: envFirst("PODIUM_PINECONE_INFERENCE_MODEL", "PODIUM_WEAVIATE_VECTORIZER", "PODIUM_QDRANT_INFERENCE_MODEL"),
@@ -3448,7 +3454,7 @@ func (c *Config) ConfigFileError() error { return c.configFileErr }
 // Spec: §13.12
 func (c *Config) SettingErrors() []error {
 	var errs []error
-	for _, err := range []error{c.gitFetch.err, c.gitFetchDepth.err, c.jwksStaleGrace.err, c.scimMaxBody.err, c.requestMaxBody.err, c.shutdown.err, c.drainDelay.err, c.sessionPins.limitErr, c.sessionPins.idleErr} {
+	for _, err := range []error{c.gitFetch.err, c.gitFetchDepth.err, c.jwksStaleGrace.err, c.scimMaxBody.err, c.requestMaxBody.err, c.shutdown.err, c.drainDelay.err, c.replicaName.err, c.sessionPins.limitErr, c.sessionPins.idleErr} {
 		if err != nil {
 			errs = append(errs, err)
 		}
@@ -3620,6 +3626,9 @@ func (c *Config) validate() error {
 	}
 	if c.drainDelay.err != nil {
 		return c.drainDelay.err
+	}
+	if c.replicaName.err != nil {
+		return c.replicaName.err
 	}
 	if c.sessionPins.limitErr != nil {
 		return c.sessionPins.limitErr

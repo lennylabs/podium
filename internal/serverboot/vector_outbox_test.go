@@ -96,7 +96,7 @@ func TestVectorDrainWorker_LaggingFiresOnce(t *testing.T) {
 	w := &vectorDrainWorker{
 		outbox: st, vec: vector.NewMemory(8),
 		embedder: fakeEmbedder{dim: 8, err: errors.New("down")},
-		interval: time.Minute, batch: 50, lagDepth: 1,
+		interval: time.Minute, batch: 50, lagDepth: 1, lag: st,
 		onLagging: func(depth int, age time.Duration) { fired++ },
 	}
 	w.runOnce(ctx, now)
