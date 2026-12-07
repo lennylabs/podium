@@ -6,7 +6,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -917,5 +919,120 @@ func TestChangeEvents_EndEventStreams(t *testing.T) {
 	status, ch := streamLines(t, reps[0].ts.URL, "bob", "")
 	if env := <-ch; status != http.StatusServiceUnavailable || env["code"] != "registry.unavailable" {
 		t.Fatalf("stream request after the stop = %d %v, want 503 registry.unavailable", status, env)
+	}
+}
+
+// Spec: §7.6 (Stop), §13.12 (Shutdown) — a resumed stream that is writing a
+// line of a multi-page backlog when the registry stops ends after that line.
+// This is the review's reproduction, which delivered all 700 lines.
+func TestChangeEvents_StopDuringBacklogEndsAfterTheLine(t *testing.T) {
+	t.Parallel()
+	reps := newEventReplicas(t, seedEventsStore(t), 1)
+	srv := reps[0].srv
+	_, anchorCh := streamLines(t, reps[0].ts.URL, "bob", "")
+	publishArtifact(srv, pubScope, "anchor")
+	anchor := asString(takeLines(t, "anchor", anchorCh, 1)[0]["id"])
+	const n = 700
+	for i := range n {
+		publishArtifact(srv, pubScope, fmt.Sprintf("b%d", i))
+	}
+	w := &blockingWriter{header: http.Header{}, release: make(chan struct{}), wrote: make(chan struct{})}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/v1/events?after="+anchor, nil)
+	req.Header.Set(eventsUserHeader, "bob")
+	done := make(chan struct{})
+	go func() { defer close(done); srv.Handler().ServeHTTP(w, req) }()
+	<-w.wrote
+	srv.EndEventStreams()
+	close(w.release)
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the stream did not end after the stop")
+	}
+	w.mu.Lock()
+	got := strings.Count(w.body.String(), `"artifact.published"`)
+	w.mu.Unlock()
+	if got > 1 {
+		t.Fatalf("the stream wrote %d backlog lines after the stop arrived mid-write, want at most the line it was writing", got)
+	}
+}
+
+// Spec: §7.6 (Stop), §13.12 (Shutdown) — a stream whose write is blocked on a
+// client that stopped reading ends at the stop, rather than at the shutdown
+// deadline, because the stop sets a past write deadline.
+func TestChangeEvents_StopEndsAStreamBlockedOnItsClient(t *testing.T) {
+	t.Parallel()
+	reps := newEventReplicas(t, seedEventsStore(t), 1)
+	srv := reps[0].srv
+	ended := make(chan struct{})
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		srv.Handler().ServeHTTP(w, r)
+		if r.URL.Path == "/v1/events" {
+			close(ended)
+		}
+	}))
+	t.Cleanup(ts.Close)
+	conn, err := net.Dial("tcp", strings.TrimPrefix(ts.URL, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	if _, err := fmt.Fprintf(conn, "GET /v1/events HTTP/1.1\r\nHost: registry\r\n%s: bob\r\n\r\n", eventsUserHeader); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	// The client reads nothing; events of 64 KiB each fill the socket
+	// buffers until the stream's write blocks.
+	big := strings.Repeat("x", 64<<10)
+	for i := range 300 {
+		srv.PublishEvent(context.Background(), pubScope, "artifact.published", map[string]any{"id": fmt.Sprint(i), "pad": big})
+	}
+	time.Sleep(300 * time.Millisecond)
+	select {
+	case <-ended:
+		t.Fatal("the stream ended before the stop; its client never read")
+	default:
+	}
+	srv.EndEventStreams()
+	select {
+	case <-ended:
+	case <-time.After(3 * time.Second):
+		t.Fatal("a stream blocked on its client did not end at the stop")
+	}
+}
+
+// Spec: §7.6 (Stop), §13.12 (Shutdown) — a stream whose visibility read of an
+// event hangs ends at the stop, because the stop ends the stream's context,
+// which the read runs under.
+func TestChangeEvents_StopCutsAHangingVisibilityRead(t *testing.T) {
+	t.Parallel()
+	srv, ts, cs := newEventsRegistry(t, withEventsIdentities())
+	cs.armed.Store(true)
+	t.Cleanup(func() { close(cs.release) })
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+"/v1/events", nil)
+	req.Header.Set(eventsUserHeader, "alice")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	ended := make(chan struct{})
+	go func() { defer close(ended); _, _ = io.Copy(io.Discard, resp.Body) }()
+	before := cs.reads.Load()
+	publishArtifact(srv, engScope, "held")
+	for deadline := time.Now().Add(2 * time.Second); cs.reads.Load() == before; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the delivery never read the layer visibility")
+		}
+	}
+	srv.EndEventStreams()
+	select {
+	case <-ended:
+	case <-time.After(2 * time.Second):
+		t.Fatal("a stream inside a hanging visibility read did not end at the stop")
 	}
 }

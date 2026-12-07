@@ -62,9 +62,11 @@ type eventBus struct {
 	pos int64
 	// gen identifies the running feed; it changes each time a feed starts, so
 	// a stopped feed that is still finishing a read dispatches nothing.
-	gen        uint64
-	running    bool
-	stopFeed   context.CancelFunc
+	gen      uint64
+	running  bool
+	stopFeed context.CancelFunc
+	// feedDone closes when the running feed's goroutine has returned.
+	feedDone   chan struct{}
 	feedLogged bool
 }
 
@@ -138,12 +140,32 @@ func (b *eventBus) startFeedLocked(head int64) {
 	b.pos = head
 	b.running = true
 	b.stopFeed = cancel
-	go b.runFeed(ctx, b.gen)
+	done := make(chan struct{})
+	b.feedDone = done
+	go func() {
+		defer close(done)
+		b.runFeed(ctx, b.gen)
+	}()
 }
 
-// stop ends every open stream and makes the bus refuse new ones. It is safe
-// to call more than once.
-func (b *eventBus) stop() { b.stopOnce.Do(func() { close(b.stopped) }) }
+// stop ends every open stream, makes the bus refuse new ones, and stops the
+// feed and waits for it, so no read of the log outlives the stop: the registry
+// closes its store later in the shutdown. It is safe to call more than once.
+func (b *eventBus) stop() {
+	b.stopOnce.Do(func() {
+		close(b.stopped)
+		b.mu.Lock()
+		done := b.feedDone
+		if b.running {
+			b.running = false
+			b.stopFeed()
+		}
+		b.mu.Unlock()
+		if done != nil {
+			<-done
+		}
+	})
+}
 
 // isStopped reports whether stop has run.
 func (b *eventBus) isStopped() bool {

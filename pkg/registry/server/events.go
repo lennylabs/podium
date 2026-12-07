@@ -112,7 +112,15 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		tenant: s.core.TenantFor(r.Context()),
 		filter: eventFilter(q["type"]),
 	}
-	ctx := r.Context()
+	// Spec: §7.6 (Stop), §13.12 (Shutdown) — the stream's context ends when
+	// the registry stops, which cuts a read of the log or of the visibility
+	// that is still running, and the stop also sets a past write deadline,
+	// so a write blocked on a client that stopped reading returns. Each loop
+	// checks for the stop before its next line, so the stream ends after the
+	// line it is writing.
+	ctx, endStream := context.WithCancel(r.Context())
+	defer endStream()
+	go st.endOnStop(ctx, endStream, http.NewResponseController(w))
 	// The subscription is registered before the starting point is read, so
 	// every event the feed dispatches after the starting point reaches it.
 	sub, pos, cancel, err := s.events.subscribe(ctx, st.tenant, st.filter)
@@ -149,6 +157,24 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 // Spec: §7.6 (Store reads)
 func writeLogUnavailable(w http.ResponseWriter, r *http.Request, err error) {
 	writeInternalError(w, r, http.StatusServiceUnavailable, "registry.unavailable", err)
+}
+
+// endOnStop waits for the registry's stop, or for the stream to end, and on
+// the stop ends the stream's context and sets a write deadline in the past.
+// A writer that supports no deadline still ends after its current write.
+func (st *eventStream) endOnStop(ctx context.Context, endStream context.CancelFunc, rc *http.ResponseController) {
+	select {
+	case <-ctx.Done():
+	case <-st.s.events.stopped:
+		endStream()
+		_ = rc.SetWriteDeadline(time.Now())
+	}
+}
+
+// ended reports whether the stream must stop before its next line: its
+// client left or the registry stopped.
+func (st *eventStream) ended(ctx context.Context) bool {
+	return ctx.Err() != nil || st.s.events.isStopped()
 }
 
 // eventFilter returns the set of requested event types; empty means every
@@ -209,11 +235,9 @@ func (st *eventStream) start(ctx context.Context, after string, pos int64) (back
 func (st *eventStream) serve(ctx context.Context, sub *eventSubscription) {
 	heartbeat := time.NewTicker(st.s.events.heartbeat)
 	defer heartbeat.Stop()
-	for ok := true; ok; {
+	for ok := true; ok && !st.ended(ctx); {
 		select {
 		case <-ctx.Done():
-			return
-		case <-st.s.events.stopped:
 			return
 		case fe := <-sub.ch:
 			ok = st.live(ctx, fe)
@@ -248,7 +272,7 @@ func (st *eventStream) live(ctx context.Context, fe feedEvent) bool {
 // Spec: §7.6 (Resume, Slow subscribers)
 func (st *eventStream) catchUp(ctx context.Context, sub *eventSubscription) bool {
 	target := st.s.events.rejoin(sub)
-	for {
+	for !st.ended(ctx) {
 		page, resync, err := st.readBacklog(ctx)
 		var ok bool
 		switch {
@@ -267,6 +291,7 @@ func (st *eventStream) catchUp(ctx context.Context, sub *eventSubscription) bool
 			return false
 		}
 	}
+	return false
 }
 
 // readBacklog reads the next page of the tenant's events after the stream's
@@ -292,14 +317,16 @@ func (st *eventStream) readBacklog(ctx context.Context) (page []store.ChangeEven
 // deliverPage delivers the page's events the stream's filter takes and moves
 // the stream past every event of the page.
 func (st *eventStream) deliverPage(ctx context.Context, page []store.ChangeEvent) bool {
-	ok := true
 	for _, rec := range page {
+		if st.ended(ctx) {
+			return false
+		}
 		st.last = rec.Seq
-		if ok && (len(st.filter) == 0 || st.filter[rec.Type]) {
-			ok = st.deliver(ctx, st.s.decodeChangeEvent(rec))
+		if (len(st.filter) == 0 || st.filter[rec.Type]) && !st.deliver(ctx, st.s.decodeChangeEvent(rec)) {
+			return false
 		}
 	}
-	return ok
+	return true
 }
 
 // wait pauses one poll interval, or returns false when ctx ends first.
@@ -308,8 +335,6 @@ func (st *eventStream) wait(ctx context.Context) bool {
 	defer t.Stop()
 	select {
 	case <-ctx.Done():
-		return false
-	case <-st.s.events.stopped:
 		return false
 	case <-t.C:
 		return true
