@@ -78,7 +78,7 @@ Every replica runs the registry's background passes against the one metadata sto
 - **Passes that every replica runs.** The usage retention, the vector outbox drain, the vector re-key drain, the semantic overlap sweep, and the start-time passes run on each replica. Their writes apply only while the state they read still holds, so a second run changes nothing and records nothing.
 - **Per-replica state.** Audit retention, chain-head anchoring, and verification act on each replica's own audit file, and the read-only probe tracks each replica's own mode, so each replica records its own events for them.
 
-Replica clocks decide when a claim succeeds. Keep them synchronized: a replica whose clock runs ahead claims the next sweep early by the difference. A claim recorded by a clock more than one interval ahead does not hold the sweep back for long: the other replicas claim again once their time is more than one interval before the recorded start.
+A claim takes its time from the metadata store's clock: the database server's clock on Postgres, and on SQLite the clock of the host that runs every process of the store. The replicas' own clocks, and any skew between them, play no part in the claim. When the store's clock moves back, a start recorded before the move holds the sweep back for at most one interval.
 
 ### Freeze windows
 
