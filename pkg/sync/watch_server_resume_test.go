@@ -155,3 +155,21 @@ func TestWatch_ServerSource_ReconnectWithoutEventReruns(t *testing.T) {
 		t.Fatalf("reconnect query = %q, want no after", q)
 	}
 }
+
+// Spec: §7.5.4 — a burst of events while a rerun is pending costs one rerun,
+// and a subscription URL that cannot form a request opens nothing.
+func TestWatch_ServerSource_TriggerCoalescesAndBadURLOpensNothing(t *testing.T) {
+	t.Parallel()
+	trigger := make(chan struct{}, 1)
+	sub := &serverSubscription{url: "http://registry.invalid/\x7f", trigger: trigger}
+	sub.fire()
+	sub.fire()
+	if len(trigger) != 1 {
+		t.Fatalf("pending reruns = %d, want 1", len(trigger))
+	}
+	<-trigger
+	sub.read(context.Background(), http.DefaultClient, true)
+	if len(trigger) != 0 {
+		t.Fatal("a subscription that formed no request triggered a rerun")
+	}
+}
