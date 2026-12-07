@@ -3100,6 +3100,10 @@ func writeReingestError(w http.ResponseWriter, r *http.Request, err error, res *
 		writeError(w, http.StatusTooManyRequests, "quota.storage_exceeded", err.Error())
 	case errors.Is(err, ingest.ErrAuditVolumeExceeded):
 		writeError(w, http.StatusTooManyRequests, "quota.audit_volume_exceeded", err.Error())
+	case errors.Is(err, ingest.ErrAuditVolumeUnavailable):
+		// Spec: §4.7.8 (The gate), §6.10 (Internal failures) — the store's
+		// error stays in the log under the trace ID.
+		writeInternalError(w, r, http.StatusServiceUnavailable, "registry.unavailable", err)
 	case errors.Is(err, ingest.ErrPublicModeSensitive):
 		writeError(w, http.StatusUnprocessableEntity, "ingest.public_mode_rejects_sensitive", err.Error())
 	case errors.Is(err, source.ErrSourceUnreachable):

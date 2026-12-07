@@ -363,3 +363,39 @@ func TestMaterializeQuotaEnvelope(t *testing.T) {
 		t.Errorf("envelope not enriched: %+v", e)
 	}
 }
+
+// Each registry process keeps its own buckets, so two replicas with the same
+// limit each admit a full burst of the configured rate for one tenant, and a
+// restarted replica (a new limiter) starts full. A deployment of N replicas
+// therefore admits up to N times the rate.
+//
+// Spec: §4.7.8, §13.1
+func TestQuotaLimiter_PerReplicaBuckets(t *testing.T) {
+	t.Parallel()
+	const rate = 5
+	burst := func(q *QuotaLimiter, allow func(*QuotaLimiter) bool) int {
+		n := 0
+		for i := 0; i < 2*rate; i++ {
+			if allow(q) {
+				n++
+			}
+		}
+		return n
+	}
+	search := func(q *QuotaLimiter) bool { return q.AllowSearch("acme", store.Quota{}) }
+	mat := func(q *QuotaLimiter) bool { return q.AllowMaterialize("acme", store.Quota{}) }
+	for name, allow := range map[string]func(*QuotaLimiter) bool{"search": search, "materialize": mat} {
+		a := NewQuotaLimiter(QuotaLimits{SearchQPS: rate, MaterializeRate: rate})
+		b := NewQuotaLimiter(QuotaLimits{SearchQPS: rate, MaterializeRate: rate})
+		// A burst of 2*rate runs in well under the 200 ms one extra token
+		// takes to refill, so each replica admits the bucket's rate.
+		total := burst(a, allow) + burst(b, allow)
+		if total < 2*rate || total > 2*rate+2 {
+			t.Errorf("%s: two replicas admitted %d of a burst, want %d (twice the rate)", name, total, 2*rate)
+		}
+		restarted := NewQuotaLimiter(QuotaLimits{SearchQPS: rate, MaterializeRate: rate})
+		if n := burst(restarted, allow); n < rate {
+			t.Errorf("%s: a restarted replica admitted %d, want a full bucket of %d", name, n, rate)
+		}
+	}
+}
