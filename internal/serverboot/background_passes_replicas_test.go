@@ -153,7 +153,7 @@ func TestStoreRetention_ReplicasRunOneSweepPerInterval(t *testing.T) {
 				st := pair.stores[i%2]
 				replicas[i] = storeRetention{st: st, vecOpenFailed: true, sink: sinks[i], layerWindow: 30 * 24 * time.Hour,
 					now: func() time.Time { return cur }}
-				claims[i] = sweepClaim{passes: st, holder: holders[i], interval: interval, now: func() time.Time { return cur }}
+				claims[i] = sweepClaim{passes: storeClockAt{st, func() time.Time { return cur }}, holder: holders[i], interval: interval}
 			}
 			// Replicas a and b start together, b's attempts 400ms behind a's;
 			// replica c starts at 3.2 intervals, 0.2 intervals after a run.
@@ -219,7 +219,7 @@ func TestStoreRetention_ReplicasPurgeExpiredLayerOnce(t *testing.T) {
 				st := pair.stores[i]
 				r := storeRetention{st: st, vec: vector.NewMemory(8), sink: sink, layerWindow: 30 * 24 * time.Hour,
 					now: func() time.Time { return cur }}
-				c := sweepClaim{passes: st, holder: []string{"a", "b"}[i], interval: interval, now: func() time.Time { return cur }}
+				c := sweepClaim{passes: storeClockAt{st, func() time.Time { return cur }}, holder: []string{"a", "b"}[i], interval: interval}
 				if !c.try(ctx) {
 					t.Fatalf("replica %d: claim refused one interval after the last run", i)
 				}
@@ -238,24 +238,77 @@ func TestStoreRetention_ReplicasPurgeExpiredLayerOnce(t *testing.T) {
 	}
 }
 
-// claimFails refuses every run claim.
-type claimFails struct{ store.BackgroundPasses }
+// storeClockAt is a store whose clock reads now, standing for the store's
+// clock in a test that runs on a simulated timeline.
+type storeClockAt struct {
+	store.BackgroundPasses
+	now func() time.Time
+}
+
+func (s storeClockAt) ClockNow(context.Context) (time.Time, error) { return s.now(), nil }
+
+// claimFails refuses every run claim, and every read of its clock when
+// clockErr is set.
+type claimFails struct {
+	store.BackgroundPasses
+	clockErr bool
+}
+
+func (c claimFails) ClockNow(context.Context) (time.Time, error) {
+	if c.clockErr {
+		return time.Time{}, errors.New("store is unreachable")
+	}
+	return time.Now(), nil
+}
 
 func (claimFails) ClaimPassRun(context.Context, string, string, time.Time, time.Duration) (bool, error) {
 	return false, errors.New("store is read-only")
 }
 
-// Spec: §13.1.3 — a claim the store cannot write runs no sweep, and a claim
-// attempt in a context that has ended reports nothing won.
+// Spec: §13.1.3 — a claim the store cannot write, or whose time the store's
+// clock cannot give, runs no sweep, and a claim attempt in a context that has
+// ended reports nothing won.
 func TestStoreRetention_ClaimErrorRunsNoSweep(t *testing.T) {
-	c := sweepClaim{passes: claimFails{}, holder: "a", interval: time.Minute, now: time.Now}
+	c := sweepClaim{passes: claimFails{}, holder: "a", interval: time.Minute}
 	if c.try(context.Background()) {
 		t.Error("a claim the store refused to write ran a sweep")
+	}
+	if (sweepClaim{passes: claimFails{clockErr: true}, holder: "a", interval: time.Minute}).try(context.Background()) {
+		t.Error("a claim whose store clock could not be read ran a sweep")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	if c.try(ctx) {
 		t.Error("a claim in an ended context ran a sweep")
+	}
+}
+
+// Spec: §13.1.3 — the claim takes its time from the store's clock, so two
+// replicas whose own clocks differ by two intervals still start at most one
+// sweep per interval between them. With the claim on the replicas' clocks,
+// each saw the other's start as more than one interval ahead or behind, and
+// both swept at every attempt: about 20 sweeps in 2.5 intervals.
+func TestStoreRetention_SkewedReplicaClocksShareOneSweepPerInterval(t *testing.T) {
+	for name, open := range replicaStores(t) {
+		t.Run(name, func(t *testing.T) {
+			pair := open(t)
+			expiredUnregisteredLayer(t, pair.stores[0])
+			var deferred atomic.Int32
+			ctx, cancel := context.WithCancel(context.Background())
+			writers := &backgroundWriters{timeout: 5 * time.Second}
+			cfg := &Config{storeRetentionInterval: 1, layerRecoveryDays: 30}
+			for i, skew := range []time.Duration{0, 2 * time.Second} {
+				local := func() time.Time { return time.Now().UTC().Add(40*24*time.Hour + skew) }
+				startStoreRetentionScheduler(ctx, cfg, storeRetention{st: pair.stores[i], vecOpenFailed: true, now: local,
+					onDeferred: func() { deferred.Add(1) }}, []string{"a", "b"}[i], writers)
+			}
+			time.Sleep(2500 * time.Millisecond)
+			cancel()
+			writers.wait()
+			if n := deferred.Load(); n < 1 || n > 3 {
+				t.Fatalf("sweeps in 2.5 intervals with replica clocks two intervals apart = %d, want 1 to 3", n)
+			}
+		})
 	}
 }
 
@@ -409,7 +462,8 @@ func TestVectorOutbox_LagStateWrittenOnlyOnChange(t *testing.T) {
 // Spec: §13.1.3, §13.12 — PODIUM_REPLICA_NAME names the replica in its
 // claims: surrounding white space is removed, an empty value counts as
 // unset, and a value longer than 128 bytes or holding a control character
-// refuses the start with config.invalid naming the variable.
+// refuses the start with config.invalid naming the variable, as does a value
+// that is not valid UTF-8 or holds a Unicode format character.
 func TestReplicaName_FromEnv(t *testing.T) {
 	env := func(v string) func(string) string {
 		return func(k string) string {
@@ -432,13 +486,15 @@ func TestReplicaName_FromEnv(t *testing.T) {
 	if a, b := unset.resolve(), unset.resolve(); a == b {
 		t.Errorf("two default names are equal (%q); want a generated identifier per call", a)
 	}
-	for _, bad := range []string{strings.Repeat("r", 129), "replica\x00a", "replica\ta"} {
+	for _, bad := range []string{strings.Repeat("r", 129), "replica\x00a", "replica\ta", "replica-\xff", "replica-\u202Ea", "replica\u200Ba"} {
 		c := replicaNameFromEnv(env(bad))
 		if c.err == nil || !strings.Contains(c.err.Error(), "config.invalid") || !strings.Contains(c.err.Error(), replicaNameEnv) || c.display() != "(invalid)" {
 			t.Errorf("value %q: %+v; want config.invalid naming %s and an invalid display", bad, c, replicaNameEnv)
 		}
 	}
-	if c := replicaNameFromEnv(env(strings.Repeat("r", 128))); c.err != nil {
-		t.Errorf("a 128-byte name was refused: %v", c.err)
+	for _, good := range []string{strings.Repeat("r", 128), "réplica-ä"} {
+		if c := replicaNameFromEnv(env(good)); c.err != nil {
+			t.Errorf("name %q was refused: %v", good, c.err)
+		}
 	}
 }

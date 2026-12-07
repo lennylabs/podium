@@ -136,7 +136,8 @@ func storedClaimHolder(t *testing.T, path string) string {
 // Spec: §13.1.3, §13.12 — through the binary, `podium config show --server`
 // reports PODIUM_REPLICA_NAME with its source, the default when it is unset,
 // and a value longer than 128 bytes as invalid with the config.invalid
-// refusal, which also refuses the start.
+// refusal, which also refuses the start, as a value that is not UTF-8 and one
+// that holds a format character do.
 func TestReplicaName_ConfigShowAndRefusal(t *testing.T) {
 	t.Parallel()
 	out := runPodium(t, "", []string{"HOME=" + t.TempDir(), "PODIUM_REPLICA_NAME= replica-a "}, "config", "show", "--server")
@@ -155,8 +156,10 @@ func TestReplicaName_ConfigShowAndRefusal(t *testing.T) {
 	cliContains(t, out.Stderr, "warning: config.invalid: PODIUM_REPLICA_NAME", "config show warning")
 	cliContains(t, out.Stdout, "(invalid)", "config show settings")
 
-	out = runPodium(t, "", []string{"HOME=" + t.TempDir(), long}, "serve", "--standalone")
-	if combined := out.Stderr + out.Stdout; out.Exit == 0 || !strings.Contains(combined, "config.invalid: PODIUM_REPLICA_NAME") {
-		t.Errorf("serve with a long PODIUM_REPLICA_NAME: exit=%d\n%s", out.Exit, combined)
+	for _, bad := range []string{long, "PODIUM_REPLICA_NAME=replica-\xff", "PODIUM_REPLICA_NAME=replica-\u202Ea"} {
+		out = runPodium(t, "", []string{"HOME=" + t.TempDir(), bad}, "serve", "--standalone")
+		if combined := out.Stderr + out.Stdout; out.Exit == 0 || !strings.Contains(combined, "config.invalid: PODIUM_REPLICA_NAME") {
+			t.Errorf("serve with %q: exit=%d\n%s", bad, out.Exit, combined)
+		}
 	}
 }

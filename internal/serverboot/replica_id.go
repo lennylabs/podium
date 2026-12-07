@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // replicaNameEnv names the §13.12 setting that names a replica in the run
@@ -17,7 +18,8 @@ const replicaNameEnv = "PODIUM_REPLICA_NAME"
 const maxReplicaNameBytes = 128
 
 // replicaNameConfig is the §13.12 replica name from PODIUM_REPLICA_NAME. err
-// holds a value that is too long or holds a control character; validate
+// holds a value that is too long, is not UTF-8, or holds a control or format
+// character; validate
 // refuses the start with it, and `podium config show --server` reports it.
 type replicaNameConfig struct {
 	name   string
@@ -34,11 +36,25 @@ func replicaNameFromEnv(getenv func(string) string) replicaNameConfig {
 	if raw == "" {
 		return replicaNameConfig{source: "default"}
 	}
-	if len(raw) > maxReplicaNameBytes || strings.IndexFunc(raw, unicode.IsControl) >= 0 {
+	if !validReplicaName(raw) {
 		return replicaNameConfig{source: replicaNameEnv,
-			err: fmt.Errorf("config.invalid: %s must be at most %d bytes with no control character", replicaNameEnv, maxReplicaNameBytes)}
+			err: fmt.Errorf("config.invalid: %s must be valid UTF-8 of at most %d bytes with no control or format character", replicaNameEnv, maxReplicaNameBytes)}
 	}
 	return replicaNameConfig{name: raw, source: replicaNameEnv}
+}
+
+// validReplicaName reports whether name fits the §13.12 rule: at most 128
+// bytes of valid UTF-8 with no control character (Cc) and no format character
+// (Cf). Postgres refuses a string that is not UTF-8, so such a name would fail
+// every claim, and a format character such as U+202E reorders the log line
+// that names the replica.
+//
+// Spec: §13.12
+func validReplicaName(name string) bool {
+	if len(name) > maxReplicaNameBytes || !utf8.ValidString(name) {
+		return false
+	}
+	return strings.IndexFunc(name, func(r rune) bool { return unicode.Is(unicode.Cc, r) || unicode.Is(unicode.Cf, r) }) < 0
 }
 
 // display is the value `podium config show` prints. An invalid value is not

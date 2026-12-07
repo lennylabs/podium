@@ -76,7 +76,7 @@ func startStoreRetentionScheduler(ctx context.Context, cfg *Config, r storeReten
 	}
 	r.deprecatedWindow = time.Duration(cfg.deprecatedRetentionDays) * 24 * time.Hour
 	r.layerWindow = time.Duration(cfg.layerRecoveryDays) * 24 * time.Hour
-	claim := sweepClaim{passes: r.st, holder: holder, interval: interval, now: r.clock()}
+	claim := sweepClaim{passes: r.st, holder: holder, interval: interval}
 	writers.Go("store retention sweep", func() {
 		t := time.NewTicker(claimAttemptEvery(interval))
 		defer t.Stop()
@@ -110,15 +110,17 @@ type sweepClaim struct {
 	passes   store.BackgroundPasses
 	holder   string
 	interval time.Duration
-	now      func() time.Time
 }
 
-// try attempts the claim and reports whether this replica won the run. A
-// claim the store cannot write runs nothing, and the next attempt tries again.
+// try attempts the claim and reports whether this replica won the run. The
+// claim takes its time from the store's clock, so the replica's own clock,
+// and its skew against the other replicas' clocks, play no part. A claim the
+// store cannot read the time for or write runs nothing, and the next attempt
+// tries again.
 //
 // Spec: §13.1.3
 func (c sweepClaim) try(ctx context.Context) bool {
-	ok, err := c.passes.ClaimPassRun(ctx, store.PassStoreRetention, c.holder, c.now(), c.interval)
+	ok, err := c.claim(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
 			log.Printf("store retention: claim the sweep: %v; no sweep runs until a claim succeeds", err)
@@ -129,6 +131,15 @@ func (c sweepClaim) try(ctx context.Context) bool {
 		log.Printf("store retention: sweep claimed by %s", c.holder)
 	}
 	return ok
+}
+
+// claim reads the store's clock and claims a run at that time.
+func (c sweepClaim) claim(ctx context.Context) (bool, error) {
+	now, err := c.passes.ClockNow(ctx)
+	if err != nil {
+		return false, err
+	}
+	return c.passes.ClaimPassRun(ctx, store.PassStoreRetention, c.holder, now, c.interval)
 }
 
 // clock returns the time source of the sweep: r.now when set, else the UTC
