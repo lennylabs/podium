@@ -25,12 +25,12 @@ func readReadyz(t *testing.T, baseURL string) (int, server.ReadyResponse) {
 	return resp.StatusCode, body
 }
 
-// Spec: §13.9 — a failing dependency probe makes
+// Spec: §13.9 — a failing metadata-store probe makes
 // /readyz report not_ready and answer 503 so a load balancer pulls the
 // registry out of rotation.
 func TestReadyz_DependencyDownReturnsNotReady(t *testing.T) {
 	t.Parallel()
-	ts, _ := newHealthFixture(t, server.WithReadinessChecks(
+	ts, _ := newHealthFixture(t, server.WithStoreReadiness(
 		func(context.Context) error { return errors.New("postgres: connection refused") },
 	))
 	status, body := readReadyz(t, ts.URL)
@@ -43,10 +43,10 @@ func TestReadyz_DependencyDownReturnsNotReady(t *testing.T) {
 }
 
 // Spec: §13.9 — when every dependency probe passes, /readyz
-// reports ready and answers 200.
+// reports ready, answers 200, and carries no degraded member.
 func TestReadyz_DependencyUpReturnsReady(t *testing.T) {
 	t.Parallel()
-	ts, _ := newHealthFixture(t, server.WithReadinessChecks(
+	ts, _ := newHealthFixture(t, server.WithStoreReadiness(
 		func(context.Context) error { return nil },
 	))
 	status, body := readReadyz(t, ts.URL)
@@ -56,15 +56,18 @@ func TestReadyz_DependencyUpReturnsReady(t *testing.T) {
 	if body.Mode != "ready" {
 		t.Errorf("mode = %q, want ready", body.Mode)
 	}
+	if body.Degraded != nil {
+		t.Errorf("degraded = %v, want absent", body.Degraded)
+	}
 }
 
-// Spec: §13.9 — not_ready (a hard dependency outage) takes
+// Spec: §13.9 — not_ready (a metadata-store outage) takes
 // precedence over the §13.2.1 read_only replication-fallback state: a
-// registry that is both flipped read-only and has a down dependency is
-// not_ready, not read_only.
+// registry that is both flipped read-only and cannot read its store
+// reports not_ready.
 func TestReadyz_NotReadyTakesPrecedenceOverReadOnly(t *testing.T) {
 	t.Parallel()
-	ts, mode := newHealthFixture(t, server.WithReadinessChecks(
+	ts, mode := newHealthFixture(t, server.WithStoreReadiness(
 		func(context.Context) error { return errors.New("store unreachable") },
 	))
 	mode.Set(server.ModeReadOnly)
@@ -81,7 +84,7 @@ func TestReadyz_NotReadyTakesPrecedenceOverReadOnly(t *testing.T) {
 // all reachable stays in rotation: /readyz reports read_only with 200.
 func TestReadyz_ReadOnlyWithHealthyDepsStaysInRotation(t *testing.T) {
 	t.Parallel()
-	ts, mode := newHealthFixture(t, server.WithReadinessChecks(
+	ts, mode := newHealthFixture(t, server.WithStoreReadiness(
 		func(context.Context) error { return nil },
 	))
 	mode.Set(server.ModeReadOnly)
@@ -99,7 +102,7 @@ func TestReadyz_ReadOnlyWithHealthyDepsStaysInRotation(t *testing.T) {
 func TestReadyz_ProbeContextIsBounded(t *testing.T) {
 	t.Parallel()
 	deadlineCh := make(chan bool, 1)
-	ts, _ := newHealthFixture(t, server.WithReadinessChecks(
+	ts, _ := newHealthFixture(t, server.WithStoreReadiness(
 		func(ctx context.Context) error {
 			_, ok := ctx.Deadline()
 			deadlineCh <- ok

@@ -18,11 +18,14 @@ var ErrReadOnly = errors.New("registry.read_only")
 // Mode is one of the §13.9 health states.
 type Mode int32
 
-// Mode values per §13.2.1.
+// Mode values per §13.2.1 and §13.9. ModeDegraded is a /readyz mode only:
+// the tracker never holds it, because it follows from a request-time
+// probe of a dependency the registry serves through.
 const (
 	ModeReady Mode = iota
 	ModeReadOnly
 	ModeNotReady
+	ModeDegraded
 )
 
 // String renders the mode for §13.2.1 X-Podium-Read-Only headers and
@@ -35,6 +38,8 @@ func (m Mode) String() string {
 		return "read_only"
 	case ModeNotReady:
 		return "not_ready"
+	case ModeDegraded:
+		return "degraded"
 	}
 	return "unknown"
 }
