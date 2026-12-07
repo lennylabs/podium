@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"slices"
 	"time"
 )
 
@@ -16,8 +17,8 @@ import (
 // AUTOINCREMENT because a plain rowid restarts at max(rowid)+1, which after
 // retention empties the table could hand a new event a Seq at or below a
 // replica's read position, and that replica would never deliver it live.
-// recorded_at holds fixed-width UTC text, so text order is time order and the
-// retention scan reads the index.
+// On both stores recorded_at holds fixed-width UTC text, so text order is time
+// order, the retention scan reads the index, and one decoder reads both.
 var sqliteChangeEventTables = []string{
 	`CREATE TABLE IF NOT EXISTS change_events (
 		seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -48,7 +49,7 @@ var pgChangeEventTables = []string{
 		tenant_id TEXT NOT NULL,
 		event_type TEXT NOT NULL,
 		trace_id TEXT NOT NULL DEFAULT '',
-		recorded_at TIMESTAMPTZ NOT NULL,
+		recorded_at TEXT NOT NULL,
 		actor TEXT NOT NULL,
 		data TEXT NOT NULL,
 		scope TEXT NOT NULL
@@ -82,17 +83,23 @@ var pgChangeEventRLS = []string{
 	END $$`,
 }
 
-// sqliteChangeEventTime is the fixed-width form of recorded_at on SQLite.
-const sqliteChangeEventTime = "2006-01-02T15:04:05.000000000Z"
+// changeEventTime is the fixed-width form of recorded_at on both stores.
+const changeEventTime = "2006-01-02T15:04:05.000000000Z"
 
 // changeEventPageLimit bounds one read when a caller passes no limit.
 const changeEventPageLimit = 1000
 
-// changeEventQueries holds one dialect's statements.
+// changeEventQueries holds one dialect's statements. now returns the store
+// clock's current time as a bind argument when the dialect reads the process
+// clock, and nil when its statements read the database clock themselves.
 type changeEventQueries struct {
-	insert, lookup, list, listTenant, head, cutoff, deletePrefix, raiseFloor, floor, tenantActors, setActor string
-	encodeTime                                                                                              func(time.Time) any
-	decodeTime                                                                                              func(any) (time.Time, error)
+	insert, lookup, list, listTenant, bounds, cutoff, deletePrefix, raiseFloor, setActor string
+	now                                                                                  func(offset time.Duration) any
+}
+
+// processClock is the SQLite store's clock: the process runs the database.
+func processClock(offset time.Duration) any {
+	return time.Now().Add(offset).UTC().Format(changeEventTime)
 }
 
 var sqliteChangeEventQueries = changeEventQueries{
@@ -101,89 +108,72 @@ var sqliteChangeEventQueries = changeEventQueries{
 	lookup:       `SELECT seq FROM change_events WHERE event_id = ? AND tenant_id = ?`,
 	list:         `SELECT seq, event_id, tenant_id, event_type, trace_id, recorded_at, actor, data, scope FROM change_events WHERE seq > ? ORDER BY seq LIMIT ?`,
 	listTenant:   `SELECT seq, event_id, tenant_id, event_type, trace_id, recorded_at, actor, data, scope FROM change_events WHERE seq > ? AND tenant_id = ? ORDER BY seq LIMIT ?`,
-	head:         `SELECT COALESCE((SELECT MAX(seq) FROM change_events), 0), COALESCE((SELECT floor FROM change_event_floor WHERE id = 1), 0)`,
+	bounds:       `SELECT COALESCE((SELECT MAX(seq) FROM change_events), 0), COALESCE((SELECT floor FROM change_event_floor WHERE id = 1), 0)`,
 	cutoff:       `SELECT COALESCE(MAX(seq), 0) FROM change_events WHERE recorded_at < ?`,
 	deletePrefix: `DELETE FROM change_events WHERE seq <= ?`,
 	raiseFloor: `INSERT INTO change_event_floor (id, floor) VALUES (1, ?)
 		ON CONFLICT (id) DO UPDATE SET floor = MAX(floor, excluded.floor)`,
-	floor:        `SELECT COALESCE((SELECT floor FROM change_event_floor WHERE id = 1), 0)`,
-	tenantActors: `SELECT seq, actor FROM change_events WHERE tenant_id = ? ORDER BY seq`,
-	setActor:     `UPDATE change_events SET actor = ? WHERE seq = ?`,
-	encodeTime:   func(t time.Time) any { return t.UTC().Format(sqliteChangeEventTime) },
-	decodeTime: func(v any) (time.Time, error) {
-		switch s := v.(type) {
-		case string:
-			return time.Parse(sqliteChangeEventTime, s)
-		case []byte:
-			return time.Parse(sqliteChangeEventTime, string(s))
-		}
-		return time.Time{}, fmt.Errorf("store: change event time %T", v)
-	},
+	setActor: `UPDATE change_events SET actor = ? WHERE seq = ? AND actor = ?`,
+	now:      processClock,
 }
 
+// The Postgres insert takes the change-event advisory lock in the statement
+// itself, before the identity value is drawn, and holds it until the
+// statement's transaction commits. An identity value is assigned at insert
+// rather than at commit, so without the lock two inserts could commit out of
+// Seq order, and a reader that had already read past the later Seq would skip
+// the earlier event forever.
+//
+// Postgres stamps recorded_at and computes the retention cutoff from the
+// database clock (pgClockText), so the replicas' own clocks take no part.
+// clock_timestamp() rather than now() is read, because now() is the start of
+// the statement's transaction, which can precede the wait for the lock and
+// the commit of an earlier event.
 var pgChangeEventQueries = changeEventQueries{
-	insert: `INSERT INTO public.change_events (event_id, tenant_id, event_type, trace_id, recorded_at, actor, data, scope)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING seq`,
+	insert: `WITH lock AS (SELECT pg_advisory_xact_lock(hashtext('podium.change-events'), 0))
+		INSERT INTO public.change_events (event_id, tenant_id, event_type, trace_id, recorded_at, actor, data, scope)
+		SELECT $1, $2, $3, $4, ` + pgClockText("") + `, $5, $6, $7 FROM lock RETURNING seq`,
 	lookup:       `SELECT seq FROM public.change_events WHERE event_id = $1 AND tenant_id = $2`,
 	list:         `SELECT seq, event_id, tenant_id, event_type, trace_id, recorded_at, actor, data, scope FROM public.change_events WHERE seq > $1 ORDER BY seq LIMIT $2`,
 	listTenant:   `SELECT seq, event_id, tenant_id, event_type, trace_id, recorded_at, actor, data, scope FROM public.change_events WHERE seq > $1 AND tenant_id = $2 ORDER BY seq LIMIT $3`,
-	head:         `SELECT COALESCE((SELECT MAX(seq) FROM public.change_events), 0), COALESCE((SELECT floor FROM public.change_event_floor WHERE id = 1), 0)`,
-	cutoff:       `SELECT COALESCE(MAX(seq), 0) FROM public.change_events WHERE recorded_at < $1`,
+	bounds:       `SELECT COALESCE((SELECT MAX(seq) FROM public.change_events), 0), COALESCE((SELECT floor FROM public.change_event_floor WHERE id = 1), 0)`,
+	cutoff:       `SELECT COALESCE(MAX(seq), 0) FROM public.change_events WHERE recorded_at < ` + pgClockText(" - interval '1 microsecond' * $1::double precision"),
 	deletePrefix: `DELETE FROM public.change_events WHERE seq <= $1`,
 	raiseFloor: `INSERT INTO public.change_event_floor (id, floor) VALUES (1, $1)
 		ON CONFLICT (id) DO UPDATE SET floor = GREATEST(public.change_event_floor.floor, EXCLUDED.floor)`,
-	floor:        `SELECT COALESCE((SELECT floor FROM public.change_event_floor WHERE id = 1), 0)`,
-	tenantActors: `SELECT seq, actor FROM public.change_events WHERE tenant_id = $1 ORDER BY seq`,
-	setActor:     `UPDATE public.change_events SET actor = $1 WHERE seq = $2`,
-	encodeTime:   func(t time.Time) any { return t.UTC() },
-	decodeTime: func(v any) (time.Time, error) {
-		t, ok := v.(time.Time)
-		if !ok {
-			return time.Time{}, fmt.Errorf("store: change event time %T", v)
-		}
-		return t.UTC(), nil
-	},
+	setActor: `UPDATE public.change_events SET actor = $1 WHERE seq = $2 AND actor = $3`,
 }
 
-// pgChangeEventLock serializes the inserts of every process that shares the
-// database. An identity value is assigned at insert rather than at commit, so
-// without the lock two inserts could commit out of Seq order, and a reader that
-// had already read past the later Seq would skip the earlier event forever.
-const pgChangeEventLock = `SELECT pg_advisory_xact_lock(hashtext('podium.change-events'), 0)`
+// pgClockText renders the database clock, shifted by offset, as recorded_at
+// text: UTC, microseconds, and three zero digits for the nanoseconds, the
+// fixed width changeEventTime parses and text order compares.
+func pgClockText(offset string) string {
+	return `to_char((clock_timestamp()` + offset + `) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"000Z"')`
+}
 
-// recordChangeEvent inserts ev in one transaction, after lock when it is set.
-func recordChangeEvent(ctx context.Context, db *sql.DB, q changeEventQueries, lock string, ev ChangeEvent) (int64, error) {
+// recordChangeEvent inserts ev in one statement.
+func recordChangeEvent(ctx context.Context, db *sql.DB, q changeEventQueries, ev ChangeEvent) (int64, error) {
 	ev, err := validateChangeEvent(ev)
 	if err != nil {
 		return 0, err
 	}
-	tx, err := db.BeginTx(ctx, nil)
-	if err != nil {
-		return 0, fmt.Errorf("store: record change event: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-	if lock != "" {
-		if _, err := tx.ExecContext(ctx, lock); err != nil {
-			return 0, fmt.Errorf("store: record change event: lock: %w", err)
-		}
+	args := []any{ev.ID, ev.TenantID, ev.Type, ev.TraceID, string(ev.Actor), string(ev.Data), string(ev.Scope)}
+	if q.now != nil {
+		args = slices.Insert(args, 4, q.now(0))
 	}
 	var seq int64
-	if err := tx.QueryRowContext(ctx, q.insert, ev.ID, ev.TenantID, ev.Type, ev.TraceID,
-		q.encodeTime(ev.RecordedAt), string(ev.Actor), string(ev.Data), string(ev.Scope)).Scan(&seq); err != nil {
+	if err := db.QueryRowContext(ctx, q.insert, args...).Scan(&seq); err != nil {
 		return 0, fmt.Errorf("store: record change event: %w", err)
-	}
-	if err := tx.Commit(); err != nil {
-		return 0, fmt.Errorf("store: record change event: commit: %w", err)
 	}
 	return seq, nil
 }
 
-func changeEventHead(ctx context.Context, db *sql.DB, q changeEventQueries) (int64, error) {
+func changeEventBounds(ctx context.Context, db *sql.DB, q changeEventQueries) (int64, int64, error) {
 	var head, floor int64
-	if err := db.QueryRowContext(ctx, q.head).Scan(&head, &floor); err != nil {
-		return 0, fmt.Errorf("store: change event head: %w", err)
+	if err := db.QueryRowContext(ctx, q.bounds).Scan(&head, &floor); err != nil {
+		return 0, 0, fmt.Errorf("store: change event bounds: %w", err)
 	}
-	return max(head, floor), nil
+	return max(head, floor), floor, nil
 }
 
 func lookupChangeEvent(ctx context.Context, db *sql.DB, q changeEventQueries, tenantID, id string) (int64, bool, error) {
@@ -215,42 +205,41 @@ func listChangeEvents(ctx context.Context, db *sql.DB, q changeEventQueries, ten
 	defer func() { _ = rows.Close() }()
 	var out []ChangeEvent
 	for rows.Next() {
-		var ev ChangeEvent
-		var at any
-		var actor, data, scope string
-		if err := rows.Scan(&ev.Seq, &ev.ID, &ev.TenantID, &ev.Type, &ev.TraceID, &at, &actor, &data, &scope); err != nil {
+		ev, err := scanChangeEvent(rows)
+		if err != nil {
 			return nil, fmt.Errorf("store: list change events: %w", err)
 		}
-		if ev.RecordedAt, err = q.decodeTime(at); err != nil {
-			return nil, err
-		}
-		ev.Actor, ev.Data, ev.Scope = []byte(actor), []byte(data), []byte(scope)
 		out = append(out, ev)
 	}
 	return out, rows.Err()
 }
 
-func changeEventFloor(ctx context.Context, db *sql.DB, q changeEventQueries) (int64, error) {
-	var floor int64
-	if err := db.QueryRowContext(ctx, q.floor).Scan(&floor); err != nil {
-		return 0, fmt.Errorf("store: change event floor: %w", err)
+// scanChangeEvent reads one listed row.
+func scanChangeEvent(rows *sql.Rows) (ChangeEvent, error) {
+	var ev ChangeEvent
+	var at, actor, data, scope string
+	err := rows.Scan(&ev.Seq, &ev.ID, &ev.TenantID, &ev.Type, &ev.TraceID, &at, &actor, &data, &scope)
+	if err == nil {
+		ev.RecordedAt, err = time.Parse(changeEventTime, at)
 	}
-	return floor, nil
+	ev.Actor, ev.Data, ev.Scope = []byte(actor), []byte(data), []byte(scope)
+	return ev, err
 }
 
-// deleteChangeEventsBefore deletes the expired prefix and raises the floor in
-// one transaction. The error branches after the first query, a failed delete,
-// floor write, or commit inside an open transaction, are the database failing
-// between two statements; no test injects that, and each returns the error
-// with the transaction rolled back.
-func deleteChangeEventsBefore(ctx context.Context, db *sql.DB, q changeEventQueries, cutoff time.Time) (int, error) {
+// deleteExpiredChangeEvents deletes the expired prefix and raises the floor in
+// one transaction. The cutoff is the store clock's time less retention.
+func deleteExpiredChangeEvents(ctx context.Context, db *sql.DB, q changeEventQueries, retention time.Duration) (int, error) {
+	cutoff := any(retention.Microseconds())
+	if q.now != nil {
+		cutoff = q.now(-retention)
+	}
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, fmt.Errorf("store: delete change events: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 	var last int64
-	if err := tx.QueryRowContext(ctx, q.cutoff, q.encodeTime(cutoff)).Scan(&last); err != nil {
+	if err := tx.QueryRowContext(ctx, q.cutoff, cutoff).Scan(&last); err != nil {
 		return 0, fmt.Errorf("store: delete change events: %w", err)
 	}
 	if last == 0 {
@@ -260,6 +249,8 @@ func deleteChangeEventsBefore(ctx context.Context, db *sql.DB, q changeEventQuer
 	if err != nil {
 		return 0, fmt.Errorf("store: delete change events: %w", err)
 	}
+	// The SQLite and Postgres drivers always report the affected rows of a
+	// DELETE, so this branch does not run with them; it guards another driver.
 	n, err := res.RowsAffected()
 	if err != nil {
 		return 0, fmt.Errorf("store: delete change events: %w", err)
@@ -267,71 +258,70 @@ func deleteChangeEventsBefore(ctx context.Context, db *sql.DB, q changeEventQuer
 	if _, err := tx.ExecContext(ctx, q.raiseFloor, last); err != nil {
 		return 0, fmt.Errorf("store: delete change events: floor: %w", err)
 	}
+	return int(n), commitChangeEvents(tx, "delete change events")
+}
+
+// commitChangeEvents commits tx. A commit that fails after every statement of
+// the transaction succeeded is the database failing at that moment, which no
+// test injects; the caller's change then did not happen.
+func commitChangeEvents(tx *sql.Tx, op string) error {
 	if err := tx.Commit(); err != nil {
-		return 0, fmt.Errorf("store: delete change events: commit: %w", err)
+		return fmt.Errorf("store: %s: commit: %w", op, err)
 	}
-	return int(n), nil
+	return nil
 }
 
 // redactChangeEventActors rewrites the tenant's matching actors in Go rather
-// than with a dialect's JSON functions, so both stores apply one rule. The
-// tenant's retained events are bounded by the retention. As in
-// deleteChangeEventsBefore, the branches for a statement that fails inside the
-// open transaction return the error with the transaction rolled back.
-func redactChangeEventActors(ctx context.Context, db *sql.DB, q changeEventQueries, tenantID, identity, replacement string) (int, error) {
+// than with a dialect's JSON functions, so both stores apply one rule. It reads
+// the tenant's events through listChangeEvents, bounded by the retention, and
+// writes each changed actor only while the row still holds the actor it read.
+func redactChangeEventActors(ctx context.Context, db *sql.DB, q changeEventQueries, tenantID string, identities []string, replacement string) (int, error) {
+	type rewrite struct {
+		seq      int64
+		old, new []byte
+	}
+	var rewrites []rewrite
+	for after := int64(0); ; {
+		page, err := listChangeEvents(ctx, db, q, tenantID, after, changeEventPageLimit)
+		if err != nil {
+			return 0, fmt.Errorf("store: redact change events: %w", err)
+		}
+		for _, ev := range page {
+			out, changed, err := redactActor(ev.Actor, identities, replacement)
+			if err != nil {
+				return 0, err
+			}
+			if changed {
+				rewrites = append(rewrites, rewrite{ev.Seq, ev.Actor, out})
+			}
+			after = ev.Seq
+		}
+		if len(page) < changeEventPageLimit {
+			break
+		}
+	}
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, fmt.Errorf("store: redact change events: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	rows, err := tx.QueryContext(ctx, q.tenantActors, tenantID)
-	if err != nil {
-		return 0, fmt.Errorf("store: redact change events: %w", err)
-	}
-	type rewrite struct {
-		seq   int64
-		actor []byte
-	}
-	var rewrites []rewrite
-	for rows.Next() {
-		var seq int64
-		var actor string
-		if err := rows.Scan(&seq, &actor); err != nil {
-			_ = rows.Close()
-			return 0, fmt.Errorf("store: redact change events: %w", err)
-		}
-		out, changed, err := redactActor([]byte(actor), identity, replacement)
-		if err != nil {
-			_ = rows.Close()
-			return 0, err
-		}
-		if changed {
-			rewrites = append(rewrites, rewrite{seq, out})
-		}
-	}
-	if err := rows.Close(); err != nil {
-		return 0, fmt.Errorf("store: redact change events: %w", err)
-	}
 	for _, r := range rewrites {
-		if _, err := tx.ExecContext(ctx, q.setActor, string(r.actor), r.seq); err != nil {
+		if _, err := tx.ExecContext(ctx, q.setActor, string(r.new), r.seq, string(r.old)); err != nil {
 			return 0, fmt.Errorf("store: redact change events: %w", err)
 		}
 	}
-	if err := tx.Commit(); err != nil {
-		return 0, fmt.Errorf("store: redact change events: commit: %w", err)
-	}
-	return len(rewrites), nil
+	return len(rewrites), commitChangeEvents(tx, "redact change events")
 }
 
-// RecordChangeEvent appends ev. The store's BEGIN IMMEDIATE transactions
-// already serialize writers, so Seq order is commit order.
+// RecordChangeEvent appends ev. The store's writers already serialize, so Seq
+// order is commit order.
 func (s *SQLite) RecordChangeEvent(ctx context.Context, ev ChangeEvent) (int64, error) {
-	return recordChangeEvent(ctx, s.db, sqliteChangeEventQueries, "", ev)
+	return recordChangeEvent(ctx, s.db, sqliteChangeEventQueries, ev)
 }
 
-// ChangeEventHead returns the latest Seq or the floor.
-func (s *SQLite) ChangeEventHead(ctx context.Context) (int64, error) {
-	return changeEventHead(ctx, s.db, sqliteChangeEventQueries)
+// ChangeEventBounds returns the log's head and floor.
+func (s *SQLite) ChangeEventBounds(ctx context.Context) (int64, int64, error) {
+	return changeEventBounds(ctx, s.db, sqliteChangeEventQueries)
 }
 
 // LookupChangeEvent finds a retained event by tenant and ID.
@@ -344,29 +334,24 @@ func (s *SQLite) ListChangeEvents(ctx context.Context, tenantID string, after in
 	return listChangeEvents(ctx, s.db, sqliteChangeEventQueries, tenantID, after, limit)
 }
 
-// ChangeEventFloor returns the largest deleted Seq.
-func (s *SQLite) ChangeEventFloor(ctx context.Context) (int64, error) {
-	return changeEventFloor(ctx, s.db, sqliteChangeEventQueries)
-}
-
-// DeleteChangeEventsBefore deletes the expired prefix of the log.
-func (s *SQLite) DeleteChangeEventsBefore(ctx context.Context, cutoff time.Time) (int, error) {
-	return deleteChangeEventsBefore(ctx, s.db, sqliteChangeEventQueries, cutoff)
+// DeleteExpiredChangeEvents deletes the expired prefix of the log.
+func (s *SQLite) DeleteExpiredChangeEvents(ctx context.Context, retention time.Duration) (int, error) {
+	return deleteExpiredChangeEvents(ctx, s.db, sqliteChangeEventQueries, retention)
 }
 
 // RedactChangeEventActors rewrites the tenant's matching actors.
-func (s *SQLite) RedactChangeEventActors(ctx context.Context, tenantID, identity, replacement string) (int, error) {
-	return redactChangeEventActors(ctx, s.db, sqliteChangeEventQueries, tenantID, identity, replacement)
+func (s *SQLite) RedactChangeEventActors(ctx context.Context, tenantID string, identities []string, replacement string) (int, error) {
+	return redactChangeEventActors(ctx, s.db, sqliteChangeEventQueries, tenantID, identities, replacement)
 }
 
 // RecordChangeEvent appends ev under the change-event advisory lock.
 func (p *Postgres) RecordChangeEvent(ctx context.Context, ev ChangeEvent) (int64, error) {
-	return recordChangeEvent(ctx, p.db, pgChangeEventQueries, pgChangeEventLock, ev)
+	return recordChangeEvent(ctx, p.db, pgChangeEventQueries, ev)
 }
 
-// ChangeEventHead returns the latest Seq or the floor.
-func (p *Postgres) ChangeEventHead(ctx context.Context) (int64, error) {
-	return changeEventHead(ctx, p.db, pgChangeEventQueries)
+// ChangeEventBounds returns the log's head and floor.
+func (p *Postgres) ChangeEventBounds(ctx context.Context) (int64, int64, error) {
+	return changeEventBounds(ctx, p.db, pgChangeEventQueries)
 }
 
 // LookupChangeEvent finds a retained event by tenant and ID.
@@ -379,17 +364,12 @@ func (p *Postgres) ListChangeEvents(ctx context.Context, tenantID string, after 
 	return listChangeEvents(ctx, p.db, pgChangeEventQueries, tenantID, after, limit)
 }
 
-// ChangeEventFloor returns the largest deleted Seq.
-func (p *Postgres) ChangeEventFloor(ctx context.Context) (int64, error) {
-	return changeEventFloor(ctx, p.db, pgChangeEventQueries)
-}
-
-// DeleteChangeEventsBefore deletes the expired prefix of the log.
-func (p *Postgres) DeleteChangeEventsBefore(ctx context.Context, cutoff time.Time) (int, error) {
-	return deleteChangeEventsBefore(ctx, p.db, pgChangeEventQueries, cutoff)
+// DeleteExpiredChangeEvents deletes the expired prefix of the log.
+func (p *Postgres) DeleteExpiredChangeEvents(ctx context.Context, retention time.Duration) (int, error) {
+	return deleteExpiredChangeEvents(ctx, p.db, pgChangeEventQueries, retention)
 }
 
 // RedactChangeEventActors rewrites the tenant's matching actors.
-func (p *Postgres) RedactChangeEventActors(ctx context.Context, tenantID, identity, replacement string) (int, error) {
-	return redactChangeEventActors(ctx, p.db, pgChangeEventQueries, tenantID, identity, replacement)
+func (p *Postgres) RedactChangeEventActors(ctx context.Context, tenantID string, identities []string, replacement string) (int, error) {
+	return redactChangeEventActors(ctx, p.db, pgChangeEventQueries, tenantID, identities, replacement)
 }

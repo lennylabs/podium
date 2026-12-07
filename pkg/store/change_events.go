@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"sync"
 	"time"
 )
@@ -32,7 +33,10 @@ type ChangeEvent struct {
 	// Type is the event name, such as artifact.published.
 	Type    string
 	TraceID string
-	// RecordedAt is the time the publishing replica recorded the event. It is
+	// RecordedAt is the time the store recorded the event, read from the
+	// metadata store's clock (the database clock on Postgres, the process
+	// clock on SQLite and in memory), so every replica stamps and compares
+	// times on one clock. The store sets it and ignores a caller's value. It is
 	// the event's wire `timestamp` and the time retention compares.
 	RecordedAt time.Time
 	// Actor, Data, and Scope are JSON documents: the §7.3.2 actor object, the
@@ -47,33 +51,34 @@ type ChangeEvent struct {
 //
 // Spec: §7.6 (Change-event stream), §9.1
 type ChangeEventLog interface {
-	// RecordChangeEvent appends ev and returns the Seq the store assigned.
-	// Events recorded by concurrent callers, on this process or another one
-	// that shares the store, become visible to readers in Seq order.
+	// RecordChangeEvent appends ev, stamped with the store's clock, and
+	// returns the Seq the store assigned. Events recorded by concurrent
+	// callers, on this process or another one that shares the store, become
+	// visible to readers in Seq order.
 	RecordChangeEvent(ctx context.Context, ev ChangeEvent) (int64, error)
-	// ChangeEventHead returns the Seq of the latest recorded event, or the
-	// retention floor when it is later, so every event recorded afterwards
-	// carries a larger Seq.
-	ChangeEventHead(ctx context.Context) (int64, error)
+	// ChangeEventBounds returns the log's head and floor. head is the Seq of
+	// the latest recorded event, or the floor when it is later, so every event
+	// recorded afterwards carries a larger Seq. floor is the largest Seq
+	// retention has deleted, or 0, so every retained event has a larger Seq.
+	ChangeEventBounds(ctx context.Context) (head, floor int64, err error)
 	// LookupChangeEvent returns the Seq of the retained event with id in
 	// tenantID. ok is false when the log retains no such event.
 	LookupChangeEvent(ctx context.Context, tenantID, id string) (seq int64, ok bool, err error)
 	// ListChangeEvents returns up to limit retained events with a Seq above
 	// after, in Seq order. An empty tenantID lists every tenant's events.
 	ListChangeEvents(ctx context.Context, tenantID string, after int64, limit int) ([]ChangeEvent, error)
-	// ChangeEventFloor returns the largest Seq retention has deleted, or 0.
-	// Every retained event has a larger Seq.
-	ChangeEventFloor(ctx context.Context) (int64, error)
-	// DeleteChangeEventsBefore deletes the events recorded before cutoff
-	// together with every event recorded before them, raises the floor to the
-	// largest Seq it deleted, and returns the number deleted. It deletes a
-	// prefix of the log in Seq order, so it is idempotent, and two processes
-	// that run it at the same time leave what one run leaves.
-	DeleteChangeEventsBefore(ctx context.Context, cutoff time.Time) (int, error)
-	// RedactChangeEventActors replaces identity with replacement in the
-	// `email` and `forwarded_user` members of the actor of each retained event
-	// of tenantID, and returns the number of events it changed.
-	RedactChangeEventActors(ctx context.Context, tenantID, identity, replacement string) (int, error)
+	// DeleteExpiredChangeEvents deletes the events recorded more than
+	// retention before the store clock's current time, together with every
+	// event recorded before them, raises the floor to the largest Seq it
+	// deleted, and returns the number deleted. It deletes a prefix of the log in
+	// Seq order, so it is idempotent, and two processes that run it at the same
+	// time leave what one run leaves.
+	DeleteExpiredChangeEvents(ctx context.Context, retention time.Duration) (int, error)
+	// RedactChangeEventActors rewrites the actor of each retained event of
+	// tenantID whose `email` or `forwarded_user` member equals one of
+	// identities: both members, where present, become replacement, and the
+	// actor's `groups` are removed. It returns the number of events changed.
+	RedactChangeEventActors(ctx context.Context, tenantID string, identities []string, replacement string) (int, error)
 }
 
 // ChangeEventIDPattern is the form of a §7.6 event ID.
@@ -103,27 +108,37 @@ func validateChangeEvent(ev ChangeEvent) (ChangeEvent, error) {
 			*doc = json.RawMessage(`{}`)
 		}
 	}
-	ev.RecordedAt = ev.RecordedAt.UTC()
 	return ev, nil
 }
 
-// redactActor returns actor with identity replaced in its email and
-// forwarded_user members, and whether it changed anything.
-func redactActor(actor json.RawMessage, identity, replacement string) (json.RawMessage, bool, error) {
+// actorIdentityMembers are the actor members that carry a caller's identity.
+var actorIdentityMembers = []string{"email", "forwarded_user"}
+
+// redactActor returns actor rewritten for an erasure when its email or
+// forwarded_user member is one of identities, and whether it matched. On a
+// match both members, where present, become replacement, and groups, a
+// quasi-identifier, are removed, as the audit-record erasure does.
+//
+// Spec: §8.5
+func redactActor(actor json.RawMessage, identities []string, replacement string) (json.RawMessage, bool, error) {
 	var m map[string]any
 	if err := json.Unmarshal(actor, &m); err != nil {
 		return actor, false, fmt.Errorf("store: decode change event actor: %w", err)
 	}
-	changed := false
-	for _, k := range []string{"email", "forwarded_user"} {
-		if v, ok := m[k].(string); ok && v == identity {
-			m[k] = replacement
-			changed = true
-		}
+	matched := false
+	for _, k := range actorIdentityMembers {
+		v, _ := m[k].(string)
+		matched = matched || (v != "" && slices.Contains(identities, v))
 	}
-	if !changed {
+	if !matched {
 		return actor, false, nil
 	}
+	for _, k := range actorIdentityMembers {
+		if _, ok := m[k]; ok {
+			m[k] = replacement
+		}
+	}
+	delete(m, "groups")
 	out, err := json.Marshal(m)
 	return out, true, err
 }
@@ -154,16 +169,18 @@ func (s *Memory) RecordChangeEvent(_ context.Context, ev ChangeEvent) (int64, er
 	}
 	l.next++
 	ev.Seq = l.next
+	ev.RecordedAt = time.Now().UTC()
 	l.events = append(l.events, ev)
 	return ev.Seq, nil
 }
 
-// ChangeEventHead returns the latest Seq, or the floor when the log is empty.
-func (s *Memory) ChangeEventHead(context.Context) (int64, error) {
+// ChangeEventBounds returns the latest Seq, or the floor when it is later,
+// and the floor.
+func (s *Memory) ChangeEventBounds(context.Context) (int64, int64, error) {
 	l := &s.changeEvents
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return max(l.next, l.floor), nil
+	return max(l.next, l.floor), l.floor, nil
 }
 
 // LookupChangeEvent finds a retained event by tenant and ID.
@@ -196,16 +213,10 @@ func (s *Memory) ListChangeEvents(_ context.Context, tenantID string, after int6
 	return out, nil
 }
 
-// ChangeEventFloor returns the largest deleted Seq.
-func (s *Memory) ChangeEventFloor(context.Context) (int64, error) {
-	l := &s.changeEvents
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.floor, nil
-}
-
-// DeleteChangeEventsBefore deletes the expired prefix of the log.
-func (s *Memory) DeleteChangeEventsBefore(_ context.Context, cutoff time.Time) (int, error) {
+// DeleteExpiredChangeEvents deletes the expired prefix of the log by the
+// process clock.
+func (s *Memory) DeleteExpiredChangeEvents(_ context.Context, retention time.Duration) (int, error) {
+	cutoff := time.Now().Add(-retention)
 	l := &s.changeEvents
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -224,7 +235,7 @@ func (s *Memory) DeleteChangeEventsBefore(_ context.Context, cutoff time.Time) (
 }
 
 // RedactChangeEventActors rewrites the matching actors of a tenant's events.
-func (s *Memory) RedactChangeEventActors(_ context.Context, tenantID, identity, replacement string) (int, error) {
+func (s *Memory) RedactChangeEventActors(_ context.Context, tenantID string, identities []string, replacement string) (int, error) {
 	l := &s.changeEvents
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -233,7 +244,7 @@ func (s *Memory) RedactChangeEventActors(_ context.Context, tenantID, identity, 
 		if e.TenantID != tenantID {
 			continue
 		}
-		actor, changed, err := redactActor(e.Actor, identity, replacement)
+		actor, changed, err := redactActor(e.Actor, identities, replacement)
 		if err != nil {
 			return n, err
 		}

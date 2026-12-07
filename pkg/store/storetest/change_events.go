@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -46,8 +47,7 @@ func changeEventSummary(evs []store.ChangeEvent) string {
 	for _, e := range evs {
 		var data map[string]any
 		_ = json.Unmarshal(e.Data, &data)
-		parts = append(parts, fmt.Sprintf("%s|%s|%s|%s|%v", e.TenantID, e.Type, e.TraceID,
-			e.RecordedAt.UTC().Truncate(time.Microsecond).Format(time.RFC3339Nano), data["layer"]))
+		parts = append(parts, fmt.Sprintf("%s|%s|%s|%v|%v", e.TenantID, e.Type, e.TraceID, data["layer"], e.RecordedAt.IsZero()))
 	}
 	return strings.Join(parts, " ")
 }
@@ -62,7 +62,7 @@ func changeEventsOrderAndLookup(t *testing.T, s store.Store) {
 	b1 := changeEvent("tenant-b", "layer.ingested", changeEventBase.Add(time.Second), `{}`)
 	a2 := changeEvent("tenant-a", "layer.ingested", changeEventBase.Add(2*time.Second), `{}`)
 	s1, s2, s3 := mustRecord(t, s, a1), mustRecord(t, s, b1), mustRecord(t, s, a2)
-	head, err := s.ChangeEventHead(ctx)
+	head, _, err := s.ChangeEventBounds(ctx)
 	must(t, err)
 	all, err := s.ListChangeEvents(ctx, "", 0, 0)
 	must(t, err)
@@ -80,11 +80,10 @@ func changeEventsOrderAndLookup(t *testing.T, s store.Store) {
 	got := fmt.Sprintf("order=%v head=%v all=[%s] a-after-first=[%s] limited=%d lookup=%v/%v cross=%v unknown=%v ids=%v",
 		s1 < s2 && s2 < s3, head == s3, changeEventSummary(all), changeEventSummary(onlyA), len(limited),
 		found == s3, ok, crossOK, unknownOK, len(all) == 3 && all[0].ID == a1.ID && all[2].ID == a2.ID)
-	want := fmt.Sprintf("order=true head=true all=[%s] a-after-first=[%s] limited=2 lookup=true/true cross=false unknown=false ids=true",
-		changeEventSummary([]store.ChangeEvent{a1, b1, a2}), changeEventSummary([]store.ChangeEvent{a2}))
-	if got != want {
-		t.Fatalf("change-event log:\n got %s\nwant %s", got, want)
-	}
+	want := "order=true head=true all=[tenant-a|artifact.published|trace-artifact.published|team|false tenant-b|layer.ingested|trace-layer.ingested|team|false " +
+		"tenant-a|layer.ingested|trace-layer.ingested|team|false] a-after-first=[tenant-a|layer.ingested|trace-layer.ingested|team|false] " +
+		"limited=2 lookup=true/true cross=false unknown=false ids=true"
+	wantText(t, "change-event log", got, want)
 }
 
 // Spec: §7.6 (Change-event stream) — the log holds no event without a tenant,
@@ -105,55 +104,50 @@ func changeEventsInvalid(t *testing.T, s store.Store) {
 	}
 	_, dupErr := s.RecordChangeEvent(ctx, dup)
 	got = append(got, fmt.Sprint(dupErr != nil))
-	if strings.Join(got, ",") != "true,true,true,true" {
-		t.Fatalf("refusals (no tenant, no type, bad id, duplicate) = %v", got)
-	}
+	wantText(t, "refusals (no tenant, no type, bad id, duplicate)", strings.Join(got, ","), "true,true,true,true")
 }
 
-// Spec: §7.6 (Retention), §8.4 — the sweep deletes the expired events and
-// every earlier one, raises the floor to the last deleted Seq, deletes nothing
-// more when it runs again, and the store never hands a deleted Seq to a new
-// event, even after the log was emptied.
+// Spec: §7.6 (Retention), §8.4 — the store stamps each event with its own
+// clock and ignores the publisher's, so an event that a replica with a clock
+// two days behind records is not expired. A sweep deletes the events recorded
+// more than the retention ago and every earlier one, raises the floor to the
+// last deleted Seq, deletes nothing more when it runs again, and the store
+// never hands a deleted Seq to a new event, even after the log was emptied.
 func changeEventsRetention(t *testing.T, s store.Store) {
 	t.Helper()
 	ctx := context.Background()
-	// The first event is recorded later than the second, as a replica with
-	// a clock ahead of another's records it: the sweep still deletes it,
-	// because it deletes every event recorded before an expired one.
-	s1 := mustRecord(t, s, changeEvent("tenant-a", "a", changeEventBase.Add(3*time.Minute), `{}`))
-	s2 := mustRecord(t, s, changeEvent("tenant-a", "b", changeEventBase.Add(time.Minute), `{}`))
-	s3 := mustRecord(t, s, changeEvent("tenant-b", "c", changeEventBase.Add(5*time.Minute), `{}`))
-	n1, err := s.DeleteChangeEventsBefore(ctx, changeEventBase.Add(2*time.Minute))
+	s1 := mustRecord(t, s, changeEvent("tenant-a", "a", changeEventBase, `{}`))
+	mustRecord(t, s, changeEvent("tenant-b", "b", changeEventBase, `{}`))
+	skewed := mustRecord(t, s, changeEvent("tenant-a", "skewed", time.Now().Add(-48*time.Hour), `{}`))
+	kept, err := s.DeleteExpiredChangeEvents(ctx, time.Hour)
 	must(t, err)
-	floor, err := s.ChangeEventFloor(ctx)
+	time.Sleep(2 * time.Millisecond)
+	expired, err := s.DeleteExpiredChangeEvents(ctx, time.Millisecond)
 	must(t, err)
-	n2, err := s.DeleteChangeEventsBefore(ctx, changeEventBase.Add(2*time.Minute))
+	head, floor, err := s.ChangeEventBounds(ctx)
+	must(t, err)
+	again, err := s.DeleteExpiredChangeEvents(ctx, time.Millisecond)
 	must(t, err)
 	left, err := s.ListChangeEvents(ctx, "", 0, 0)
 	must(t, err)
-	n3, err := s.DeleteChangeEventsBefore(ctx, changeEventBase.Add(time.Hour))
-	must(t, err)
-	emptyHead, err := s.ChangeEventHead(ctx)
-	must(t, err)
-	s4 := mustRecord(t, s, changeEvent("tenant-a", "d", changeEventBase.Add(2*time.Hour), `{}`))
-	got := fmt.Sprintf("deleted=%d/%d/%d floor=%v left=%d/%v emptyHead=%v next=%v",
-		n1, n2, n3, floor == s2, len(left), len(left) == 1 && left[0].Seq == s3, emptyHead == s3, s4 > s3 && s1 < s2)
-	if want := "deleted=2/0/1 floor=true left=1/true emptyHead=true next=true"; got != want {
-		t.Fatalf("retention:\n got %s\nwant %s", got, want)
-	}
+	next := mustRecord(t, s, changeEvent("tenant-a", "d", changeEventBase, `{}`))
+	got := fmt.Sprintf("kept=%d expired=%d again=%d floor=%v head=%v left=%d next=%v",
+		kept, expired, again, floor == skewed, head == skewed, len(left), next > skewed && s1 < skewed)
+	wantText(t, "retention", got, "kept=0 expired=3 again=0 floor=true head=true left=0 next=true")
 }
 
-// Spec: §8.5 — an erasure replaces the identity in the email and
-// forwarded_user members of the actor of the tenant's retained events, and
-// leaves other tenants' events and other actors as they were.
+// Spec: §8.5 — an erasure matches the actors of the tenant's retained events
+// against each identity it names, replaces both identity members of a
+// matching actor and removes its groups, and leaves other tenants' events and
+// other actors as they were.
 func changeEventsRedact(t *testing.T, s store.Store) {
 	t.Helper()
 	ctx := context.Background()
 	mustRecord(t, s, changeEvent("tenant-a", "a", changeEventBase, `{"email":"alice@acme.com","groups":["eng"]}`))
-	mustRecord(t, s, changeEvent("tenant-a", "b", changeEventBase, `{"type":"public","forwarded_user":"alice@acme.com"}`))
-	mustRecord(t, s, changeEvent("tenant-a", "c", changeEventBase, `{"email":"bob@acme.com"}`))
+	mustRecord(t, s, changeEvent("tenant-a", "b", changeEventBase, `{"type":"public","forwarded_user":"alice-sub"}`))
+	mustRecord(t, s, changeEvent("tenant-a", "c", changeEventBase, `{"email":"bob@acme.com","groups":["eng"]}`))
 	mustRecord(t, s, changeEvent("tenant-b", "d", changeEventBase, `{"email":"alice@acme.com"}`))
-	n, err := s.RedactChangeEventActors(ctx, "tenant-a", "alice@acme.com", "redacted-x")
+	n, err := s.RedactChangeEventActors(ctx, "tenant-a", []string{"alice-sub", "alice@acme.com"}, "redacted-x")
 	must(t, err)
 	all, err := s.ListChangeEvents(ctx, "", 0, 0)
 	must(t, err)
@@ -161,12 +155,10 @@ func changeEventsRedact(t *testing.T, s store.Store) {
 	for _, e := range all {
 		var m map[string]any
 		must(t, json.Unmarshal(e.Actor, &m))
-		actors = append(actors, fmt.Sprintf("%v/%v", m["email"], m["forwarded_user"]))
+		actors = append(actors, fmt.Sprintf("%v/%v/%v", m["email"], m["forwarded_user"], m["groups"]))
 	}
 	got := fmt.Sprintf("n=%d %s", n, strings.Join(actors, " "))
-	if want := "n=2 redacted-x/<nil> <nil>/redacted-x bob@acme.com/<nil> alice@acme.com/<nil>"; got != want {
-		t.Fatalf("redaction:\n got %s\nwant %s", got, want)
-	}
+	wantText(t, "redaction", got, "n=2 redacted-x/<nil>/<nil> <nil>/redacted-x/<nil> bob@acme.com/<nil>/[eng] alice@acme.com/<nil>/<nil>")
 }
 
 // Spec: §7.6 (Change-event stream) — events recorded concurrently become
@@ -177,30 +169,27 @@ func changeEventsConcurrentRecord(t *testing.T, s store.Store) {
 	ctx := context.Background()
 	const writers, each = 6, 20
 	var wg sync.WaitGroup
-	errs := make(chan error, writers*each)
+	recErrs := make([]error, writers*each)
 	for w := range writers {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for i := range each {
 				ev := changeEvent("tenant-a", fmt.Sprintf("w%d-%d", w, i), changeEventBase, `{}`)
-				if _, err := s.RecordChangeEvent(ctx, ev); err != nil {
-					errs <- err
-				}
+				_, recErrs[w*each+i] = s.RecordChangeEvent(ctx, ev)
 			}
 		}()
 	}
 	done := make(chan struct{})
 	go func() { wg.Wait(); close(done) }()
 	seen := map[string]int{}
+	var seqs []int64
 	var pos int64
 	read := func() {
 		evs, err := s.ListChangeEvents(ctx, "", pos, 0)
 		must(t, err)
 		for _, e := range evs {
-			if e.Seq <= pos {
-				t.Fatalf("seq %d after position %d", e.Seq, pos)
-			}
+			seqs = append(seqs, e.Seq)
 			pos = e.Seq
 			seen[e.Type]++
 		}
@@ -214,17 +203,16 @@ func changeEventsConcurrentRecord(t *testing.T, s store.Store) {
 		read()
 	}
 	read()
-	close(errs)
-	for err := range errs {
-		t.Fatalf("record: %v", err)
-	}
-	dups := 0
-	for _, n := range seen {
-		if n != 1 {
-			dups++
-		}
-	}
-	if len(seen) != writers*each || dups != 0 {
-		t.Fatalf("poller saw %d distinct events (%d seen more than once), want %d each once", len(seen), dups, writers*each)
+	increasing := slices.IsSorted(seqs) && len(slices.Compact(slices.Clone(seqs))) == len(seqs)
+	got := fmt.Sprintf("distinct=%d read=%d increasing=%v errors=%v", len(seen), len(seqs), increasing, errors.Join(recErrs...))
+	wantText(t, "poller", got, fmt.Sprintf("distinct=%d read=%d increasing=true errors=<nil>", writers*each, writers*each))
+}
+
+// wantText fails the test when got differs from want. The cases render their
+// whole observed state in one string, so each asserts once.
+func wantText(t *testing.T, label, got, want string) {
+	t.Helper()
+	if got != want {
+		t.Fatalf("%s:\n got %s\nwant %s", label, got, want)
 	}
 }
