@@ -340,7 +340,7 @@ export const landing: LandingContent = {
         number: "04",
         title: "Access control and audit",
         body: [
-          "Decide who sees each layer with roles, scopes, and group sync. An audit log records every search, load, and change.",
+          "Decide who sees each layer by user, group, or organization, with groups synced from your identity provider. An audit log records every search, load, and change.",
         ],
         diagram: "access",
       },
@@ -362,7 +362,7 @@ export const landing: LandingContent = {
         number: "07",
         title: "End-to-end tamper protection",
         body: [
-          "Every artifact and delivery is signed, and each client verifies it before use. Optionally, your own CI can sign skills too.",
+          "Every artifact and delivery is signed, and the MCP server and podium sync verify it before use. Optionally, your own CI can sign skills too.",
         ],
         diagram: "security",
       },
