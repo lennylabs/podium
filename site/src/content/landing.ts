@@ -303,7 +303,7 @@ export const landing: LandingContent = {
       "Claude Code",
       "Claude Desktop",
       "Claude Cowork",
-      "Cursor",
+      "Grok Build (formerly Cursor)",
       "Codex",
       "Gemini CLI",
       "OpenCode",

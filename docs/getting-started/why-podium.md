@@ -39,13 +39,15 @@ directory may hold.
 
 An author writes an artifact once in the canonical format, and Podium
 translates it into the format each runtime expects. A Claude Code workspace, a
-Cursor workspace, and a published plugin marketplace each receive their own
-translation of the same artifact, with no per-harness copy in the catalog.
+Grok Build (formerly Cursor) workspace, and a published plugin marketplace each
+receive their own translation of the same artifact, with no per-harness copy in
+the catalog.
 
 A harness adapter performs the translation and decides the on-disk destination
 for each artifact type. Adapters cover Claude Code, Claude Desktop, Claude
-Cowork, Cursor, Codex, Gemini CLI, OpenCode, Pi, Hermes, and custom runtimes.
-Adding a harness to a team means adding an adapter to a sync configuration. See
+Cowork, Grok Build, Codex, Gemini CLI, OpenCode, Pi, Hermes, and custom
+runtimes. Adding a harness to a team means adding an adapter to a sync
+configuration. See
 [Configure your harness](../consuming/configure-your-harness#supported-harnesses)
 and [Publishing marketplace repositories](../deployment/content/publishing).
 
@@ -278,7 +280,7 @@ The coding agents below offer plugin bundles and an admin-managed private market
 
 **Where Podium applies.** Podium applies when an organization sanctions more than one coding agent and wants one source and one visibility policy across them, or when the catalog must be deployed on-prem.
 
-Podium renders marketplace repositories for Claude, Codex, Cursor, Gemini, Pi, and Hermes from the same catalog. The Claude, Codex, and Cursor marketplaces coexist in one repository. Grok Build, which Cursor became, reads the same `.cursor-plugin/` manifests, and its vendor states that the app keeps Cursor's `.cursor/` paths, so the `cursor` harness serves it. A Gemini extension occupies a repository of its own. A Hermes tap defaults to a root `skills/` directory and usually takes its own repository. Podium has no GitHub Copilot adapter, so it writes no Copilot custom agents, hooks, or plugin marketplaces.
+Podium renders marketplace repositories for Claude, Codex, Grok Build, Gemini, Pi, and Hermes from the same catalog. The Claude, Codex, and Grok Build marketplaces coexist in one repository. The Grok Build desktop app reads the same `.cursor-plugin/` manifests, and its vendor states that the app keeps Cursor's `.cursor/` paths, so the `cursor` harness serves it. A Gemini extension occupies a repository of its own. A Hermes tap defaults to a root `skills/` directory and usually takes its own repository. Podium has no GitHub Copilot adapter, so it writes no Copilot custom agents, hooks, or plugin marketplaces.
 
 ### Gateways and MCP server registries
 
@@ -289,7 +291,7 @@ These products overlap with Podium's `mcp-server` type and with the governance a
 | **LiteLLM** Skills Gateway ([docs](https://docs.litellm.ai/docs/skills_gateway)) | Open source with a commercial enterprise edition | Imports skills from Git, grants private skills per key or team, and generates a Claude Code marketplace |
 | **agentic-community/mcp-gateway-registry** ([repo](https://github.com/agentic-community/mcp-gateway-registry)) | OSS | Registers MCP servers, agents, and skills, with Keycloak or Entra OAuth, dynamic discovery, and scanning at registration |
 | **Kong AI Registry** ([konghq.com](https://konghq.com/products/mcp-registry)) | Commercial | Governed discovery of MCP servers, tools, models, agents, and skills |
-| **TrueFoundry AI Gateway** ([truefoundry.com](https://www.truefoundry.com/mcp-gateway)) | Commercial | MCP catalog, OAuth, federated identity, and request tracing, with a skills registry whose skills reach TrueFoundry agents, Claude Code, and Cursor |
+| **TrueFoundry AI Gateway** ([truefoundry.com](https://www.truefoundry.com/mcp-gateway)) | Commercial | MCP catalog, OAuth, federated identity, and request tracing, with a skills registry whose skills reach TrueFoundry agents, Claude Code, and the Grok Build desktop app |
 | **MACH Alliance MCP Registry** ([machalliance.org](https://machalliance.org/mach-alliance-mcp-registry)) | Industry alliance | A vendor-neutral directory of MCP servers that agents and tools query |
 | **Docker MCP Catalog** ([hub.docker.com](https://hub.docker.com/mcp)) | Run by Docker, with community submissions | A catalog of containerized MCP servers |
 | **GitHub Copilot internal MCP registry** ([docs](https://docs.github.com/en/copilot/how-tos/administer-copilot/manage-mcp-usage/configure-mcp-server-access)) | Hosted by the organization, configured in Copilot policies | An organization's registry of MCP servers for discovery and allowlisting in Copilot clients |

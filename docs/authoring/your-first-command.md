@@ -113,7 +113,7 @@ metadata:
 ---
 ```
 
-Each harness receives its own control. Cursor and Pi receive the same key, Codex receives an `agents/openai.yaml` beside the skill, and OpenCode and Gemini receive their native command file instead of a skill. [Configure your harness](../consuming/configure-your-harness) lists the destination for every harness.
+Each harness receives its own control. Grok Build (formerly Cursor) and Pi receive the same key, Codex receives an `agents/openai.yaml` beside the skill, and OpenCode and Gemini receive their native command file instead of a skill. [Configure your harness](../consuming/configure-your-harness) lists the destination for every harness.
 
 Podium does not project a user-invoked skill through MCP as a prompt. The user-only control governs only whether the harness invokes the skill by itself, so the meta-tools still list the skill in `search_artifacts` and return its body from `load_artifact`.
 

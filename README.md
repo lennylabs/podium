@@ -22,12 +22,12 @@ into the native format of every harness that uses it.
 A harness adapter performs that delivery. An author writes an artifact once,
 and the adapter translates it into the layout the target runtime expects. The
 same `finance/rollback` directory becomes `.claude/skills/rollback/SKILL.md`
-for Claude Code and `.cursor/skills/rollback/SKILL.md` for Cursor, with no
-per-harness copy in the catalog. Adapters cover Claude Code, Claude Desktop,
-Claude Cowork, Cursor, Codex, Gemini CLI, OpenCode, Pi, Hermes, and custom
-runtimes. `podium sync` writes a workspace tree the harness reads directly, and
-a `kind: marketplace` target renders the plugin marketplace, extension,
-package, or tap repository a harness imports. See
+for Claude Code and `.cursor/skills/rollback/SKILL.md` for Grok Build (formerly
+Cursor), with no per-harness copy in the catalog. Adapters cover Claude Code,
+Claude Desktop, Claude Cowork, Grok Build, Codex, Gemini CLI, OpenCode, Pi,
+Hermes, and custom runtimes. `podium sync` writes a workspace tree the harness
+reads directly, and a `kind: marketplace` target renders the plugin
+marketplace, extension, package, or tap repository a harness imports. See
 [Configure your harness](https://lennylabs.github.io/podium/consuming/configure-your-harness#supported-harnesses)
 and [Publishing marketplace repositories](https://lennylabs.github.io/podium/deployment/content/publishing).
 

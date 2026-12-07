@@ -193,7 +193,7 @@ and `.` replaced by `-`, so every artifact here reports `[podium-artifacts]`.
 
 ## 5. Materialize into a second harness
 
-The adapter decides the destination paths. Sync the same catalog for Cursor:
+The adapter decides the destination paths. Sync the same catalog for Grok Build (formerly Cursor):
 
 ```bash
 podium sync --harness cursor

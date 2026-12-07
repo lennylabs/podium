@@ -76,7 +76,7 @@ The adapter maps a subtype in one of two ways:
 
 The mappings for specific harnesses:
 
-- **Cursor** has native events. `pre_shell_execution`, `pre_mcp_execution`, `pre_read_file`, and `post_file_edit` map onto `beforeShellExecution`, `beforeMCPExecution`, `beforeReadFile`, and `afterFileEdit`.
+- **The Grok Build (formerly Cursor) desktop app** has native events. `pre_shell_execution`, `pre_mcp_execution`, `pre_read_file`, and `post_file_edit` map onto `beforeShellExecution`, `beforeMCPExecution`, `beforeReadFile`, and `afterFileEdit`.
 - **Claude Code** receives a `PreToolUse` or `PostToolUse` entry with a matcher: `^Bash$` for a shell subtype, `^mcp__` for an MCP subtype, `^Read$` for `pre_read_file`, and `^(Edit|Write|NotebookEdit)$` for `post_file_edit`.
 - **Codex** matches its shell subtypes on `^Bash$`.
 - **Gemini** matches its shell subtypes on `^run_shell_command$`.
