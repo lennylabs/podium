@@ -20,8 +20,8 @@ import (
 // embeds each pending row's composed text and writes the vector to the external
 // backend, retrying with exponential backoff on failure. After each pass it
 // publishes the outbox depth to the §13.8 podium_vector_outbox_depth gauge and
-// emits a vector.outbox_lagging audit event when depth or age first crosses the
-// configured threshold.
+// emits a vector.outbox_lagging audit event when its write of the deployment's
+// lagging state records the outbox's entry into it (§13.1.3).
 type vectorDrainWorker struct {
 	outbox    store.VectorOutbox
 	vec       vector.Provider
@@ -54,8 +54,21 @@ type vectorDrainWorker struct {
 	// drainRekey runs one pass of the re-key drain before each outbox pass.
 	// Nil runs none.
 	drainRekey func(ctx context.Context)
+	// lag holds the deployment's outbox lagging state, which every replica
+	// that shares the store writes (§13.1.3), so one entry records one event
+	// however many replicas drain. Nil records no event.
+	lag lagStateWriter
+	// lagStateFailing records that the last read or write of the lagging
+	// state failed, so a store that keeps failing, such as a read-only one,
+	// logs once until a pass succeeds again rather than once per pass.
+	lagStateFailing bool
+}
 
-	wasLagging bool
+// lagStateWriter reads and writes the deployment flag that holds the §4.7
+// outbox lagging state. The store implements it.
+type lagStateWriter interface {
+	DeploymentFlag(ctx context.Context, name string) (bool, error)
+	SetDeploymentFlag(ctx context.Context, name string, value bool, now time.Time) (bool, error)
 }
 
 // outboxLayerStore is the store read the drain worker needs to keep a row's
@@ -307,8 +320,13 @@ func (w *vectorDrainWorker) backoff(attempts int) time.Duration {
 	return d
 }
 
-// publishStats updates the depth gauge and fires the lagging callback on the
-// transition into a lagging state.
+// publishStats updates the depth gauge, reads the deployment's lagging state,
+// and writes it only when the state it computed differs from the state it
+// read. It fires the lagging callback only when its own conditional write
+// changed the state to lagging: a write that another replica made first, a
+// write to not lagging, and a read or write that failed fire nothing.
+//
+// Spec: §4.7, §13.1.3
 func (w *vectorDrainWorker) publishStats(ctx context.Context, now time.Time) {
 	depth, oldest, err := w.outbox.VectorOutboxStats(ctx)
 	if err != nil {
@@ -322,10 +340,36 @@ func (w *vectorDrainWorker) publishStats(ctx context.Context, now time.Time) {
 		age = now.Sub(oldest)
 	}
 	lagging := (w.lagDepth > 0 && depth >= w.lagDepth) || (w.lagAge > 0 && age >= w.lagAge)
-	if lagging && !w.wasLagging && w.onLagging != nil {
+	if w.lag == nil {
+		return
+	}
+	changed, err := w.writeLagState(ctx, lagging, now)
+	if err != nil {
+		if !w.lagStateFailing {
+			log.Printf("vector outbox: record the lagging state: %v; no lagging event until a pass records it", err)
+		}
+		w.lagStateFailing = true
+		return
+	}
+	if w.lagStateFailing {
+		log.Printf("vector outbox: the lagging state is recorded again")
+		w.lagStateFailing = false
+	}
+	if changed && lagging && w.onLagging != nil {
 		w.onLagging(depth, age)
 	}
-	w.wasLagging = lagging
+}
+
+// writeLagState writes lagging to the deployment's lagging state when the
+// stored state differs, and reports whether its write changed it.
+//
+// Spec: §13.1.3
+func (w *vectorDrainWorker) writeLagState(ctx context.Context, lagging bool, now time.Time) (bool, error) {
+	stored, err := w.lag.DeploymentFlag(ctx, store.FlagVectorOutboxLagging)
+	if err != nil || stored == lagging {
+		return false, err
+	}
+	return w.lag.SetDeploymentFlag(ctx, store.FlagVectorOutboxLagging, lagging, now)
 }
 
 // startVectorOutboxWorker launches the §4.7.2 drain worker when the store
@@ -362,6 +406,7 @@ func startVectorOutboxWorker(ctx context.Context, cfg *Config, st store.Store, v
 		redact:    newOutboxRedactor(cfg.outboxSecrets()...),
 		layers:    st,
 		rekey:     st,
+		lag:       st,
 		// Spec: §13.4 (Key migrations) — the re-key drain runs with the
 		// outbox drain, after the registry serves, at its interval.
 		drainRekey: drainRekey,

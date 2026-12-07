@@ -374,6 +374,7 @@ rm -rf "$WORK"
 | S174 | A build below the store's rollback floor refuses every open and writes nothing, and each remedy serves | standalone, standard | none | none | Postgres (Docker) |
 | S175 | An object-store outage keeps every replica in rotation | standard | none | pgvector | Docker: dedicated Postgres, MinIO, and HAProxy containers |
 | S176 | Rate limits apply per replica, and the daily audit-volume cap is shared by every replica and survives restarts | standard, three replicas | none | none | Postgres (Docker) |
+| S177 | Background passes across three replicas: one store retention sweep per interval, one purge deferral per sweep, one outbox lag event per entry, and one purge | standard | backend-side (fails) | Qdrant (local) | Postgres (Docker), Qdrant (Docker) |
 
 ---
 
@@ -24330,6 +24331,206 @@ requests evenly; the scenario does not need one.
 
 ```bash
 stop_replica A; stop_replica B
+docker exec podium-postgres psql -q -U podium -d podium -c "DROP DATABASE $DB WITH (FORCE)"
+rm -rf "$WORK"
+```
+
+---
+
+## S177: Background passes across three replicas record each effect once
+
+**Goal.** Validate that three registry replicas on one Postgres store run one
+store retention sweep per interval between them, record one
+`layer.purge_deferred` per claimed sweep, record one `vector.outbox_lagging`
+per entry of the vector outbox into the lagging state, and purge an expired
+layer once.
+
+**Covers.** The run claim of the store retention sweep, the deployment-wide
+outbox lagging state, the `background_passes` and `deployment_flags` tables,
+and `PODIUM_STORE_RETENTION_INTERVAL_SECONDS`, `PODIUM_VECTOR_OUTBOX_LAG_DEPTH`,
+and `PODIUM_VECTOR_OUTBOX_LAG_AGE_SECONDS` with several replicas.
+
+**Why by hand.** The behavior needs three registry processes on one Postgres
+database and a managed vector backend whose writes fail. The automated suites
+run two processes on SQLite, or two store handles in one process.
+
+**Prerequisites.** Docker with the `make services-up` stack (Postgres on 5432),
+the `qdrant/qdrant:v1.12.4` image, `curl`, and `jq`. The scenario binds
+127.0.0.1:8726, 127.0.0.1:8727, and 127.0.0.1:8728 for the replicas and
+publishes its Qdrant container on 127.0.0.1:8729. Qdrant runs without its
+inference service, so every outbox write with the inference model fails and
+the outbox lags. Run time is about 15 minutes, and longer when the backoff of
+the failing outbox rows has grown, which step 4 waits out.
+
+**Steps.**
+
+1. Run the isolation block. Start the stack and a Qdrant container, create its
+   collection, create the metadata database, author a layer of three skills,
+   and define the helpers.
+
+   ```bash
+   (cd "$PODIUM_REPO" && make services-up)
+   export QD="ha-s177-qdrant-$$"
+   docker run -d --name "$QD" -p 127.0.0.1:8729:6333 -e QDRANT__SERVICE__API_KEY=s177-key qdrant/qdrant:v1.12.4 > /dev/null
+   curl -s --retry 20 --retry-delay 1 --retry-all-errors -o /dev/null -H 'api-key: s177-key' http://127.0.0.1:8729/collections
+   curl -s -X PUT -H 'api-key: s177-key' -H 'Content-Type: application/json' \
+     -d '{"vectors":{"size":384,"distance":"Cosine"}}' http://127.0.0.1:8729/collections/s177 | jq -r .status
+   export DB="podium_s177_$$"
+   docker exec podium-postgres psql -q -U podium -d podium -c "CREATE DATABASE $DB"
+   for s in greet plan review; do
+     podium artifact scaffold --type skill --description "Skill $s for the replica scenario." --force "$WORK/root/team/ops/$s" > /dev/null
+   done
+   unset PODIUM_SQLITE_PATH
+   export PODIUM_REGISTRY_STORE=postgres
+   export PODIUM_POSTGRES_DSN="postgres://podium:podium@127.0.0.1:5432/$DB?sslmode=disable"
+   export PODIUM_VECTOR_BACKEND=qdrant-cloud PODIUM_QDRANT_URL=http://127.0.0.1:8729
+   export PODIUM_QDRANT_API_KEY=s177-key PODIUM_QDRANT_COLLECTION=s177 PODIUM_QDRANT_INFERENCE_MODEL=s177-unavailable
+   export PODIUM_VECTOR_OUTBOX_INTERVAL_SECONDS=1 PODIUM_VECTOR_OUTBOX_LAG_DEPTH=2 PODIUM_VECTOR_OUTBOX_LAG_AGE_SECONDS=0
+   export PODIUM_STORE_RETENTION_INTERVAL_SECONDS=20
+   start_replica() {
+     PODIUM_AUDIT_LOG_PATH="$WORK/audit-$1.log" podium serve --strict --bind "127.0.0.1:$2" >> "$WORK/$1.log" 2>&1 &
+     echo $! > "$WORK/$1.pid"
+     curl -s --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null "http://127.0.0.1:$2/healthz"
+     server_alive "$(cat "$WORK/$1.pid")" "$WORK/$1.log"
+   }
+   stop_replica() {
+     kill "$(cat "$WORK/$1.pid")"
+     while kill -0 "$(cat "$WORK/$1.pid")" 2>/dev/null; do sleep 1; done
+   }
+   lag_events() { cat "$WORK"/audit-*.log 2>/dev/null | grep -c '"type":"vector.outbox_lagging"'; }
+   deferrals() { cat "$WORK"/audit-*.log 2>/dev/null | grep -c '"type":"layer.purge_deferred"'; }
+   claims() { cat "$WORK"/a.log "$WORK"/b.log "$WORK"/c.log 2>/dev/null | grep -c 'store retention: sweep claimed by'; }
+   psqlq() { docker exec podium-postgres psql -tA -U podium -d "$DB" -c "$1"; }
+   lag_state() { psqlq "SELECT value FROM public.deployment_flags WHERE name = 'vector_outbox_lagging'"; }
+   wait_outbox_retry() {
+     s="$(psqlq "SELECT COALESCE(CEIL(EXTRACT(EPOCH FROM max(next_retry_at) - now())), 0)::int FROM public.vector_pending")"
+     [ "$s" -gt 0 ] 2>/dev/null && sleep "$s"
+     sleep 5
+   }
+   ```
+
+   **Expect.** `ok` from the collection creation.
+
+2. Start the three replicas, register and ingest the layer through replica a,
+   and count the lagging events once the outbox has failed for a few passes.
+
+   ```bash
+   start_replica a 8726 && start_replica b 8727 && start_replica c 8728 && echo "three replicas serving"
+   podium layer register --registry http://127.0.0.1:8726 --id team --local "$WORK/root/team" --public > /dev/null && echo registered
+   podium layer reingest --registry http://127.0.0.1:8726 team > /dev/null && echo ingested
+   sleep 8
+   echo "lag events: $(lag_events)"
+   lag_state
+   ```
+
+   **Expect.** `three replicas serving`, `registered`, `ingested`, `lag
+   events: 1`, and `t`. One entry into the lagging state records one event across the three
+   audit files, from the replica whose write recorded the entry (§4.7,
+   §13.1.3).
+
+3. Restart replica b while the outbox lags, and count again.
+
+   ```bash
+   stop_replica b && start_replica b 8727 && echo "b restarted"
+   sleep 5
+   echo "lag events: $(lag_events)"
+   ```
+
+   **Expect.** `b restarted` and `lag events: 1`. A replica that starts while
+   the outbox lags records no event (§13.1.3).
+
+4. Unregister the layer, which holds its outbox rows, and wait for the lagging
+   state to clear. Then restore the layer and wait for the next entry. A row
+   is checked again only at its `next_retry_at`, which moves further out with
+   each failed attempt, so the step waits for the latest one in the outbox
+   before each check rather than for a fixed time.
+
+   ```bash
+   podium layer unregister --registry http://127.0.0.1:8726 team > /dev/null && echo unregistered
+   wait_outbox_retry
+   for i in $(seq 1 30); do [ "$(lag_state)" = f ] && break; sleep 2; done
+   echo "state: $(lag_state), lag events: $(lag_events)"
+   podium layer restore --registry http://127.0.0.1:8726 team > /dev/null && echo restored
+   wait_outbox_retry
+   for i in $(seq 1 30); do [ "$(lag_events)" -ge 2 ] && break; sleep 2; done
+   sleep 5
+   echo "lag events: $(lag_events)"
+   ```
+
+   **Expect.** `unregistered`, `state: f, lag events: 1`, `restored`, and
+   `lag events: 2`. The held rows leave the depth, the state returns to not
+   lagging with no event, and the next entry records one event (§4.7).
+
+5. Stop the replicas and Qdrant, and start the replicas again. With Qdrant
+   down, the deletion of an expired layer's vectors fails, so every sweep
+   defers the layer's purge. Unregister the layer and move its unregister
+   time 31 days back.
+
+   ```bash
+   stop_replica a; stop_replica b; stop_replica c
+   docker stop "$QD" > /dev/null
+   start_replica a 8726 && start_replica b 8727 && start_replica c 8728 && echo "three replicas serving"
+   podium layer unregister --registry http://127.0.0.1:8726 team > /dev/null && echo unregistered
+   SCHEMA="$(psqlq "SELECT nspname FROM pg_namespace WHERE nspname LIKE 'org_%'" | head -n 1)"
+   psqlq "UPDATE \"$SCHEMA\".layer_configs SET deleted_at = deleted_at - interval '31 days' WHERE id = 'team'"
+   C0=$(claims); D0=$(deferrals)
+   ```
+
+   **Expect.** `three replicas serving`, `unregistered`, and `UPDATE 1`.
+
+6. Wait 70 seconds, then compare the sweeps claimed since step 5 with the
+   deferrals recorded, and read the claim row.
+
+   ```bash
+   sleep 70
+   echo "claims: $(( $(claims) - C0 )), deferrals: $(( $(deferrals) - D0 ))"
+   psqlq "SELECT pass, holder FROM public.background_passes"
+   grep -h 'store retention: sweep claimed by' "$WORK"/a.log "$WORK"/b.log "$WORK"/c.log | sort | tail -n 4 | cut -c1-19
+   ```
+
+   **Expect.** `claims: 3` or `claims: 4`, with the deferrals equal to the
+   claims. The row names `store_retention` and one replica as
+   `<host>/<8 hex digits>`. The last claim times are 20 to 22 seconds apart,
+   whichever replica claimed each (§13.1.3, §8.4).
+
+7. Restart replica a right after a claim, and read its log.
+
+   ```bash
+   LAST="$(psqlq "SELECT started_at FROM public.background_passes WHERE pass = 'store_retention'")"
+   until [ "$(psqlq "SELECT started_at FROM public.background_passes WHERE pass = 'store_retention'")" != "$LAST" ]; do sleep 1; done
+   N0=$(grep -c 'store retention: sweep claimed by' "$WORK/a.log")
+   stop_replica a && start_replica a 8726 && sleep 3
+   echo "claims by a since its restart: $(( $(grep -c 'store retention: sweep claimed by' "$WORK/a.log") - N0 ))"
+   ```
+
+   **Expect.** `claims by a since its restart: 0`. The restart lands within one
+   interval of the last claimed run, so the replica sweeps nothing at its
+   start (§13.1.3).
+
+8. Start Qdrant and restart the replicas, so the vector backend opens, and wait
+   for the next claimed sweep to purge the layer.
+
+   ```bash
+   docker start "$QD" > /dev/null
+   curl -s --retry 20 --retry-delay 1 --retry-all-errors -o /dev/null -H 'api-key: s177-key' http://127.0.0.1:8729/collections
+   stop_replica a; stop_replica b; stop_replica c
+   start_replica a 8726 && start_replica b 8727 && start_replica c 8728 && echo "three replicas serving"
+   for i in $(seq 1 30); do [ "$(psqlq "SELECT count(*) FROM \"$SCHEMA\".layer_configs WHERE id = 'team'")" = 0 ] && break; sleep 2; done
+   psqlq "SELECT count(*) FROM \"$SCHEMA\".layer_configs WHERE id = 'team'"
+   curl -s 'http://127.0.0.1:8727/v1/layers?deleted=true' | jq -r '[.layers[]?.id] | length'
+   cat "$WORK"/a.log "$WORK"/b.log "$WORK"/c.log | grep -c 'purge layer team'
+   ```
+
+   **Expect.** `three replicas serving`, `0` rows of the layer, `0` deleted
+   layers listed, and `0` purge failures logged. A claimed sweep purges the
+   layer once, and the other replicas' later sweeps find nothing of it
+   (§8.4, §13.1.3).
+
+**Cleanup.**
+
+```bash
+stop_replica a; stop_replica b; stop_replica c
+docker rm -f "$QD" > /dev/null
 docker exec podium-postgres psql -q -U podium -d podium -c "DROP DATABASE $DB WITH (FORCE)"
 rm -rf "$WORK"
 ```

@@ -283,6 +283,7 @@ var exemptEnvs = map[string]string{
 	"PODIUM_SCIM_MAX_BODY_BYTES":                 exemptOwnResolver,
 	"PODIUM_REQUEST_MAX_BODY_BYTES":              exemptOwnResolver,
 	"PODIUM_SHUTDOWN_TIMEOUT":                    exemptOwnResolver,
+	"PODIUM_REPLICA_NAME":                        exemptOwnResolver,
 	"PODIUM_SHUTDOWN_DRAIN_DELAY":                exemptOwnResolver,
 	"PODIUM_SESSION_PIN_LIMIT":                   exemptOwnResolver,
 	"PODIUM_SESSION_PIN_IDLE_TIMEOUT":            exemptOwnResolver,

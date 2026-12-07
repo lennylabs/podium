@@ -553,6 +553,8 @@ type Store interface {
 	WebhookStore
 	// KeyMigrations runs the §13.4 key migrations.
 	KeyMigrations
+	// BackgroundPasses holds the §13.1.3 run claims and deployment flags.
+	BackgroundPasses
 
 	// Tenants
 	CreateTenant(ctx context.Context, t Tenant) error
