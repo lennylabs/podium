@@ -58,6 +58,7 @@ Every registry replica runs the background passes of the sections below against 
 | §8.4 unserved-row pass at a start and its retries | Idempotent: it soft-deletes only rows still served, under the per-tenant transaction lock | None |
 | §8.7 usage flush | Each replica adds its own buffered counts, and adding is commutative | None |
 | §8.7 usage retention | Idempotent: it deletes the rows before a cutoff | None |
+| §4.7.8 audit-volume flush and its retention | Each replica adds its own buffered counts, and adding is commutative; the retention is idempotent, because it deletes the rows of the days before the previous UTC day | None |
 | §4.7 vector outbox drain | Idempotent: a vector write replaces the vector under the same key, and a completion removes a row only while it is still the enqueue the attempt read | None per row |
 | §4.7 outbox lagging state | One entry into the lagging state, recorded by the conditional write below | `vector.outbox_lagging`, from the replica whose write recorded the entry |
 | §13.4 vector re-key drain | Ordered by the writer rules of §13.4 | None |
