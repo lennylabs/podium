@@ -150,6 +150,12 @@ func Render(w Workflow) ([]byte, error) {
 // templateData validates w and returns the values the template reads.
 func (w Workflow) templateData() (map[string]any, error) {
 	version := "v" + strings.TrimPrefix(w.Version, "v")
+	// A source build reports its tag with the commits since it as build
+	// metadata, such as 0.8.0+3.gabc1234. The workflow installs a published
+	// release, so it pins the release the build metadata belongs to.
+	if i := strings.IndexByte(version, '+'); i >= 0 {
+		version = version[:i]
+	}
 	if !safeName.MatchString(version) || strings.Contains(version, "/") {
 		return nil, fmt.Errorf("%w: the podium version %q", ErrWorkflowValue, w.Version)
 	}

@@ -92,7 +92,7 @@ The registry can refuse a request from a release of a Podium client that is olde
 - The request carries an `X-Podium-Client` value that §7.2.2 neither ignores nor treats as absent.
 - Its `name` member, as §7.2.2 normalizes it, is `cli`, `mcp`, or `sdk`, compared exactly.
 - That name has an effective minimum.
-- Its `version` member, as §7.2.2 normalizes it, is present and is a Semantic Versioning 2.0.0 version with no leading `v`.
+- Its `version` member, as §7.2.2 normalizes it, is present and, read without one leading `v` or `V`, is a Semantic Versioning 2.0.0 version. A release binary reports the name of its tag, such as `v0.7.0`, which the floor reads as `0.7.0`, and a value such as `vv0.7.0` does not parse.
 - That version is lower than the effective minimum by Semantic Versioning 2.0.0 precedence. Under that precedence a pre-release is lower than the release with the same major, minor, and patch numbers, so `0.8.0-rc.1` is lower than `0.8.0`, and build metadata does not count.
 
 The registry admits every other request: a request with no `X-Podium-Client` value or with one that §7.2.2 ignores, one whose client name is any other name, one with no `version` member, and one whose version does not parse.

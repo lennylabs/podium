@@ -12,7 +12,12 @@ GO    ?= go
 # Build-time version metadata. Override on the command line:
 #   make build VERSION=v0.1.0
 # A release pipeline that pushes binaries should set all three.
-VERSION ?= $(shell git describe --tags --dirty --always 2>/dev/null || echo dev)
+# The default is the git describe output as a Semantic Versioning version:
+# v0.8.0-3-gabc1234-dirty becomes 0.8.0+3.gabc1234.dirty, so a build after a
+# tag compares equal to the tag under the client version floor (§7.2.3) and
+# a min_server_version pin instead of reading as a pre-release below it.
+VERSION ?= $(shell (git describe --tags --dirty --always 2>/dev/null || echo dev) | \
+	sed -E 's/^v//; s/-([0-9]+)-g([0-9a-f]+)/+\1.g\2/; s/(\+[^-]*)-dirty$$/\1.dirty/; s/-dirty$$/+dirty/')
 COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 DATE    ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 # RELEASE_DATE is empty unless a release pipeline sets it. The age of the

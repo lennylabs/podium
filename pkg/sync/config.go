@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 
@@ -541,7 +542,14 @@ func checkServerVersion(binaryVersion string, defaults Defaults, profiles map[st
 	if !ok {
 		return nil
 	}
-	atLeast, err := version.AtLeast(binaryVersion, min)
+	// A release binary reports the name of its tag, such as v0.8.0, so one
+	// leading v is read off before the comparison, as the client floor reads
+	// a reported version (§7.2.3).
+	compared := binaryVersion
+	if strings.HasPrefix(compared, "v") || strings.HasPrefix(compared, "V") {
+		compared = compared[1:]
+	}
+	atLeast, err := version.AtLeast(compared, min)
 	if err != nil {
 		return fmt.Errorf("config.invalid_min_version: cannot compare binary version %q against min_server_version %q: %w",
 			binaryVersion, min, err)

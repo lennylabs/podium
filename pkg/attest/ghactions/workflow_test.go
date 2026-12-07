@@ -272,4 +272,16 @@ func TestInstallVersion(t *testing.T) {
 	if at(t, doc, "env", "PODIUM_VERSION") != MinInstallVersion {
 		t.Errorf("PODIUM_VERSION = %v", at(t, doc, "env", "PODIUM_VERSION"))
 	}
+	// A source build after a tag reports build metadata, which the workflow
+	// drops so it installs the tag's release.
+	for in, want := range map[string]string{
+		"0.8.1+3.gabc1234":       "v0.8.1",
+		"0.8.1+3.gabc1234.dirty": "v0.8.1",
+		"0.7.0+2602.ge8164e08":   MinInstallVersion,
+	} {
+		doc := parseWorkflow(t, Workflow{Kind: KindReusable, Version: in})
+		if got := at(t, doc, "env", "PODIUM_VERSION"); got != want {
+			t.Errorf("Version %s: PODIUM_VERSION = %v, want %s", in, got, want)
+		}
+	}
 }

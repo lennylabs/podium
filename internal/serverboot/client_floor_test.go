@@ -38,10 +38,10 @@ func floorEnv(kv map[string]string) func(string) string {
 // comes from PODIUM_CLIENT_UPGRADE_MESSAGE over client_upgrade_message.
 func TestResolveClientFloor_Sources(t *testing.T) {
 	t.Parallel()
-	none := clientfloor.BuiltinMinimums()
+	builtin := clientfloor.BuiltinMinimums()
 	file := floorNode(t, "client_min_versions: {cli: 0.8.0, mcp: 0.9.0}\n")
 
-	c := resolveClientFloor(floorEnv(nil), file, "from the file {version}", none)
+	c := resolveClientFloor(floorEnv(nil), file, "from the file {version}", builtin)
 	if c.err() != nil {
 		t.Fatalf("file: %v", c.err())
 	}
@@ -55,7 +55,7 @@ func TestResolveClientFloor_Sources(t *testing.T) {
 	c = resolveClientFloor(floorEnv(map[string]string{
 		clientMinVersionsEnv:    "sdk=1.0.0",
 		clientUpgradeMessageEnv: "from the env {minimum}",
-	}), file, "from the file", none)
+	}), file, "from the file", builtin)
 	if c.err() != nil {
 		t.Fatalf("env: %v", c.err())
 	}
@@ -66,9 +66,18 @@ func TestResolveClientFloor_Sources(t *testing.T) {
 		t.Errorf("env message = %q", r.Message)
 	}
 
-	c = resolveClientFloor(floorEnv(nil), yaml.Node{}, "", none)
-	if c.err() != nil || c.policy.Active() {
-		t.Errorf("unset: active=%v err=%v", c.policy.Active(), c.err())
+	// With no operator minimum, the policy is active exactly when the
+	// release carries a built-in minimum, as a release from 0.8.0 on does
+	// for mcp.
+	wantActive := false
+	for _, v := range builtin {
+		if v != "" {
+			wantActive = true
+		}
+	}
+	c = resolveClientFloor(floorEnv(nil), yaml.Node{}, "", builtin)
+	if c.err() != nil || c.policy.Active() != wantActive {
+		t.Errorf("unset: active=%v, want %v, err=%v", c.policy.Active(), wantActive, c.err())
 	}
 }
 
@@ -332,8 +341,14 @@ func TestConfigShow_ClientFloorRows(t *testing.T) {
 	}{
 		{
 			name:    "unset",
-			cfg:     resolveClientFloor(floorEnv(nil), yaml.Node{}, "", clientfloor.BuiltinMinimums()),
+			cfg:     resolveClientFloor(floorEnv(nil), yaml.Node{}, "", map[string]string{"cli": "", "mcp": "", "sdk": ""}),
 			wantMin: Setting{clientMinVersionsKey, "none", "default"},
+			wantMsg: Setting{clientUpgradeMessageKey, clientfloor.DefaultMessage, "default"},
+		},
+		{
+			name:    "built-in minimum only",
+			cfg:     resolveClientFloor(floorEnv(nil), yaml.Node{}, "", map[string]string{"cli": "", "mcp": "0.8.0", "sdk": ""}),
+			wantMin: Setting{clientMinVersionsKey, "mcp=0.8.0", "default"},
 			wantMsg: Setting{clientUpgradeMessageKey, clientfloor.DefaultMessage, "default"},
 		},
 		{

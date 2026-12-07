@@ -37,7 +37,7 @@ func TestNewPolicy_EffectiveMinimum(t *testing.T) {
 	if got := p.Minimum("sdk"); got != "1.0.0-rc.1" {
 		t.Errorf("operator alone: Minimum(sdk) = %q", got)
 	}
-	p = mustPolicy(t, BuiltinMinimums(), nil, "")
+	p = mustPolicy(t, map[string]string{"cli": "", "mcp": "", "sdk": ""}, nil, "")
 	if p.Active() {
 		t.Error("a policy with no minimum is active")
 	}
@@ -121,6 +121,7 @@ func TestPolicy_Check(t *testing.T) {
 		"name=mcp&version=0.8.0-rc.1&host=cursor",
 		"version=0.1.0&name=sdk",
 		"name=cli&version=0.7.9%2Bbuild",
+		"name=cli&version=v0.7.0",
 	}
 	for _, h := range refused {
 		if _, ok := p.Check(h); !ok {
@@ -136,7 +137,7 @@ func TestPolicy_Check(t *testing.T) {
 		"name=acme-bot&version=0.1.0",
 		"name=cli",
 		"name=cli&version=0.7",
-		"name=cli&version=v0.7.0",
+		"name=cli&version=vv0.7.0",
 		"name=sdk&version=0.7.0rc1",
 		"name=cli&version=%zz",
 		"name=cli&version=0.7.0&" + strings.Repeat("x", 1100),
@@ -149,6 +150,26 @@ func TestPolicy_Check(t *testing.T) {
 	var none *Policy
 	if _, ok := none.Check("name=cli&version=0.0.1"); ok {
 		t.Error("a nil policy refused")
+	}
+}
+
+// Spec: §7.2.3 — the floor reads a reported client version without one
+// leading v or V, because a release binary reports the name of its tag,
+// such as v0.7.0. A second prefix does not parse, so the request is
+// admitted.
+func TestPolicy_CheckReadsATagVersion(t *testing.T) {
+	t.Parallel()
+	p := mustPolicy(t, map[string]string{"cli": "", "mcp": "0.8.0", "sdk": ""}, nil, "")
+	for header, wantRefused := range map[string]bool{
+		"name=mcp&version=v0.7.0":             true,
+		"name=mcp&version=V0.7.0":             true,
+		"name=mcp&version=v0.7.0-12-g1234567": true,
+		"name=mcp&version=v0.8.0":             false,
+		"name=mcp&version=vv0.7.0":            false,
+	} {
+		if _, refused := p.Check(header); refused != wantRefused {
+			t.Errorf("Check(%q) refused = %v, want %v", header, refused, wantRefused)
+		}
 	}
 }
 

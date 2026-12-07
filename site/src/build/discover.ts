@@ -186,8 +186,148 @@ function appendInclude(
     return body;
   }
 
-  const contents = transformInclude(readFileSync(source, "utf8"), include);
+  const contents = rebaseLinks(transformInclude(readFileSync(source, "utf8"), include), {
+    includeDir: posix.dirname(include.file),
+    pageDir: posix.dirname(file),
+    docsPrefix: relative(config.repoRoot, config.docsDir).split(sep).join(posix.sep),
+  });
   return `${body.trimEnd()}\n\n${contents}`;
+}
+
+/** Where an included file's links resolve from and where they must resolve to. */
+type LinkBase = {
+  /** Repository-relative directory of the included file. */
+  includeDir: string;
+  /** Repository-relative directory of the page that includes it. */
+  pageDir: string;
+  /** Repository-relative documentation directory, "" when it is the root. */
+  docsPrefix: string;
+};
+
+/**
+ * Re-expresses an included file's links to documentation pages relative to the
+ * page that includes it.
+ *
+ * CHANGELOG.md sits at the repository root, so it links a documentation page as
+ * docs/deployment/operations/upgrade-notes.md, which resolves on github.com. On
+ * the site the same markdown becomes part of docs/about/changelog.md, where that
+ * link would resolve under docs/about/docs/. Rewriting each link that points
+ * into the documentation directory relative to the including page keeps one
+ * source that works in both places, and the rewritten link still goes through
+ * the link check.
+ *
+ * Inline links, with or without a title, and reference definitions are
+ * rewritten. Links in fenced blocks and in inline code spans, absolute URLs,
+ * anchors, and links outside the documentation directory are left alone, since
+ * a code sample quotes its link text as written.
+ */
+function rebaseLinks(contents: string, base: LinkBase): string {
+  const inFence = fenceTracker();
+
+  return contents
+    .split("\n")
+    .map((line) => {
+      if (inFence(line)) return line;
+
+      const definition = /^( {0,3}\[(?!\^)[^\]]+\]:[ \t]*)(<[^>]*>|\S+)(.*)$/.exec(line);
+      if (definition !== null) {
+        return `${definition[1] ?? ""}${rebaseTarget(definition[2] ?? "", base)}${definition[3] ?? ""}`;
+      }
+
+      return outsideCodeSpans(line, (text) =>
+        text.replace(
+          /\]\([ \t]*(<[^>]*>|[^\s)]+)((?:[ \t]+(?:"[^"]*"|'[^']*'|\([^()]*\)))?[ \t]*)\)/g,
+          (_match, target: string, title: string) => `](${rebaseTarget(target, base)}${title})`,
+        ),
+      );
+    })
+    .join("\n");
+}
+
+/**
+ * Rewrites one link destination that resolves into the documentation directory
+ * relative to the including page, keeping angle brackets when it had them.
+ * Every other destination comes back unchanged.
+ */
+function rebaseTarget(target: string, base: LinkBase): string {
+  const angled = target.startsWith("<") && target.endsWith(">");
+  const bare = angled ? target.slice(1, -1) : target;
+  if (bare === "" || /^[a-z][a-z0-9+.-]*:/i.test(bare) || bare.startsWith("#") || bare.startsWith("/")) {
+    return target;
+  }
+
+  const resolved = posix.normalize(posix.join(base.includeDir, bare));
+  const insideDocs =
+    base.docsPrefix === ""
+      ? resolved !== ".." && !resolved.startsWith("../")
+      : resolved === base.docsPrefix || resolved.startsWith(`${base.docsPrefix}/`);
+  if (!insideDocs) return target;
+
+  const rebased = posix.relative(base.pageDir, resolved);
+  return angled ? `<${rebased}>` : rebased;
+}
+
+/**
+ * Applies rewrite to the parts of one line that lie outside inline code spans.
+ *
+ * A code span opens on a run of backticks and closes on the next run of the
+ * same length, as CommonMark reads it; a run with no partner is literal text.
+ * Spans are matched within the line, so a span that a line break splits is
+ * read as literal backticks on each line.
+ */
+function outsideCodeSpans(line: string, rewrite: (text: string) => string): string {
+  const runs = [...line.matchAll(/`+/g)].map((match) => ({ start: match.index, length: match[0].length }));
+  let out = "";
+  let textStart = 0;
+
+  for (let i = 0; i < runs.length; i++) {
+    const open = runs[i];
+    if (open === undefined || open.start < textStart) continue;
+    const closeIndex = runs.findIndex((run, j) => j > i && run.length === open.length);
+    const close = runs[closeIndex];
+    if (close === undefined) continue;
+
+    out += rewrite(line.slice(textStart, open.start)) + line.slice(open.start, close.start + close.length);
+    textStart = close.start + close.length;
+    i = closeIndex;
+  }
+
+  return out + rewrite(line.slice(textStart));
+}
+
+/**
+ * Returns a reader that takes a file's lines in order and reports whether each
+ * one belongs to a fenced code block, its opening and closing lines included.
+ *
+ * It follows CommonMark's fence rules as they read outside any container. An
+ * opening fence is a run of three or more backticks or tildes at up to three
+ * spaces of indentation, and a backtick fence's info string holds no backtick,
+ * which keeps a line such as ```` ```x``` ```` inline code. The block closes
+ * only on a run of the same character at least as long as the opening one, at
+ * up to three spaces of indentation and followed by nothing but white space,
+ * so a shorter run or the other character inside the block is content.
+ *
+ * Indentation counts from the start of the line rather than from a list item's
+ * content column. A fence indented four or more spaces, such as one nested two
+ * list levels deep, is therefore read as text on both its opening and closing
+ * lines, which keeps the reader in step with itself.
+ */
+function fenceTracker(): (line: string) => boolean {
+  let open: { marker: string; length: number } | null = null;
+
+  return (line) => {
+    if (open === null) {
+      const opening = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+      const run = opening?.[1] ?? "";
+      if (run === "" || (run.startsWith("`") && (opening?.[2] ?? "").includes("`"))) return false;
+      open = { marker: run.charAt(0), length: run.length };
+      return true;
+    }
+
+    const closing = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line)?.[1] ?? "";
+    if (closing.charAt(0) === open.marker && closing.length >= open.length) open = null;
+    return true;
+  };
 }
 
 /**
@@ -204,13 +344,11 @@ function appendInclude(
 function transformInclude(contents: string, include: Include): string {
   const lines = stripLeadingTitle(contents).split("\n");
   const kept: string[] = [];
-  let fenced = false;
+  const inFence = fenceTracker();
   let skippingBelow: number | null = null;
 
   for (const line of lines) {
-    if (/^\s{0,3}(```|~~~)/.test(line)) fenced = !fenced;
-
-    const heading = fenced ? null : /^(#{1,6})(\s+)(.*)$/.exec(line);
+    const heading = inFence(line) ? null : /^(#{1,6})(\s+)(.*)$/.exec(line);
     if (heading === null) {
       if (skippingBelow === null) kept.push(line);
       continue;

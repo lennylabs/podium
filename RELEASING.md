@@ -34,8 +34,8 @@ Versions in flight carry a suffix that semver orders before the plain version:
 | `pkg/store/rollback_floor.go` | `RollbackFloor` and `FloorLevel`, the release's rollback floor and floor level. A start, `layer-keys migrate`, `sign-stored-rows`, and `podium admin migrate-to-standard` on its target record the floor in the store, and every open of the store checks the recorded floors against the floor level. They do not track `buildinfo.Version`: the pull request that adds a key migration or a stored-value rewrite sets both to the version of the release that will ship it, a pull request that changes only a stored form sets `RollbackFloor` to the earliest version that reads the new form, and the release that first reads a form a later release will write sets `FloorLevel` to its own version. `TestRollbackFloor_BuildValues` fails when the floor exceeds the floor level. **No edit in the prep commit** unless the step 3 review finds a value the release's changes do not match. |
 | `sdks/podium-py/pyproject.toml` | Marks the version as dynamic; setuptools-scm derives it from the git tag. **No manual edit per release.** |
 | `sdks/podium-ts/package.json` | Permanent `"0.0.0-dev"` placeholder. The release workflow rewrites it from the git tag before `npm publish`. **No manual edit per release.** |
-| Git tag | Authoritative for a release: `vX.Y.Z`. Drives the Go binary version (via `make build` + `git describe`), the Python wheel version (via setuptools-scm), and the npm package version (via the workflow's `npm version` step). |
-| `Makefile` `build` target | Injects `git describe --tags --dirty --always` into the binary via `-ldflags`. |
+| Git tag | Authoritative for a release: `vX.Y.Z`. Drives the Go binary version (the release workflow injects the tag into `buildinfo.Version` with `-ldflags`), the Python wheel version (via setuptools-scm), and the npm package version (via the workflow's `npm version` step). |
+| `Makefile` `build` target | Injects the `git describe --tags --dirty --always` output into the binary via `-ldflags`, as a Semantic Versioning version without the leading `v` and with the commits since the tag as build metadata, such as `0.8.0+3.gabc1234`. |
 
 The two SDKs are fully tag-driven; only `buildinfo.go` and `Chart.yaml` require a manual edit per release, plus the status-line release series on a MINOR or MAJOR bump. The Go default is in source code so a plain `go build` on `main` still reports a recognizable `0.X.Y-dev` even when no ldflags are passed.
 
@@ -70,7 +70,7 @@ The two SDKs are fully tag-driven; only `buildinfo.go` and `Chart.yaml` require 
    git push origin v0.2.0
    ```
 
-7. **CI builds and publishes.** The release workflow runs `make build VERSION=v0.2.0` for the Go binaries, `python -m build` (under setuptools-scm) for the Python wheel, and `npm version --no-git-tag-version 0.2.0 && npm publish` for the TS SDK. All three report `0.2.0`. The workflow publishes binaries to GitHub Releases, the wheel + sdist to PyPI, the npm package, and the container image to ghcr.io.
+7. **CI builds and publishes.** The release workflow builds the Go binaries with the tag, `v0.2.0`, injected into `buildinfo.Version`, `python -m build` (under setuptools-scm) for the Python wheel, and `npm version --no-git-tag-version 0.2.0 && npm publish` for the TS SDK. All three report `0.2.0`. The workflow publishes binaries to GitHub Releases, the wheel + sdist to PyPI, the npm package, and the container image to ghcr.io.
 
 8. **Open the next development cycle.** On `main`, bump the Go default and the chart:
    - `buildinfo.go`: `Version = "0.3.0-dev"`.

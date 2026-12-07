@@ -28,18 +28,19 @@ import "github.com/lennylabs/podium/pkg/audit"
 // read was removed, the new entity tag changes only caching, and neither
 // sends an @ in id or an @layer: reference.
 //
-// The mcp value is set in the 0.8.0 release prep commit with the version
-// bump rather than here ahead of it. An untagged build reports the previous
-// release's version in X-Podium-Client, so a minimum equal to the release
-// being prepared would refuse the podium-mcp built from the same source. A
-// pre-release prep sets it to the pre-release version, such as 0.8.0-rc.1,
-// which semver orders below 0.8.0, and the release prep sets it to 0.8.0.
+// The mcp value was set by the 0.8.0 release prep, with the version bump,
+// and not ahead of it: an untagged build reports the previous release's
+// version in X-Podium-Client, so a minimum equal to the release being
+// prepared would have refused the podium-mcp built from the same source. A
+// pre-release prep sets the value to the pre-release version, such as
+// 0.8.0-rc.1, which semver orders below 0.8.0, and a release prep sets it to
+// the release.
 // TestBuiltinMinimums_TrackTheRelease enforces both.
 //
 // Spec: §7.2.3
 var builtinMinimums = map[string]string{
 	audit.ClientNameCLI: "",
-	audit.ClientNameMCP: "",
+	audit.ClientNameMCP: "0.8.0",
 	audit.ClientNameSDK: "",
 }
 
