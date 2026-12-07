@@ -6,7 +6,7 @@ description: Lists the pages for managing the delivery signing key, setting the 
 
 # Registry operators
 
-These pages cover the registry's own signing key, which signs every delivery, and the trust policy that sets which author attestations a layer needs before its content is ingested. Read [Signing concepts](../concepts) and [Signing paths and terms](../in-podium) first.
+These pages cover the registry's own signing key, which signs every delivery, and the trust policy that sets which author attestations a layer needs before its content is ingested. Read [Concepts](../concepts) and [Signing paths and terms](../in-podium) first.
 
 | Page | What it covers |
 |:--|:--|

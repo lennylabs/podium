@@ -6,7 +6,7 @@ description: "Takes one layer from unsigned content to a registry that requires 
 
 # Sign a layer and require it
 
-This tutorial sets up author attestation for the layer `finance` from the public repository `acme/finance-skills`, so that the layer is signed on every push, the registry refuses unsigned changes to it, and the workstation verifies its signatures under the team's own policy. Read [Signing concepts](concepts) and [Signing paths and terms](in-podium) first.
+This tutorial sets up author attestation for the layer `finance` from the public repository `acme/finance-skills`, so that the layer is signed on every push, the registry refuses unsigned changes to it, and the workstation verifies its signatures under the team's own policy. Read [Concepts](concepts) and [Signing paths and terms](in-podium) first.
 
 The tutorial registers the layer under `warn` before it switches to `require`, so no step refuses content while signing is being set up. Each step names its command and what a passing result prints.
 

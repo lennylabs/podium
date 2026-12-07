@@ -6,7 +6,7 @@ description: Sets up the workflow that podium attest init writes, which signs a 
 
 # Sign on GitHub Actions
 
-A GitHub Actions workflow signs a layer's artifacts on each push to the default branch and publishes the signed state to the `podium/signed` branch, and the registry ingests that branch and verifies the signatures under the layer's trust policy. The page assumes the terms of [Signing concepts](../concepts) and [Signing paths and terms](../in-podium).
+A GitHub Actions workflow signs a layer's artifacts on each push to the default branch and publishes the signed state to the `podium/signed` branch, and the registry ingests that branch and verifies the signatures under the layer's trust policy. The page assumes the terms of [Concepts](../concepts) and [Signing paths and terms](../in-podium).
 
 ---
 

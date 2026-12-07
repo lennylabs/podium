@@ -6,7 +6,7 @@ description: "Describes the delivery path and the author path that Podium signat
 
 # Signing paths and terms
 
-Podium signatures follow the delivery path and the author path, and the Podium terms that the other pages of the section use are defined at the end of this page. Read [Signing concepts](concepts) first.
+Podium signatures follow the delivery path and the author path, and the Podium terms that the other pages of the section use are defined at the end of this page. Read [Concepts](concepts) first.
 
 ---
 

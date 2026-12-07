@@ -3,7 +3,7 @@ title: Signing and attestation
 nav_order: 6
 description: "Describes the registry's delivery signature and the author attestations of a layer, the threats each one protects against, and the pages that each reader role starts from."
 actions:
-  - label: Signing concepts
+  - label: Concepts
     href: concepts
   - label: Sign a layer and require it
     href: tutorial
@@ -34,7 +34,7 @@ A signature identifies who signed the digests. It does not assess the content, a
 
 ## Pages by role
 
-Read [Signing concepts](concepts) and [Signing paths and terms](in-podium) first, because the other pages of the section use the terms they define. Then read the pages listed for the role.
+Read [Concepts](concepts) and [Signing paths and terms](in-podium) first, because the other pages of the section use the terms they define. Then read the pages listed for the role.
 
 | Role | Pages |
 |:--|:--|

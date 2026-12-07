@@ -1,10 +1,10 @@
 ---
-title: Signing concepts
+title: Concepts
 nav_order: 1
 description: "Defines the general terms of signing and attestation that the other pages use, from digests and keyless signing to Sigstore, bundles, and policy modes, without Podium settings."
 ---
 
-# Signing concepts
+# Concepts
 
 The terms below are general to signing and attestation and name no Podium setting, and each one lists what it proves and what it does not prove. [Signing paths and terms](in-podium) applies them to the registry and its consumers.
 

@@ -6,7 +6,7 @@ description: Lists the pages that configure podium-mcp, podium sync, and the SDK
 
 # Consumers
 
-These pages configure the consumers of a registry, which are the MCP server `podium-mcp`, `podium sync`, and the language SDKs. Read [Signing concepts](../concepts) and [Signing paths and terms](../in-podium) first.
+These pages configure the consumers of a registry, which are the MCP server `podium-mcp`, `podium sync`, and the language SDKs. Read [Concepts](../concepts) and [Signing paths and terms](../in-podium) first.
 
 `podium-mcp` and `podium sync` check the registry's delivery signature by default, and an SDK checks it when it holds a verification key. Each consumer checks author attestations under a policy of its own.
 

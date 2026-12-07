@@ -6,7 +6,7 @@ description: Describes signing a layer outside the podium attest init workflow, 
 
 # Sign in other environments
 
-A layer whose repository is not on GitHub or is private outside GitHub Enterprise Cloud, or whose deployment has no access to a public Sigstore instance, is signed with another signing tool: the tool signs the statements that `podium attest` writes, and the bundles are imported into the layer and checked before the registry ingests them. The page assumes the terms of [Signing concepts](../concepts) and [Signing paths and terms](../in-podium), and on GitHub, [Sign on GitHub Actions](github-actions) sets up signing with one command.
+A layer whose repository is not on GitHub or is private outside GitHub Enterprise Cloud, or whose deployment has no access to a public Sigstore instance, is signed with another signing tool: the tool signs the statements that `podium attest` writes, and the bundles are imported into the layer and checked before the registry ingests them. The page assumes the terms of [Concepts](../concepts) and [Signing paths and terms](../in-podium), and on GitHub, [Sign on GitHub Actions](github-actions) sets up signing with one command.
 
 ---
 
