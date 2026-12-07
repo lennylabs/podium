@@ -197,7 +197,7 @@ func (p *Postgres) DeleteUsageBefore(ctx context.Context, day string) (int, erro
 	}
 	total := 0
 	for _, ident := range idents {
-		n, err := p.deleteUsageInSchema(ctx, ident, day)
+		n, err := p.deleteBeforeInSchema(ctx, ident, `DELETE FROM usage_daily WHERE day < $1::date`, day)
 		if err != nil {
 			return total, err
 		}
@@ -206,9 +206,9 @@ func (p *Postgres) DeleteUsageBefore(ctx context.Context, day string) (int, erro
 	return total, nil
 }
 
-// deleteUsageInSchema removes one org schema's usage_daily rows dated before
-// day.
-func (p *Postgres) deleteUsageInSchema(ctx context.Context, ident, day string) (int, error) {
+// deleteBeforeInSchema runs stmt, a deletion of one per-org daily table's rows
+// dated before its $1 parameter, in the org schema ident with day as $1.
+func (p *Postgres) deleteBeforeInSchema(ctx context.Context, ident, stmt, day string) (int, error) {
 	conn, err := p.db.Conn(ctx)
 	if err != nil {
 		return 0, err
@@ -217,11 +217,12 @@ func (p *Postgres) deleteUsageInSchema(ctx context.Context, ident, day string) (
 	if _, err := conn.ExecContext(ctx, `SET search_path TO `+ident+`, public`); err != nil {
 		return 0, err
 	}
-	res, err := conn.ExecContext(ctx, `DELETE FROM usage_daily WHERE day < $1::date`, day)
+	res, err := conn.ExecContext(ctx, stmt, day)
 	if isUndefinedTable(err) {
-		// An org schema provisioned by an earlier release gains usage_daily
-		// on its first access in this process, and the startup retention
-		// pass runs before any access; such a schema holds no usage rows.
+		// An org schema provisioned by an earlier release gains its daily
+		// tables on its first access in this process, and the startup
+		// retention passes run before any access; such a schema holds no
+		// rows of a table it lacks.
 		return 0, nil
 	}
 	if err != nil {

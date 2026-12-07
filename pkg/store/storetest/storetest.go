@@ -125,6 +125,9 @@ func Suite(t *testing.T, factory Factory) {
 	t.Run("UsageCountsPurgedWithLayer", func(t *testing.T) { usageCountsPurgedWithLayer(t, factory(t)) })
 	t.Run("UsageLoadsSummed", func(t *testing.T) { usageLoadsSummed(t, factory(t)) })
 	t.Run("UsageSummed", func(t *testing.T) { usageSummed(t, factory(t)) })
+	t.Run("AuditVolumeAddReadDelete", func(t *testing.T) { auditVolumeAddReadDelete(t, factory(t)) })
+	t.Run("AuditVolumeInvalid", func(t *testing.T) { auditVolumeInvalid(t, factory(t)) })
+	t.Run("AuditVolumeConcurrentAdd", func(t *testing.T) { auditVolumeConcurrentAdd(t, factory(t)) })
 	SCIMSuite(t, factory)
 }
 

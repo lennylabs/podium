@@ -8,17 +8,16 @@ import (
 
 	"github.com/lennylabs/podium/pkg/layer/source"
 	"github.com/lennylabs/podium/pkg/registry/ingest"
-	"github.com/lennylabs/podium/pkg/registry/server"
 	"github.com/lennylabs/podium/pkg/store"
 )
 
 // A spent audit-volume budget makes the §7.3.1 reingest runner refuse the
 // write with quota.audit_volume_exceeded before it touches the source.
 func TestReingestRunner_RefusesWhenAuditBudgetSpent(t *testing.T) {
-	meter := server.NewAuditVolumeMeter()
+	meter := newTestMeter()
 	meter.Record("default") // spend the single-event budget
 
-	runner := buildReingestRunner(nil, nil, &Config{auditVolumePerDay: 1}, nil, nil, nil, nil, nil, meter, false, collocatedVectorIngest{})
+	runner := buildReingestRunner(store.NewMemory(), nil, &Config{auditVolumePerDay: 1}, nil, nil, nil, nil, nil, meter, false, collocatedVectorIngest{})
 	_, err := runner(context.Background(), store.LayerConfig{TenantID: "default", SourceType: "git"}, nil)
 	if !errors.Is(err, ingest.ErrAuditVolumeExceeded) {
 		t.Fatalf("err = %v, want ErrAuditVolumeExceeded", err)
@@ -29,7 +28,7 @@ func TestReingestRunner_RefusesWhenAuditBudgetSpent(t *testing.T) {
 // not the audit-volume one (here it reaches the claim of a layer the store
 // does not hold).
 func TestReingestRunner_AuditBudgetDisabledPassesGate(t *testing.T) {
-	meter := server.NewAuditVolumeMeter()
+	meter := newTestMeter()
 	runner := buildReingestRunner(store.NewMemory(), nil, &Config{}, nil, nil, nil, nil, nil, meter, false, collocatedVectorIngest{})
 	_, err := runner(context.Background(), store.LayerConfig{TenantID: "default", SourceType: "nonsense"}, nil)
 	if errors.Is(err, ingest.ErrAuditVolumeExceeded) {
@@ -74,7 +73,7 @@ func TestReingestRunner_AuditGatePerTenantLimitAndKey(t *testing.T) {
 	t.Parallel()
 	const a, b = "tenant-a", "tenant-b"
 	st := newQuotaTenantStore(t, a, b)
-	meter := server.NewAuditVolumeMeter()
+	meter := newTestMeter()
 	meter.Record(a)
 	meter.Record(b)
 
@@ -107,7 +106,7 @@ func TestReingestRunner_AuditGateTenantReadFault(t *testing.T) {
 		t.Parallel()
 		boom := errors.New("tenant read failed")
 		st := faultingTenantStore{Store: store.NewMemory(), err: boom}
-		runner := buildReingestRunner(st, nil, &Config{multiTenant: true}, nil, nil, nil, nil, nil, server.NewAuditVolumeMeter(), false, collocatedVectorIngest{})
+		runner := buildReingestRunner(st, nil, &Config{multiTenant: true}, nil, nil, nil, nil, nil, newTestMeter(), false, collocatedVectorIngest{})
 		_, err := runner(t.Context(), store.LayerConfig{TenantID: "tenant-a", SourceType: "nonsense"}, nil)
 		if !errors.Is(err, boom) {
 			t.Fatalf("err = %v, want it to wrap the store error", err)
@@ -118,7 +117,7 @@ func TestReingestRunner_AuditGateTenantReadFault(t *testing.T) {
 	})
 	t.Run("missing tenant", func(t *testing.T) {
 		t.Parallel()
-		runner := buildReingestRunner(store.NewMemory(), nil, &Config{multiTenant: true, auditVolumePerDay: 1}, nil, nil, nil, nil, nil, server.NewAuditVolumeMeter(), false, collocatedVectorIngest{})
+		runner := buildReingestRunner(store.NewMemory(), nil, &Config{multiTenant: true, auditVolumePerDay: 1}, nil, nil, nil, nil, nil, newTestMeter(), false, collocatedVectorIngest{})
 		_, err := runner(t.Context(), store.LayerConfig{TenantID: "tenant-c", SourceType: "nonsense"}, nil)
 		if !errors.Is(err, store.ErrTenantNotFound) {
 			t.Fatalf("err = %v, want it to wrap store.ErrTenantNotFound", err)
@@ -136,9 +135,9 @@ func TestReingestRunner_AuditGateTenantReadFault(t *testing.T) {
 // Spec: §4.7.8
 func TestReingestRunner_AuditGateSingleTenantNoRead(t *testing.T) {
 	t.Parallel()
-	meter := server.NewAuditVolumeMeter()
+	meter := newTestMeter()
 	meter.Record("default")
-	runner := buildReingestRunner(nil, nil, &Config{auditVolumePerDay: 1}, nil, nil, nil, nil, nil, meter, false, collocatedVectorIngest{})
+	runner := buildReingestRunner(store.NewMemory(), nil, &Config{auditVolumePerDay: 1}, nil, nil, nil, nil, nil, meter, false, collocatedVectorIngest{})
 	_, err := runner(t.Context(), store.LayerConfig{TenantID: "default", SourceType: "git"}, nil)
 	if !errors.Is(err, ingest.ErrAuditVolumeExceeded) {
 		t.Fatalf("err = %v, want ErrAuditVolumeExceeded", err)
