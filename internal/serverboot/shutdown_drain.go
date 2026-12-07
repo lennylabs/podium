@@ -166,11 +166,24 @@ func (d *drainer) escapeOnSecondSignal(done <-chan struct{}) {
 		select {
 		case s := <-c:
 			code := 128 + signalNumber(s)
-			log.Printf("podium-server received a second %s; exiting with status %d", s, code)
+			log.Printf("podium-server received a second %s; exiting with status %d", signalName(s), code)
 			exit(code)
 		case <-done:
 		}
 	}()
+}
+
+// signalName is the conventional name of a stop signal, SIGINT or SIGTERM,
+// rather than Go's description ("interrupt", "terminated"), so the log line
+// names the signal an operator sent.
+func signalName(s os.Signal) string {
+	switch s {
+	case os.Interrupt:
+		return "SIGINT"
+	case syscall.SIGTERM:
+		return "SIGTERM"
+	}
+	return s.String()
 }
 
 // signalNumber is s's number, 15 (SIGTERM's) for a signal that carries none.

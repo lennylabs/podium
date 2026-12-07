@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -337,10 +338,12 @@ func TestFlushTracing_IsBounded(t *testing.T) {
 // escape works for a process that inherited SIGINT as ignored. No signal
 // before the first arms it, and the end of the run disarms it.
 func TestDrainer_SecondSignalExitsWithTheSignalStatus(t *testing.T) {
+	logs := captureLog(t)
 	for _, tc := range []struct {
 		sig  os.Signal
+		name string
 		code int
-	}{{syscall.SIGINT, 130}, {syscall.SIGTERM, 143}} {
+	}{{syscall.SIGINT, "SIGINT", 130}, {syscall.SIGTERM, "SIGTERM", 143}} {
 		registered := make(chan chan<- os.Signal, 1)
 		exited := make(chan int, 1)
 		d := &drainer{delay: time.Hour,
@@ -374,6 +377,10 @@ func TestDrainer_SecondSignalExitsWithTheSignalStatus(t *testing.T) {
 		case code := <-exited:
 			if code != tc.code {
 				t.Errorf("a second %v exits with %d; want %d", tc.sig, code, tc.code)
+			}
+			want := fmt.Sprintf("podium-server received a second %s; exiting with status %d", tc.name, tc.code)
+			if !strings.Contains(logs.String(), want) {
+				t.Errorf("the log does not read %q:\n%s", want, logs.String())
 			}
 		case <-time.After(2 * time.Second):
 			t.Fatalf("a second %v did not end the process", tc.sig)
