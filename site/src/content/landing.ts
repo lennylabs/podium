@@ -339,21 +339,30 @@ export const landing: LandingContent = {
       },
       {
         number: "04",
-        title: "Attestation and access control",
+        title: "End-to-end tamper protection",
         body: [
-          "Require that your own CI signed each layer, and the registry and every client verify it. Every delivery is signed too.",
-          "Declare who can see what with RBAC. An audit log records registry activity.",
+          "Every artifact and every delivery is signed, and each client verifies it before use, so content altered in storage or in transit is refused.",
+          "Turn on author attestation and the chain starts at your own CI: the registry and every client check that your CI signed what they serve.",
         ],
         diagram: "security",
       },
       {
         number: "05",
+        title: "Access control and audit",
+        body: [
+          "Decide who can see each layer with roles, token scopes, and group sync from your identity provider.",
+          "An audit log records every search, load, and change.",
+        ],
+        diagram: "access",
+      },
+      {
+        number: "06",
         title: "Usage metrics",
         body: ["See how often each artifact is searched for and downloaded."],
         diagram: "usage",
       },
       {
-        number: "06",
+        number: "07",
         title: "Overlap detection",
         body: [
           "Podium flags skills an agent could mix up: copies, or the same meaning in different words.",

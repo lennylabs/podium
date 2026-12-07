@@ -597,6 +597,11 @@
   background: var(--border);
 }
 
+/* An odd last card spans the row, so the grid has no empty cell. */
+.l-grid > .l-card:last-child:nth-child(odd) {
+  grid-column: 1 / -1;
+}
+
 .l-card {
   display: flex;
   align-items: center;

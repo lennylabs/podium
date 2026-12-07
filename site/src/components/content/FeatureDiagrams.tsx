@@ -29,6 +29,7 @@ export type FeatureDiagramKey =
   | "materialization"
   | "layers"
   | "security"
+  | "access"
   | "usage"
   | "overlap";
 
@@ -289,6 +290,72 @@ export function SecurityDiagram(): React.ReactElement {
 }
 
 /*
+ * The access rows: two callers the layer admits, in ink, and one it does not,
+ * muted with a struck-through bar.
+ */
+const ACCESS_ROWS = [
+  { y: 22, width: 58, allowed: true },
+  { y: 44, width: 46, allowed: true },
+  { y: 66, width: 52, allowed: false },
+] as const;
+
+/** A padlock beside three callers, two admitted and one refused. */
+export function AccessDiagram(): React.ReactElement {
+  return (
+    <svg className="l-dg" width="200" height="80" viewBox="0 0 240 96" aria-hidden="true">
+      <path
+        className="l-dg-ink"
+        d="M60 40 V30 a14 14 0 0 1 28 0 V40"
+        fill="none"
+        strokeWidth="1.8"
+        strokeLinecap="round"
+      />
+      <rect className="l-dg-paper l-dg-ink" x="52" y="40" width="44" height="36" rx="5" strokeWidth="1.8" />
+      <circle className="l-dg-accent-fill" cx="74" cy="56" r="4" />
+      <path className="l-dg-accent" d="M74 59 V66" strokeWidth="2.6" strokeLinecap="round" />
+      {ACCESS_ROWS.map((row) => (
+        <g key={row.y}>
+          <circle
+            className={row.allowed ? "l-dg-ink-fill" : "l-dg-meta-fill"}
+            cx="126"
+            cy={row.y}
+            r="5"
+            opacity={row.allowed ? undefined : ".45"}
+          />
+          <rect
+            className={row.allowed ? "l-dg-ink-fill" : "l-dg-meta-fill"}
+            x="138"
+            y={row.y - 2}
+            width={row.width}
+            height="4"
+            rx="2"
+            opacity={row.allowed ? ".55" : ".3"}
+          />
+          {row.allowed ? (
+            <path
+              className="l-dg-accent"
+              d={`M${146 + row.width} ${row.y}l3 3 6-6`}
+              fill="none"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          ) : (
+            <path
+              className="l-dg-meta"
+              d={`M${147 + row.width} ${row.y - 4}l7 7m0 -7l-7 7`}
+              fill="none"
+              strokeWidth="1.6"
+              strokeLinecap="round"
+            />
+          )}
+        </g>
+      ))}
+    </svg>
+  );
+}
+
+/*
  * The usage rows, ranked from the most used down. Each row is a label stub, a
  * bar, and the count printed after the bar's end.
  */
@@ -389,6 +456,7 @@ export const featureDiagrams: Record<FeatureDiagramKey, () => React.ReactElement
   materialization: MaterializationDiagram,
   layers: LayersDiagram,
   security: SecurityDiagram,
+  access: AccessDiagram,
   usage: UsageDiagram,
   overlap: OverlapDiagram,
 };
