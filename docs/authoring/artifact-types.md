@@ -61,7 +61,7 @@ runtime_requirements:
 
 The agent loads a skill in one of two ways:
 
-- Through the harness's native discovery. Claude Code reads `.claude/skills/`, Cursor reads `.cursor/skills/`, and other harnesses read their own directories.
+- Through the harness's native discovery. Claude Code reads `.claude/skills/`, the Grok Build (formerly Cursor) desktop app reads `.cursor/skills/`, and other harnesses read their own directories.
 - Through the MCP `load_artifact` call.
 
 A skill can ship scripts that the host runtime executes. Declare `runtime_requirements:` so the host can refuse the skill when the runtime is unavailable. [Bundled resources](bundled-resources) covers the file layout, and [Hints](hints) covers the optional `effort_hint` and `model_class_hint` fields.
@@ -93,7 +93,7 @@ Both `podium sync` and the MCP server materialize a user-invoked skill with the 
 | Harness | Output |
 |:--|:--|
 | Claude Code | `.claude/skills/<n>/SKILL.md` with `disable-model-invocation: true` |
-| Cursor | `.cursor/skills/<n>/SKILL.md` with `disable-model-invocation: true` |
+| Grok Build | `.cursor/skills/<n>/SKILL.md` with `disable-model-invocation: true` |
 | Codex | `.agents/skills/<n>/SKILL.md` and `.agents/skills/<n>/agents/openai.yaml` with `policy.allow_implicit_invocation: false` |
 | OpenCode | The command file `.opencode/commands/<n>.md` |
 | Gemini | The command file `.gemini/commands/<n>.toml` |
@@ -223,7 +223,7 @@ The `server_identifier` field is the registration's canonical identity. Each ada
 | Harness | Output |
 |:--|:--|
 | Claude Code | Merges `{"command": "npx", "args": ["@company/finance-warehouse-mcp"]}` under `mcpServers.finance-warehouse` into `.mcp.json`. |
-| Cursor | Writes the same entry into `.cursor/mcp.json`. |
+| Grok Build | Writes the same entry into `.cursor/mcp.json`. |
 | Gemini | Writes the same entry into `.gemini/settings.json`. |
 | OpenCode | Writes an equivalent entry under the `mcp` key in `opencode.json`. |
 | Codex | Writes an `[mcp_servers.<name>]` table into `.codex/config.toml`. |
@@ -237,7 +237,7 @@ Materialization does not read an `mcpServers:` list in the registration's own fr
 
 ### Discovery through the MCP bridge
 
-The MCP bridge keeps `mcp-server` artifacts out of its results. Claude Desktop, Claude Code, Cursor, and similar harnesses fix their MCP server list at startup, so a server discovered mid-session cannot be connected. The bridge's `search_artifacts`, the `load_domain` notable list, and the `resources/list` mirror leave them out, and `load_artifact` refuses one with `registry.not_found`. The SDK and `podium sync` return them, and `podium sync` materializes them into the harness's on-disk config for the next launch.
+The MCP bridge keeps `mcp-server` artifacts out of its results. Claude Desktop, Claude Code, the Grok Build desktop app, and similar harnesses fix their MCP server list at startup, so a server discovered mid-session cannot be connected. The bridge's `search_artifacts`, the `load_domain` notable list, and the `resources/list` mirror leave them out, and `load_artifact` refuses one with `registry.not_found`. The SDK and `podium sync` return them, and `podium sync` materializes them into the harness's on-disk config for the next launch.
 
 ---
 

@@ -118,7 +118,7 @@ A client of an earlier release reports the refusal as it reports any other error
 Hosts and authors choose the integration that fits their context:
 
 - **Programmatic runtimes** use `podium-py` or `podium-ts` to call the registry HTTP API directly. This is the most flexible path, preferred wherever a long-running process can host an HTTP client. Contract: the registry's HTTP API, with layer composition and visibility filtering applied server-side. See §7.6.
-- **Hosts that can't run an SDK in-process** (Claude Desktop, Claude Code, Cursor, and similar) spawn the Podium MCP server alongside their own runtime tools. Contract: the meta-tools plus the materialization semantics described in §6.6.
+- **Hosts that can't run an SDK in-process**, such as Claude Desktop, Claude Code, and the Grok Build (formerly Cursor) desktop app, spawn the Podium MCP server alongside their own runtime tools. Contract: the meta-tools plus the materialization semantics described in §6.6.
 - **Authors who prefer eager materialization** run `podium sync` (one-shot or watcher) and let the harness's native discovery take over from there, instead of mediating every load through MCP or the SDK at runtime. Contract: the registry's effective view written to a host-configured directory layout via the harness adapter. See §7.5.
 
 Authoring uses Git as the source of truth (§4.6). The Podium CLI handles layer registration, manual reingests, cache management, and admin tasks; it does not push artifact content to the registry.
@@ -1447,9 +1447,9 @@ A `podium sync` target of `kind: marketplace` (§7.5.2) renders the catalog into
 
 ### Publish targets
 
-A publish target is a harness with a git-repo distribution: the marketplace, extension, package, and tap formats described in §6.7. The targets are Claude (Code, Desktop, and Cowork), Codex, Cursor, Gemini, Pi, and Hermes. A harness without a git-repo distribution is not a publish target: OpenCode distributes through npm packages, and `none` writes raw canonical output, so both are excluded. A marketplace output whose harness set names an excluded harness is rejected at config validation.
+A publish target is a harness with a git-repo distribution: the marketplace, extension, package, and tap formats described in §6.7. The targets are Claude (Code, Desktop, and Cowork), Codex, Grok Build, Gemini, Pi, and Hermes. A harness without a git-repo distribution is not a publish target: OpenCode distributes through npm packages, and `none` writes raw canonical output, so both are excluded. A marketplace output whose harness set names an excluded harness is rejected at config validation.
 
-Claude Code, Claude Desktop, and Claude Cowork read the same `.claude-plugin/marketplace.json`, so one Claude marketplace emitter serves all three, and a harness set that names more than one of them yields one Claude marketplace rather than a collision. The Claude, Codex, and Cursor manifests sit at distinct fixed locations, so they coexist in one repository, each read only by its own harness. The Gemini extension occupies the whole repository, and the Hermes tap defaults to a root `skills/` directory, so those two formats resist sharing a repository and an operator may give each its own output.
+Claude Code, Claude Desktop, and Claude Cowork read the same `.claude-plugin/marketplace.json`, so one Claude marketplace emitter serves all three, and a harness set that names more than one of them yields one Claude marketplace rather than a collision. The Claude, Codex, and Grok Build manifests sit at distinct fixed locations, so they coexist in one repository, each read only by its own harness. The Gemini extension occupies the whole repository, and the Hermes tap defaults to a root `skills/` directory, so those two formats resist sharing a repository and an operator may give each its own output.
 
 ### Marketplace target schema
 
@@ -1467,7 +1467,7 @@ A marketplace output renders into one repository. Each format's manifest lives a
 acme-agents/
   .claude-plugin/marketplace.json        # Claude Code, Desktop, Cowork; references ./claude/<plugin>
   .agents/plugins/marketplace.json       # Codex; references ./codex/<plugin>
-  .cursor-plugin/marketplace.json        # Cursor; references ./cursor/<plugin>
+  .cursor-plugin/marketplace.json        # Grok Build; references ./cursor/<plugin>
   claude/finance-pack/.claude-plugin/plugin.json + skills/ agents/ hooks/ .mcp.json
   codex/finance-pack/.codex-plugin/plugin.json   + skills/ hooks/ .mcp.json
   cursor/finance-pack/.cursor-plugin/plugin.json + skills/ rules/ mcp.json
@@ -1484,12 +1484,12 @@ The publishing pipeline selects a marketplace emitter per harness rather than th
 
 - **Claude (Code, Desktop, Cowork).** One emitter writes `.claude-plugin/marketplace.json` at the repository root and `<subtree>/<plugin>/.claude-plugin/plugin.json` per plugin, with `skills/`, `agents/`, `hooks/`, and `.mcp.json` components. A skill whose `invocation` is `user` (§4.3.4) carries `disable-model-invocation: true` in its `SKILL.md`, and a skill whose authored `SKILL.md` has no top-level `when_to_use` key carries its resolved `when_to_use` there as a top-level string (§4.3.4). The three Claude surfaces consume the one emitted manifest.
 - **Codex.** An emitter writes `.agents/plugins/marketplace.json` at the repository root and `<subtree>/<plugin>/.codex-plugin/plugin.json` per plugin, with `skills/`, `hooks/hooks.json`, and `.mcp.json` components. A skill whose `invocation` is `user` carries `skills/<name>/agents/openai.yaml` with `policy.allow_implicit_invocation: false`.
-- **Cursor.** An emitter writes `.cursor-plugin/marketplace.json` at the repository root and `<subtree>/<plugin>/.cursor-plugin/plugin.json` per plugin, with `skills/`, `rules/*.mdc`, and `mcp.json` components. A skill whose `invocation` is `user` carries `disable-model-invocation: true` in its `SKILL.md`.
+- **Grok Build.** An emitter writes `.cursor-plugin/marketplace.json` at the repository root and `<subtree>/<plugin>/.cursor-plugin/plugin.json` per plugin, with `skills/`, `rules/*.mdc`, and `mcp.json` components. A skill whose `invocation` is `user` carries `disable-model-invocation: true` in its `SKILL.md`.
 - **Gemini.** An emitter writes `gemini-extension.json` at the repository root, `commands/*.toml`, and the context file, treating the output's plugin set as one extension. Each skill whose `invocation` is `user` becomes `commands/<name>.toml`, and its bundled resources have no extension location and are omitted. A skill whose `invocation` is `any` has no extension component.
 - **Pi.** An emitter writes a root `package.json` carrying the `pi-package` keyword and a `pi.skills` array pointing at a skills subtree, with `skills/<name>/SKILL.md` per skill. A skill whose `invocation` is `user` carries `disable-model-invocation: true` in its `SKILL.md`.
 - **Hermes.** An emitter writes the tap layout: `skills/<name>/SKILL.md` per skill with its `references/`, `scripts/`, and `assets/`, and no root manifest, matching the tap discovery rule. A skill whose `invocation` is `user` is omitted, because the tap's skills are model-invocable.
 
-Each emitter that carries a JSON manifest (Claude, Codex, Cursor) writes it through the Podium-owned merge so stale entries drop out on re-render, and contributes one marketplace entry per plugin keyed by the plugin name, contributed once per plugin rather than once per artifact. The Hermes tap and the Pi skills subtree carry no merged manifest and reconcile through the sync lock file.
+Each emitter that carries a JSON manifest (Claude, Codex, and Grok Build) writes it through the Podium-owned merge so stale entries drop out on re-render, and contributes one marketplace entry per plugin keyed by the plugin name, contributed once per plugin rather than once per artifact. The Hermes tap and the Pi skills subtree carry no merged manifest and reconcile through the sync lock file.
 
 ### `podium sync` and the configurable workflow
 

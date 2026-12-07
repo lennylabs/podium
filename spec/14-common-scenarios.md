@@ -186,11 +186,11 @@ Registry runs entirely on an internal network with no public ingress.
 
 ## 14.13 Mixed-harness developer
 
-A single developer uses Claude Code on one project and Cursor on another, sharing one OAuth identity and the same content cache.
+A single developer uses Claude Code on one project and the Grok Build (formerly Cursor) desktop app on another, sharing one OAuth identity and the same content cache.
 
 1. `podium login --registry https://podium.acme.com` once. Token caches in the OS keychain.
 2. Project A: Claude Code with the §6.11 Claude Code MCP snippet. Workspace overlay at `<project-a>/.podium/overlay/`.
-3. Project B: Cursor with the §6.11 Cursor MCP snippet. Workspace overlay at `<project-b>/.podium/overlay/`.
+3. Project B: the Grok Build desktop app with the §6.11 Grok Build MCP snippet. Workspace overlay at `<project-b>/.podium/overlay/`.
 4. Both share the same OS-keychain token, the same `~/.podium/cache/`, and (if so configured) the same user-wide audit log at `~/.podium/audit.log`.
 
 ## 14.14 Promote-to-shared workflow
