@@ -41,8 +41,16 @@ func TestCheckServerVersion_TagVersion(t *testing.T) {
 		t.Errorf("a tag version equal to the pin should pass, got %v", err)
 	}
 	err := cfg.CheckServerVersion("v1.1.9")
-	if err == nil || !strings.Contains(err.Error(), "config.server_version_too_old") {
-		t.Errorf("a tag version below the pin should refuse with config.server_version_too_old, got %v", err)
+	if err == nil || !strings.Contains(err.Error(), "config.server_version_too_old") || !strings.Contains(err.Error(), "v1.1.9") {
+		t.Errorf("a tag version below the pin should refuse with config.server_version_too_old naming v1.1.9, got %v", err)
+	}
+	if err := cfg.CheckServerVersion("V1.2.0"); err != nil {
+		t.Errorf("an uppercase V prefix should pass, got %v", err)
+	}
+	// Exactly one prefix is read off, so a second one does not parse.
+	err = cfg.CheckServerVersion("vV1.2.0")
+	if err == nil || !strings.Contains(err.Error(), "config.invalid_min_version") {
+		t.Errorf("two prefixes should refuse with config.invalid_min_version, got %v", err)
 	}
 }
 
