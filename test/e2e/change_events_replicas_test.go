@@ -302,3 +302,48 @@ func TestChangeEvents_ReplicasShareTheLogOnPostgres(t *testing.T) {
 	resumed := openEventStreamAfter(t, a, fromA.ID, "artifact.published")
 	ceWantPublished(t, "resumed stream on A", resumed, "third")
 }
+
+// Spec: §7.6 (Stop, Resume), §13.12 (Shutdown) — through the binary, a
+// change-event stream open on a registry that receives SIGTERM ends when the
+// drain delay begins, a stream request during the delay is refused with 503,
+// and the subscriber resumes on the other process with after and receives the
+// event recorded while the first one drained.
+func TestChangeEvents_DrainEndsStreamsAndTheClientResumesElsewhere(t *testing.T) {
+	t.Parallel()
+	shared := t.TempDir()
+	a, b, root := ceStart(t, []string{
+		"PODIUM_SQLITE_PATH=" + filepath.Join(shared, "podium.db"),
+		"PODIUM_SHUTDOWN_DRAIN_DELAY=4s",
+	}, "serve", "--standalone")
+	onA := openEventStreamAs(t, a, nil, "artifact.published")
+	ceAddAndReingest(t, b, root, "second")
+	last := ceWantPublished(t, "subscriber on A", onA, "second")
+
+	start := time.Now()
+	if err := a.cmd.Process.Signal(os.Interrupt); err != nil {
+		t.Fatalf("signal A: %v", err)
+	}
+	for open := true; open; {
+		select {
+		case _, open = <-onA.events:
+		case <-time.After(3 * time.Second):
+			t.Fatalf("the stream on A did not end when the drain delay began\nlog A:\n%s", a.log())
+		}
+	}
+	if took := time.Since(start); took >= 4*time.Second {
+		t.Fatalf("the stream ended %v after the signal, not when the 4s delay began", took)
+	}
+	status, body := getRaw(t, a.BaseURL+"/v1/events")
+	if status != http.StatusServiceUnavailable || !strings.Contains(string(body), "registry.unavailable") {
+		t.Fatalf("stream request on A during the delay = %d %s, want 503 registry.unavailable", status, body)
+	}
+
+	ceAddAndReingest(t, b, root, "third")
+	resumed := openEventStreamAfter(t, b, last.ID, "artifact.published")
+	ceWantPublished(t, "resumed stream on B", resumed, "third")
+	select {
+	case <-a.exited:
+	case <-time.After(20 * time.Second):
+		t.Fatalf("A did not stop after the delay\nlog:\n%s", a.log())
+	}
+}
