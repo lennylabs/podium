@@ -464,6 +464,10 @@ jobs:
             p && /^## / { exit }
             p { print }
           ' CHANGELOG.md > release-notes.md
+          # CHANGELOG.md links documentation pages relative to the repository
+          # root, which resolves on github.com but not on the release page, so
+          # each docs/ link points at the file at this tag.
+          sed -i "s#](docs/#](https://github.com/${{ github.repository }}/blob/${TAG}/docs/#g" release-notes.md
           if [ ! -s release-notes.md ]; then
             echo "No CHANGELOG entry for ${VERSION}; falling back to tag name." >&2
             echo "Release ${TAG}" > release-notes.md
