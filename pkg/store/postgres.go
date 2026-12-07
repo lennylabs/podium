@@ -178,6 +178,14 @@ var orgTableStmts = append([]string{
 		search_hits BIGINT NOT NULL DEFAULT 0,
 		PRIMARY KEY (tenant_id, day, layer, artifact_id, client_kind, harness)
 	)`,
+	// §4.7.8 daily audit-event counts, one row per tenant and UTC day, which
+	// every replica adds its buffered events to.
+	`CREATE TABLE IF NOT EXISTS audit_volume_daily (
+		tenant_id TEXT NOT NULL,
+		day DATE NOT NULL,
+		events BIGINT NOT NULL DEFAULT 0,
+		PRIMARY KEY (tenant_id, day)
+	)`,
 	domainEmbeddingsPendingTable,
 }, append(attestationTableStmts("BYTEA", "TIMESTAMPTZ"), // Spec: §4.7.11 (Attestation storage)
 	append(scimTableStmts("BOOLEAN", "TIMESTAMPTZ"), // Spec: §6.3.1
@@ -334,6 +342,12 @@ func OpenPostgres(dsn string) (*Postgres, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("ping postgres: %w", err)
 	}
+	// Spec: §13.4 (Rollback floors) — the floor check reads before the
+	// schema setup, so a build below the store's floor changes nothing.
+	if err := refuseFloorAtOpen(db, pgFloorTableExists, "public.data_migrations"); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	p := &Postgres{db: db, provisioned: map[string]bool{}}
 	if err := p.applySchema(); err != nil {
 		_ = db.Close()
@@ -341,6 +355,10 @@ func OpenPostgres(dsn string) (*Postgres, error) {
 	}
 	return p, nil
 }
+
+// pgFloorTableExists reports whether the table of completed data migrations
+// exists, without creating it.
+const pgFloorTableExists = `SELECT to_regclass('public.data_migrations') IS NOT NULL`
 
 // Close releases the underlying database connection pool.
 func (p *Postgres) Close() error { return p.db.Close() }

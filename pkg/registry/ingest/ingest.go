@@ -61,6 +61,10 @@ var (
 	// tenant has spent its daily audit-volume budget, so a new auditable write
 	// is refused until the budget rolls over at the UTC day boundary.
 	ErrAuditVolumeExceeded = errors.New("quota.audit_volume_exceeded")
+	// ErrAuditVolumeUnavailable marks a reingest refused because the shared
+	// §4.7.8 daily count could not be read from the metadata store; it maps
+	// to 503 registry.unavailable.
+	ErrAuditVolumeUnavailable = errors.New("audit volume count unavailable")
 )
 
 // FreezeWindow is one §4.7.2 freeze window: ingest is blocked when

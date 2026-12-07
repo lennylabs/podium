@@ -134,17 +134,42 @@ restarting.
 ## IdP outage
 
 **Detection.** OIDC discovery requests fail; new `podium login`
-sessions stall.
+sessions stall. Under `oidc-jwt`, authenticated callers start seeing
+public visibility only, and `auth.untrusted_token` refusals appear for
+tokens signed under a key the registry has not fetched.
 
-**Impact.** Existing tokens continue to work until expiry (15 min
-default). Refresh fails on expired tokens; new logins fail.
+**Impact.** Under `oidc-jwt`, each replica keeps verifying tokens
+against its cached JWKS until the cached set is older than
+`jwks_cache_ttl_seconds` plus `jwks_stale_grace_seconds`, which is 10
+minutes after that replica's last successful fetch at the defaults.
+From then on, every request that carries a token is anonymous and sees
+public visibility only, until a refresh succeeds. Each replica caches
+its own set, so replicas cross the bound at different times. Until
+then, a token whose `kid` is absent from the cached set is rejected
+with `auth.untrusted_token`. A registry that starts while the discovery
+document or the JWKS is unreachable fails to start. New logins fail,
+and refreshes of expired tokens fail. Under `trusted-headers` the
+registry fetches no JWKS, and the outage reaches callers through the
+gateway that authenticates them.
 
 **Mitigation.**
 1. Confirm the IdP outage with the provider.
-2. Recommend users keep their current sessions running.
-3. For `injected-session-token` runtimes: the runtime's own token
+2. Do not restart, roll, or scale up registry replicas until the IdP
+   is reachable: a replica that starts during the outage fails to
+   start, and a replica that stops gives up its cached JWKS. Raising
+   `PODIUM_OAUTH_JWKS_STALE_GRACE_SECONDS` takes a restart, so it
+   lengthens the window only for a later outage.
+3. Recommend users keep their current sessions running, and tell them
+   that authenticated content is unavailable once the grace runs out.
+4. For `injected-session-token` runtimes: the runtime's own token
    issuance path runs independently of the user-facing IdP; managed
    workflows continue.
+5. Once the IdP is back, the first request on each replica refreshes
+   its JWKS and callers are authenticated again. No registry-side
+   action is needed.
+
+See [Issuer outages](../docs/deployment/identity/oidc/index.md#issuer-outages)
+for the refresh, backoff, and grace behavior.
 
 ## Full-disk on registry node
 
@@ -201,9 +226,20 @@ starts again.
 **Impact.** Search latency degrades; other endpoints unaffected.
 
 **Mitigation.**
-1. Identify the calling client via audit.
-2. Apply per-tenant quota (`quota.search_qps_quota`).
-3. Increase replica count.
+1. Identify the calling client and its tenant via audit
+   (`artifacts.searched` events).
+2. Apply a per-tenant search QPS limit with
+   `podium admin tenant update <id> --search-qps N`, or set the
+   deployment default `PODIUM_QUOTA_SEARCH_QPS`. Each replica enforces
+   the limit on the requests it serves, so with N replicas a tenant can
+   reach up to N times the limit; set the per-replica value
+   accordingly. Requests over the limit are refused with
+   `quota.search_qps_exceeded`.
+3. To cap one client's rate across the whole deployment, rate-limit it
+   at the gateway or ingress in front of the replicas.
+4. Increase the replica count to absorb load that the limits admit.
+   More replicas also raise the rate each tenant can reach under its
+   per-replica limit.
 
 ## Signature verification failure storm
 
@@ -293,3 +329,32 @@ unaffected. A `podium-mcp` that refuses to start serves nothing.
 5. Where no copy of the signing key's public half survives, or the
    key was compromised, restore the rows from a backup or ingest a
    new version of each affected artifact.
+
+## Start refused: store from a newer release
+
+**Detection.** A registry process, or a Helm pod in a restart loop,
+exits at start with `config.store_from_newer_release`. The message
+names the store and either a rollback floor above the build's floor
+level or a key migration that the build does not know. The usual
+causes are a `helm rollback`, a `--rollback-on-failure` or `--atomic`
+upgrade, an Argo CD revert, or an older binary started by hand after
+an upgrade to a release that records a higher floor.
+
+**Impact.** The refused process serves nothing and writes nothing to
+the store, the schema included. Processes of the newer release that
+are still running keep serving.
+
+**Mitigation.**
+1. Deploy a release at or above the floor that the message names, such
+   as the release that ran before the rollback. On Helm, run
+   `helm upgrade` with that image.
+2. When the rollback is intended, stop every process that uses the
+   store, restore the metadata store, a collocated vector store, and
+   the signing key from the backup taken before the upgrade to the
+   release that recorded the floor, and start the older release on the
+   restored store. The restore loses every write made after that
+   backup. The release notes of the floor release state the consumer
+   steps after a restore, such as the Rollback to 0.7.0 section of
+   `docs/deployment/operations/upgrade-notes.md`.
+3. Do not delete the floor record to force the start: a build below
+   the floor misreads rows that the newer release wrote.

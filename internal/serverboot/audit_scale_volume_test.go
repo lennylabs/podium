@@ -13,7 +13,6 @@ import (
 
 	"github.com/lennylabs/podium/pkg/audit"
 	"github.com/lennylabs/podium/pkg/registry/core"
-	"github.com/lennylabs/podium/pkg/registry/server"
 	"github.com/lennylabs/podium/pkg/sign"
 )
 
@@ -86,7 +85,7 @@ func TestAuditScale_SamplingAlwaysRecordedRetentionAndVolume(t *testing.T) {
 	// operation consults Allow() before proceeding.
 	const tenant = "default"
 	const volumeCap = 5000
-	meter := server.NewAuditVolumeMeter()
+	meter := newTestMeter()
 
 	// Build the production emitter composition: sampler-aware file emitter,
 	// wrapped by the volume recorder. No PII scrubber needed for this volume.
@@ -150,12 +149,12 @@ func TestAuditScale_SamplingAlwaysRecordedRetentionAndVolume(t *testing.T) {
 	if totalEmits <= volumeCap {
 		t.Fatalf("test misconfigured: %d emits <= cap %d, budget would not be spent", totalEmits, volumeCap)
 	}
-	if meter.Allow(tenant, volumeCap) {
+	if meterAllows(t, meter, tenant, volumeCap) {
 		t.Errorf("audit-volume budget of %d not enforced after %d recorded events; Allow() still true", volumeCap, totalEmits)
 	}
 	// A different tenant with no recorded events is still allowed: the cap is
 	// per-tenant, not global.
-	if !meter.Allow("globex", volumeCap) {
+	if !meterAllows(t, meter, "globex", volumeCap) {
 		t.Errorf("per-tenant audit-volume budget leaked across tenants; globex refused with no recorded events")
 	}
 

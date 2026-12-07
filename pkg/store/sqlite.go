@@ -55,6 +55,12 @@ func OpenSQLite(path string) (*SQLite, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("ping sqlite: %w", err)
 	}
+	// Spec: §13.4 (Rollback floors) — the floor check reads before the
+	// schema setup, so a build below the store's floor changes nothing.
+	if err := refuseFloorAtOpen(db, sqliteFloorTableExists, "data_migrations"); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	s := &SQLite{db: db}
 	if err := s.applySchema(); err != nil {
 		_ = db.Close()
@@ -62,6 +68,10 @@ func OpenSQLite(path string) (*SQLite, error) {
 	}
 	return s, nil
 }
+
+// sqliteFloorTableExists reports whether the table of completed data
+// migrations exists, without creating it.
+const sqliteFloorTableExists = `SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'data_migrations')`
 
 // Close releases the underlying database connection.
 func (s *SQLite) Close() error { return s.db.Close() }
@@ -179,6 +189,14 @@ func (s *SQLite) applySchema() error {
 			syncs INTEGER NOT NULL DEFAULT 0,
 			search_hits INTEGER NOT NULL DEFAULT 0,
 			PRIMARY KEY (tenant_id, day, layer, artifact_id, client_kind, harness)
+		) WITHOUT ROWID`,
+		// §4.7.8 daily audit-event counts, one row per tenant and UTC day,
+		// which every replica adds its buffered events to.
+		`CREATE TABLE IF NOT EXISTS audit_volume_daily (
+			tenant_id TEXT NOT NULL,
+			day TEXT NOT NULL,
+			events INTEGER NOT NULL DEFAULT 0,
+			PRIMARY KEY (tenant_id, day)
 		) WITHOUT ROWID`,
 	}
 	// Indexes are created after the additive column migration because

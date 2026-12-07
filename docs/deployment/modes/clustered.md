@@ -14,7 +14,7 @@ The clustered deployment mode runs the standard stack: Podium registry replicas 
 
 ## Reference topology
 
-- **Stateless registry replicas.** Three or more replicas behind an HTTP load balancer.
+- **Stateless registry replicas.** Three or more replicas behind an HTTP load balancer that checks `/readyz`. [Stopping a replica behind a load balancer](#stopping-a-replica-behind-a-load-balancer) gives the check settings.
 - **Postgres.** Managed (RDS, Cloud SQL, or Aurora) or self-run, with a primary and read replicas. It holds manifest metadata, dependency edges, layer config, and admin grants. It also holds embeddings when the default vector backend, pgvector, is in use.
 - **Object storage.** S3-compatible: S3, GCS, MinIO, or R2.
 - **Vector backend.** `pgvector` by default, collocated in the Postgres deployment with no separate service to run. The built-in `pinecone`, `weaviate-cloud`, and `qdrant-cloud` backends are selectable per deployment. [Vector backends](../services/vector-backends) has the per-backend recipes.
@@ -43,12 +43,28 @@ The governance features below run on a clustered deployment. Each of them also r
 | [SCIM 2.0](#scim-20) | Group membership pushed from the IdP for layer visibility to reference. |
 | [Outbound webhooks across replicas](#outbound-webhooks-across-replicas) | One set of receivers for the deployment, with each event delivered by whichever replica is running. |
 | [GDPR erasure](#gdpr-erasure) | One command that unregisters a user's layers and redacts the user's identity in the audit records. |
+| [Stopping a replica behind a load balancer](#stopping-a-replica-behind-a-load-balancer) | A stopping replica leaves the load balancer's rotation before it stops accepting connections, so a rolling restart refuses no connection. |
+| [Session pins across replicas](#session-pins-across-replicas) | What a session's consistent `latest` snapshot needs from the load balancer. |
 
 ### Multi-tenancy and quotas
 
 The tenant boundary is the org. Each tenant has its own layer list, admin grants, audit stream, and quotas. A registry started with `PODIUM_MULTI_TENANT=true` and an identity provider the registry verifies routes each request to the tenant its organization names. Without `PODIUM_MULTI_TENANT`, the registry serves one tenant, the `default` org. [Tenants and admins](../identity/tenants) covers both modes and provisioning.
 
-Quotas are per-tenant limits on storage, search QPS, materialization rate, and audit volume. Search QPS, materialization rate, and audit volume are charged to the tenant each request resolves to. Requests that resolve to no tenant share one set of budgets at the deployment defaults.
+Quotas are per-tenant limits on storage, search QPS, materialization rate, and audit volume. Search QPS, materialization rate, and audit volume are charged to the tenant each request resolves to. Requests that resolve to no tenant share one search QPS budget and one materialization rate budget at the deployment defaults, and their audit events count against no tenant.
+
+#### Quotas across replicas
+
+The search QPS and materialization rate limits are counted in requests per second and enforced by each replica on the requests it serves. Each replica keeps its own allowance per tenant, which holds up to one second of the limit and refills at the limit. A restart starts the allowance full.
+
+- A deployment of N replicas admits up to N times each configured rate, and up to N times the burst, for a tenant whose requests reach every replica. A tenant whose requests a load balancer sends to one replica is admitted at the configured rate.
+- To give a tenant a deployment-wide rate of D across N evenly loaded replicas, set its limit to D divided by N, and set it again when the replica count changes. With 3 replicas, a limit of 20 admits up to 60 searches per second across the deployment.
+- A deployment that needs one global rate enforces it at the gateway or ingress in front of the replicas, which sees every request.
+
+The daily audit-volume count is kept in the metadata store, one count per tenant and UTC day, so every replica refuses a reingest once the tenant's events across all replicas reach the cap, and a restart does not reset a spent budget. Each replica buffers the events it emits and adds them to the shared count every `PODIUM_AUDIT_VOLUME_FLUSH_INTERVAL` (default `10s`) and once at a graceful shutdown.
+
+- A replica checks the shared count plus its own unflushed events. It does not see the events another replica emitted since that replica's last flush, so a tenant can exceed the cap by up to one flush interval of the other replicas' events.
+- A replica that stops without a graceful shutdown loses the events it buffered since its last flush, and those events never count.
+- A flush that fails, including one on a read-only registry, keeps the events for the next flush. A reingest whose replica cannot read the shared count is refused with `503 registry.unavailable`.
 
 ### Visibility against a verified identity
 
@@ -97,6 +113,18 @@ What the erase rewrites depends on the destination list of the replica that serv
 - With a list that names no file destination, such as the chart's `stdout` default, the erase rewrites no record. The receiving system redacts the records already delivered to it.
 
 In both cases, every destination of that replica's stream receives `user.erased`.
+
+### Stopping a replica behind a load balancer
+
+A replica that receives SIGTERM or SIGINT keeps serving for `PODIUM_SHUTDOWN_DRAIN_DELAY`, 5 seconds by default, while `/readyz` answers `503` with `mode: not_ready` and every response carries `Connection: close`. Only when the delay ends does it stop accepting connections and drain its requests in flight for up to `PODIUM_SHUTDOWN_TIMEOUT`. A load balancer that checks `/readyz` takes the replica out of rotation during the delay when its check interval times its failure threshold is shorter than the delay. For example, HAProxy with `option httpchk GET /readyz`, `inter 1s`, and `fall 2` marks a stopping replica down within 2 seconds. Give each check a timeout longer than 2 seconds, which is the registry's bound on its dependency probes. Raise the drain delay when the load balancer needs longer. On Kubernetes, a pod's endpoint is removed when the pod begins terminating, and the drain delay covers the time that removal takes to reach every node and load balancer. [Stopping and rolling out](helm-chart#stopping-and-rolling-out) gives the chart's settings.
+
+A rolling restart or a rolling upgrade that stops one replica at a time behind such a load balancer refuses no connection. A request can still fail on the stopping replica in two cases: a request still running when the drain reaches `PODIUM_SHUTDOWN_TIMEOUT`, such as an open `/v1/events` stream, and a request a client sends on a kept-alive connection that carried nothing during the delay at the moment the registry closes it. HTTP clients resend such a request on a new connection when it is idempotent, as `GET` and `HEAD` requests are.
+
+### Session pins across replicas
+
+A `load_artifact` call that carries a `session_id` records the `latest` version it resolved as a session pin, so later calls in the session see the same version. Each replica keeps its own pins in memory. A session keeps one snapshot only while its calls reach one replica: a call that reaches another replica resolves `latest` there and records that replica's answer, so after a new version is ingested the session can see the new version on one replica and the old one on another. A restart drops the replica's pins, so a rolling restart ends every session's snapshot.
+
+A load balancer that routes by `session_id` keeps each session on one replica. It hashes the `session_id` query parameter when a request carries one, and balances a request that carries none as it balances any other request, so the searches, domain loads, CLI calls, and web UI requests that carry no `session_id` still spread across the replicas. A load balancer that hashes an absent parameter as an empty key sends every such request to one replica. HAProxy's `balance url_param session_id` meets the requirement: it hashes the parameter and falls back to round robin when a request has none. A `load_artifact` request carries `session_id` in its query string. A bulk load is a `POST` that carries it in its JSON body, which most load balancers cannot read, so a bulk load is balanced as a request without one. The chart's Service has no session affinity, so without such routing a session's calls spread across the replicas. `PODIUM_SESSION_PIN_LIMIT` applies to each replica separately ([Session pins](../../reference/configuration#session-pins)).
 
 On a registry started with `PODIUM_MULTI_TENANT=true`, the erase acts in the tenant the caller's organization selects and redacts only the audit records labeled with that tenant. Records that carry no tenant, such as those written before the `tenant` attribute existed, are left unchanged, and the response reports nothing about them. Operator `tenant.managed` records also carry no tenant. When the replica's list names a file destination, `podium admin erase --local --audit-path` redacts the records that carry no tenant in that file while the replica is stopped. With a list that names no file destination, the receiving system owns their redaction.
 

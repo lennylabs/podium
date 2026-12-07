@@ -26,10 +26,10 @@ Take the backup that [Backup and restore](backup-restore#single-node) describes,
 
 1. **Prepare.** Read the changelog and the [upgrade notes](upgrade-notes) for the target version. Schedule a maintenance window for a non-trivial migration, such as reshuffling embeddings or changing the audit schema.
 2. **Canary.** Roll one registry replica to the new version. Watch metrics for 30 minutes and confirm that latency, error rate, and cache hit rate are unchanged.
-3. **Roll.** Roll the rest of the replicas. Because migrations are additive, an older replica ignores the new tables and columns, so old and new replicas coexist during the roll.
+3. **Roll.** Roll the rest of the replicas one at a time, and wait for each new replica's `/readyz` to report `ready` before stopping the next. Because migrations are additive, an older replica ignores the new tables and columns, so old and new replicas coexist during the roll. Each stopping replica leaves the load balancer's rotation during its drain delay before it stops accepting connections, so a load balancer that checks `/readyz` as [Stopping a replica behind a load balancer](../modes/clustered#stopping-a-replica-behind-a-load-balancer) describes routes no request to a closed listener. A request still running at the shutdown deadline, such as an open event stream, ends with the replica, and the roll ends each session's `latest` snapshot on the replaced replicas.
 4. **Verify.** After the roll completes, confirm that `/readyz` reports `ready` on every replica. When `PODIUM_AUDIT_LOG_PATH` lists a file destination, confirm that the audit-integrity pass logs no gap on its next run. When it lists none, as with the chart's `stdout` default, confirm that the receiving system's `prev_hash` check reports no gap.
 
-On a Helm chart deployment, `helm upgrade` with the new image tag runs this roll through the Deployment's default rolling update, as [Later upgrades](upgrade-notes#later-upgrades) states.
+On a Helm chart deployment, `helm upgrade` with the new image tag runs this roll through the Deployment's default rolling update, as [Later upgrades](upgrade-notes#later-upgrades) states. The rolling update starts each new pod and waits for its readiness probe before it stops an old one, and the chart's disruption budget and grace period cover node drains and the registry's stop, as [Stopping and rolling out](../modes/helm-chart#stopping-and-rolling-out) describes.
 
 ## Mixed-version replicas
 
@@ -38,6 +38,8 @@ Replicas on the previous and the new version run together during a rolling upgra
 - A release whose changelog names a migration of stored values does not permit mixed-version replicas.
 - A release whose changelog names a rollback floor permits mixed-version replicas only at or above that floor. [Rollback floor for the layer credential columns](upgrade-notes#rollback-floor-for-the-layer-credential-columns) describes such a release.
 - A release whose changelog names a key migration permits no mixed-version replicas: every process of the previous release stops before the first process of the new release starts. 0.8.0 is such a release.
+
+From 0.8.0, a replica records its release's rollback floor in the store before it serves, and a replica of a release whose floor level is below a recorded floor exits at start with `config.store_from_newer_release`. [Rollback floor recorded in the store](upgrade-notes#rollback-floor-recorded-in-the-store) describes the record and the refusal.
 
 ## Retiring an old client version
 
@@ -103,4 +105,4 @@ Roll back by reverting the binary. The additive schema stays forward-compatible 
 
 A release that migrates stored values is reverted differently. Restore the store from the backup that the release's upgrade procedure takes, revert the registry and its consumers together, and clear each reverted consumer's cache as the changelog entry states.
 
-Where a changelog entry names a rollback floor, revert to a version at or above that floor, including when the upgrade started from a version below it.
+Where a changelog entry names a rollback floor, revert to a version at or above that floor, including when the upgrade started from a version below it. A process of 0.8.0 or a later release below the floor that the store records exits at start with `config.store_from_newer_release`, writes nothing, and names the floor and the restore; on Helm, its pods restart until the backup is restored or a release at or above the floor is deployed again. [Rollback floor recorded in the store](upgrade-notes#rollback-floor-recorded-in-the-store) describes the refusal.

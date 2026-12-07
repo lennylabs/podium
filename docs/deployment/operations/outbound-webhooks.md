@@ -38,7 +38,7 @@ The registry keeps each tenant's receivers in its metadata store. Every replica 
 
 Each event that belongs to a tenant is recorded in the metadata store:
 
-- `artifact.published`, `artifact.deprecated`, `domain.published`, `layer.ingested`, and `layer.history_rewritten` are recorded in the same database transaction as the change they report. A change of these kinds that commits always reaches the receivers.
+- `artifact.published`, `artifact.deprecated`, `domain.published`, `layer.ingested`, and `layer.history_rewritten` are recorded in the same database transaction as the change they report, so a change of these kinds that commits always has its event recorded. The event is then delivered under the rules below.
 - `layer.config_changed` is recorded right after its change commits. A registry process that ends between that commit and the record write loses the event. A record write that the store refuses also loses the event, and the registry logs a line that starts with `webhook: event` and names the event type, the trace ID, and the tenant.
 
 Any replica then expands a recorded event into one delivery for each enabled receiver whose filter matches it, and attempts the deliveries. The receivers that an event reaches are those stored when the expansion runs, which is within one `PODIUM_WEBHOOK_POLL_INTERVAL` of the change and usually at once. Each attempt has these properties:
@@ -63,7 +63,7 @@ A debounce window is computed from the stored deliveries, so every replica sees 
 
 ### Shutdown and crashes
 
-A stopping registry expands and claims nothing more once the shutdown begins. An attempt already running continues until the shutdown deadline, `PODIUM_SHUTDOWN_TIMEOUT`. An attempt still unfinished at the deadline is cancelled and logged with a line that starts with `webhook: delivery` and names the delivery ID, the event type, the trace ID, and the receiver ID. It leaves the receiver's failure count and timestamps unchanged. Its delivery stays stored, and another replica, or this registry after it starts again, attempts it with the same delivery ID once its claim lapses.
+A stopping registry first keeps serving for the drain delay that follows the stop signal, `PODIUM_SHUTDOWN_DRAIN_DELAY`, and expands, claims, and delivers as usual during the delay. The shutdown begins when the delay ends, and from then on the registry expands and claims nothing more. An attempt already running continues until the shutdown deadline, `PODIUM_SHUTDOWN_TIMEOUT`. An attempt still unfinished at the deadline is cancelled and logged with a line that starts with `webhook: delivery` and names the delivery ID, the event type, the trace ID, and the receiver ID. It leaves the receiver's failure count and timestamps unchanged. Its delivery stays stored, and another replica, or this registry after it starts again, attempts it with the same delivery ID once its claim lapses.
 
 A stop closes no debounce window early. An open window stays stored, and a replica that is running at its close time sends the batch. A process that crashes behaves the same way: its stored deliveries and open windows wait for another replica or for the next start, so a crash delays a delivery and does not lose it. On a deployment with one replica, a delivery or window that is due while the registry is stopped is sent after it starts again.
 

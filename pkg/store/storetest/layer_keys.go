@@ -168,6 +168,32 @@ func keyMigrationsOnANewStore(t *testing.T, s store.Store) {
 	}
 }
 
+// keyMigrationsRecordTheFloor pins that a key-migration run refused because
+// the store records a key migration this build does not know records no
+// rollback floor, and that the first run that commits a part records the
+// build's floor, which a later run leaves in place.
+//
+// Spec: §13.4 (Rollback floors)
+func keyMigrationsRecordTheFloor(t *testing.T, s store.Store) {
+	t.Helper()
+	ctx := context.Background()
+	mustCreateTenant(t, s, "t")
+	must(t, s.SetDataMigrationApplied(ctx, "layer-copies-2", true))
+	_, newer := s.MigrateKeys(ctx, true, store.VectorKeyTarget{})
+	refused, err1 := s.DataMigrationApplied(ctx, store.FloorRecord())
+	must(t, s.SetDataMigrationApplied(ctx, "layer-copies-2", false))
+	first, firstErr := s.MigrateKeys(ctx, false, store.VectorKeyTarget{})
+	recorded, err2 := s.DataMigrationApplied(ctx, store.FloorRecord())
+	second, secondErr := s.MigrateKeys(ctx, false, store.VectorKeyTarget{})
+	kept, err3 := s.DataMigrationApplied(ctx, store.FloorRecord())
+	got := fmt.Sprintf("newer=%v floor=%v first=%v %v floor=%v second=%d %v floor=%v reads=%v %v %v",
+		errors.Is(newer, store.ErrStoreFromNewerRelease), refused, len(first.Parts) > 0, firstErr, recorded,
+		len(second.Parts), secondErr, kept, err1, err2, err3)
+	if want := "newer=true floor=false first=true <nil> floor=true second=0 <nil> floor=true reads=<nil> <nil> <nil>"; got != want {
+		t.Errorf("rollback floor of the key migrations: %s, want %s", got, want)
+	}
+}
+
 // concurrentIdenticalPuts pins that puts of one record that race each other
 // are idempotent: each returns nil whichever commits first, and the store
 // holds the version once, through PutManifest and through the outbox put.

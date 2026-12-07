@@ -319,7 +319,7 @@ func TestLayerKeys_RefusalTexts(t *testing.T) {
 	newer := &NewerReleaseError{Records: []string{"layer-copies-1", "vector-keys-1/acme"}}
 	got := fmt.Sprintf("%v|%v|%v|%v", required, errors.Is(required, ErrLayerKeysMigrationRequired), newer, errors.Is(newer, ErrStoreFromNewerRelease))
 	want := "store: a key migration must change the store: layer-keys-1/acme (manifests key, idx_deps_from)|true|" +
-		"store: the store records a key migration this build does not know: layer-copies-1, vector-keys-1/acme|true"
+		"store: the store records a key migration or a rollback floor this build does not know: layer-copies-1, vector-keys-1/acme|true"
 	if got != want {
 		t.Errorf("refusal texts:\n%s\nwant:\n%s", got, want)
 	}

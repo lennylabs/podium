@@ -38,8 +38,9 @@ func buildReingestRunner(
 	cycleLocks := ingest.NewCycleLocks()
 	return func(ctx context.Context, lc store.LayerConfig, bg *server.BreakGlass) (*ingest.Result, error) {
 		// §4.7.8: refuse a new auditable write once the layer's tenant has
-		// spent its daily audit-volume budget. The budget rolls over at the
-		// UTC day boundary; reads still serve. The key is the stored layer's
+		// spent its daily audit-volume budget, counted across every replica
+		// through the metadata store. The budget rolls over at the UTC day
+		// boundary; reads still serve. The key is the stored layer's
 		// tenant: the request's routed tenant on the manual trigger (§7.3.1
 		// Tenant selection) and the tenant the URL names on the webhook
 		// trigger, which in both cases is the key the emitter records that
@@ -49,7 +50,15 @@ func buildReingestRunner(
 			countIngest(mreg, err)
 			return nil, err
 		}
-		if !auditMeter.Allow(lc.TenantID, limit) {
+		allowed, err := auditMeter.Allow(ctx, st, lc.TenantID, limit)
+		if err != nil {
+			// §4.7.8: a failed read of the shared count refuses the write
+			// before the source is read, with 503 registry.unavailable.
+			err = fmt.Errorf("%w: %w", ingest.ErrAuditVolumeUnavailable, err)
+			countIngest(mreg, err)
+			return nil, err
+		}
+		if !allowed {
 			err := fmt.Errorf("%w: tenant %s exceeded its daily audit-volume budget", ingest.ErrAuditVolumeExceeded, lc.TenantID)
 			countIngest(mreg, err)
 			return nil, err

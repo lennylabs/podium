@@ -84,6 +84,7 @@ func Suite(t *testing.T, factory Factory) {
 	t.Run("LayerOrderScaleRunsOnce", func(t *testing.T) { layerOrderScaleRunsOnce(t, factory(t)) })
 	t.Run("LayerAddressedRows", func(t *testing.T) { layerAddressedRows(t, factory(t)) })
 	t.Run("KeyMigrationsOnANewStore", func(t *testing.T) { keyMigrationsOnANewStore(t, factory(t)) })
+	t.Run("KeyMigrationsRecordTheFloor", func(t *testing.T) { keyMigrationsRecordTheFloor(t, factory(t)) })
 	t.Run("VectorRekeyWorkList", func(t *testing.T) { vectorRekeyWorkList(t, factory(t)) })
 	t.Run("ConcurrentIdenticalPuts", func(t *testing.T) { concurrentIdenticalPuts(t, factory(t)) })
 	t.Run("ConcurrentCopiesOfOneVersion", func(t *testing.T) { concurrentCopiesOfOneVersion(t, factory(t)) })
@@ -124,6 +125,9 @@ func Suite(t *testing.T, factory Factory) {
 	t.Run("UsageCountsPurgedWithLayer", func(t *testing.T) { usageCountsPurgedWithLayer(t, factory(t)) })
 	t.Run("UsageLoadsSummed", func(t *testing.T) { usageLoadsSummed(t, factory(t)) })
 	t.Run("UsageSummed", func(t *testing.T) { usageSummed(t, factory(t)) })
+	t.Run("AuditVolumeAddReadDelete", func(t *testing.T) { auditVolumeAddReadDelete(t, factory(t)) })
+	t.Run("AuditVolumeInvalid", func(t *testing.T) { auditVolumeInvalid(t, factory(t)) })
+	t.Run("AuditVolumeConcurrentAdd", func(t *testing.T) { auditVolumeConcurrentAdd(t, factory(t)) })
 	SCIMSuite(t, factory)
 	WebhookSuite(t, factory)
 }

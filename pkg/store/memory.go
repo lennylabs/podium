@@ -45,6 +45,9 @@ type Memory struct {
 	overlapRuns map[string]map[OverlapCopy]OverlapComputation
 	// usage holds the §8.7 daily usage rows per tenant.
 	usage map[string]map[usageKey]UsageCount
+	// auditVolume holds the §4.7.8 daily audit-event counts by tenant and
+	// then by UTC day.
+	auditVolume map[string]map[string]int64
 	// ingestClaims holds each layer's §7.3.1 ingest claim, keyed like layers.
 	// It sits apart from layers so PutLayerConfig, which stores the caller's
 	// config whole, keeps it.
@@ -74,6 +77,7 @@ func NewMemory() *Memory {
 		overlaps:      map[string]map[overlapKey]OverlapRecord{},
 		overlapRuns:   map[string]map[OverlapCopy]OverlapComputation{},
 		usage:         map[string]map[usageKey]UsageCount{},
+		auditVolume:   map[string]map[string]int64{},
 		ingestClaims:  map[string]string{},
 		scim:          memSCIM{dirs: map[string]*memSCIMDir{}},
 		hooks:         newMemWebhooks(),

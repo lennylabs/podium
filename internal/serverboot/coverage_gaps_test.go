@@ -212,7 +212,7 @@ func TestIngestAuditEmitter_NilScrubberStillEmits(t *testing.T) {
 func TestBuildReingestRunner_UnknownSourceTypeIsInvalidConfig(t *testing.T) {
 	t.Parallel()
 	mreg := metrics.New()
-	meter := server.NewAuditVolumeMeter() // disabled budget: pass the gate
+	meter := newTestMeter() // disabled budget: pass the gate
 	st := store.NewMemory()
 	lc := store.LayerConfig{TenantID: "default", ID: "svn-layer", SourceType: "svn"}
 	if err := st.CreateTenant(context.Background(), store.Tenant{ID: "default"}); err != nil {
@@ -240,7 +240,7 @@ func TestBuildReingestRunner_UnknownSourceTypeIsInvalidConfig(t *testing.T) {
 func TestBuildReingestRunner_BudgetRejectionCounted(t *testing.T) {
 	t.Parallel()
 	mreg := metrics.New()
-	meter := server.NewAuditVolumeMeter()
+	meter := newTestMeter()
 	meter.Record("default") // spend the single-event budget
 
 	runner := buildReingestRunner(

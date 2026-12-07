@@ -1591,9 +1591,9 @@ podium admin tenant deactivate <id> --registry <url>
 | Flag | Effect |
 |:--|:--|
 | `--storage-bytes N` | Per-tenant storage budget in bytes. `0` disables the budget. |
-| `--search-qps N` | Per-tenant search QPS budget. `0` selects the deployment default (`PODIUM_QUOTA_SEARCH_QPS`). A negative value disables the budget for the tenant. |
-| `--materialize-rate N` | Per-tenant materialization rate budget. `0` selects the deployment default (`PODIUM_QUOTA_MATERIALIZE_RATE`). A negative value disables the budget for the tenant. |
-| `--audit-volume-per-day N` | Per-tenant audit-volume budget per day. `0` selects the deployment default (`PODIUM_QUOTA_AUDIT_VOLUME_PER_DAY`). A negative value disables the budget for the tenant. |
+| `--search-qps N` | Per-tenant search QPS budget, enforced by each replica on the requests it serves. `0` selects the deployment default (`PODIUM_QUOTA_SEARCH_QPS`). A negative value disables the budget for the tenant. |
+| `--materialize-rate N` | Per-tenant materialization rate budget in requests per second, enforced by each replica on the requests it serves. `0` selects the deployment default (`PODIUM_QUOTA_MATERIALIZE_RATE`). A negative value disables the budget for the tenant. |
+| `--audit-volume-per-day N` | Per-tenant audit-volume budget per UTC day, counted across every replica. `0` selects the deployment default (`PODIUM_QUOTA_AUDIT_VOLUME_PER_DAY`). A negative value disables the budget for the tenant. |
 | `--max-user-layers N` | Per-identity cap on user-defined layers. A positive value is enforced ahead of the deployment default. `0` selects the deployment default (`PODIUM_MAX_USER_LAYERS`, or 3 when that is unset). A negative value disables the cap. |
 | `--expose-scope-preview true\|false` | Whether the tenant exposes aggregate scope-preview counts. |
 | `--active true\|false` | `update` only. Sets the tenant's active state. |
@@ -1763,7 +1763,7 @@ podium admin layer-keys migrate
 podium-server layer-keys migrate
 ```
 
-The command prints one line per part it committed, with what the part changed, and a last line with the number of parts. A run that finds every part recorded commits none. A run that stops partway leaves the parts it committed, and the next run skips them. It refuses a store that records a key migration this build does not know with `config.store_from_newer_release`, writing nothing. It exits with status 0 on success, 2 on a usage error, and 1 on any other error.
+The command prints one line per part it committed, with what the part changed, and a last line with the number of parts. A run that finds every part recorded commits none. A run that stops partway leaves the parts it committed, and the next run skips them. It refuses a store that records a key migration this build does not know, or a rollback floor above the build's floor level, with `config.store_from_newer_release`, writing nothing. The run records the build's rollback floor with the first part it commits, as [Rollback floor recorded in the store](../deployment/operations/upgrade-notes#rollback-floor-recorded-in-the-store) describes. It exits with status 0 on success, 2 on a usage error, and 1 on any other error.
 
 ### `podium admin sign-stored-rows`
 
@@ -1791,7 +1791,7 @@ A dry run prints these lines, in order:
 
 In the row lines, `signed_by` is the `key_id` that verifies the stored envelope, `unsigned`, `unverified`, or, with signing off, `unchecked`. `stored` is the row's stored content hash. `K` counts the rows the digest covers, which are every planned row other than one reported `class=migrated`.
 
-A dry run writes no row and no record of the rewrite's completion. Opening the store still applies the store's additive schema, which adds each table, column, and index that the store lacks, such as the empty `data_migrations` table on Postgres and the `idx_deps_from` index of the dependency edges.
+A dry run writes no row, no record of the rewrite's completion, and no rollback floor record. A run records the build's rollback floor before its first write. A store that records a rollback floor above the build's floor level is refused with `config.store_from_newer_release` before the command applies the schema, in a dry run and in a run. Opening the store otherwise applies the store's additive schema, which adds each table, column, and index that the store lacks, such as the empty `data_migrations` table on Postgres and the `idx_deps_from` index of the dependency edges.
 
 #### Plan digest
 
@@ -1884,7 +1884,7 @@ A tenant other than the `default` org receives requests on the target only when 
 
 #### Key migrations of the target
 
-Stop every registry that serves the target store, and the source registry, before the command runs: the command changes the keys of a target that an earlier release wrote, and no registry may serve the store while its keys change. Before it copies the first row, the command runs on the target store every part of the per-layer key migrations that the target lacks, which on an empty target writes only their records, and copies each row with its layer. It reads a source store that 0.7.0 or a later release wrote. It refuses a target that records a key migration its build does not know with `config.store_from_newer_release`, writing nothing. A tenant creation on the target that would still have to run a key-migration part that changes the store stops the command with `config.layer_keys_migration_required` on standard error and a non-zero exit, and writes no tenant; that happens only when the target changes between its key migrations and the copy. Run `podium-server layer-keys migrate` against the target and run the command again.
+Stop every registry that serves the target store, and the source registry, before the command runs: the command changes the keys of a target that an earlier release wrote, and no registry may serve the store while its keys change. Before it copies the first row, the command runs on the target store every part of the per-layer key migrations that the target lacks, which on an empty target writes only their records, and copies each row with its layer. It reads a source store that 0.7.0 or a later release wrote. It refuses a target that records a key migration its build does not know with `config.store_from_newer_release`, writing nothing, and it refuses a source or a target that records a rollback floor above the build's floor level with the same code before it opens either store's schema. A tenant creation on the target that would still have to run a key-migration part that changes the store stops the command with `config.layer_keys_migration_required` on standard error and a non-zero exit, and writes no tenant; that happens only when the target changes between its key migrations and the copy. Run `podium-server layer-keys migrate` against the target and run the command again.
 
 #### Content hashes and signing
 
