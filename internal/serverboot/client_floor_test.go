@@ -66,9 +66,18 @@ func TestResolveClientFloor_Sources(t *testing.T) {
 		t.Errorf("env message = %q", r.Message)
 	}
 
+	// With no operator minimum, the policy is active exactly when the
+	// release carries a built-in minimum, as a release from 0.8.0 on does
+	// for mcp.
+	wantActive := false
+	for _, v := range none {
+		if v != "" {
+			wantActive = true
+		}
+	}
 	c = resolveClientFloor(floorEnv(nil), yaml.Node{}, "", none)
-	if c.err() != nil || c.policy.Active() {
-		t.Errorf("unset: active=%v err=%v", c.policy.Active(), c.err())
+	if c.err() != nil || c.policy.Active() != wantActive {
+		t.Errorf("unset: active=%v, want %v, err=%v", c.policy.Active(), wantActive, c.err())
 	}
 }
 
@@ -332,8 +341,14 @@ func TestConfigShow_ClientFloorRows(t *testing.T) {
 	}{
 		{
 			name:    "unset",
-			cfg:     resolveClientFloor(floorEnv(nil), yaml.Node{}, "", clientfloor.BuiltinMinimums()),
+			cfg:     resolveClientFloor(floorEnv(nil), yaml.Node{}, "", map[string]string{"cli": "", "mcp": "", "sdk": ""}),
 			wantMin: Setting{clientMinVersionsKey, "none", "default"},
+			wantMsg: Setting{clientUpgradeMessageKey, clientfloor.DefaultMessage, "default"},
+		},
+		{
+			name:    "built-in minimum only",
+			cfg:     resolveClientFloor(floorEnv(nil), yaml.Node{}, "", map[string]string{"cli": "", "mcp": "0.8.0", "sdk": ""}),
+			wantMin: Setting{clientMinVersionsKey, "mcp=0.8.0", "default"},
 			wantMsg: Setting{clientUpgradeMessageKey, clientfloor.DefaultMessage, "default"},
 		},
 		{

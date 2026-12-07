@@ -37,7 +37,7 @@ func TestNewPolicy_EffectiveMinimum(t *testing.T) {
 	if got := p.Minimum("sdk"); got != "1.0.0-rc.1" {
 		t.Errorf("operator alone: Minimum(sdk) = %q", got)
 	}
-	p = mustPolicy(t, BuiltinMinimums(), nil, "")
+	p = mustPolicy(t, map[string]string{"cli": "", "mcp": "", "sdk": ""}, nil, "")
 	if p.Active() {
 		t.Error("a policy with no minimum is active")
 	}

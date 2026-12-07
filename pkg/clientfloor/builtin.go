@@ -39,7 +39,7 @@ import "github.com/lennylabs/podium/pkg/audit"
 // Spec: §7.2.3
 var builtinMinimums = map[string]string{
 	audit.ClientNameCLI: "",
-	audit.ClientNameMCP: "",
+	audit.ClientNameMCP: "0.8.0",
 	audit.ClientNameSDK: "",
 }
 
