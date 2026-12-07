@@ -81,7 +81,8 @@ func webhookReceiversPerTenant(t *testing.T, s store.Store) {
 		must(t, err)
 	}
 	url := "https://hooks.acme.com/moved"
-	updated, err := s.UpdateWebhookReceiver(ctx, "a", "r1", store.WebhookReceiverPatch{URL: &url})
+	secret := "s-r1"
+	updated, err := s.UpdateWebhookReceiver(ctx, "a", "r1", store.WebhookReceiverPatch{URL: &url, Secret: &secret})
 	must(t, err)
 	lines = append(lines, "url-only: "+hookView(updated))
 	off, on := true, false
@@ -350,7 +351,7 @@ func webhookConcurrentOutcomes(t *testing.T, s store.Store) {
 		wg.Add(1)
 		go func(d store.WebhookDelivery) {
 			defer wg.Done()
-			if _, err := s.FinishWebhookDelivery(ctx, d, &store.WebhookOutcome{At: hookT0, MaxFailures: 1000}); err != nil {
+			if _, err := s.FinishWebhookDelivery(ctx, d, &store.WebhookOutcome{At: hookT0}); err != nil {
 				errs <- err
 			}
 		}(d)
@@ -362,8 +363,9 @@ func webhookConcurrentOutcomes(t *testing.T, s store.Store) {
 	}
 	r, err := s.GetWebhookReceiver(ctx, "t", "r")
 	must(t, err)
-	if len(claimed) != n || r.FailureCount != n {
-		t.Errorf("claimed %d, failure_count %d; want %d and %d", len(claimed), r.FailureCount, n, n)
+	// An outcome with no threshold disables no receiver.
+	if len(claimed) != n || r.FailureCount != n || r.Disabled {
+		t.Errorf("claimed %d, failure_count %d, disabled %t; want %d, %d, and false", len(claimed), r.FailureCount, r.Disabled, n, n)
 	}
 }
 
@@ -376,6 +378,11 @@ func webhookWindows(t *testing.T, s store.Store) {
 	mustCreateTenant(t, s, "t")
 	must(t, s.CreateWebhookReceiver(ctx, store.WebhookReceiver{TenantID: "t", ID: "ci", URL: "https://hooks.acme.com/ci", Secret: "s", Debounce: time.Minute}))
 	must(t, s.RecordWebhookEvents(ctx, hookEvent("t", "e2", "layer.ingested", hookT0.Add(10*time.Second)), hookEvent("t", "e1", "layer.ingested", hookT0)))
+	// A record with no ID takes one the store assigns.
+	must(t, s.RecordWebhookEvents(ctx, store.EventRecord{TenantID: "t", Type: "layer.ingested", Body: []byte("{}"), RecordedAt: hookT0.Add(time.Hour)}))
+	if ids, err := s.ListTenantWebhookEvents(ctx, "t", 0); err != nil || len(ids) != 3 || ids[2] == "" {
+		t.Fatalf("event IDs = %v (%v), want three with an assigned third", ids, err)
+	}
 	_, err := s.ExpandWebhookEvents(ctx, "t", []string{"e1", "e2"})
 	must(t, err)
 	var notes []string

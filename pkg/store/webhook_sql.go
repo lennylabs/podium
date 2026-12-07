@@ -446,6 +446,10 @@ func (d whSQL) commitBatch(ctx context.Context, tx sqlExec, tenantID, receiverID
 			return false, err
 		}
 		if !gone {
+			// The gather above found every named record in this transaction
+			// and holds its lock, so no other writer removes one in
+			// between; the arm guards the invariant rather than a path a
+			// test can reach.
 			return false, nil
 		}
 	}
@@ -715,6 +719,9 @@ func (p *Postgres) FinishWebhookDelivery(ctx context.Context, d WebhookDelivery,
 	return pgWHValue(ctx, p, d.TenantID, false, func(ex sqlExec) (bool, error) {
 		conn, ok := ex.(*sql.Conn)
 		if !ok {
+			// pgSCIMValue passes the pinned *sql.Conn when write is false, so
+			// this arm guards a change to that helper rather than a path a
+			// test can reach.
 			return false, fmt.Errorf("store: finish webhook delivery: unexpected executor %T", ex)
 		}
 		return commitIf(ctx, conn.BeginTx, func(tx sqlExec) (bool, error) { return pgWH.finish(ctx, tx, d, outcome) })
