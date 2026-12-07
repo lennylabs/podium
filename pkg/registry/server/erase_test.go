@@ -663,27 +663,70 @@ func withoutChain(rec map[string]any) map[string]any {
 }
 
 // Spec: §8.5 — an erasure replaces the user's identity in the actor of the
-// tenant's retained §7.6 change events with the audit tombstone, so a stream
-// that resumes after the erasure delivers the replaced value.
+// tenant's retained §7.6 change events with the audit tombstone and removes
+// the actor's groups. An erasure by subject reaches the events that carry the
+// email the audit records pair with that subject, and an event of another
+// user keeps its actor.
 func TestErase_RedactsRetainedChangeEvents(t *testing.T) {
 	t.Parallel()
-	ts, _, st := eraseTestEndpoint(t, layer.Identity{Sub: "carol@acme.com", Email: "carol@acme.com", IsAuthenticated: true}, nil)
+	ts, sinkPath, st := eraseTestEndpoint(t, layer.Identity{Sub: "carol@acme.com", Email: "carol@acme.com", IsAuthenticated: true}, nil)
 	ctx := context.Background()
-	ev := store.ChangeEvent{ID: store.NewChangeEventID(), TenantID: "t", Type: "artifact.published",
-		RecordedAt: time.Now(), Actor: json.RawMessage(`{"email":"alice@acme.com"}`)}
-	if _, err := st.RecordChangeEvent(ctx, ev); err != nil {
-		t.Fatal(err)
+	sink, _ := audit.NewFileSink(sinkPath)
+	_ = sink.Append(ctx, audit.Event{Type: audit.EventArtifactsSearched, Caller: "alice-sub", CallerEmail: "alice@acme.com", Timestamp: time.Now().UTC()})
+	for _, actor := range []string{`{"email":"alice@acme.com","groups":["eng"]}`, `{"email":"bob@acme.com","groups":["eng"]}`} {
+		ev := store.ChangeEvent{ID: store.NewChangeEventID(), TenantID: "t", Type: "artifact.published", Actor: json.RawMessage(actor)}
+		if _, err := st.RecordChangeEvent(ctx, ev); err != nil {
+			t.Fatal(err)
+		}
 	}
-	resp := postErase(t, ts.URL, map[string]any{"user_id": "alice@acme.com", "salt": "s"})
+	resp := postErase(t, ts.URL, map[string]any{"user_id": "alice-sub", "salt": "s"})
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("status = %d, want 200", resp.StatusCode)
 	}
 	evs, err := st.ListChangeEvents(ctx, "t", 0, 0)
-	if err != nil || len(evs) != 1 {
+	if err != nil || len(evs) != 2 {
 		t.Fatalf("ListChangeEvents = %v, %v", evs, err)
 	}
-	if want := `{"email":"` + audit.Tombstone("alice@acme.com", "s") + `"}`; string(evs[0].Actor) != want {
-		t.Fatalf("actor = %s, want %s", evs[0].Actor, want)
+	want := `{"email":"` + audit.Tombstone("alice-sub", "s") + `"} {"email":"bob@acme.com","groups":["eng"]}`
+	if got := string(evs[0].Actor) + " " + string(evs[1].Actor); got != want {
+		t.Fatalf("actors = %s, want %s", got, want)
+	}
+}
+
+// redactFailingStore fails the change-event redaction.
+type redactFailingStore struct{ store.Store }
+
+func (redactFailingStore) RedactChangeEventActors(context.Context, string, []string, string) (int, error) {
+	return 0, errors.New("redaction refused")
+}
+
+// Spec: §8.5, §6.10 — an erasure whose change-event redaction fails is
+// answered with 500 registry.unavailable before the audit half runs, so no
+// user.erased record claims an erasure the log does not reflect.
+func TestErase_ChangeEventRedactionFailure(t *testing.T) {
+	t.Parallel()
+	sink := audit.NewMemory()
+	st := redactFailingStore{store.NewMemory()}
+	if err := st.CreateTenant(context.Background(), store.Tenant{ID: "t"}); err != nil {
+		t.Fatal(err)
+	}
+	ep := server.NewLayerEndpoint(st, "t", server.NewModeTracker()).
+		WithAudit(sink).
+		WithIdentityResolver(func(*http.Request) (layer.Identity, error) {
+			return layer.Identity{Sub: "carol@acme.com", IsAuthenticated: true}, nil
+		}).
+		WithAdminAuth(func(*http.Request) error { return nil })
+	mux := http.NewServeMux()
+	mux.Handle("/v1/admin/erase", ep.EraseHandler())
+	ts := httptest.NewServer(mux)
+	t.Cleanup(ts.Close)
+	resp := postErase(t, ts.URL, map[string]any{"user_id": "alice@acme.com", "salt": "s"})
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500", resp.StatusCode)
+	}
+	if env := decodeEnvelope(t, resp); env.Code != "registry.unavailable" || len(sink.Events()) != 0 {
+		t.Fatalf("envelope %s, %d audit events; want registry.unavailable and no user.erased", env.Code, len(sink.Events()))
 	}
 }

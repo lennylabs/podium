@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
+	"slices"
 	"time"
 )
 
@@ -399,6 +401,30 @@ func UserErasedEvent(userID, salt, admin, tenant string, transformed int, supers
 		Tenant:    tenant,
 		Context:   ctx,
 	}
+}
+
+// EraseAliases returns the §8.5 aliases of userID in the records of scope on
+// the stream's file destination: userID and every subject and email that an
+// in-scope record pairs with it, sorted. A nil stream, or one with no file
+// destination, holds no record to discover aliases in, so userID is its only
+// alias. The erasure of the change-event log matches its actors against this
+// set, so it reaches the same identities as the audit-record rewrite.
+//
+// Spec: §8.5
+func EraseAliases(s *Stream, userID string, scope EraseScope) ([]string, error) {
+	file := s.File()
+	if file == nil {
+		return []string{userID}, nil
+	}
+	file.mu.Lock()
+	events, err := readAllEvents(file.path)
+	file.mu.Unlock()
+	if err != nil {
+		return nil, fmt.Errorf("audit.erase: read aliases: %w", err)
+	}
+	aliases := slices.Collect(maps.Keys(eraseAliases(events, userID, scope)))
+	slices.Sort(aliases)
+	return aliases, nil
 }
 
 // Tombstone returns the §8.5 redaction value of userID under salt, the value

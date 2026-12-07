@@ -1614,7 +1614,7 @@ func (e *LayerEndpoint) erase(w http.ResponseWriter, r *http.Request) {
 	// the erasure replaces the user's identity in the tenant's retained
 	// events. It runs before the audit half, so a failure here leaves no
 	// user.erased record that claims an erasure the log does not reflect.
-	if _, err := e.store.RedactChangeEventActors(r.Context(), tenantID, body.UserID, audit.Tombstone(body.UserID, body.Salt)); err != nil {
+	if err := e.eraseChangeEvents(r, body, tenantID); err != nil {
 		writeUnavailable(w, r, err)
 		return
 	}
@@ -1628,6 +1628,20 @@ func (e *LayerEndpoint) erase(w http.ResponseWriter, r *http.Request) {
 		"layers_purged":         purged,
 		"audit_events_redacted": redacted,
 	})
+}
+
+// eraseChangeEvents applies the §8.5 change-event half of an erasure: it
+// matches the actors of the tenant's retained events against the user ID and
+// the aliases the audit records pair with it, in the scope the audit half
+// rewrites, and replaces them with the audit tombstone.
+//
+// Spec: §8.5
+func (e *LayerEndpoint) eraseChangeEvents(r *http.Request, body eraseRequest, tenantID string) error {
+	aliases, err := audit.EraseAliases(e.eraseStream, body.UserID, audit.EraseScope{Tenant: tenantID, Unlabeled: !e.multiTenant})
+	if err == nil {
+		_, err = e.store.RedactChangeEventActors(r.Context(), tenantID, aliases, audit.Tombstone(body.UserID, body.Salt))
+	}
+	return err
 }
 
 // eraseAudit applies the §8.5 audit half of an erasure and returns the number
