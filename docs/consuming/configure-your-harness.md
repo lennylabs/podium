@@ -689,7 +689,7 @@ published Claude marketplace.
 ### Cursor
 
 Cursor became the Grok Build desktop app in November 2026. Grok Build reads the
-same `.cursor-plugin/` manifests, and its vendor states that the app keeps
+`.cursor-plugin/` manifests that the `cursor` harness writes, and its vendor states that the app keeps
 Cursor's `.cursor/` paths, so the `cursor` harness serves it.
 
 **MCP server.** Add the entry to the project-level `.cursor/mcp.json`, or under
