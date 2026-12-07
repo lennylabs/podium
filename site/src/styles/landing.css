@@ -621,7 +621,7 @@
   flex: none;
   align-items: center;
   justify-content: center;
-  width: 120px;
+  width: 96px;
 }
 
 .l-card-head {
@@ -1096,7 +1096,7 @@
 @media (max-width: 1100px) {
   .l-card {
     display: grid;
-    grid-template-columns: 120px minmax(0, 1fr);
+    grid-template-columns: 96px minmax(0, 1fr);
     column-gap: 28px;
     row-gap: 8px;
   }

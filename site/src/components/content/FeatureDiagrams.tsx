@@ -55,7 +55,8 @@ export type IntegrationIconKey =
 /* --------------------------------------------------------- feature diagrams */
 
 /*
- * The feature diagrams are single-glyph icons that share one 120 by 80 box.
+ * The feature diagrams are single-glyph icons that share one 120 by 80 box,
+ * drawn at 96 by 64 pixels.
  * Each is drawn about 70 to 76 units tall and centred on x = 60, so the
  * icons read at the same size down the feature list; the wide ones run to
  * about 116 units and the upright ones (the padlock and the shield) to 64.
@@ -66,7 +67,7 @@ export type IntegrationIconKey =
 /** A catalog that branches into domains, as a text tree. */
 export function DomainsDiagram(): React.ReactElement {
   return (
-    <svg className="l-dg" width="120" height="80" viewBox="0 0 120 80" aria-hidden="true">
+    <svg className="l-dg" width="96" height="64" viewBox="0 0 120 80" aria-hidden="true">
       <g className="l-dg-mono" fontSize="13">
         <text className="l-dg-ink-fill" x="12" y="15" fontWeight="600">
           catalog
@@ -102,7 +103,7 @@ const CATALOG_TILES = [
 /** Two artifacts picked out of a catalog and materialized into a workspace. */
 export function MaterializationDiagram(): React.ReactElement {
   return (
-    <svg className="l-dg" width="120" height="80" viewBox="0 0 120 80" aria-hidden="true">
+    <svg className="l-dg" width="96" height="64" viewBox="0 0 120 80" aria-hidden="true">
       <rect
         className="l-dg-meta"
         x="4"
@@ -157,7 +158,7 @@ export function MaterializationDiagram(): React.ReactElement {
 /** Three small stacked layers, the topmost in the accent, with their names. */
 export function LayersDiagram(): React.ReactElement {
   return (
-    <svg className="l-dg" width="120" height="80" viewBox="0 0 120 80" aria-hidden="true">
+    <svg className="l-dg" width="96" height="64" viewBox="0 0 120 80" aria-hidden="true">
       <g className="l-dg-paper l-dg-ink" strokeWidth="1.5" strokeLinejoin="round">
         <path d="M4 64 L26 55 L48 64 L26 73 Z" />
         <path d="M4 40 L26 31 L48 40 L26 49 Z" />
@@ -186,7 +187,7 @@ export function LayersDiagram(): React.ReactElement {
 /** A padlock with an accent keyhole. */
 export function AccessDiagram(): React.ReactElement {
   return (
-    <svg className="l-dg" width="120" height="80" viewBox="0 0 120 80" aria-hidden="true">
+    <svg className="l-dg" width="96" height="64" viewBox="0 0 120 80" aria-hidden="true">
       <path
         className="l-dg-ink"
         d="M42 34 V24 a18 18 0 0 1 36 0 V34"
@@ -208,7 +209,7 @@ export function AccessDiagram(): React.ReactElement {
  */
 export function UsageDiagram(): React.ReactElement {
   return (
-    <svg className="l-dg" width="120" height="80" viewBox="0 0 120 80" aria-hidden="true">
+    <svg className="l-dg" width="96" height="64" viewBox="0 0 120 80" aria-hidden="true">
       <path
         className="l-dg-meta"
         d="M10 72 A50 50 0 0 1 110 72"
@@ -226,7 +227,7 @@ export function UsageDiagram(): React.ReactElement {
 /** Two overlapping cards, the shared area in the accent. */
 export function OverlapDiagram(): React.ReactElement {
   return (
-    <svg className="l-dg" width="120" height="80" viewBox="0 0 120 80" aria-hidden="true">
+    <svg className="l-dg" width="96" height="64" viewBox="0 0 120 80" aria-hidden="true">
       <rect className="l-dg-paper" x="4" y="6" width="72" height="46" rx="6" />
       <rect className="l-dg-paper" x="44" y="28" width="72" height="46" rx="6" />
       <rect className="l-dg-accent-fill" x="44" y="28" width="32" height="24" />
@@ -241,7 +242,7 @@ export function OverlapDiagram(): React.ReactElement {
 /** A shield outline carrying a check in the accent. */
 export function SecurityDiagram(): React.ReactElement {
   return (
-    <svg className="l-dg" width="120" height="80" viewBox="0 0 120 80" aria-hidden="true">
+    <svg className="l-dg" width="96" height="64" viewBox="0 0 120 80" aria-hidden="true">
       <path
         className="l-dg-paper l-dg-ink"
         d="M60 3 L92 13 V40 C92 59 78 71 60 77 C42 71 28 59 28 40 V13 Z"
