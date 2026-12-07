@@ -238,6 +238,11 @@ func changeEventFloor(ctx context.Context, db *sql.DB, q changeEventQueries) (in
 	return floor, nil
 }
 
+// deleteChangeEventsBefore deletes the expired prefix and raises the floor in
+// one transaction. The error branches after the first query, a failed delete,
+// floor write, or commit inside an open transaction, are the database failing
+// between two statements; no test injects that, and each returns the error
+// with the transaction rolled back.
 func deleteChangeEventsBefore(ctx context.Context, db *sql.DB, q changeEventQueries, cutoff time.Time) (int, error) {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
@@ -270,7 +275,9 @@ func deleteChangeEventsBefore(ctx context.Context, db *sql.DB, q changeEventQuer
 
 // redactChangeEventActors rewrites the tenant's matching actors in Go rather
 // than with a dialect's JSON functions, so both stores apply one rule. The
-// tenant's retained events are bounded by the retention.
+// tenant's retained events are bounded by the retention. As in
+// deleteChangeEventsBefore, the branches for a statement that fails inside the
+// open transaction return the error with the transaction rolled back.
 func redactChangeEventActors(ctx context.Context, db *sql.DB, q changeEventQueries, tenantID, identity, replacement string) (int, error) {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
