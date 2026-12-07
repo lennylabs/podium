@@ -1,16 +1,16 @@
 ---
 title: Tenant trust floor
 nav_order: 4
-description: "Set a minimum that the trust policy of every layer of a tenant meets: the floor's mode, required types, and admissible signers, where a single-tenant and a multi-tenant registry keep it, how a signer matches an entry, what happens to layers that a raised floor makes invalid, and how a tenant admin reads the floor."
+description: "Describes the tenant trust floor, a minimum for the trust policy of every layer of a tenant, where the registry keeps it, its effect on existing layers, and how a tenant admin reads it."
 ---
 
 # Tenant trust floor
 
-This page is for the operator who sets the minimum that every layer of a tenant meets, including the layers that tenant members register for themselves. On a multi-tenant registry that is the instance operator, and on a single-tenant registry it is the operator of the deployment. When it is finished, no layer of the tenant can serve unsigned hooks, or choose its own signer, below the floor. The page assumes the terms of [How Podium uses them](../in-podium) and the policy members of [Layer trust policy](trust-policy).
+A tenant trust floor is a minimum that the trust policy of every layer of a tenant meets, including the layers that tenant members register for themselves, and the instance operator of a multi-tenant registry or the operator of a single-tenant deployment sets it. The page assumes the terms of [Signing paths and terms](../in-podium) and the policy members of [Layer trust policy](trust-policy).
 
 ---
 
-## What a floor sets
+## Parts of a floor
 
 A floor has these parts:
 
@@ -61,13 +61,13 @@ On a multi-tenant registry the floor is part of the tenant object, in the member
 
 A multi-tenant registry refuses to start when `trust_floor` or `PODIUM_LAYER_TRUST_FLOOR_FILE` is set.
 
-### Check that it worked
+### Confirm the setup
 
-The response of the tenant update lists in `invalid_layers` each layer of the tenant whose trust policy is invalid under the new floor, with the rule it breaks, including a layer whose policy is invalid for a reason other than the floor. Each start logs each layer whose policy the floor makes invalid, with every reason. [Read the floor](#read-the-floor) lists at any time the layers whose policy the floor makes invalid, and leaves out a layer that is invalid only under another rule. `podium layer show <id>` of such a layer shows the status `ingest.attestation_policy_invalid` after its next cycle, with a next step that names the floor condition the policy breaks, and a refused `podium layer reingest` suggests updating the policy until it meets the floor.
+The response of the tenant update lists in `invalid_layers` each layer of the tenant whose trust policy is invalid under the new floor, with the rule it breaks, including a layer whose policy is invalid for a reason other than the floor. Each start logs each layer whose policy the floor makes invalid, with every reason. [Read the floor](#read-the-floor) lists, at any time, the layers whose policy the floor makes invalid, and it leaves out a layer that is invalid only under another rule. `podium layer show <id>` of such a layer shows the status `ingest.attestation_policy_invalid` after its next cycle, with a next step that names the floor condition the policy breaks, and a refused `podium layer reingest` suggests updating the policy until it meets the floor.
 
 ---
 
-## Layers that a raised floor makes invalid
+## Layers invalidated by a raised floor
 
 A layer that already exists when the floor is raised keeps its policy, and nothing is refused at once:
 
@@ -83,7 +83,7 @@ Update each such layer's policy with `podium layer update` until it meets the fl
 
 ## Read the floor
 
-A tenant admin reads the floor of the tenant, and the layers whose policy it makes invalid, with [`GET /v1/layers/trust_floor`](../../reference/http-api#read-the-trust-floor). The read changes nothing, and the floor stays the operator's to set. On a registry with no identity provider configured every caller reads it, and on a registry in public mode a request that carries `X-Podium-Operator-Token` reads it. Every other caller, including the owner of a user-defined layer, is refused with `403 auth.forbidden`.
+A tenant admin reads the floor of the tenant, and the layers whose policy it makes invalid, with [`GET /v1/layers/trust_floor`](../../reference/http-api#read-the-trust-floor). The read changes nothing, and only the operator sets the floor. On a registry with no identity provider configured every caller reads it, and on a registry in public mode a request that carries `X-Podium-Operator-Token` reads it. Every other caller, including the owner of a user-defined layer, is refused with `403 auth.forbidden`.
 
 ```json
 {
@@ -125,9 +125,9 @@ The page is read-only:
 
 ---
 
-## Details
+## Reference
 
-### How a signer matches an entry
+### Signer matching
 
 An entry has an `issuer` and optionally an `instance`, a `source_repository_owner` or a `source_repository_owner_id`, a `source_repository_ref`, and an `identity`. A layer's signer matches an entry when all of the following hold:
 
@@ -139,7 +139,7 @@ A signer with `any_source` matches no entry that names an owner, an owner identi
 
 An entry with an owner and no ref admits any branch of any repository of that owner. An entry with no owner and no owner identifier admits the repositories of every owner: an entry that names only the identity of a public reusable signing workflow admits a signer bound to any repository that calls that workflow. Name the owner or the owner identifier and the ref in each entry, and the identity of a shared signing workflow where the tenant has one.
 
-### Floors the registry refuses
+### Refused floors
 
 A floor that does not parse, holds a member of another name, names a mode other than `none`, `warn`, or `require`, an unknown or repeated type, required types under a mode below `warn`, an entry with no issuer or with both owner members, or an instance that `sigstore.instances` does not configure, refuses the start with `config.invalid_layer_trust`, and through the tenant endpoint it is refused with `registry.invalid_argument`.
 

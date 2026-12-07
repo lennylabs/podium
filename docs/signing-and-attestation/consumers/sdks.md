@@ -1,12 +1,12 @@
 ---
 title: Verification in the SDKs
 nav_order: 4
-description: "How the Python and TypeScript SDKs check the registry's delivery signature and, under a consumer attestation policy, the authors' attestations: the key configuration, the policy sources of each SDK, the dependencies each check needs, and how a failed check surfaces."
+description: "Describes how the Python and TypeScript SDKs verify the registry's delivery signature and, under a consumer attestation policy, author attestations, with the configuration and dependencies each check needs."
 ---
 
 # Verification in the SDKs
 
-This page is for the developers who build a consumer on the Python or TypeScript SDK. It covers the delivery check that both SDKs run on every response, and the author attestation check that each runs under a [consumer attestation policy](attestation-policy). When it is finished, a client verifies the registry's signature with the registry's key and refuses an artifact that no trusted author signed. The page assumes the terms of [How Podium uses them](../in-podium). [Building custom consumers with the SDK](../../consuming/custom-via-sdk) covers the rest of the SDKs.
+This page describes the delivery check that the Python and TypeScript SDKs run on every response and the author attestation check that each SDK runs under a [consumer attestation policy](attestation-policy). It uses the terms defined in [Signing paths and terms](../in-podium), and [Building custom consumers with the SDK](../../consuming/custom-via-sdk) covers the rest of the SDKs.
 
 ---
 
@@ -22,7 +22,7 @@ A response loaded from the [workspace overlay](../../deployment/content/layers#w
 
 The SDKs keep no revision marks, so the stale `latest` protection that [Verify deliveries](deliveries#stale-latest-protection) describes applies to `podium-mcp` only.
 
-### Give the client the key
+### Configure the verification key
 
 A verification key is configured when any of the following holds:
 
@@ -41,15 +41,15 @@ client = Client(
 )
 ```
 
-### Check that it worked
+### Confirm the setup
 
-The resolved policy is exposed on the client. A client that holds a key resolves `always`:
+The client exposes the resolved policy. A client that holds a key resolves `always`:
 
 ```python
 print(client.verify_signatures)  # always
 ```
 
-A load under `always` that fails the check raises a `RegistryError` with the code, as [How verification failures surface](#how-verification-failures-surface) lists.
+A load under `always` that fails the check raises a `RegistryError` with the code, as [Verification failures](#verification-failures) lists.
 
 ---
 
@@ -69,10 +69,10 @@ In TypeScript the arguments are `attestationPolicyFile` and `attestationPolicy`.
 
 ### The Python SDK
 
-The Python client checks author attestations under the consumer trust policy. Two checks run on every registry-served record, under every mode and with no policy at all:
+The Python client checks author attestations under the consumer trust policy. These checks run on every registry-served record, under every mode, and also when no policy is set:
 
-- **Well-formed rule.** A requested ID with a `..`, `.`, or empty segment, a segment that begins with `.`, a backslash, a control character, an `@`, or a segment that is not a portable name, such as `CON` or `GIT~1`, raises `materialize.request_mismatch` with the constraint `id_form` before any request is sent. A served resource path that breaks the same rule raises the constraint `resource_path`.
-- **Request binding.** A record whose `id` differs from the requested ID, or whose version or content hash does not meet the `version` pin as the registry reads it, raises `materialize.request_mismatch`. In `load_artifacts`, an entry that answers no requested ID, or that repeats one, becomes an error item with the constraint `batch_entry`.
+- Under the well-formed rule, a requested ID with a `..`, `.`, or empty segment, a segment that begins with `.`, a backslash, a control character, an `@`, or a segment that is not a portable name, such as `CON` or `GIT~1`, raises `materialize.request_mismatch` with the constraint `id_form` before any request is sent. A served resource path that breaks the same rule raises the constraint `resource_path`.
+- Under the request binding, a record whose `id` differs from the requested ID, or whose version or content hash does not meet the `version` pin as the registry reads it, raises `materialize.request_mismatch`. In `load_artifacts`, an entry that answers no requested ID, or that repeats one, becomes an error item with the constraint `batch_entry`.
 
 When the requested ID resolves to `warn` or `require`, the client also runs the attestation check: it computes the package digest from the record, fetches each referenced bundle from `GET /v1/attestations/{digest}` with its registry credential, and looks for a bundle from a signer of the policy that lists the artifact under that digest. The client keeps each bundle in memory under the token that fetched it and reads it only while it holds that token, because the registry decides per caller whether it serves a bundle. After `finish_login()` or an assignment to `token` installs another token, the client fetches each bundle again under the new token. Under `require` a failure raises the `materialize.attestation_*` code, or becomes an error item in `load_artifacts`. Under `warn` the client returns the record and raises an `AttestationWarning` whose text names the requested ID, the code, and the constraint. A checked record carries the matched digest in `package_digest`.
 
@@ -103,7 +103,7 @@ The TypeScript client checks author attestations under the same consumer trust p
 - `loadArtifacts` matches each `ok` entry to the request by its `id`. An entry that answers no requested ID, or that repeats one, becomes an error result with the constraint `batch_entry`.
 - For an ID whose mode is `warn` or `require`, it computes the package digest from the record, fetches each referenced bundle from `GET /v1/attestations/{digest}` once for each token the client holds, and verifies it. The client keeps each bundle in memory under the token that fetched it, so after `finishLogin()` installs another token it fetches each bundle again under the new token. Under `require` a failure rejects the call with its `materialize.attestation_*` code. Under `warn` the client returns the record and emits the failure through `process.emitWarning` with the type `PodiumAttestationWarning`.
 
-The policy comes from every source that sets one:
+The client reads the policy from every source that sets one:
 
 | Source | Kind | Settings |
 |:--|:--|:--|
@@ -122,7 +122,7 @@ The client reads `sync.yaml` without a YAML library. It reads block and flow for
 
 ---
 
-## Details
+## Reference
 
 ### Signature policy
 
@@ -152,7 +152,7 @@ The Python SDK verifies Ed25519 signatures through the `cryptography` package, w
 
 The TypeScript SDK computes SHA-256 and SHA-384 and verifies Ed25519 through the Web Crypto API (`globalThis.crypto.subtle`). It adds no dependency on the Node.js releases its `engines` field names, which are 22.22.2 or later in the 22 line, 24.15.0 or later in the 24 line, or 26 or later.
 
-### When the policy resolves
+### Policy resolution
 
 The SDK resolves the policy and the key set once, before its first registry request:
 
@@ -161,7 +161,7 @@ The SDK resolves the policy and the key set once, before its first registry requ
 
 When the policy is `always` and no usable key resolves, the client fails with `config.signature_provider_unavailable` before any request. The Python constructor raises, and in TypeScript `fromEnv()` or the first registry call rejects. The Python client fails the same way when the policy is `always` and the `podium-sdk[verify]` extra is not installed, and the error names the extra.
 
-### How verification failures surface
+### Verification failures
 
 | Operation | Result of a failed check |
 |:--|:--|

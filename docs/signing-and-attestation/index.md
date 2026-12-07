@@ -1,9 +1,9 @@
 ---
 title: Signing and attestation
 nav_order: 6
-description: "What the registry's delivery signatures and a layer's author attestations each protect, and which page each reader starts from: layer authors, registry operators, and the developers and platform engineers who configure consumers."
+description: "Describes the registry's delivery signature and the author attestations of a layer, the threats each one protects against, and the pages that each reader role starts from."
 actions:
-  - label: Basic concepts
+  - label: Signing concepts
     href: concepts
   - label: Sign a layer and require it
     href: tutorial
@@ -11,15 +11,15 @@ actions:
 
 # Signing and attestation
 
-This section covers the kinds of signature that protect what an agent receives from a Podium registry. The registry's **delivery signature** shows that a record came from the registry unchanged. An **author attestation** shows that a signer the deployment trusts, such as a layer repository's CI workflow, signed the exact content. The section is for layer authors, registry operators, and the developers and platform engineers who configure the MCP server, `podium sync`, and the SDKs. It explains what each signature protects, how to set each one up, and what each refusal means.
+This section covers the signatures that protect what an agent receives from a Podium registry. The registry's **delivery signature** shows that a record came from the registry unchanged, and an **author attestation** shows that a signer the deployment trusts, such as a layer repository's CI workflow, signed the exact content.
 
 ---
 
-## What each signature protects
+## Threat coverage
 
-The registry signs every record it serves with its own Ed25519 key, and signing is on by default. A consumer that verifies the signature knows that the record came from a registry that holds the key, and that nothing between the registry and the consumer changed it: no proxy, cache, or network path. The delivery signature says nothing about who wrote the content. A party that can push to a layer's tracked Git ref, write a local layer's directory, or change the registry's store can change what the registry serves, and the registry signs the changed record like any other.
+The registry signs every record it serves with its own Ed25519 key, and signing is on by default. A consumer that verifies the signature confirms that the record came from a registry that holds the key, and that no proxy, cache, or network path between the registry and the consumer changed it. The delivery signature does not identify who wrote the content. A party that can push to a layer's tracked Git ref, write a local layer's directory, or change the registry's store can change what the registry serves, and the registry signs the changed record.
 
-An author attestation closes that gap for the layers that use one. The layer repository's CI computes a digest of each artifact and of the whole layer, and signs those digests. The registry verifies the signatures each time it ingests the layer, against the layer's trust policy, and can refuse content that no trusted signer signed, including an older signed state that a party replays. A consumer can verify the same signatures again under its own policy on its own machine, so it does not depend on the registry for the question of who signed the content.
+A layer that uses author attestation is signed in its repository's CI, which computes a digest of each artifact and of the whole layer and signs those digests. Each time the registry ingests the layer, it verifies the signatures against the layer's trust policy, and it can refuse content that no trusted signer signed, including an older signed state that a party replays. A consumer can verify the same signatures again locally under its own policy, so its check of the signer does not depend on the registry.
 
 | Threat | Delivery signature | Author attestation |
 |:--|:--|:--|
@@ -28,13 +28,13 @@ An author attestation closes that gap for the layers that use one. The layer rep
 | A party replays an older signed state of the layer | Signed and served | Refused at ingest under `require` |
 | A party who controls the registry serves content of its own | Signed and served | Refused by a consumer that checks attestations |
 
-Neither signature judges the content. A signature states who signed the digests, and a trusted signer can sign content that is wrong or unsafe. A deployment that wants a review or a scan before content counts adds a second signer, such as a scanner that signs only a passing result, as [Several requirements](registry/trust-policy#several-requirements) describes.
+A signature identifies who signed the digests. It does not assess the content, and a trusted signer can sign content that is wrong or unsafe. A deployment that requires a review or a scan before content is accepted adds a second signer, such as a scanner that signs only a passing result, as [Several requirements](registry/trust-policy#several-requirements) describes.
 
 ---
 
-## Where to start
+## Pages by role
 
-Read [Basic concepts](concepts) and [How Podium uses them](in-podium) first. They define the terms that every other page of the section uses. Then read the pages for the reader's role.
+Read [Signing concepts](concepts) and [Signing paths and terms](in-podium) first, because the other pages of the section use the terms they define. Then read the pages listed for the role.
 
 | Role | Pages |
 |:--|:--|

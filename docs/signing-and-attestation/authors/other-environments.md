@@ -1,18 +1,18 @@
 ---
 title: Sign in other environments
 nav_order: 2
-description: Sign a layer outside the GitHub Actions workflow of podium attest init, with keyless signing in another CI system or with a cosign key pair, check the bundles with podium attest check before they reach the registry, and add a second signer.
+description: Describes signing a layer outside the podium attest init workflow, with keyless signing in another CI system or a cosign key pair, checking the bundles before ingest, and adding a second signer.
 ---
 
 # Sign in other environments
 
-This page is for a layer author whose repository is not on GitHub, whose repository is private outside GitHub Enterprise Cloud, or whose deployment has no access to a public Sigstore instance. It shows how to sign the statements that `podium attest` writes with another signing tool, import the bundles into the layer, and check them before the registry ingests them. When it is finished, the layer's tracked ref carries bundles that the layer's trust policy accepts. The page assumes the terms of [Basic concepts](../concepts) and [How Podium uses them](../in-podium), and the example layer `finance` with its artifacts under `skills/`. On GitHub, [Sign on GitHub Actions](github-actions) sets all of this up with one command.
+A layer whose repository is not on GitHub or is private outside GitHub Enterprise Cloud, or whose deployment has no access to a public Sigstore instance, is signed with another signing tool: the tool signs the statements that `podium attest` writes, and the bundles are imported into the layer and checked before the registry ingests them. The page assumes the terms of [Signing concepts](../concepts) and [Signing paths and terms](../in-podium), and on GitHub, [Sign on GitHub Actions](github-actions) sets up signing with one command.
 
 ---
 
-## Sign with keyless signing in another CI system
+## Keyless signing in another CI system
 
-A CI system whose jobs receive OIDC tokens that a Sigstore instance accepts signs keyless, as GitHub Actions does.
+A CI system whose jobs receive OIDC tokens that a Sigstore instance accepts signs keyless, as GitHub Actions does. The examples use the layer `finance` with its artifacts under `skills/`.
 
 ### 1. Register the layer with the signer
 
@@ -110,10 +110,10 @@ podium attest check --root skills --requirements requirements.json
 
 `requirements.json` is the file that the registry operator writes with `podium layer show finance --requirements` after the registration. The workflow then commits the attestation directory with the signed content to the ref the layer tracks.
 
-### Details of key signing
+### Key signing reference
 
 - A cosign release with a different signing configuration can upload to a transparency log by default, and the registry refuses a key-signed bundle that carries a log entry. cosign 3.0.6 reports `--tlog-upload` as deprecated in favour of a signing configuration file that names no transparency log, and a later release can require that file in its place.
-- `podium attest import` accepts a key-signed bundle only with `--public-key`, and only when its signature verifies under that key, because the bundle names its key in no signed byte.
+- `podium attest import` accepts a key-signed bundle only with `--public-key`, and only when its signature verifies under that key, because no signed byte of the bundle names its key.
 - `--signed-time` adds the subject `.podium/signed-at/<seconds>` after the layer subject of each file: the time at which the command ran, in seconds since the Unix epoch. That value is the attested time of the bundle, because a key signature carries no trusted time of its own. A key-signed statement that lists the layer subject and no signed-time subject is refused.
 - The registry accepts a key-signed layer subject only while its signed time is not later than the registry's clock plus `PODIUM_ATTESTATION_SIGNED_TIME_ALLOWANCE`, which defaults to `5m`. Keep the clock of the signing machine synchronized, because a signing clock that runs ahead fails closed with `ingest.attestation_stale` and the constraint `signed_time_ahead`.
 - A key holder who signs an older layer state again gives it a newer signed time, and only the attestation mark limits that.
@@ -132,18 +132,18 @@ A layer can require a second signer, such as a scanner that signs only a passing
 
 ---
 
-## Details
+## Reference
 
-### Conditions on a recipe written by hand
+### Conditions on a hand-written recipe
 
-A signing recipe written by hand meets these conditions, or the registry refuses the signed state:
+The registry refuses the signed state of a hand-written signing recipe that does not meet these conditions:
 
 - The signed commit is the commit the registry tracks or an ancestor of it. A recipe that publishes to a separate branch gives each published commit the signed commit as a parent.
-- The statements of the covering signer together list every artifact of the layer. A recipe that signs every file `podium attest` writes meets it.
+- The statements of the covering signer together list every artifact of the layer. A recipe that signs every file `podium attest` writes meets this condition.
 
 ### The commands
 
-- [`podium attest`](../../reference/cli#podium-attest) writes the subject files: a checksums file for a tool that reads the `sha256sum` format, or a statement for one that signs a prepared statement. It describes the subject names, the digests, `--max-subjects`, and the warnings.
-- [`podium attest import`](../../reference/cli#podium-attest-import) states which bundles it refuses, which it prunes, and why it removes the certificates that each timestamp embeds.
-- [`podium attest check`](../../reference/cli#podium-attest-check) states what passes, what it prints for each artifact without a subject, and where it takes each trusted root.
+- The [`podium attest`](../../reference/cli#podium-attest) entry describes the subject files the command writes: a checksums file for a tool that reads the `sha256sum` format, or a statement for one that signs a prepared statement. It also describes the subject names, the digests, `--max-subjects`, and the warnings.
+- The [`podium attest import`](../../reference/cli#podium-attest-import) entry states which bundles the command refuses, which it prunes, and why it removes the certificates that each timestamp embeds.
+- The [`podium attest check`](../../reference/cli#podium-attest-check) entry states what passes, what the command prints for each artifact without a subject, and where it takes each trusted root.
 - [Attestation subjects predicate](../subjects/v1) defines the predicate type that `podium attest --format statement` writes by default.

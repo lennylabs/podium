@@ -1,16 +1,18 @@
 ---
 title: Sign on GitHub Actions
 nav_order: 1
-description: Set up the GitHub Actions workflow that podium attest init writes, which signs a layer's artifacts on each push and publishes the signed state to the podium/signed branch, and register the layer with the github-actions trust preset.
+description: Sets up the workflow that podium attest init writes, which signs a layer on each push and publishes the signed state to podium/signed, and registers the layer with the github-actions trust preset.
 ---
 
 # Sign on GitHub Actions
 
-This page is for the author of a layer whose repository is on GitHub. It sets up a workflow that signs the layer's artifacts on each push to the default branch, and registers the layer with a trust policy that accepts those signatures. When it is finished, every push to `main` produces a signed state on the `podium/signed` branch, and the registry ingests that branch and verifies the signatures each time. The page assumes the terms of [Basic concepts](../concepts) and [How Podium uses them](../in-podium). The example layer is `finance`, from the repository `acme/finance-skills`, with its artifacts under `skills/`.
+A GitHub Actions workflow signs a layer's artifacts on each push to the default branch and publishes the signed state to the `podium/signed` branch, and the registry ingests that branch and verifies the signatures under the layer's trust policy. The page assumes the terms of [Signing concepts](../concepts) and [Signing paths and terms](../in-podium).
 
 ---
 
 ## Set up signing
+
+The example layer is `finance`, from the repository `acme/finance-skills`, with its artifacts under `skills/`.
 
 ### Prerequisites
 
@@ -48,9 +50,9 @@ podium layer register --id finance --repo https://github.com/acme/finance-skills
 
 `--trust-preset github-actions` requests the repository's record again and registers the layer at the ref `podium/signed` with the mode `require` and one signer: the workflow file of this repository on its default branch, bound to the repository's numeric identifiers. The command prints the resolved policy on standard error before it registers. [The registration preset](#the-registration-preset) lists each member.
 
-To adopt signing without refusing anything yet, add `--trust warn`. Under `warn`, the registry records each failed check and keeps ingesting. [Sign a layer and require it](../tutorial) walks through `warn` first and `require` after.
+To adopt signing without refusing anything yet, add `--trust warn`. Under `warn`, the registry records each failed check and keeps ingesting. [Sign a layer and require it](../tutorial) uses `warn` first and `require` after.
 
-### 4. Check that it worked
+### 4. Confirm the setup
 
 Open the run in the repository's Actions tab. A run that signed ends with this line in its summary:
 
@@ -69,7 +71,7 @@ A layer whose signatures the registry accepted shows `"attestation_status": "ok"
 
 ---
 
-## Variants
+## Other setups
 
 ### Several signers
 
@@ -99,7 +101,7 @@ podium layer register --id finance --repo https://github.com/acme/finance-skills
   --trust-signer 'https://token.actions.githubusercontent.com=https://github.com/acme/.github/.github/workflows/podium-attest.yml@refs/heads/main'
 ```
 
-Every repository that may call the shared workflow obtains a certificate with its identity, so the binding members are what restrict a signature to the layer's repository and branch. The shared workflow's guard also stops a run unless the calling ref is the default branch of the calling repository, which it reads from the event's repository record. A caller cannot change that record or edit the shared workflow.
+Every repository that may call the shared workflow obtains a certificate with its identity, so the binding members restrict a signature to the layer's repository and branch. The shared workflow's guard also stops a run unless the calling ref is the default branch of the calling repository, which it reads from the event's repository record. A caller cannot change that record or edit the shared workflow.
 
 ### A private repository
 
@@ -123,7 +125,7 @@ The preset refuses a `--repo` whose name differs from the repository's current n
 
 ---
 
-## Details
+## Reference
 
 ### The registration preset
 
@@ -408,7 +410,7 @@ jobs:
 3. The `subjects` job downloads the `podium` release that wrote the file and verifies the binary's build provenance attestation with `gh attestation verify`. The check requires the exact certificate identity of the release workflow at that release's tag, `https://github.com/lennylabs/podium/.github/workflows/release.yml@refs/tags/<version>`, the GitHub Actions issuer, and a GitHub-hosted runner, so an attestation from a run of the release workflow on a branch or a pull request does not pass. A binary that does not verify fails the job. The job then runs `podium attest --commit HEAD` for each root. Reading the commit gives the digests the registry computes, whatever line-ending or Git LFS filters a checkout applies.
 4. The `sign` job runs `actions/attest-build-provenance` once for each subjects file. Each file holds at most 1024 subjects, the limit of the action.
 5. The `publish` job fetches the tip of `podium/signed` and restores each attestation directory from it, so the bundles of another signer stay. It runs `podium attest import` on the new bundles, which prunes the bundles they replace.
-6. It commits the tree of the signed commit with the attestation directories, with the tip of `podium/signed` and the signed commit as parents. Before it pushes, it checks again that the signed commit is the tip of `main`, and otherwise publishes nothing and ends with a notice. A re-run of the `publish` job alone of an old run reuses the guard's earlier result, and this check keeps it from moving `podium/signed` back to an older state. It pushes the commit to `podium/signed`. The push is a fast-forward, so the branch is append-only. When another writer moved the branch first, the job repeats the fetch, the restore, and the commit, up to 5 attempts.
+6. It commits the tree of the signed commit with the attestation directories, with the tip of `podium/signed` and the signed commit as parents. Before it pushes, it checks again that the signed commit is the tip of `main`, and otherwise publishes nothing and ends with a notice. A re-run of only the `publish` job of an old run reuses the guard's earlier result, and this check keeps it from moving `podium/signed` back to an older state. It pushes the commit to `podium/signed`. The push is a fast-forward, so the branch is append-only. When another writer moved the branch first, the job repeats the fetch, the restore, and the commit, up to 5 attempts.
 
 Each action is pinned to a commit hash, and only the `sign` job holds the `id-token: write` and `attestations: write` permissions. Only the `publish` job can write to the repository.
 
@@ -428,12 +430,12 @@ A failed run leaves `podium/signed` where it was, and the registry keeps serving
 
 A manual run with `recover` set skips the restore, so the new commit's attestation directories hold only that run's bundles. Use it when a commit on `podium/signed` left a directory over the limits of `PODIUM_ATTESTATION_MAX_BYTES` or `PODIUM_ATTESTATION_MAX_BUNDLES`, or holding files the registry refuses. A second signer attests again after a recovery run.
 
-### A tip that no run signs
+### Unsigned tip commits
 
-Two cases leave the tip of `main` unsigned while `podium/signed` keeps serving the previous signed state:
+The following cases leave the tip of `main` unsigned while `podium/signed` keeps serving the previous signed state:
 
-- A commit that starts no run: one whose message skips workflows, such as `[skip ci]`, or one that changes only the attestation directory, which the path filter ignores. When a run of an older commit reaches its `publish` job after such a commit, it publishes nothing and its notice names the new tip.
-- A re-run of an older run of `main`. It joins the concurrency group of `main` and replaces the pending run of the current tip, and then its guard stops it, because its commit is not the tip.
+- A commit starts no run because its message skips workflows, such as `[skip ci]`, or because it changes only the attestation directory, which the path filter ignores. When a run of an older commit reaches its `publish` job after such a commit, it publishes nothing and its notice names the new tip.
+- A re-run of an older run of `main` joins the concurrency group of `main` and replaces the pending run of the current tip, and then its guard stops it, because its commit is not the tip.
 
 In both cases, start the workflow by hand on `main`, with the *Run workflow* button or with this command. The next push to `main` signs the tip as well.
 
@@ -443,6 +445,6 @@ gh workflow run podium-attest.yml --ref main
 
 A rewrite of `main` needs no change to the workflow. The next run signs the new tip, and its commit on `podium/signed` has the previous tip and the new `main` as parents, so the push stays a fast-forward.
 
-### Protecting the signed branch
+### Protect the signed branch
 
-The integrity of ingest does not depend on who can push to `podium/signed`: a commit that another party pushes there carries no valid signature for changed content, and the registry refuses it. A party who can push there can still stall ingest with a refused commit. Restrict pushes to `podium/signed` to the workflow with a repository ruleset.
+A commit that another party pushes to `podium/signed` carries no valid signature for changed content, and the registry refuses it, so the integrity of ingest does not depend on who can push to the branch. A party who can push there can still stall ingest with a refused commit. Restrict pushes to `podium/signed` to the workflow with a repository ruleset.

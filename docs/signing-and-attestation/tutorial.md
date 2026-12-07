@@ -1,14 +1,14 @@
 ---
 title: Sign a layer and require it
 nav_order: 3
-description: "A walkthrough from an unsigned layer to a consumer that checks its authors: write the signing workflow with podium attest init, register the layer under warn with the github-actions preset, check the attestation record, switch to require, and set a consumer policy that podium verify applies."
+description: "Takes one layer from unsigned content to a registry that requires its attestations, using podium attest init, the github-actions preset under warn, and a consumer policy that podium verify applies."
 ---
 
 # Sign a layer and require it
 
-This tutorial is for a team adopting author attestation for the first time. It takes one layer from unsigned content to a registry that refuses unsigned changes and a workstation that checks the authors itself. Each step names its command and what a passing result prints. When it is finished, the layer `finance` from the public repository `acme/finance-skills` is signed on every push, the registry refuses unsigned changes to it, and the workstation verifies its signatures under the team's own policy. Read [Basic concepts](concepts) and [How Podium uses them](in-podium) first.
+This tutorial sets up author attestation for the layer `finance` from the public repository `acme/finance-skills`, so that the layer is signed on every push, the registry refuses unsigned changes to it, and the workstation verifies its signatures under the team's own policy. Read [Signing concepts](concepts) and [Signing paths and terms](in-podium) first.
 
-The tutorial uses `warn` before `require`, so no step refuses content while signing is being set up.
+The tutorial registers the layer under `warn` before it switches to `require`, so no step refuses content while signing is being set up. Each step names its command and what a passing result prints.
 
 ---
 
@@ -80,7 +80,9 @@ trust preset github-actions resolved for acme/finance-skills:
 }
 ```
 
-Configure the webhook the registration prints on the repository, as [Keeping layers current](../deployment/content/layer-sources#keeping-layers-current) describes, so each push to `podium/signed` starts an ingest. A layer that is already registered gets the same policy from `podium layer update`, which takes no `--trust-preset`: pass `--ref podium/signed`, `--trust warn`, a `--trust-signer` with the issuer and the identity above, and `--trust-source-repository https://github.com/acme/finance-skills`, `--trust-source-repository-id`, `--trust-source-owner-id`, and `--trust-source-repository-ref` with the values above, so the stored policy equals the one the preset stores, as [Trust policy flags](../reference/cli#trust-policy-flags) describes.
+Configure the webhook the registration prints on the repository, as [Keeping layers current](../deployment/content/layer-sources#keeping-layers-current) describes, so each push to `podium/signed` starts an ingest.
+
+For a layer that is already registered, `podium layer update` sets the same policy. The command takes no `--trust-preset`, so pass `--ref podium/signed`, `--trust warn`, a `--trust-signer` with the issuer and the identity above, and `--trust-source-repository https://github.com/acme/finance-skills`, `--trust-source-repository-id`, `--trust-source-owner-id`, and `--trust-source-repository-ref` with the values above. The stored policy then equals the one the preset stores, as [Trust policy flags](../reference/cli#trust-policy-flags) describes.
 
 ## 4. Check the result of the ingest
 
@@ -96,7 +98,7 @@ The layer object that `podium layer show` prints carries the policy and the atte
   "attestation_status": "ok",
 ```
 
-`"attestation_status": "ok"` means the bundles met the policy. Under `warn` any other status is recorded while the content is still ingested, and `podium layer show` prints the next step on standard error. [Troubleshooting](troubleshooting#podium-layer-show-and-podium-layer-reingest) lists each code. Fix every status before the next step.
+`"attestation_status": "ok"` means the bundles met the policy. Under `warn` any other status is recorded while the content is still ingested, and `podium layer show` prints the next step on standard error. [Troubleshooting](troubleshooting#podium-layer-show-and-podium-layer-reingest) lists each code. Fix every status other than `ok` before the next step.
 
 ## 5. Switch to `require`
 
@@ -104,7 +106,7 @@ The layer object that `podium layer show` prints carries the policy and the atte
 podium layer update --id finance --trust require
 ```
 
-The update keeps the requirement and changes the mode. From now on, an ingest whose bundles do not meet the policy is refused, and the registry keeps serving the versions it already holds. Run `podium layer show finance` again to see `"trust_mode": "require"`.
+The update keeps the requirement and changes the mode. After the update, an ingest whose bundles do not meet the policy is refused, and the registry keeps serving the versions it already holds. Run `podium layer show finance` again to confirm `"trust_mode": "require"`.
 
 ## 6. Check a served artifact
 
@@ -119,7 +121,7 @@ attestation_outcome: "verified" evaluated_at="2026-11-20T10:05:00Z"
 attestation: "sha256:5a6b…" "verified" predicate_type="https://slsa.dev/provenance/v1" instance="public-good" issuer="https://token.actions.githubusercontent.com" identity="https://github.com/acme/finance-skills/.github/workflows/podium-attest.yml@refs/heads/main" attested_at="2026-11-20T10:00:00Z"
 ```
 
-This is the registry's own check. The next steps add a check on the workstation that does not depend on it.
+This output reports the registry's check. Steps 7 and 8 add a check on the workstation that is independent of the registry's check.
 
 ## 7. Set a consumer policy
 
@@ -149,7 +151,7 @@ Write `~/.podium/acme-policy.json`, with the signer the registry printed in step
 }
 ```
 
-Name it in `~/.podium/sync.yaml`, which a cloned repository cannot override:
+Name the file in `~/.podium/sync.yaml`, which a cloned repository cannot override:
 
 ```yaml
 defaults:

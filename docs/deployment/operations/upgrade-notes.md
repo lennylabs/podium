@@ -1362,7 +1362,7 @@ Where the rewrite runs depends on the store:
 - **A Helm chart deployment** runs `sign-stored-rows` through the chart's migrate Job, as [Upgrading the chart from v0.4.0](#upgrading-the-chart-from-v040) describes. On 0.8.0 or later, the same procedure also runs the Job's `layer-keys` mode.
 - **A Docker Compose evaluation stack** follows [Upgrade a Docker Compose evaluation stack](#upgrade-a-docker-compose-evaluation-stack).
 
-[Stores that need `sign-stored-rows` before a start](../../signing-and-attestation/registry/delivery-keys#stores-that-need-sign-stored-rows-before-a-start) states which stores a start refuses and what a refused start leaves behind. The 0.5.0 entry of `CHANGELOG.md` also states the order in which consumers roll.
+[Stores that need `sign-stored-rows` before a start](../../signing-and-attestation/registry/delivery-keys#content-hash-rewrite) states which stores a start refuses and what a refused start leaves behind. The 0.5.0 entry of `CHANGELOG.md` also states the order in which consumers roll.
 
 ### Upgrading the chart from v0.4.0
 
@@ -1370,7 +1370,7 @@ This procedure applies to a clustered deployment whose store a v0.4.0 registry w
 
 #### How the upgrade works
 
-A registry pod over a store that a v0.4.0 registry wrote, with no record that the rewrite of stored content hashes has completed, exits at start in either signing mode. On 0.8.0 or later, the pod first checks the per-layer key migration of the 0.8.0 [rollback floor](#rollback-floor-for-per-layer-keys): it exits with `config.layer_keys_migration_required`, and its log names `podium-server layer-keys migrate`. Once the key migration has run, a pod over a store without the rewrite's record exits and names `sign-stored-rows` in its log. [Stores that need `sign-stored-rows` before a start](../../signing-and-attestation/registry/delivery-keys#stores-that-need-sign-stored-rows-before-a-start) states what such a start leaves behind. A serving render over an unmigrated store therefore starts no pod that serves or rewrites, and its rollout does not progress. A store that holds no manifest row records the rewrite at its first start.
+A registry pod over a store that a v0.4.0 registry wrote, with no record that the rewrite of stored content hashes has completed, exits at start in either signing mode. On 0.8.0 or later, the pod first checks the per-layer key migration of the 0.8.0 [rollback floor](#rollback-floor-for-per-layer-keys): it exits with `config.layer_keys_migration_required`, and its log names `podium-server layer-keys migrate`. Once the key migration has run, a pod over a store without the rewrite's record exits and names `sign-stored-rows` in its log. [Stores that need `sign-stored-rows` before a start](../../signing-and-attestation/registry/delivery-keys#content-hash-rewrite) states what such a start leaves behind. A serving render over an unmigrated store therefore starts no pod that serves or rewrites, and its rollout does not progress. A store that holds no manifest row records the rewrite at its first start.
 
 The rewrite requires every registry process on the previous release to be stopped first. The chart runs it as a Kubernetes Job while the Deployment is held at zero replicas, so no probe restarts the pass and no v0.4.0 pod writes beside it. The procedure runs the Job before any pod of this release starts, with signing on and with signing off. The Job runs `podium-server sign-stored-rows`, which performs the whole rewrite when the store holds no record of it, and records its completion. Registry pods that start afterwards find the record and skip the pass. On 0.8.0 or later, step 4 runs the Job a second time in the `layer-keys` mode, which runs `podium-server layer-keys migrate`, as a separate step after the rewrite.
 
@@ -1609,7 +1609,7 @@ A later upgrade runs `helm upgrade podium ./deploy/helm/podium -f podium-values.
 - A release whose changelog names a new stored-value migration follows this procedure again.
 - A release whose changelog names a rollback floor rolls with the default rolling update from a version at or above the floor. From a version below the floor, scale the Deployment to zero replicas before the upgrade, and pass neither `--rollback-on-failure` nor `--atomic`. [Rollback floor for the layer credential columns](#rollback-floor-for-the-layer-credential-columns) states the floor for 0.7.0, and [Rollback floor for per-layer keys](#rollback-floor-for-per-layer-keys) the floor for 0.8.0, whose rollback restores the upgrade's backup.
 
-Key rotation runs `sign-stored-rows` on a serving pod with `kubectl exec`, as [Rotating the signing key across replicas](../../signing-and-attestation/registry/delivery-keys#rotating-the-signing-key-across-replicas) shows. A rerun of the migration command after step 5 takes the same route, with a dry run first and its plan digest passed to the run:
+Key rotation runs `sign-stored-rows` on a serving pod with `kubectl exec`, as [Rotating the signing key across replicas](../../signing-and-attestation/registry/delivery-keys#rotate-the-key-across-helm-chart-replicas) shows. A rerun of the migration command after step 5 takes the same route, with a dry run first and its plan digest passed to the run:
 
 ```bash
 kubectl exec deployment/podium-podium -- /usr/local/bin/podium-server sign-stored-rows --include-unsigned --dry-run
@@ -1620,7 +1620,7 @@ Over the migrated store, the rerun rewrites no content hash. `--include-unsigned
 
 ### Upgrade a Docker Compose evaluation stack
 
-Signing off does not exempt the [Docker Compose evaluation stack](../modes/docker-compose#evaluating-with-docker-compose) from the stored-row migration of 0.5.0. Its store is Postgres, which a start does not rewrite, so a stack whose `postgres_data` volume holds rows a v0.4.0 registry wrote is refused at the upgraded registry's first start, as [Stores that need `sign-stored-rows` before a start](../../signing-and-attestation/registry/delivery-keys#stores-that-need-sign-stored-rows-before-a-start) describes.
+Signing off does not exempt the [Docker Compose evaluation stack](../modes/docker-compose#evaluating-with-docker-compose) from the stored-row migration of 0.5.0. Its store is Postgres, which a start does not rewrite, so a stack whose `postgres_data` volume holds rows a v0.4.0 registry wrote is refused at the upgraded registry's first start, as [Stores that need `sign-stored-rows` before a start](../../signing-and-attestation/registry/delivery-keys#content-hash-rewrite) describes.
 
 Upgrade such a stack by stopping the registry, rebuilding its image, running `sign-stored-rows` once through the registry service, and then starting the stack:
 

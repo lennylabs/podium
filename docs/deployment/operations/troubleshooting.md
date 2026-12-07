@@ -14,8 +14,8 @@ This page indexes registry problems by symptom and by error code, and links each
 |:--|:--|
 | The registry refuses to start and names `sign-stored-rows`. | [Delivery signing keys](../../signing-and-attestation/registry/delivery-keys#the-registry-refuses-to-start-and-names-sign-stored-rows) |
 | The registry refuses to start because the signing key would be generated under the process's home. | [Delivery signing keys](../../signing-and-attestation/registry/delivery-keys#the-registry-refuses-to-start-because-the-signing-key-would-be-generated-under-the-processs-home) |
-| Every row signed before a restart is refused after the key file went missing. | [Losing the signing key](../../signing-and-attestation/registry/delivery-keys#losing-the-signing-key) |
-| Rows are refused because the key file holds a different key from the one that signed them. | [Delivery signing keys](../../signing-and-attestation/registry/delivery-keys#the-key-file-is-present-but-is-not-the-key-that-signed-the-stored-rows) |
+| Every row signed before a restart is refused after the key file went missing. | [Losing the signing key](../../signing-and-attestation/registry/delivery-keys#lost-signing-key) |
+| Rows are refused because the key file holds a different key from the one that signed them. | [Delivery signing keys](../../signing-and-attestation/registry/delivery-keys#mismatched-key-file) |
 | A Helm migrate Job fails, times out, or exits with status 3. | [Recovering from a failed run](upgrade-notes#recovering-from-a-failed-run) |
 | A Helm migrate Job never completes on a service mesh. | [Service mesh sidecars](upgrade-notes#service-mesh-sidecars) |
 | A private Git layer stops cloning after an upgrade or a rollback. | [Upgrade notes for 0.7.0](upgrade-notes#rollback-floor-for-the-layer-credential-columns) |

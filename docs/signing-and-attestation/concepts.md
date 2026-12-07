@@ -1,12 +1,12 @@
 ---
-title: Basic concepts
+title: Signing concepts
 nav_order: 1
-description: "The general ideas behind signing and attestation, with no Podium settings: digests, signatures, key pairs and keyless signing, signer identities, Sigstore, trusted roots, attestations, bundles, and the none, warn, and require modes of a policy."
+description: "Defines the general terms of signing and attestation that the other pages use, from digests and keyless signing to Sigstore, bundles, and policy modes, without Podium settings."
 ---
 
-# Basic concepts
+# Signing concepts
 
-This page defines the general ideas that the rest of the section builds on, in the order in which each one depends on the previous. It names no Podium setting. Each term comes with what it proves and what it does not prove, because most mistakes with signatures come from reading a signature as a stronger claim than it is. [How Podium uses them](in-podium) maps these ideas onto the registry and its consumers.
+The terms below are general to signing and attestation and name no Podium setting, and each one lists what it proves and what it does not prove. [Signing paths and terms](in-podium) applies them to the registry and its consumers.
 
 ---
 
@@ -26,13 +26,13 @@ sha256:9f2c4b0e…e1
 A signature is a value that a private key computes over some bytes, usually over their digest. Anyone who holds the matching public key can check that the private key signed exactly those bytes.
 
 - **Proves:** a holder of the private key signed these bytes, and the bytes have not changed since.
-- **Does not prove:** who holds the key, whether the key was stolen, or whether the signed content is correct. The verifier has to know which public key to trust, and that knowledge comes from somewhere other than the signature.
+- **Does not prove:** who holds the key, whether the key was stolen, or whether the signed content is correct. The verifier learns which public key to trust from a source other than the signature.
 
 ## Key pairs and keyless signing
 
 With a **key pair**, the signer keeps a long-lived private key and distributes the public key to every verifier ahead of time. The signer protects the private key, rotates it, and tells verifiers when a key is retired. A verifier trusts whatever the key signs for as long as it lists the key.
 
-With **keyless signing**, the signer holds no long-lived key. For each signing run it creates a key pair, proves its identity to a certificate authority, and receives a short-lived certificate that binds the public key to that identity. It signs, and then discards the private key. A verifier trusts an identity rather than a key.
+With **keyless signing**, the signer holds no long-lived key. For each signing run it creates a key pair, proves its identity to a certificate authority, and receives a short-lived certificate that binds the public key to that identity. It signs, and then discards the private key. A verifier trusts the identity that the certificate names.
 
 - **Proves:** with a key pair, that the key holder signed. With keyless signing, that a party who could prove the identity in the certificate signed, at a time when the certificate was valid.
 - **Does not prove:** with a key pair, when the signature was made, because a key carries no clock. With keyless signing, anything about the identity provider's own security.
@@ -49,14 +49,14 @@ identity: https://github.com/acme/finance-skills/.github/workflows/podium-attest
 A certificate issued to a CI job also records facts about the run, such as the source repository, its numeric identifier, the owner, the branch or tag that started the run, and the commit.
 
 - **Proves:** the identity provider issued a token for this workflow, and the run's facts are the ones the provider reported.
-- **Does not prove:** that the run built the content from the repository its name suggests, unless the verifier checks the recorded repository and branch. A reusable workflow, which other repositories call, has one identity for every repository that calls it, so the repository and branch fields decide whose content a signature covers.
+- **Does not prove:** that the run built the content from the repository its name suggests, unless the verifier checks the recorded repository and branch. A reusable workflow, which other repositories call, has one identity for every repository that calls it, so the repository and branch fields determine whose content a signature covers.
 
 ## Sigstore
 
 Sigstore is a public service and a set of tools for keyless signing. A Sigstore **instance** has a certificate authority that issues the short-lived certificates, and usually a **transparency log**, an append-only public record of every signature it accepts. The log entry, or a signed timestamp from a timestamp authority of the instance, shows that the signature existed while the certificate was valid. The public instance that the Sigstore project runs is called *public-good*. GitHub runs a second instance for private repositories, which publishes no transparency log.
 
 - **Proves:** the certificate authority vouched for the identity, and the signature existed at the recorded time. A public log lets anyone see every signature made for an identity.
-- **Does not prove:** anything the identity provider got wrong. An instance is only as trustworthy as its certificate authority and the identity providers it accepts.
+- **Does not prove:** anything the identity provider got wrong. The assurance of an instance depends on its certificate authority and on the identity providers it accepts.
 
 ## Trusted root
 
@@ -81,7 +81,7 @@ An attestation is a signed statement about some digests. The statement format Po
 ```
 
 - **Proves:** the signer made the claim of the predicate type about exactly these subjects.
-- **Does not prove:** anything about bytes that are not listed, or any claim of another type. A signature over a build statement is no evidence that a review or a scan took place.
+- **Does not prove:** anything about bytes that are not listed, or any claim of another type. A signature over a build statement does not show that a review or a scan took place.
 
 ## Bundle
 
@@ -117,7 +117,7 @@ Digests of the files become the subjects of a signed statement, and a bundle car
 
 ## Policy and modes
 
-A policy tells a verifier whose signatures count for which content: a list of trusted signers, each an issuer and an identity with the repository and branch fields it must carry, or a public key. A policy also has a mode, which decides what happens when the check fails:
+A policy tells a verifier whose signatures count for which content: a list of trusted signers, each an issuer and an identity with the repository and branch fields it must carry, or a public key. A policy also has a mode, which sets what happens when the check fails:
 
 | Mode | Effect of a failed check |
 |:--|:--|
@@ -125,7 +125,7 @@ A policy tells a verifier whose signatures count for which content: a list of tr
 | `warn` | The check runs, and a failure is reported while the content is still delivered. |
 | `require` | The check runs, and a failure refuses the content. |
 
-`warn` exists for adoption. A deployment runs `warn` while it sets up signing and reads the reports, and moves to `require` once every report is clean.
+The `warn` mode is intended for adoption. A deployment runs `warn` while it sets up signing and reads the reports, and moves to `require` once every report is clean.
 
 - **Proves:** under `require`, delivered content passed the check against the signers the policy names.
-- **Does not prove:** anything under `warn` or `none`. A policy is also only as strict as its signer list: a signer entry that admits any repository admits any repository's signatures.
+- **Does not prove:** anything under `warn` or `none`. The strictness of a policy also depends on its signer list. A signer entry that admits any repository admits the signatures of any repository.
