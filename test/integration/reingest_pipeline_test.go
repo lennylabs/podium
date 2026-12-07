@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -32,6 +33,13 @@ func gitReingestRunner(st store.Store) server.ReingestRunner {
 // gitLayerRepo builds a tiny git repo containing one artifact and returns the
 // file:// URL the Git provider clones.
 func gitLayerRepo(t *testing.T, desc string) string {
+	return gitLayerRepoAt(t, "", desc)
+}
+
+// gitLayerRepoAt builds a tiny git repo containing one artifact, alpha, under
+// the slash-separated directory sub ("" for the repository root), and returns
+// the file:// URL the Git provider clones.
+func gitLayerRepoAt(t *testing.T, sub, desc string) string {
 	t.Helper()
 	dir := t.TempDir()
 	repo, err := git.PlainInit(dir, false)
@@ -39,14 +47,15 @@ func gitLayerRepo(t *testing.T, desc string) string {
 		t.Fatalf("PlainInit: %v", err)
 	}
 	wt, _ := repo.Worktree()
-	if err := os.MkdirAll(filepath.Join(dir, "alpha"), 0o755); err != nil {
+	rel := path.Join(sub, "alpha", "ARTIFACT.md")
+	if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, filepath.FromSlash(rel))), 0o755); err != nil {
 		t.Fatalf("mkdir: %v", err)
 	}
 	body := "---\ntype: agent\nversion: 1.0.0\ndescription: " + desc + "\nsensitivity: low\n---\n\nbody\n"
-	if err := os.WriteFile(filepath.Join(dir, "alpha", "ARTIFACT.md"), []byte(body), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, filepath.FromSlash(rel)), []byte(body), 0o644); err != nil {
 		t.Fatalf("write artifact: %v", err)
 	}
-	if _, err := wt.Add("alpha/ARTIFACT.md"); err != nil {
+	if _, err := wt.Add(rel); err != nil {
 		t.Fatalf("git add: %v", err)
 	}
 	if _, err := wt.Commit("init", &git.CommitOptions{
