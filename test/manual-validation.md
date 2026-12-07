@@ -23075,7 +23075,8 @@ rm -rf "$WORK"
 **Goal.** Validate the chart's stop and disruption settings on a four-node kind
 cluster under in-cluster traffic: the rendered PodDisruptionBudget, topology
 spread, grace period, shutdown variables, rolling-update strategy, and
-readiness probe; pods spread across the workers; a concurrent drain of two
+readiness probe; the placement of the pods under the spread preference; a
+concurrent drain of two
 workers that waits on the budget; and a rollout restart, an image upgrade, two
 node drains, and a pod deletion that fail no request over new connections or
 over kept-alive ones.
@@ -23111,10 +23112,10 @@ version.
    helm template podium deploy/helm/podium --set signing.secretName=sk > "$WORK/render2.yaml"
    cmp "$WORK/render1.yaml" "$WORK/render2.yaml" && echo "renders identical"
    grep -A3 '^kind: PodDisruptionBudget' "$WORK/render1.yaml" | head -n 1
-   grep -E 'maxUnavailable|maxSurge|terminationGracePeriodSeconds|whenUnsatisfiable|topologyKey' "$WORK/render1.yaml" | sed 's/^ *//'
+   grep -E 'maxUnavailable|maxSurge|terminationGracePeriodSeconds|whenUnsatisfiable|topologyKey|pod-template-hash' "$WORK/render1.yaml" | sed 's/^ *//'
    grep -A1 -E 'name: PODIUM_SHUTDOWN_(DRAIN_DELAY|TIMEOUT)$' "$WORK/render1.yaml" | grep value | sed 's/^ *//'
    sed -n '/readinessProbe:/,/resources:/p' "$WORK/render1.yaml" | grep -E 'periodSeconds|timeoutSeconds|failureThreshold' | sed 's/^ *//'
-   for s in 'shutdown.drainDelaySeconds=-1' 'shutdown.timeoutSeconds=0' 'extraEnv[0].name=PODIUM_SHUTDOWN_TIMEOUT' 'strategy.rollingUpdate.maxSurge=0'; do
+   for s in 'shutdown.drainDelaySeconds=-1' 'shutdown.drainDelaySeconds=3601' 'shutdown.timeoutSeconds=0' 'extraEnv[0].name=PODIUM_SHUTDOWN_TIMEOUT' 'strategy.rollingUpdate.maxSurge=0'; do
      helm template podium deploy/helm/podium --set signing.secretName=sk --set "$s" > /dev/null 2> "$WORK/guard.txt"
      echo "$s: exit $? $(grep -o 'execution error.*' "$WORK/guard.txt" | cut -c1-80)"
    done
@@ -23124,8 +23125,8 @@ version.
    **Expect.** `renders identical`, then `kind: PodDisruptionBudget`. The
    strategy and pod lines read `maxUnavailable: 1` (the budget),
    `maxSurge: 25%`, `maxUnavailable: 0`, `terminationGracePeriodSeconds: 80`,
-   `topologyKey: "kubernetes.io/hostname"`, and
-   `whenUnsatisfiable: ScheduleAnyway`. The variables read `value: "5s"` and
+   `topologyKey: "kubernetes.io/hostname"`,
+   `whenUnsatisfiable: ScheduleAnyway`, and `- pod-template-hash`. The variables read `value: "5s"` and
    `value: "15s"`, and the probe reads `periodSeconds: 5`, `timeoutSeconds: 3`,
    and `failureThreshold: 2`. Each guard line ends in `exit 1` with an
    execution error, and the single-replica render counts `0` budgets.
@@ -23197,8 +23198,10 @@ version.
    ```
 
    **Expect.** The install reports `STATUS: deployed`. Three pods are ready
-   (`true`) on three different workers, the budget line reads
-   `pdb max unavailable 1 allowed 1`, and the last line reads `80 0`.
+   (`true`), the budget line reads `pdb max unavailable 1 allowed 1`, and the
+   last line reads `80 0`. **Record** the node of each pod. The spread is a
+   scheduling preference, so pods on different workers are the usual result
+   and two pods on one worker is not a failure.
 
 5. Start two load pods on the control-plane node for the rest of the
    scenario, one that opens a new connection for each request and one that
