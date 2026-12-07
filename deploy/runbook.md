@@ -24,6 +24,12 @@ session to the older version, and the pin outlives read-only mode.
 After the registry leaves read-only mode, a consumer whose session
 loaded the artifact during the lag restarts `podium-mcp` or starts a
 new host session; no reset is needed.
+No change event is recorded while the primary is unreachable, because
+recording an event is a write. Open event streams stay open and
+deliver the events recorded before the outage. A registry that cannot
+read its record of events delays delivery and logs one line that
+starts with `change events: read the log`, and a stream that cannot
+fix its starting point is refused with `503 registry.unavailable`.
 
 **Mitigation.**
 1. Confirm the Postgres primary is unreachable; check infrastructure

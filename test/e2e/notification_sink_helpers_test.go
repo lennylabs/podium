@@ -64,6 +64,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -670,6 +671,7 @@ type eventStreamClient struct {
 // reader tolerant of added keys.
 type registryEventLine struct {
 	Event     string         `json:"event"`
+	ID        string         `json:"id"`
 	TraceID   string         `json:"trace_id"`
 	Timestamp string         `json:"timestamp"`
 	Actor     map[string]any `json:"actor"`
@@ -693,13 +695,30 @@ func openEventStream(t testing.TB, srv *serverProc, eventTypes ...string) *event
 // goroutine. The caller must call close, which t.Cleanup also enforces.
 func openEventStreamAs(t testing.TB, srv *serverProc, headers http.Header, eventTypes ...string) *eventStreamClient {
 	t.Helper()
+	return openEventStreamQuery(t, srv, headers, "", eventTypes...)
+}
+
+// openEventStreamAfter opens an anonymous stream that resumes after the
+// change event whose id is after (§7.6 Resume).
+func openEventStreamAfter(t testing.TB, srv *serverProc, after string, eventTypes ...string) *eventStreamClient {
+	t.Helper()
+	return openEventStreamQuery(t, srv, nil, after, eventTypes...)
+}
+
+// openEventStreamQuery opens GET /v1/events with the type filter and, when
+// after is set, the after parameter.
+func openEventStreamQuery(t testing.TB, srv *serverProc, headers http.Header, after string, eventTypes ...string) *eventStreamClient {
+	t.Helper()
 	url := srv.BaseURL + "/v1/events"
-	for i, et := range eventTypes {
-		sep := "&"
-		if i == 0 {
-			sep = "?"
-		}
-		url += sep + "type=" + et
+	params := make([]string, 0, len(eventTypes)+1)
+	for _, et := range eventTypes {
+		params = append(params, "type="+et)
+	}
+	if after != "" {
+		params = append(params, "after="+after)
+	}
+	if len(params) > 0 {
+		url += "?" + strings.Join(params, "&")
 	}
 	// A dedicated client with no overall timeout: the stream stays open until
 	// the test cancels it. The per-test deadline lives on the context.

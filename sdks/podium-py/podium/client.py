@@ -2059,12 +2059,20 @@ class Client:
         """
         return self._get("/v1/scope/preview", {})
 
-    def subscribe(self, event_types: list[str] | None = None):
+    def subscribe(self, event_types: list[str] | None = None, after: str | None = None):
         """Yield NDJSON events from /v1/events (spec §7.6).
 
-        Each yielded value is the parsed JSON body of one event. The
-        iterator runs until the underlying connection closes; callers
-        wrap it in a try/except to handle reconnects.
+        Each yielded value is the parsed JSON body of one line of the
+        stream, ``_heartbeat`` and ``_resync`` lines included. Each change
+        event carries an ``id``. The iterator runs until the underlying
+        connection closes, and the SDK does not reconnect: a caller resumes
+        by calling ``subscribe`` again with ``after`` set to the ``id`` of
+        the last event it received. A ``_resync`` line means events after
+        that ``id`` can be missing, so the caller re-reads the state it
+        follows.
+
+        spec: §7.6 (Resume) — ``after`` is sent as the ``after`` query
+        parameter.
 
         spec: §7.6 — the documented call form passes the event-type list
         positionally (`client.subscribe(["artifact.published", ...])`).
@@ -2078,6 +2086,8 @@ class Client:
         # Repeated key form: ?type=a&type=b. doseq expands the list so each
         # event type becomes its own type= pair the server can read.
         params = [("type", t) for t in (event_types or [])]
+        if after is not None:
+            params.append(("after", after))
         url = self.registry + "/v1/events"
         if params:
             url = url + "?" + urllib.parse.urlencode(params)

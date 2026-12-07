@@ -1921,6 +1921,7 @@ func run(ctx context.Context, stop func()) error {
 	}
 
 	srv := server.New(registry, bootOpts...)
+	drain.setOnStop(endEventStreamsOnStop(srv, writers))
 
 	// §7.3.1 layer-management endpoint: mounted alongside the meta-
 	// tools so admin operators can register/list/unregister layers
@@ -2206,6 +2207,9 @@ func run(ctx context.Context, stop func()) error {
 	startOverlapSweep(writersCtx, cfg.semanticOverlap, st, registry, writers)
 	startWebhookDispatcher(writersCtx, webhookWorker, writers)
 	finalUsageFlush := startUsageCounts(writersCtx, cfg.usage, st, usageCounter, clock.Real{}, writers)
+	// §7.6: every replica runs the change-event retention sweep; it deletes
+	// a prefix of the log, so concurrent sweeps agree.
+	startChangeEventRetention(writersCtx, cfg.changeEvents, st, writers)
 	defer finalUsageFlush()
 
 	// §8.6 local chain-head anchoring: with PODIUM_AUDIT_ANCHOR_INTERVAL_SECONDS
@@ -2681,6 +2685,9 @@ type Config struct {
 	// PODIUM_USAGE_FLUSH_INTERVAL, PODIUM_USAGE_RETENTION_DAYS, and
 	// PODIUM_USAGE_MAX_CLIENT_KEYS.
 	usage usageConfig
+	// changeEvents is the §7.6 change-event log configuration from
+	// PODIUM_CHANGE_EVENT_POLL_INTERVAL and PODIUM_CHANGE_EVENT_RETENTION.
+	changeEvents changeEventConfig
 	// auditVolume is the §4.7.8 audit-volume flush configuration from
 	// PODIUM_AUDIT_VOLUME_FLUSH_INTERVAL.
 	auditVolume auditVolumeConfig
@@ -2951,7 +2958,7 @@ func (c *Config) Settings() []Setting {
 		{"cohere_api_key", redact(c.cohereAPIKey), source("cohere_api_key", "COHERE_API_KEY")},
 		{"ollama_url", c.ollamaURL, source("ollama_url", "PODIUM_OLLAMA_URL")},
 		{"pii_redaction.enabled", boolStr(c.piiRedaction.Active()), source("pii_redaction.enabled", "PODIUM_PII_REDACTION")},
-	}, append(append(c.usage.settings(), c.auditVolume.settings()...), c.attestationSettings(source)...)...)
+	}, append(append(append(c.usage.settings(), c.changeEvents.settings()...), c.auditVolume.settings()...), c.attestationSettings(source)...)...)
 }
 
 // settingName names the setting a value came from for a refusal message:
@@ -3213,6 +3220,7 @@ func LoadConfig() *Config {
 		// warning naming the variable, as the other PODIUM_LINT_* values do.
 		semanticOverlap: lint.SemanticConfigFromEnv(envValue, log.Printf),
 		usage:           usageConfigFromEnv(envValue),
+		changeEvents:    changeEventConfigFromEnv(envValue),
 		auditVolume:     auditVolumeConfigFromEnv(envValue),
 		shutdown:        shutdownConfigFromEnv(envValue),
 		replicaName:     replicaNameFromEnv(envValue),
@@ -3491,6 +3499,7 @@ func (c *Config) SettingErrors() []error {
 	}
 	errs = append(errs, c.clientFloor.errs()...)
 	errs = append(errs, c.usage.errs()...)
+	errs = append(errs, c.changeEvents.errs()...)
 	if c.auditVolume.setting.err != nil {
 		errs = append(errs, c.auditVolume.setting.err)
 	}
@@ -3651,6 +3660,9 @@ func (c *Config) validate() error {
 	}
 	if c.usage.err != nil {
 		return c.usage.err
+	}
+	if c.changeEvents.err != nil {
+		return c.changeEvents.err
 	}
 	if c.auditVolume.setting.err != nil {
 		return c.auditVolume.setting.err
@@ -3885,6 +3897,9 @@ func bootstrapOptions(c *Config, objStore objectstore.Provider) []server.Option 
 		out = append(out, server.WithPublicMode(), server.WithOperatorToken(c.operatorToken))
 	}
 	out = append(out, server.WithUsageRetentionDays(c.usage.retentionDays),
+		// §7.6: how often this replica reads the change-event log for the
+		// events other replicas recorded.
+		server.WithChangeEventPollInterval(c.changeEvents.pollInterval),
 		// §7.2.1: every meta-tool and admin route reads its body under
 		// PODIUM_REQUEST_MAX_BODY_BYTES; the SCIM receiver keeps its own.
 		server.WithMaxRequestBodyBytes(c.requestMaxBody.bytes))

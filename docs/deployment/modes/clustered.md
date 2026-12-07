@@ -38,6 +38,7 @@ The governance features below run on a clustered deployment. Each of them also r
 | [Multi-tenancy and quotas](#multi-tenancy-and-quotas) | Per-tenant layer lists, admin grants, audit streams, and quotas. |
 | [Visibility against a verified identity](#visibility-against-a-verified-identity) | Layer visibility evaluated against a verified caller on every call. |
 | [Audit across replicas](#audit-across-replicas) | A hash-chained audit stream from every replica, delivered to the destinations each replica lists. |
+| [Change events across replicas](#change-events-across-replicas) | Every replica delivers every replica's change events, and a subscriber resumes on any replica after a reconnect. |
 | [Freeze windows](#freeze-windows) | Ingest rejected during declared critical periods, with a two-approver override. |
 | [Signing](#signing) | Every replica signs at ingest under one key mounted from one Secret. |
 | [SCIM 2.0](#scim-20) | Group membership pushed from the IdP for layer visibility to reference. |
@@ -85,6 +86,12 @@ Chain verification depends on whether the list includes a file destination:
 
 Each registry audit record carries a `tenant` attribute naming the org whose audit stream it belongs to, and a SIEM separates the per-tenant streams by filtering on it. The following records carry no tenant: records that describe the registry as a whole, operator `tenant.managed` records, records of requests that resolve to no provisioned tenant, and records written before the attribute existed.
 
+### Change events across replicas
+
+The registry records each change event in the Postgres store, and every replica delivers the [events stream](../../reference/http-api#events-stream) from that record. A `podium sync --watch` or an SDK subscriber that reaches any replica through the load balancer receives the events of every replica, in the order the store recorded them. A replica delivers the events it records itself at once, and reads the events of other replicas every `PODIUM_CHANGE_EVENT_POLL_INTERVAL`, one second by default.
+
+Each event carries an `id`. A subscriber that reconnects, for example because a rolling restart stopped its replica, passes the last `id` it received and resumes on whichever replica the load balancer picks. `podium sync --watch` does this on its own. The registry keeps each event for `PODIUM_CHANGE_EVENT_RETENTION`, 24 hours by default, and a subscriber that resumes after an event it no longer keeps receives a `_resync` line and re-reads the state it follows. [Change events](../../reference/configuration#change-events) lists both settings.
+
 ### Background work across replicas
 
 Every replica runs the registry's background passes against the one metadata store. Each pass either claims its work in the store or produces the same result however many replicas run it, and the audit event of one piece of work is recorded once, by the replica that did it.
@@ -92,7 +99,7 @@ Every replica runs the registry's background passes against the one metadata sto
 - **Store retention sweep.** The sweep that purges expired deprecated versions, unregistered layers, and removed artifacts runs once per `PODIUM_STORE_RETENTION_INTERVAL_SECONDS` for the deployment. Each replica tries to claim the sweep at its start and every tenth of the interval, and the replica whose claim succeeds runs it and records its `layer.purge_deferred` events. A sweep starts between one interval and 1.1 intervals after the previous one while any replica runs. A restarted replica sweeps at its start only when one interval has passed since the last sweep. The `background_passes` table records the start of the last claimed sweep and the replica that claimed it. The replica's name is `PODIUM_REPLICA_NAME` when it is set, and otherwise its host name and an identifier the process generates at its start. The name is stored in the metadata store and written to the log at each claim, so set `PODIUM_REPLICA_NAME` where host names carry personal or internal names.
 - **Vector outbox lag.** The lagging state of the outbox is one value in the `deployment_flags` table. A replica writes it only when the state it computes differs from the stored one, and the replica whose write changes it to lagging records `vector.outbox_lagging`, so one backlog records one event. Give every replica the same `PODIUM_VECTOR_OUTBOX_LAG_DEPTH` and `PODIUM_VECTOR_OUTBOX_LAG_AGE_SECONDS`: replicas whose thresholds differ disagree about the state and change it at their passes, and each change to lagging records an event, which also happens while a rolling change of the thresholds is under way.
 - **Usage flush.** Each replica adds its own buffered usage counts to the stored totals. Adding is commutative, so the totals cover every replica.
-- **Passes that every replica runs.** The usage retention, the vector outbox drain, the vector re-key drain, the semantic overlap sweep, and the start-time passes run on each replica. Their writes apply only while the state they read still holds, so a second run changes nothing and records nothing.
+- **Passes that every replica runs.** The usage retention, the change-event retention sweep, the vector outbox drain, the vector re-key drain, the semantic overlap sweep, and the start-time passes run on each replica. Their writes apply only while the state they read still holds, so a second run changes nothing and records nothing.
 - **Per-replica state.** Audit retention, chain-head anchoring, and verification act on each replica's own audit file, and the read-only probe tracks each replica's own mode, so each replica records its own events for them.
 
 A claim takes its time from the metadata store's clock: the database server's clock on Postgres, and on SQLite the clock of the host that runs every process of the store. The replicas' own clocks, and any skew between them, play no part in the claim. When the store's clock moves back, a start recorded before the move holds the sweep back for at most one interval.
@@ -119,6 +126,8 @@ The registry keeps outbound webhook receivers, their pending deliveries, and the
 
 `podium admin erase --salt <tenant-salt> <user-id>` performs the erasure. It unregisters the user's user-defined layers and redacts the user's identity in the audit records of the tenant the request acts in, behind a `redacted-<sha256(user_id+salt)>` tombstone. It returns the purged layer ids plus the count of redacted audit events.
 
+The same erasure replaces the user's identity in the change events the registry keeps in the store for the tenant and removes their groups, matching the user ID and the identities the audit records pair with it. Every replica then serves the replaced value, because the events live in the store.
+
 What the erase rewrites depends on the destination list of the replica that serves the request:
 
 - When that replica's list names a file destination, the erase rewrites that file.
@@ -130,7 +139,9 @@ In both cases, every destination of that replica's stream receives `user.erased`
 
 A replica that receives SIGTERM or SIGINT keeps serving for `PODIUM_SHUTDOWN_DRAIN_DELAY`, 5 seconds by default, while `/readyz` answers `503` with `mode: not_ready` and every response carries `Connection: close`. Only when the delay ends does it stop accepting connections and drain its requests in flight for up to `PODIUM_SHUTDOWN_TIMEOUT`. A load balancer that checks `/readyz` takes the replica out of rotation during the delay when its check interval times its failure threshold is shorter than the delay. For example, HAProxy with `option httpchk GET /readyz`, `inter 1s`, and `fall 2` marks a stopping replica down within 2 seconds. Give each check a timeout longer than 2 seconds, which is the registry's bound on its dependency probes. Raise the drain delay when the load balancer needs longer. On Kubernetes, a pod's endpoint is removed when the pod begins terminating, and the drain delay covers the time that removal takes to reach every node and load balancer. [Stopping and rolling out](helm-chart#stopping-and-rolling-out) gives the chart's settings.
 
-A rolling restart or a rolling upgrade that stops one replica at a time behind such a load balancer refuses no connection. A request can still fail on the stopping replica in two cases: a request still running when the drain reaches `PODIUM_SHUTDOWN_TIMEOUT`, such as an open `/v1/events` stream, and a request a client sends on a kept-alive connection that carried nothing during the delay at the moment the registry closes it. HTTP clients resend such a request on a new connection when it is idempotent, as `GET` and `HEAD` requests are.
+A rolling restart or a rolling upgrade that stops one replica at a time behind such a load balancer refuses no connection. A request can still fail on the stopping replica in two cases: a request still running when the drain reaches `PODIUM_SHUTDOWN_TIMEOUT`, and a request a client sends on a kept-alive connection that carried nothing during the delay at the moment the registry closes it. HTTP clients resend such a request on a new connection when it is idempotent, as `GET` and `HEAD` requests are.
+
+A stopping replica ends its open change-event streams when its drain delay begins and refuses new ones with `503`, so `podium sync --watch` and other subscribers reconnect through the load balancer to another replica and resume after the last event they received. [Change events across replicas](#change-events-across-replicas) describes the resume.
 
 ### Session pins across replicas
 

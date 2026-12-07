@@ -433,7 +433,7 @@ func (p *Postgres) applySchema() error {
 // tables, their additive columns, their indexes, and their row-level
 // security.
 func applySharedSchema(ctx context.Context, ex execContexter) error {
-	for _, stmt := range sharedTableStmts {
+	for _, stmt := range append(append([]string{}, sharedTableStmts...), pgChangeEventTables...) {
 		if _, err := ex.ExecContext(ctx, stmt); err != nil {
 			return fmt.Errorf("schema: %w (statement: %s)", err, stmt)
 		}
@@ -444,7 +444,7 @@ func applySharedSchema(ctx context.Context, ex execContexter) error {
 	if err := applyAdditivePostgresCtx(ctx, ex); err != nil {
 		return err
 	}
-	for _, stmts := range [][]string{sharedIndexStmts, rlsStmts, pgVectorRekeyRLS, webhookRLSStmts} {
+	for _, stmts := range [][]string{sharedIndexStmts, rlsStmts, pgVectorRekeyRLS, pgChangeEventIndexes, pgChangeEventRLS, webhookRLSStmts} {
 		for _, stmt := range stmts {
 			if _, err := ex.ExecContext(ctx, stmt); err != nil {
 				return fmt.Errorf("schema: %w (statement: %s)", err, stmt)
@@ -651,7 +651,7 @@ func (p *Postgres) ResetForTest(ctx context.Context) error {
 		}
 	}
 	if _, err := p.db.ExecContext(ctx,
-		`TRUNCATE public.tenants, public.vector_pending, public.vector_rekey, public.data_migrations, public.webhook_events, public.webhook_deliveries RESTART IDENTITY`); err != nil {
+		`TRUNCATE public.tenants, public.vector_pending, public.vector_rekey, public.data_migrations, public.change_events, public.change_event_floor, public.webhook_events, public.webhook_deliveries RESTART IDENTITY`); err != nil {
 		return err
 	}
 	p.mu.Lock()

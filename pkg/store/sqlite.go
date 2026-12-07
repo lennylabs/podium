@@ -236,6 +236,9 @@ func (s *SQLite) applySchema() error {
 	// delivery records.
 	tableStmts = append(tableStmts, webhookReceiverTable("INTEGER", "0"))
 	tableStmts = append(tableStmts, webhookRecordTables("", "BLOB")...)
+	// Spec: §7.6 (Change-event stream) — the change-event log.
+	tableStmts = append(tableStmts, sqliteChangeEventTables...)
+	indexStmts = append(indexStmts, sqliteChangeEventIndexes...)
 	for _, sql := range tableStmts {
 		if _, err := s.db.Exec(sql); err != nil {
 			return fmt.Errorf("schema: %w (statement: %s)", err, sql)

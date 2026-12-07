@@ -1,6 +1,8 @@
 package e2e
 
 import (
+	"fmt"
+	"net"
 	"os"
 	"strings"
 	"testing"
@@ -41,11 +43,21 @@ func TestShutdownTimeout_StartupRefusesBadValues(t *testing.T) {
 // Spec: §13.12 (PODIUM_SHUTDOWN_TIMEOUT) — through the binary, a registry
 // stopped while a request is still open stops waiting for the drain at the
 // deadline and logs the method and path of the request still in flight, here
-// an open GET /v1/events stream, and no part of its query string.
+// a bulk load whose body the client has not finished sending, and no part of
+// its query string. A change-event stream no longer serves as the open
+// request, because the registry ends it when the stop begins (§7.6 Stop).
 func TestShutdownTimeout_DrainLogsRequestsStillInFlight(t *testing.T) {
 	t.Parallel()
 	srv := startServerArgs(t, []string{"HOME=" + t.TempDir(), "PODIUM_SHUTDOWN_TIMEOUT=1s"}, "serve", "--standalone")
-	stream := openEventStreamAs(t, srv, nil, "artifact.published")
+	conn, err := net.Dial("tcp", strings.TrimPrefix(srv.BaseURL, "http://"))
+	if err != nil {
+		t.Fatalf("dial the server: %v", err)
+	}
+	defer func() { _ = conn.Close() }()
+	if _, err := fmt.Fprintf(conn, "POST /v1/artifacts:batchLoad?note=secret-query HTTP/1.1\r\nHost: registry\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{"); err != nil {
+		t.Fatalf("send the partial request: %v", err)
+	}
+	time.Sleep(200 * time.Millisecond) // the handler is reading the body
 
 	start := time.Now()
 	if err := srv.cmd.Process.Signal(os.Interrupt); err != nil {
@@ -56,16 +68,15 @@ func TestShutdownTimeout_DrainLogsRequestsStillInFlight(t *testing.T) {
 	case <-time.After(20 * time.Second):
 		t.Fatalf("the server did not stop after the shutdown deadline\nlog:\n%s", srv.log())
 	}
-	stream.close()
 	if took := time.Since(start); took < time.Second {
 		t.Errorf("the server stopped after %s, before the 1s deadline, with a request open", took)
 	}
 	log := srv.log()
-	want := "shutdown: stopped waiting at the PODIUM_SHUTDOWN_TIMEOUT deadline for requests still in flight: GET /v1/events"
+	want := "shutdown: stopped waiting at the PODIUM_SHUTDOWN_TIMEOUT deadline for requests still in flight: POST /v1/artifacts:batchLoad"
 	if !strings.Contains(log, want) {
 		t.Errorf("log does not name the request still in flight\nwant %q\nlog:\n%s", want, log)
 	}
-	if strings.Contains(log, "artifact.published") {
+	if strings.Contains(log, "secret-query") {
 		t.Errorf("log holds the request's query string:\n%s", log)
 	}
 }

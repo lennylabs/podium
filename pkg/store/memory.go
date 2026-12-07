@@ -12,6 +12,9 @@ import (
 // Memory is an in-memory Store implementation used by tests and
 // standalone bootstrapping. Production code uses SQLite or Postgres.
 type Memory struct {
+	// changeEvents is the §7.6 change-event log, guarded by its own mutex.
+	changeEvents memChangeEvents
+
 	mu      sync.Mutex
 	tenants map[string]Tenant
 	// manifests is keyed by the per-layer key of a row (manifestKey).

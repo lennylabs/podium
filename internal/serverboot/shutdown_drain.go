@@ -93,6 +93,18 @@ type drainer struct {
 	// signal.Notify and os.Exit.
 	notify func(chan<- os.Signal)
 	exit   func(int)
+	// onStop runs when the drain delay begins, or at the signal when the
+	// shutdown begins there; the registry ends its change-event streams in
+	// it. mu guards it, because the registry sets it after the drainer
+	// starts watching for the signal.
+	onStop func()
+}
+
+// setOnStop sets the function the drainer runs when the drain delay begins.
+func (d *drainer) setOnStop(fn func()) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.onStop = fn
 }
 
 // lifecycle returns the context the registry runs under and the release
@@ -124,9 +136,18 @@ func (d *drainer) watch(sig, life context.Context, done <-chan struct{}, cancel 
 	d.mu.Lock()
 	drain := d.armed && d.delay > 0
 	d.active.Store(drain)
+	onStop := d.onStop
 	d.mu.Unlock()
 	d.escapeOnSecondSignal(done)
 	stop()
+	// Spec: §7.6 (Stop), §13.12 (Shutdown) — the change-event streams end
+	// when the delay begins, so their subscribers move to another replica
+	// while this one still serves; with no delay that is the signal. It runs
+	// after the escape is armed, so a second signal ends the process even
+	// if onStop were slow.
+	if onStop != nil {
+		onStop()
+	}
 	if !drain {
 		cancel()
 		return
