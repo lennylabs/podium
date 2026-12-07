@@ -9,6 +9,8 @@ package e2e
 
 import (
 	"context"
+	"database/sql"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -27,6 +29,14 @@ import (
 func ceReplicas(t *testing.T) (a, b *serverProc, layerRoot string) {
 	t.Helper()
 	shared := t.TempDir()
+	return ceStart(t, []string{"PODIUM_SQLITE_PATH=" + filepath.Join(shared, "podium.db")}, "serve", "--standalone")
+}
+
+// ceStart starts two registries with storeEnv selecting their shared store and
+// one registry.yaml that declares the public local layer "team".
+func ceStart(t *testing.T, storeEnv []string, args ...string) (a, b *serverProc, layerRoot string) {
+	t.Helper()
+	shared := t.TempDir()
 	layerRoot = writeRegistry(t, map[string]string{"first/ARTIFACT.md": agentArtifact("first artifact")})
 	cfg := "registry:\n  layers:\n    - id: team\n      source:\n        local:\n          path: " + layerRoot +
 		"\n      visibility:\n        public: true\n"
@@ -35,18 +45,42 @@ func ceReplicas(t *testing.T) (a, b *serverProc, layerRoot string) {
 		t.Fatalf("write registry.yaml: %v", err)
 	}
 	env := func() []string {
-		return []string{
+		return append([]string{
 			"HOME=" + t.TempDir(),
 			"PODIUM_CONFIG_FILE=" + cfgPath,
-			"PODIUM_SQLITE_PATH=" + filepath.Join(shared, "podium.db"),
 			"PODIUM_SIGN=none",
+			"PODIUM_NO_EMBEDDINGS=true",
 			"PODIUM_INGEST_OFFLINE=true",
 			"PODIUM_CHANGE_EVENT_POLL_INTERVAL=200ms",
-		}
+		}, storeEnv...)
 	}
-	a = startServerArgs(t, env(), "serve", "--standalone")
-	b = startServerArgs(t, env(), "serve", "--standalone")
+	a = startServerArgs(t, env(), args...)
+	b = startServerArgs(t, env(), args...)
 	return a, b, layerRoot
+}
+
+// cePostgres creates a database of its own on the server PODIUM_POSTGRES_DSN
+// names, so no other test's events share its log, and drops it at the end.
+// It skips the test when no Postgres is configured or reachable.
+func cePostgres(t *testing.T) string {
+	t.Helper()
+	dsn := ruSkipIfNoPostgres(t)
+	u, err := url.Parse(dsn)
+	if err != nil {
+		t.Skipf("PODIUM_POSTGRES_DSN is not a URL: %v", err)
+	}
+	db, err := sql.Open("postgres", dsn)
+	if err != nil {
+		t.Fatalf("open postgres: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	name := fmt.Sprintf("podium_e2e_events_%d", time.Now().UnixNano())
+	if _, err := db.Exec("CREATE DATABASE " + name); err != nil {
+		t.Skipf("create a database for the test: %v", err)
+	}
+	t.Cleanup(func() { _, _ = db.Exec("DROP DATABASE IF EXISTS " + name + " WITH (FORCE)") })
+	u.Path = "/" + name
+	return u.String()
 }
 
 // ceAddAndReingest writes a new artifact into the layer and reingests it
@@ -245,4 +279,26 @@ func TestChangeEvents_SettingsThroughTheBinary(t *testing.T) {
 	for _, want := range []string{"change_events.poll_interval", "change_events.retention", "2h0m0s", "PODIUM_CHANGE_EVENT_RETENTION"} {
 		cliContains(t, out.Stdout, want, "config show settings")
 	}
+}
+
+// Spec: §7.6 (Change-event stream, Resume), §11 — two registry processes on
+// one Postgres store deliver each other's events under one id, and a stream
+// resumes on the other process after that id.
+func TestChangeEvents_ReplicasShareTheLogOnPostgres(t *testing.T) {
+	dsn := cePostgres(t)
+	a, b, root := ceStart(t, []string{"PODIUM_REGISTRY_STORE=postgres", "PODIUM_POSTGRES_DSN=" + dsn}, "serve", "--strict")
+	onA := openEventStreamAs(t, a, nil, "artifact.published")
+	onB := openEventStreamAs(t, b, nil, "artifact.published")
+
+	ceAddAndReingest(t, a, root, "second")
+	fromA := ceWantPublished(t, "subscriber on A", onA, "second")
+	fromB := ceWantPublished(t, "subscriber on B", onB, "second")
+	if fromA.ID == "" || fromA.ID != fromB.ID {
+		t.Fatalf("ids A=%q B=%q, want one id on both processes\nlog A:\n%s\nlog B:\n%s", fromA.ID, fromB.ID, a.log(), b.log())
+	}
+	onA.close()
+
+	ceAddAndReingest(t, b, root, "third")
+	resumed := openEventStreamAfter(t, a, fromA.ID, "artifact.published")
+	ceWantPublished(t, "resumed stream on A", resumed, "third")
 }
