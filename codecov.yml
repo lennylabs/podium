@@ -1,5 +1,6 @@
 # Codecov reports coverage through its status checks only. The checks
-# (codecov/patch and the project check) keep their default targets; the
-# pull-request comment is turned off because every push re-posted it and
-# the checks already carry the same result.
+# (codecov/patch and the project check) keep their default targets. The
+# pull-request comment is turned off because every push updated it and sent
+# a notification, and the checks carry the pass or fail result that the merge
+# rule needs.
 comment: false

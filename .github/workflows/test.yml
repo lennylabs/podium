@@ -14,7 +14,7 @@ on:
 
 permissions:
   contents: read
-  # codecov-action@v5 uses GitHub Actions OIDC to authenticate with
+  # codecov-action@v7 uses GitHub Actions OIDC to authenticate with
   # the Codecov GitHub App. Without id-token: write, the upload
   # silently falls back to a tokenless rate-limited path and the
   # badge stays empty.
