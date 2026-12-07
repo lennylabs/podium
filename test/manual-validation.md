@@ -23661,8 +23661,9 @@ through `SSL_CERT_FILE`. The scenario runs for about 15 minutes.
     start a 8717
     ```
 
-    **Expect.** Right after A stops, the count still equals `before`: the
-    stop sent no batch early. The wait then prints one more than `before`,
+    **Expect.** A stops after its drain delay, 5 seconds by default on a
+    Postgres store, and the following shutdown. Right after A stops, the
+    count still equals `before`: the stop sent no batch early. The wait then prints one more than `before`,
     from B or C at the window's close time, about 20 seconds after the
     reingest.
 
