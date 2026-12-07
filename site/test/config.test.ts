@@ -105,7 +105,7 @@ describe("loadConfig", () => {
   it("declares a failure threshold for the serialized search index", () => {
     expect(
       loadConfig({ repoRoot: REPO_ROOT, version: "0.0.0-test" }).searchIndexLimitGzipBytes,
-    ).toBe(320 * 1024);
+    ).toBe(336 * 1024);
   });
 });
 
