@@ -194,6 +194,13 @@ func TestRun_DrainDelayKeepsServingOutOfRotation(t *testing.T) {
 		}
 		late <- err
 	}()
+	// The watcher handles the signal on its own goroutine; wait for its log
+	// line, which it writes once /readyz already answers not_ready.
+	for deadline := time.Now().Add(time.Second); !strings.Contains(h.logs.String(), "podium-server draining for"); time.Sleep(2 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the drain did not start")
+		}
+	}
 
 	for i := 0; i < 3; i++ {
 		status, conn, mode, err := h.get("/readyz")

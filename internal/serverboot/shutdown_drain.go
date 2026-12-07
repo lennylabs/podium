@@ -119,14 +119,14 @@ func (d *drainer) watch(sig, life context.Context, done <-chan struct{}, cancel 
 	case <-done:
 		return
 	}
-	// The escape registers before stop removes the first handler, so no
-	// second signal falls between the two.
-	d.escapeOnSecondSignal(done)
-	stop()
+	// /readyz drops first. The escape then registers before stop removes the
+	// first handler, so no second signal falls between the two.
 	d.mu.Lock()
 	drain := d.armed && d.delay > 0
 	d.active.Store(drain)
 	d.mu.Unlock()
+	d.escapeOnSecondSignal(done)
+	stop()
 	if !drain {
 		cancel()
 		return
