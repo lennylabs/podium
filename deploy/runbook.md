@@ -134,17 +134,42 @@ restarting.
 ## IdP outage
 
 **Detection.** OIDC discovery requests fail; new `podium login`
-sessions stall.
+sessions stall. Under `oidc-jwt`, authenticated callers start seeing
+public visibility only, and `auth.untrusted_token` refusals appear for
+tokens signed under a key the registry has not fetched.
 
-**Impact.** Existing tokens continue to work until expiry (15 min
-default). Refresh fails on expired tokens; new logins fail.
+**Impact.** Under `oidc-jwt`, each replica keeps verifying tokens
+against its cached JWKS until the cached set is older than
+`jwks_cache_ttl_seconds` plus `jwks_stale_grace_seconds`, which is 10
+minutes after that replica's last successful fetch at the defaults.
+From then on, every request that carries a token is anonymous and sees
+public visibility only, until a refresh succeeds. Each replica caches
+its own set, so replicas cross the bound at different times. Until
+then, a token whose `kid` is absent from the cached set is rejected
+with `auth.untrusted_token`. A registry that starts while the discovery
+document or the JWKS is unreachable fails to start. New logins fail,
+and refreshes of expired tokens fail. Under `trusted-headers` the
+registry fetches no JWKS, and the outage reaches callers through the
+gateway that authenticates them.
 
 **Mitigation.**
 1. Confirm the IdP outage with the provider.
-2. Recommend users keep their current sessions running.
-3. For `injected-session-token` runtimes: the runtime's own token
+2. Do not restart, roll, or scale up registry replicas until the IdP
+   is reachable: a replica that starts during the outage fails to
+   start, and a replica that stops gives up its cached JWKS. Raising
+   `PODIUM_OAUTH_JWKS_STALE_GRACE_SECONDS` takes a restart, so it
+   lengthens the window only for a later outage.
+3. Recommend users keep their current sessions running, and tell them
+   that authenticated content is unavailable once the grace runs out.
+4. For `injected-session-token` runtimes: the runtime's own token
    issuance path runs independently of the user-facing IdP; managed
    workflows continue.
+5. Once the IdP is back, the first request on each replica refreshes
+   its JWKS and callers are authenticated again. No registry-side
+   action is needed.
+
+See [Issuer outages](../docs/deployment/identity/oidc/index.md#issuer-outages)
+for the refresh, backoff, and grace behavior.
 
 ## Full-disk on registry node
 
@@ -178,9 +203,20 @@ registry's local disk pressure affects logs and the WAL.
 **Impact.** Search latency degrades; other endpoints unaffected.
 
 **Mitigation.**
-1. Identify the calling client via audit.
-2. Apply per-tenant quota (`quota.search_qps_quota`).
-3. Increase replica count.
+1. Identify the calling client and its tenant via audit
+   (`artifacts.searched` events).
+2. Apply a per-tenant search QPS limit with
+   `podium admin tenant update <id> --search-qps N`, or set the
+   deployment default `PODIUM_QUOTA_SEARCH_QPS`. Each replica enforces
+   the limit on the requests it serves, so with N replicas a tenant can
+   reach up to N times the limit; set the per-replica value
+   accordingly. Requests over the limit are refused with
+   `quota.search_qps_exceeded`.
+3. To cap one client's rate across the whole deployment, rate-limit it
+   at the gateway or ingress in front of the replicas.
+4. Increase the replica count to absorb load that the limits admit.
+   More replicas also raise the rate each tenant can reach under its
+   per-replica limit.
 
 ## Signature verification failure storm
 

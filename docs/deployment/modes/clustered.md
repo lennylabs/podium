@@ -49,7 +49,21 @@ The governance features below run on a clustered deployment. Each of them also r
 
 The tenant boundary is the org. Each tenant has its own layer list, admin grants, audit stream, and quotas. A registry started with `PODIUM_MULTI_TENANT=true` and an identity provider the registry verifies routes each request to the tenant its organization names. Without `PODIUM_MULTI_TENANT`, the registry serves one tenant, the `default` org. [Tenants and admins](../identity/tenants) covers both modes and provisioning.
 
-Quotas are per-tenant limits on storage, search QPS, materialization rate, and audit volume. Search QPS, materialization rate, and audit volume are charged to the tenant each request resolves to. Requests that resolve to no tenant share one set of budgets at the deployment defaults.
+Quotas are per-tenant limits on storage, search QPS, materialization rate, and audit volume. Search QPS, materialization rate, and audit volume are charged to the tenant each request resolves to. Requests that resolve to no tenant share one search QPS budget and one materialization rate budget at the deployment defaults, and their audit events count against no tenant.
+
+#### Quotas across replicas
+
+The search QPS and materialization rate limits are counted in requests per second and enforced by each replica on the requests it serves. Each replica keeps its own allowance per tenant, which holds up to one second of the limit and refills at the limit. A restart starts the allowance full.
+
+- A deployment of N replicas admits up to N times each configured rate, and up to N times the burst, for a tenant whose requests reach every replica. A tenant whose requests a load balancer sends to one replica is admitted at the configured rate.
+- To give a tenant a deployment-wide rate of D across N evenly loaded replicas, set its limit to D divided by N, and set it again when the replica count changes. With 3 replicas, a limit of 20 admits up to 60 searches per second across the deployment.
+- A deployment that needs one global rate enforces it at the gateway or ingress in front of the replicas, which sees every request.
+
+The daily audit-volume count is kept in the metadata store, one count per tenant and UTC day, so every replica refuses a reingest once the tenant's events across all replicas reach the cap, and a restart does not reset a spent budget. Each replica buffers the events it emits and adds them to the shared count every `PODIUM_AUDIT_VOLUME_FLUSH_INTERVAL` (default `10s`) and once at a graceful shutdown.
+
+- A replica checks the shared count plus its own unflushed events. It does not see the events another replica emitted since that replica's last flush, so a tenant can exceed the cap by up to one flush interval of the other replicas' events.
+- A replica that stops without a graceful shutdown loses the events it buffered since its last flush, and those events never count.
+- A flush that fails, including one on a read-only registry, keeps the events for the next flush. A reingest whose replica cannot read the shared count is refused with `503 registry.unavailable`.
 
 ### Visibility against a verified identity
 

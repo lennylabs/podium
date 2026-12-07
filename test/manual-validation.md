@@ -371,6 +371,7 @@ rm -rf "$WORK"
 | S171 | A stopping replica drops out of readiness before it closes its listener, so a rolling restart and a rolling binary replacement behind a load balancer fail no request | standard | none | none | Postgres (Docker), HAProxy (Docker) |
 | S172 | The Helm chart's disruption controls keep a rollout, an image upgrade, a concurrent node drain, and a pod deletion request-clean | standard | none | none | kind, Helm, Docker |
 | S175 | An object-store outage keeps every replica in rotation | standard | none | pgvector | Docker: dedicated Postgres, MinIO, and HAProxy containers |
+| S176 | Rate limits apply per replica, and the daily audit-volume cap is shared by every replica and survives restarts | standard, three replicas | none | none | Postgres (Docker) |
 
 ---
 
@@ -23564,6 +23565,217 @@ section of `docs/reference/cli.md`, and the `health` entry of
 rm -f "$WORK/load.on"
 kill "$SRV" "$SRV2" 2>/dev/null; wait "$SRV" "$SRV2" 2>/dev/null
 docker rm -f "$PG" "$S3" "$LB" > /dev/null
+rm -rf "$WORK"
+```
+
+---
+
+## S176: Rate limits apply per replica, and the daily audit-volume cap is shared by every replica and survives restarts
+
+**Goal.** Validate that three registry processes on one Postgres store each
+enforce the search QPS limit on their own requests, so together they admit
+three times the configured rate, and that the daily audit-volume cap counts
+the events of every replica in the metadata store, so a cap no single replica
+reached refuses a reingest on all three, also after every replica restarts.
+
+**Covers.** The per-replica search QPS and materialization rate limits, the
+shared daily audit-volume count, its flush interval and graceful-shutdown
+flush, the deletion of the counts before the previous day at startup, and the events a
+replica loses when it stops without a graceful shutdown.
+
+**Why by hand.** The behavior appears only with several registry processes on
+one store, with restarts and a hard kill between requests. The automated
+suites run one process per store, or stand in for the replicas with meters in
+one process.
+
+**Prerequisites.** Docker with the `make services-up` stack (Postgres on
+5432) and `jq`. The scenario binds 127.0.0.1:8723, 127.0.0.1:8724, and
+127.0.0.1:8725, and sends every request straight to one replica. A load
+balancer in front of the three gives the same arithmetic as long as it spreads
+requests evenly; the scenario does not need one.
+
+**Steps.**
+
+1. Run the isolation block. Author a one-layer root, create a database, and
+   define the helpers the later steps use. Each start of a replica writes its
+   own log, each replica writes its own audit file, and every replica has a search QPS limit of 5, a daily
+   audit-volume cap of 50, and a flush interval of 2 seconds.
+
+   ```bash
+   (cd "$PODIUM_REPO" && make services-up)
+   mkdir -p "$WORK/root/team"
+   printf 'multi_layer: true\nlayer_order:\n  - team\n' > "$WORK/root/.registry-config"
+   printf 'visibility:\n  public: true\n' > "$WORK/root/team/.layer-config"
+   podium artifact scaffold --type skill --description "Greet the user at the start of a session." --force "$WORK/root/team/ops/greet" > /dev/null
+   DB="podium_s176_$$"
+   docker exec podium-postgres psql -q -U podium -d podium -c "CREATE DATABASE $DB"
+   unset PODIUM_SQLITE_PATH PODIUM_AUDIT_LOG_PATH
+   export PODIUM_REGISTRY_STORE=postgres
+   export PODIUM_POSTGRES_DSN="postgres://podium:podium@127.0.0.1:5432/$DB?sslmode=disable"
+   export PODIUM_QUOTA_SEARCH_QPS=5 PODIUM_QUOTA_AUDIT_VOLUME_PER_DAY=50 PODIUM_AUDIT_VOLUME_FLUSH_INTERVAL=2s
+   start_replica() {
+     name="$1"; port="$2"; shift 2
+     log="$WORK/$name-$(date +%H%M%S).log"
+     env PODIUM_AUDIT_LOG_PATH="$WORK/audit-$name.log" "$@" \
+       podium serve --strict --no-embeddings --layer-path "$WORK/root" --bind "127.0.0.1:$port" > "$log" 2>&1 &
+     eval "PID_$name=$!"
+     curl -s --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null "http://127.0.0.1:$port/healthz"
+     eval "server_alive \"\$PID_$name\" \"$log\""
+   }
+   stop_replica() {
+     eval "kill \"\$PID_$1\"; wait \"\$PID_$1\" 2>/dev/null"
+   }
+   burst() {
+     : > "$WORK/burst-$1.cfg"
+     for i in 1 2 3 4 5 6 7 8 9 10; do
+       out=/dev/null; [ "$i" = 10 ] && out="$WORK/burst-$1.json"
+       printf 'url = "http://127.0.0.1:%s/v1/search_artifacts?query=greet"\noutput = "%s"\n' "$1" "$out" >> "$WORK/burst-$1.cfg"
+     done
+     codes=$(curl -s -w '%{http_code}\n' -K "$WORK/burst-$1.cfg")
+     ok=$(printf '%s\n' "$codes" | grep -c '^200$')
+     refused=$(printf '%s\n' "$codes" | grep -c '^429$')
+     echo "$1: admitted $ok, refused $refused, last $(jq -r '.code // "admitted"' "$WORK/burst-$1.json")"
+   }
+   stored() {
+     docker exec podium-postgres psql -tA -U podium -d "$DB" \
+       -c "SELECT coalesce(sum(events), 0) FROM \"$ORG\".audit_volume_daily WHERE day = (now() AT TIME ZONE 'UTC')::date"
+   }
+   reingest() {
+     curl -s -X POST "http://127.0.0.1:$1/v1/layers/reingest?id=team" | jq -r '.code // "ok"'
+   }
+   start_replica A 8723 && start_replica B 8724 && start_replica C 8725 && echo "three replicas serving"
+   ORG=$(docker exec podium-postgres psql -tA -U podium -d "$DB" \
+     -c "SELECT table_schema FROM information_schema.tables WHERE table_name = 'audit_volume_daily'")
+   echo "org schema: $ORG"
+   ```
+
+   **Expect.** `three replicas serving`, and `org schema: org_` followed by the
+   UUID of the `default` tenant. The single-tenant registry keeps the tenant's
+   tables, `audit_volume_daily` among them, in that schema.
+
+2. Send 10 searches back to back to replica A.
+
+   ```bash
+   burst 8723
+   ```
+
+   **Expect.** `8723: admitted 5, refused 5, last quota.search_qps_exceeded`.
+   The burst runs over one connection in a few milliseconds, a replica's
+   allowance holds one second of the limit, and `last` is the code of the
+   tenth response. The allowance refills at 5 per
+   second, so a burst slowed past 200 milliseconds admits a sixth search.
+
+3. Wait for A's allowance to refill, then send 10 searches to each replica at
+   the same moment.
+
+   ```bash
+   sleep 2
+   burst 8723 & J1=$!; burst 8724 & J2=$!; burst 8725 & J3=$!; wait "$J1" "$J2" "$J3"
+   ```
+
+   **Expect.** Three lines, each `admitted 5, refused 5, last
+   quota.search_qps_exceeded`, or 6 and 4. The deployment admits about 15
+   searches, three times the configured rate of 5, because each replica
+   enforces the limit on the requests it serves. A total near 5 would mean the
+   replicas share one allowance, which the specification does not describe.
+
+4. Wait one second and search A once, then stop A, start it again, and send
+   10 searches to A at once.
+
+   ```bash
+   sleep 1
+   curl -s -o /dev/null -w '%{http_code}\n' "http://127.0.0.1:8723/v1/search_artifacts?query=greet"
+   stop_replica A && start_replica A 8723 && burst 8723
+   ```
+
+   **Expect.** `200` for the single search. After the restart, `8723:
+   admitted 5, refused 5, last quota.search_qps_exceeded`: a restarted replica
+   starts with a full allowance.
+
+5. Spend the audit-volume cap across the three replicas. Read the stored
+   count, then load the skill through A, B, and C in turn until the stored
+   count reaches 50, and reingest through each replica.
+
+   ```bash
+   sleep 3; echo "stored before: $(stored)"
+   while [ "$(stored)" -lt 50 ]; do
+     for p in 8723 8724 8725; do
+       for i in 1 2 3 4 5; do curl -s -o /dev/null "http://127.0.0.1:$p/v1/load_artifact?id=ops/greet"; done
+     done
+     sleep 3
+   done
+   echo "stored after: $(stored)"
+   wc -l "$WORK"/audit-A.log "$WORK"/audit-B.log "$WORK"/audit-C.log
+   for p in 8723 8724 8725; do echo "$p: $(reingest "$p")"; done
+   ```
+
+   **Expect.** `stored before:` holds a count below 50, the events of the
+   earlier searches. `stored after:` holds 50 or more. Each audit file holds
+   fewer than 50 lines, so no replica alone emitted 50 events. Each reingest
+   prints `quota.audit_volume_exceeded`: every replica counts the events the
+   others flushed.
+
+6. Stop all three replicas, start them again, and reingest through each.
+
+   ```bash
+   stop_replica A; stop_replica B; stop_replica C
+   start_replica A 8723 && start_replica B 8724 && start_replica C 8725
+   echo "stored: $(stored)"
+   for p in 8723 8724 8725; do echo "$p: $(reingest "$p")"; done
+   ```
+
+   **Expect.** `stored:` holds at least the count step 5 printed. Each reingest
+   still prints `quota.audit_volume_exceeded`: the restarts neither reset nor
+   refilled the spent cap. A reingest that prints `ok` here is the defect the
+   count in the metadata store fixes.
+
+7. Move the stored count two days back, which stands in for the change of
+   the UTC day, and reingest through A.
+
+   ```bash
+   docker exec podium-postgres psql -q -U podium -d "$DB" -c "UPDATE \"$ORG\".audit_volume_daily SET day = day - 2"
+   echo "8723: $(reingest 8723)"
+   ```
+
+   **Expect.** `8723: ok`. The cap applies to the current UTC day's count,
+   which no longer holds the earlier events.
+
+8. Copy the moved row to the previous day, restart A, and list the stored
+   days as their distance from today.
+
+   ```bash
+   docker exec podium-postgres psql -q -U podium -d "$DB" -c "INSERT INTO \"$ORG\".audit_volume_daily (tenant_id, day, events) SELECT tenant_id, day + 1, events FROM \"$ORG\".audit_volume_daily WHERE day = (now() AT TIME ZONE 'UTC')::date - 2"
+   stop_replica A && start_replica A 8723
+   docker exec podium-postgres psql -tA -U podium -d "$DB" \
+     -c "SELECT (now() AT TIME ZONE 'UTC')::date - day FROM \"$ORG\".audit_volume_daily ORDER BY 1"
+   ```
+
+   **Expect.** Two lines, `0` and `1`. The startup pass deletes the counts of
+   every UTC day before the previous one and keeps the previous day's row, so
+   a replica whose clock runs behind around midnight keeps its current day's
+   count.
+
+9. Restart C with a flush interval of one minute, load the skill 10 times
+   through C, stop C with `SIGKILL`, and read the stored count before and
+   after.
+
+   ```bash
+   stop_replica C && start_replica C 8725 PODIUM_AUDIT_VOLUME_FLUSH_INTERVAL=1m
+   sleep 3; before=$(stored)
+   for i in 1 2 3 4 5 6 7 8 9 10; do curl -s -o /dev/null "http://127.0.0.1:8725/v1/load_artifact?id=ops/greet"; done
+   kill -9 "$PID_C"; wait "$PID_C" 2>/dev/null
+   sleep 3; echo "before $before, after $(stored)"
+   ```
+
+   **Expect.** The two counts are equal. C buffered the 10 events and stopped
+   before its first flush, so they never count, as the specification states
+   for a replica that stops without a graceful shutdown.
+
+**Cleanup.**
+
+```bash
+stop_replica A; stop_replica B
+docker exec podium-postgres psql -q -U podium -d podium -c "DROP DATABASE $DB WITH (FORCE)"
 rm -rf "$WORK"
 ```
 

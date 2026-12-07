@@ -433,14 +433,14 @@ The refusal is not retryable on either path. Its message is fixed for the code, 
 
 ### quota.*
 
-For `quota.search_qps_exceeded`, `quota.materialize_rate_exceeded`, and `quota.audit_volume_exceeded`, the limit is the tenant's own value. A zero tenant value takes the deployment default, and a negative tenant value disables the limit.
+For `quota.search_qps_exceeded`, `quota.materialize_rate_exceeded`, and `quota.audit_volume_exceeded`, the limit is the tenant's own value. A zero tenant value takes the deployment default, and a negative tenant value disables the limit. Each replica enforces the search QPS and materialization rate limits on the requests it serves, and every replica enforces the audit volume limit against one daily count shared through the metadata store. [Quotas across replicas](../deployment/modes/clustered#quotas-across-replicas) gives the arithmetic.
 
 | Code | When |
 |:--|:--|
 | `quota.storage_exceeded` | Per-tenant storage limit hit. |
 | `quota.search_qps_exceeded` | Per-tenant search QPS limit hit. |
 | `quota.materialize_rate_exceeded` | Per-tenant materialization rate limit hit. The registry answers `load_artifact` with HTTP 429. On each `artifacts:batchLoad` item the rate refuses, it returns the code as the item's error envelope (`status: "error"`, `retryable: true`) inside the batch's 200 response. |
-| `quota.audit_volume_exceeded` | Per-tenant audit volume limit hit. |
+| `quota.audit_volume_exceeded` | Per-tenant audit volume limit hit: the tenant's audit events for the current UTC day, across every replica, reached the cap. The registry refuses a reingest with HTTP 429 until the UTC day changes. |
 | `quota.layer_count_exceeded` | A user has hit the per-identity user-defined-layer cap. The rejected layer is not created. |
 | `quota.artifact_count_exceeded` | Ingest would push the tenant past its artifact-count quota. The artifact is rejected. |
 

@@ -1807,6 +1807,8 @@ An artifact whose `ARTIFACT.md` or `SKILL.md` frontmatter does not parse is reje
 | `409 ingest.immutable_violation` | The cycle accepted no artifact, classified none unchanged, and has a same-version conflict. `details.conflicts` carries the entries the `conflicts` field describes. |
 | `422 ingest.lint_failed` | The cycle accepted no artifact, classified none unchanged, and has a lint failure and no conflict. |
 | `422 ingest.attestation_*` | The layer's [trust policy](../signing-and-attestation/registry/ingest) refused the cycle under `require`, or the policy is invalid. The envelope carries the refusal's `details`, and the cycle stored and removed nothing. The [error codes](error-codes#attestation-codes) list each code. |
+| `429 quota.audit_volume_exceeded` | The layer's tenant spent its daily audit-volume cap across every replica. The cycle does not run until the UTC day changes. |
+| `503 registry.unavailable` | The registry could not read the tenant's shared audit-volume count, so the cycle did not run. The envelope carries the `trace_id` under which the registry log records the store's error. |
 
 Neither the `409` nor the `422` envelope carries a `rejected` array, so it reports none of the cycle's other drops and no `details`.
 
@@ -2189,6 +2191,7 @@ GET /v1/quota
 **Notes.**
 
 - A change made through `PATCH /v1/admin/tenants/{id}` applies from the tenant's next request. A changed rate does not refill the tenant's unspent allowance.
+- Each replica enforces `search_qps` and `materialize_rate` on the requests it serves, so a deployment of N replicas admits up to N times each rate. `audit_volume_per_day` is enforced against one count shared by every replica. [Quotas across replicas](../deployment/modes/clustered#quotas-across-replicas) describes both.
 - Each item of a bulk load (`POST /v1/artifacts:batchLoad`) counts against the materialization rate. The [bulk-load section](#load_artifacts-bulk) describes how a refused item is reported.
 
 ---
