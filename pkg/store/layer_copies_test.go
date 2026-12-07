@@ -363,8 +363,8 @@ func TestLayerCopies_PartStepFailuresAreReported(t *testing.T) {
 	_, steps["table commit"] = s.MigrateKeys(ctx, true, VectorKeyTarget{Tables: []VectorTable{{Migrator: &scriptedKeys{index: true, failCommit: true}}}})
 	_, steps["table refused"] = s.MigrateKeys(ctx, false, VectorKeyTarget{Tables: []VectorTable{{Migrator: &scriptedKeys{index: true}}}})
 	_, _, steps["shared begin"] = s.runLayerCopiesPart(ctx, true, true, VectorKeyTarget{Tables: []VectorTable{{Migrator: &scriptedKeys{failBegin: true}, SharesDatabase: true}}})
-	_, steps["run table begin"] = runCopiesTable(ctx, "x", true, VectorTable{Migrator: &scriptedKeys{failBegin: true}})
-	_, steps["run table index"] = runCopiesTable(ctx, "x", true, VectorTable{Migrator: &scriptedKeys{failIndex: true}})
+	_, steps["run table begin"] = runCopiesTable(ctx, "x", true, VectorTable{Migrator: &scriptedKeys{failBegin: true}}, nil)
+	_, steps["run table index"] = runCopiesTable(ctx, "x", true, VectorTable{Migrator: &scriptedKeys{failIndex: true}}, nil)
 	keyPartHook = func(string) error { return errStatementFault }
 	_, _, steps["hook"] = s.runLayerCopiesPart(ctx, true, true, VectorKeyTarget{})
 	keyPartHook = nil

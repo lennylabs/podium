@@ -153,7 +153,7 @@ func runLayerKeys(ctx context.Context, args []string, stdout io.Writer) error {
 	}
 	st, err := openStore(cfg)
 	if err != nil {
-		return fmt.Errorf("open store: %w", err)
+		return OpenStoreError(storeLabel(cfg), "open store", err)
 	}
 	if closer, ok := st.(io.Closer); ok {
 		defer func() { _ = closer.Close() }()

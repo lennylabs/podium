@@ -39,6 +39,8 @@ Replicas on the previous and the new version run together during a rolling upgra
 - A release whose changelog names a rollback floor permits mixed-version replicas only at or above that floor. [Rollback floor for the layer credential columns](upgrade-notes#rollback-floor-for-the-layer-credential-columns) describes such a release.
 - A release whose changelog names a key migration permits no mixed-version replicas: every process of the previous release stops before the first process of the new release starts. 0.8.0 is such a release.
 
+From 0.8.0, a replica records its release's rollback floor in the store before it serves, and a replica of a release whose floor level is below a recorded floor exits at start with `config.store_from_newer_release`. [Rollback floor recorded in the store](upgrade-notes#rollback-floor-recorded-in-the-store) describes the record and the refusal.
+
 ## Retiring an old client version
 
 A registry can refuse requests from releases of the `podium` CLI, the MCP server, and the SDKs that are older than a minimum version, so the users of an old client read an upgrade notice instead of failures they cannot explain. Each registry release carries a built-in minimum for each client, stated in its [upgrade notes](upgrade-notes), and an operator can raise it. [Client versions](../../reference/configuration#client-versions) lists the settings.
@@ -103,4 +105,4 @@ Roll back by reverting the binary. The additive schema stays forward-compatible 
 
 A release that migrates stored values is reverted differently. Restore the store from the backup that the release's upgrade procedure takes, revert the registry and its consumers together, and clear each reverted consumer's cache as the changelog entry states.
 
-Where a changelog entry names a rollback floor, revert to a version at or above that floor, including when the upgrade started from a version below it.
+Where a changelog entry names a rollback floor, revert to a version at or above that floor, including when the upgrade started from a version below it. A process of 0.8.0 or a later release below the floor that the store records exits at start with `config.store_from_newer_release`, writes nothing, and names the floor and the restore; on Helm, its pods restart until the backup is restored or a release at or above the floor is deployed again. [Rollback floor recorded in the store](upgrade-notes#rollback-floor-recorded-in-the-store) describes the refusal.

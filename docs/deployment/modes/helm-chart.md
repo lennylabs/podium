@@ -87,6 +87,8 @@ The chart runs the migration as a Job, `podium-server sign-stored-rows`, rendere
 
 [Upgrade notes](../operations/upgrade-notes#upgrading-the-chart-from-v040) gives the procedure that sets these values step by step, including an install over a store that v0.4.0 wrote.
 
+A serving registry pod, and a migrate Job that writes to the store, records its release's rollback floor in the store, and a pod of 0.8.0 or a later release whose floor level is below a recorded floor exits at start with `config.store_from_newer_release`. A `helm rollback`, a `--rollback-on-failure` or `--atomic` upgrade, or a GitOps revert across a floor therefore starts no serving pod, and the pods restart until the backup is restored or a release at or above the floor is deployed again. [Rollback floor recorded in the store](../operations/upgrade-notes#rollback-floor-recorded-in-the-store) describes the record and the remedies.
+
 ## Stopping and rolling out
 
 The chart keeps a rollout, a pod deletion, and a node drain from taking requests down with the pods they stop.

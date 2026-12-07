@@ -38,12 +38,13 @@ var ErrLayerKeysMigrationRequired = &spi.Error{Code: "config.layer_keys_migratio
 	Message: "store: a key migration must change the store"}
 
 // ErrStoreFromNewerRelease is a store that records a key migration this build
-// does not know. The check wrote nothing. A NewerReleaseError wraps it with
-// the records.
+// does not know, or a rollback floor above its floor level. The check wrote
+// nothing. A NewerReleaseError wraps it with the records, and a FloorError
+// with the floor.
 //
-// Spec: §13.4 (Key migrations), §6.10
+// Spec: §13.4 (Key migrations), §13.4 (Rollback floors), §6.10
 var ErrStoreFromNewerRelease = &spi.Error{Code: "config.store_from_newer_release",
-	Message: "store: the store records a key migration this build does not know"}
+	Message: "store: the store records a key migration or a rollback floor this build does not know"}
 
 // KeyPart is one part of a key migration: Record is the name its record
 // takes, and Changes names what the part changes, empty for a part whose
@@ -202,7 +203,8 @@ func beforeKeyPartCommit(record string) error {
 func recordStamp() time.Time { return time.Now().UTC() }
 
 // MigrateKeys refuses a store that records a key migration this build does
-// not know. The in-memory store keeps no state across processes, so every
+// not know, and records the build's rollback floor with each part it
+// commits (§13.4 Rollback floors). The in-memory store keeps no state across processes, so every
 // table starts in the form of the running build: layer-keys-1 has no work,
 // and layer-copies-1 finds no transitional index and writes only its record.
 // Its one vector-keys-1 part captures one re-key entry per manifest row the
@@ -242,10 +244,12 @@ func (s *Memory) MigrateKeys(_ context.Context, allowChanges bool, _ VectorKeyTa
 				s.captureVectorRekeyLocked(t)
 			}
 		}
+		s.migrations[FloorRecord()] = true
 		s.migrations[KeyMigrationVectorKeys] = true
 		report.Parts = append(report.Parts, part)
 	}
 	if !s.migrations[KeyMigrationLayerCopies] {
+		s.migrations[FloorRecord()] = true
 		s.migrations[KeyMigrationLayerCopies] = true
 		report.Parts = append(report.Parts, KeyPart{Record: KeyMigrationLayerCopies})
 	}
