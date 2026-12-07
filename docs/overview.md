@@ -20,7 +20,9 @@ Podium is the skill registry for AI agents: an enterprise-grade registry for
 reusable agent skills and other artifacts (agents, rules, hooks, and MCP server
 registrations). It signs them, controls who can see
 them, audits their use, and delivers them into the native file layout of each
-harness. This page is the
+harness. A layer can also require author attestations, signatures from the
+layer repository's CI that the registry checks at ingest and each consumer can
+check again. This page is the
 documentation home and names the page that covers each feature, deployment
 mode, and task.
 
@@ -61,7 +63,8 @@ catalog and materializes it into Claude Code and Cursor with `podium init` and
 | Domains and subdomains | The directory layout defines the domain hierarchy, and `DOMAIN.md` adds descriptions, keywords, and featured artifacts. | [Domains](authoring/domains) |
 | Materialization and discovery | `podium sync` writes the subset named by include globs, exclude globs, and types ahead of time, and a named profile replays that subset. An agent can instead walk domains and search the catalog through the MCP server's meta-tools, and materialize an artifact and its bundled files only when it loads one. | [Selective materialization](consuming/selective-materialization), [Browsing the catalog](consuming/browsing-the-catalog) |
 | Layered composition | Independent sources, including Git repositories, compose into one catalog with deterministic merge and explicit precedence. | [Connecting layer sources](deployment/content/layer-sources), [Layered composition](deployment/content/layers) |
-| Security and access control | The registry signs artifacts at ingest by default, and consumers verify the signature before they write an artifact. Each layer declares who can see it, and every call is audited. | [Access control](deployment/content/access-control) |
+| Signing and author attestation | The registry signs every record it serves, and consumers verify the signature before they write an artifact. A layer can require that its repository's CI signed the content, with Sigstore or a key: the registry refuses unsigned, changed, or replayed content at ingest, and a consumer can verify the signatures again under its own policy. | [Signing and attestation](signing-and-attestation/), [Sign a layer and require it](signing-and-attestation/tutorial) |
+| Access control and audit | Each layer declares who can see it, the registry evaluates visibility on every call, and a hash-chained audit log records every load, search, ingest, and admin change. | [Access control](deployment/content/access-control) |
 | Usage metrics | The registry counts loads, syncs, and search hits per artifact, per layer, per client, and per harness, and `podium usage` and `GET /v1/usage` report them for the catalog, each layer, and each artifact over a date range, with daily, weekly, or monthly series. Every load and search is also an audit event that records the artifact or the query, its results, and the client, sent to a local file, stdout, HTTP receivers, or an OpenTelemetry Collector. | [Seeing how the catalog is used](managing/usage) |
 | Overlap detection | Word-based checks flag copied descriptions and duplicated prose in `podium lint` and at ingest. An optional semantic check on a registry server flags artifacts that say the same thing in different words. | [Finding overlapping artifacts](managing/overlap) |
 | Observability | The registry serves Prometheus metrics, exports OTLP traces, and sends ingest-failure notifications. | [Audit and observability](deployment/operations/observability) |
@@ -76,8 +79,8 @@ server-side capability. The artifacts are the same in every mode.
 
 | Mode | Server-side deployment | What the mode adds |
 |:--|:--|:--|
-| [Local](deployment/modes/local) | None | Authoring, lint, sync, domains, profiles, ordered layers from disk, and word-based overlap checks |
-| [Single node](deployment/modes/single-node) | One binary | Discovery through MCP or the SDKs, hybrid search, registered and remote layers with per-user visibility, the semantic overlap check, an audit log with file, stdout, HTTP, and OTLP destinations, multi-tenancy, and SCIM group sync |
+| [Local](deployment/modes/local) | None | Authoring, lint, sync, domains, profiles, ordered layers from disk, word-based overlap checks, and author attestation checks in `podium sync` |
+| [Single node](deployment/modes/single-node) | One binary | Discovery through MCP or the SDKs, hybrid search, registered and remote layers with per-user visibility, attestation verification at ingest under each layer's trust policy, the semantic overlap check, an audit log with file, stdout, HTTP, and OTLP destinations, multi-tenancy, and SCIM group sync |
 | [Clustered](deployment/modes/clustered) | Replicas, Postgres, and object storage | Postgres schema-per-org tenant isolation and high availability across registry replicas |
 
 [Backing services](deployment/services/) names the backing service
@@ -96,6 +99,7 @@ ships by default and what can replace it.
 | [Consuming](consuming/) | Delivering artifacts into a harness, narrowing what a workspace receives, runtime discovery, verifying deliveries, and the SDKs. |
 | [Managing the catalog](managing/) | Finding overlapping artifacts, reading usage from the audit records, changing and retiring artifacts, and keeping the catalog within lint and listing limits. |
 | [Deployment](deployment/) | Choosing and running a deployment mode, identity and tenants, layer sources and access control, marketplace publishing, day-two operations, and the backing services. |
+| [Signing and attestation](signing-and-attestation/) | The registry's delivery signatures and a layer's author attestations: what each protects, signing a layer in CI, the layer trust policy and the tenant trust floor, consumer attestation policies, and the refusals. |
 | [Reference](reference/) | The CLI, the HTTP API, the configuration keys, error codes, audit events, and the glossary. |
 | [About](about/) | Implementation status, contributing, the live vector backend tests, governance, and the changelog. |
 

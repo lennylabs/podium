@@ -43,6 +43,7 @@ export type IntegrationIconKey =
   | "sparkle"
   | "circles"
   | "padlock"
+  | "seal"
   | "branch"
   | "scroll"
   | "pulse"
@@ -524,6 +525,18 @@ export function PadlockIcon(): React.ReactElement {
   );
 }
 
+/** A shield with a check, for the author attestation row. */
+export function SealIcon(): React.ReactElement {
+  return (
+    <svg className="l-dg" width="14" height="16" viewBox="0 0 15 17" aria-hidden="true">
+      <g className="l-dg-meta" fill="none" strokeWidth="1.5" strokeLinejoin="round" strokeLinecap="round">
+        <path d="M7.5 1.2 13 3.1v4.6c0 3.6-2.4 6.2-5.5 7.9C4.4 13.9 2 11.3 2 7.7V3.1z" />
+        <path d="M5 8.2l1.8 1.8 3.3-3.4" />
+      </g>
+    </svg>
+  );
+}
+
 /** A branch, for the layer sources row. */
 export function BranchIcon(): React.ReactElement {
   return (
@@ -604,6 +617,7 @@ export const integrationIcons: Record<IntegrationIconKey, () => React.ReactEleme
   sparkle: SparkleIcon,
   circles: CirclesIcon,
   padlock: PadlockIcon,
+  seal: SealIcon,
   branch: BranchIcon,
   scroll: ScrollIcon,
   pulse: PulseIcon,

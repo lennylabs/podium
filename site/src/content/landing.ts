@@ -339,9 +339,10 @@ export const landing: LandingContent = {
       },
       {
         number: "04",
-        title: "Security and access control",
+        title: "Attestation and access control",
         body: [
-          "Skills and other artifacts are signed at ingest and verified on every sync. Declare who can see what with RBAC. An audit log records registry activity.",
+          "Require that your own CI signed each layer, and the registry and every client verify it. Every delivery is signed too.",
+          "Declare who can see what with RBAC. An audit log records registry activity.",
         ],
         diagram: "security",
       },
@@ -379,6 +380,7 @@ export const landing: LandingContent = {
           "Domains and profiles",
           "Layers (from disk)",
           "Word-based overlap checks",
+          "Attestation checks in sync",
         ],
       },
       {
@@ -401,6 +403,7 @@ export const landing: LandingContent = {
           "Discovery via MCP or SDK",
           "Hybrid search",
           "Remote layers and per-user visibility",
+          "Attestation verification at ingest",
           "Semantic overlap analysis",
           "Audit log to a local file, HTTP, or OTLP",
           "Multi-tenancy and SCIM group sync",
@@ -472,6 +475,13 @@ export const landing: LandingContent = {
         builtIn: "Word-based checks",
         alternatives: ["Semantic check"],
         note: "Compares embeddings of each artifact’s name, description, when_to_use, and tags in the vector index above, so it needs no second index. Word-based checks need no services.",
+      },
+      {
+        icon: "seal",
+        name: "Author attestation",
+        builtIn: "Off",
+        alternatives: ["Sigstore public-good", "Private Sigstore", "ECDSA keys"],
+        note: "Turn it on per layer. The public-good trusted root ships in the binary, and key-based signers cover air-gapped deployments.",
       },
       {
         icon: "padlock",

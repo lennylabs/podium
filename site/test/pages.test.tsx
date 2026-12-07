@@ -478,7 +478,7 @@ describe("Landing", () => {
       "Domains and subdomains",
       "Materialization and discovery",
       "Layered composition",
-      "Security and access control",
+      "Attestation and access control",
       "Usage metrics",
       "Overlap detection",
     ]);

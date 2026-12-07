@@ -14,7 +14,9 @@ a team or an organization.
 
 Podium is a skill registry for AI agents. It stores reusable agent skills and
 other artifacts, signs them, decides who can see them, audits their use, and
-delivers them into each harness's native format.
+delivers them into each harness's native format. A layer can also require that
+its repository's CI signed the content, and the registry and each consumer
+check those signatures independently.
 
 The registry holds these artifact types:
 
@@ -109,14 +111,37 @@ The sources available depend on the deployment mode:
 Covered in [Connecting layer sources](../deployment/content/layer-sources) and
 [Layered composition](../deployment/content/layers).
 
-### Security and access control
+### Signing and author attestation
 
-A registry server protects the catalog with signing, visibility, and audit:
+Two kinds of signature protect what an agent receives:
 
-- **Signing.** The registry signs each artifact version at ingest with its
-  registry-managed key. Signing is on by default. The MCP server and
-  server-source `podium sync` verify that signature before they write an
-  artifact to disk.
+- **Delivery signature.** The registry signs every record it serves with its
+  registry-managed key, and signing is on by default. The MCP server and
+  `podium sync` verify the signature before they write anything, and an SDK
+  verifies it when it holds the registry's public key, so a record that a proxy, cache, or network path changed is
+  refused. The delivery signature shows that the record came from the registry
+  unchanged. It says nothing about who wrote the content.
+- **Author attestation.** A layer's repository CI signs a digest of each
+  artifact and of the whole layer, with Sigstore keyless signing or an ECDSA
+  key. `podium attest init` writes a GitHub Actions workflow that does this on
+  each push to the default branch. Under the layer's trust policy, the registry verifies the
+  signatures at each ingest and refuses content that no trusted signer signed,
+  including an older signed state that a party replays. A consumer can verify
+  the same signatures again under its own policy, on its own machine, so a
+  registry that serves other content is refused there too.
+
+A layer can require more than one signer, such as the build workflow and a
+scanner that signs only a passing result. A tenant trust floor sets the
+minimum policy that every layer of a tenant meets. Neither signature judges the
+content: a signature states who signed the digests.
+
+Covered in [Signing and attestation](../signing-and-attestation/) and the
+tutorial [Sign a layer and require it](../signing-and-attestation/tutorial).
+
+### Access control and audit
+
+A registry server controls who sees the catalog and records its use:
+
 - **Visibility.** Each layer declares who can see it: everyone, every
   authenticated user in the organization, the members of named OIDC groups, or
   named users. The registry evaluates visibility on every call and composes
@@ -177,6 +202,7 @@ Podium becomes useful as any of these dimensions grow:
 - **Cross-harness delivery.** A canonical artifact format pays off as soon as a team targets more than one harness.
 - **Multiple artifact types.** A dependency graph across skills, agents, rules, hooks, and MCP server registrations covers cross-type edges (`delegates_to:` and `mcpServers:`) that type-specific stores do not model.
 - **Multiple contributors and audiences.** Per-layer access control, classification, and audit address contributor and audience diversity.
+- **Supply-chain requirements.** Content must carry a signature from its source repository's CI, and each consumer must be able to check that signature without trusting the registry.
 - **Audiences beyond engineering.** The same catalog feeds developers in coding harnesses and non-developers in desktop chat clients.
 
 ## When a simpler alternative is enough
@@ -230,10 +256,10 @@ These products store and govern agent artifacts centrally. They differ in artifa
 - Ordered layers compose several sources.
 - Visibility is evaluated per OIDC group at request time.
 - The built-in adapters translate each artifact into a harness's native project files, for every artifact type that the harness reads from a project directory.
-- Consumers verify the signature of what they receive.
+- A layer's CI signs its content, the registry refuses unsigned, changed, or replayed content at ingest, and each consumer verifies the signatures again under its own policy.
 - The registry is self-hosted under the MIT license in any deployment mode.
 
-Podium does not scan artifacts. Scanning runs in the CI/CD pipeline of the Git repository that a layer ingests from.
+Podium does not scan artifacts. Scanning runs in the CI/CD pipeline of the Git repository that a layer ingests from. A scanner that signs only a passing result can be a required signer of the layer, and the registry then refuses content that no passing scan signed.
 
 ### Harness vendors' private marketplaces
 

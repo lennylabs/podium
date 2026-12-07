@@ -14,8 +14,11 @@ An enterprise-grade registry for reusable agent skills and other artifacts.
 Podium stores skills, agents, rules, hooks, and MCP server registrations as
 canonical artifacts. A Podium server signs each artifact at
 ingest by default, decides which callers can see it, and records every load and search in
-an audit log. Podium delivers each artifact into the native format of every
-harness that uses it.
+an audit log. A layer can also require author attestations: the layer
+repository's CI signs the content, the registry refuses content that no trusted
+signer signed, and each consumer can check the signatures again on its own
+machine. Podium delivers each artifact into the native format of every harness
+that uses it.
 
 A harness adapter performs that delivery. An author writes an artifact once,
 and the adapter translates it into the layout the target runtime expects. The
@@ -119,11 +122,24 @@ cd podium && go build -o ~/.local/bin/podium ./cmd/podium
   private one, or a local path. See
   [Connecting layer sources](https://lennylabs.github.io/podium/deployment/content/layer-sources)
   and [Layered composition](https://lennylabs.github.io/podium/deployment/content/layers).
-- **Security and access control.** A Podium server signs each artifact
-  version at ingest by default. The MCP server and `podium sync` against a server verify
-  the signature before they write the artifact. Each layer declares who can see it:
-  everyone, every authenticated user in the organization, the members of named
-  OIDC groups, or named users. The registry evaluates visibility on every call,
+- **Signing and author attestation.** A Podium server signs every record it
+  serves with its own key, and signing is on by default. The MCP server and
+  `podium sync` verify that signature before they write anything, and an SDK
+  verifies it when it holds the registry's public key. A layer can also require author attestations. The layer
+  repository's CI signs a digest of each artifact and of the whole layer, with
+  Sigstore keyless signing or an ECDSA key, and `podium attest init` writes the
+  GitHub Actions workflow that does it. The registry verifies the signatures at
+  every ingest against the layer's trust policy and refuses content that is
+  unsigned, changed after signing, or an older signed state replayed. A
+  consumer can verify the same signatures again under its own policy, so the
+  question of who wrote the content does not depend on the registry. A layer
+  can require a second signer beside the build, such as a scanner that signs
+  only a passing result. See
+  [Signing and attestation](https://lennylabs.github.io/podium/signing-and-attestation/) and the tutorial
+  [Sign a layer and require it](https://lennylabs.github.io/podium/signing-and-attestation/tutorial).
+- **Access control and audit.** Each layer declares who can see it: everyone,
+  every authenticated user in the organization, the members of named OIDC
+  groups, or named users. The registry evaluates visibility on every call,
   which requires an identity provider. Loads, searches, ingests, and admin
   changes are recorded in a hash-chained audit log. See
   [Access control](https://lennylabs.github.io/podium/deployment/content/access-control).
@@ -166,7 +182,10 @@ before it does and adds server-side capability.
 | [Clustered](https://lennylabs.github.io/podium/deployment/modes/clustered) | Replicas, Postgres, and object storage | One or more folders or remote Git repos | User-driven sync, or agent-driven on demand | Everything in single node, plus Postgres schema-per-org tenant isolation and high availability across registry replicas |
 
 Artifact signing is on by default on every registry server, so a single node
-signs at ingest as a clustered deployment does. The artifacts are the same in every
+signs at ingest as a clustered deployment does. Author attestation works in
+every mode. In the local mode, `podium sync` checks a catalog's attestations
+from the files it reads. A registry server also verifies them at each ingest
+under the layer's trust policy and serves the result with each artifact. The artifacts are the same in every
 mode. The catalog on disk does not change when the deployment changes. The
 same shared Go library parses, composes, and materializes it everywhere, so a given target and profile produce
 bit-identical output.
@@ -190,6 +209,7 @@ selectable per deployment.
 | Vector index | `sqlite-vec` | `pgvector`, Pinecone, Weaviate Cloud, and Qdrant Cloud |
 | Embeddings | `ollama`, falling back to BM25 when unreachable | OpenAI, Voyage, Cohere, and Ollama, or a self-embedding vector backend |
 | Overlap detection | Word-based checks | A semantic check over the vector index and embeddings above |
+| Author attestation | Off; a layer that requires it verifies against the Sigstore public-good instance through an embedded trusted root | Private Sigstore instances and ECDSA P-256 key-based signers |
 | Identity | None | `oidc-jwt`, `trusted-headers`, and `injected-session-token` |
 | Layer sources | Git and local paths | Custom sources through the `LayerSourceProvider` SPI |
 | Audit log | Hash-chained file | stdout, HTTP receivers, and an OpenTelemetry Collector |
@@ -312,7 +332,8 @@ came from, which is the basename of the registry directory.
 
 - **[Documentation site](https://lennylabs.github.io/podium)**: the docs home
   is [Overview](https://lennylabs.github.io/podium/overview). The sections are
-  Getting Started, Authoring, Consuming, Deployment, Reference, and About.
+  Getting Started, Authoring, Consuming, Managing the catalog, Deployment,
+  Signing and attestation, Reference, and About.
   Deployment groups its pages into deployment modes, identity, catalog
   content, operations, and backing services.
 - **Start here**:
@@ -321,9 +342,11 @@ came from, which is the basename of the registry directory.
   [Quickstart](https://lennylabs.github.io/podium/getting-started/quickstart) for
   the first artifact,
   [Concepts](https://lennylabs.github.io/podium/getting-started/concepts) for the
-  vocabulary, and
+  vocabulary,
   [How it works](https://lennylabs.github.io/podium/getting-started/how-it-works)
-  for the architecture.
+  for the architecture, and
+  [Sign a layer and require it](https://lennylabs.github.io/podium/signing-and-attestation/tutorial) for
+  author attestation.
 - **Reference**:
   [CLI](https://lennylabs.github.io/podium/reference/cli),
   [Configuration](https://lennylabs.github.io/podium/reference/configuration),
