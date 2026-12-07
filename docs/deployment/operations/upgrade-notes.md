@@ -8,9 +8,7 @@ description: "Release-specific upgrade steps, newest release first, with the 0.8
 
 This page lists the upgrade steps that belong to one release, newest release first. [Upgrading](upgrading) gives the general procedure that every upgrade follows. Each release's entry in `CHANGELOG.md` is the authoritative statement of its changes.
 
-## 0.8.0 (unreleased)
-
-The current release is 0.7.0. The notes in this section describe behavior on `main` that ships in 0.8.0.
+## 0.8.0
 
 0.8.0 is a rollback floor. Every 0.7.0 process stops before the first 0.8.0 process starts, and a rollback to 0.7.0 restores the backup that the upgrade takes, as [Rollback floor for per-layer keys](#rollback-floor-for-per-layer-keys) describes. The rollback notes below concern consumers, such as podium-mcp, `podium sync`, the SDKs, and the CLI. Rollback step 6 lists the changes a consumer needs after a restore.
 
