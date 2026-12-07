@@ -372,10 +372,10 @@ rm -rf "$WORK"
 | S162 | Keyless author attestation on GitHub Actions: `podium attest init`, the `github-actions` preset, and the `public-good` root at the registry and in `podium sync` | standalone | none | none | a GitHub account that can create a public repository, GitHub Actions, the Sigstore public-good instance and its TUF repository |
 | S163 | `podium-mcp` requires `PODIUM_MATERIALIZE_ROOT`, and `load_artifact` takes no destination | standalone | none | none | none |
 | S164 | Three registries on one store serve one catalog, apply concurrent layer writes and ingest cycles without losing a write, share the SCIM directory, refuse a start without the identity provider while the others serve, and keep session pins per replica | standard (three replicas) | none | none | Postgres and MinIO from `make services-up`, HAProxy (Docker) |
-| S165 | A rolling restart and a rolling binary replacement of three registries under steady traffic fail no request, lose no change event or webhook delivery, flush usage counts, and continue each audit chain | standard (three replicas) | none | none | Postgres and MinIO from `make services-up`, HAProxy (Docker), Go |
-| S166 | A replica killed mid-traffic and mid-ingest leaves the others serving, a later cycle completes the layer, and the usage counts and session pins it held are lost on that replica alone | standard, three replicas | none | none | Docker (Postgres, MinIO, HAProxy), local git |
-| S167 | A Postgres outage, and an object-store outage on top of it, under two replicas: each replica enters and leaves read-only mode on its own, readiness takes both replicas out of rotation and returns them in read-only and degraded mode, and both recover without a restart | standard, two replicas | none | none | Docker (Postgres, MinIO, HAProxy) |
-| S168 | An identity-provider outage under two replicas: each replica verifies against its cached keys for the grace period and then treats callers as anonymous, a replica restarted during the outage refuses to start, both recover, and a SCIM push and a browser sign-in cross replicas | standard, two replicas | none | none | Keycloak (Docker) + mkcert CA, Docker (Postgres, MinIO) |
+| S165 | A rolling restart and a rolling binary replacement of three registries under steady traffic fail no request, lose no change event or webhook delivery, and continue each audit chain | standard (three replicas) | none | none | Postgres and MinIO from `make services-up`, HAProxy (Docker), Go |
+| S166 | A replica killed mid-traffic and mid-ingest leaves the others serving, a later cycle completes the layer, and the usage counts and session pins it held are lost on that replica alone | standard (three replicas) | none | none | Docker (Postgres, MinIO, HAProxy), local git |
+| S167 | A Postgres outage, and an object-store outage on top of it, under two replicas: each replica enters and leaves read-only mode on its own, readiness takes both replicas out of rotation and returns them in read-only and degraded mode, and both recover without a restart | standard (two replicas) | none | none | Docker (Postgres, MinIO, HAProxy) |
+| S168 | An identity-provider outage under two replicas: each replica verifies against its cached keys for the grace period and then treats callers as anonymous, a replica restarted during the outage refuses to start, both recover, and a SCIM push and a browser sign-in cross replicas | standard (two replicas) | none | none | Keycloak (Docker) + mkcert CA, Docker (Postgres, MinIO) |
 | S169 | A three-replica Helm release fails no request through a rolling restart, a pod deletion, an image upgrade, a node drain, and a binary rollback, and a release that drops the identity provider stalls with the old pods serving | standard (Kubernetes) | none | none | kind (four nodes), helm v4, kubectl, Docker, git, python3 |
 | S170 | Argo CD drives an install, the 0.7.0 to 0.8.0 floor upgrade onto the chart's stop and disruption values, an image upgrade, a signing-key rotation, and a revert from Git, fails no request in the rolls, and applies the manifests `helm template` renders | standard (Kubernetes) | none | none | S169's cluster, Argo CD v3.1.8 core manifest, helm v4, kubectl, Docker, git |
 | S171 | A stopping replica drops out of readiness before it closes its listener, so a rolling restart and a rolling binary replacement behind a load balancer fail no request | standard | none | none | Postgres (Docker), HAProxy (Docker) |
@@ -22907,9 +22907,10 @@ network.
 
 3. Start the three registries at the same moment on the new database, and
    start HAProxy in front of them. `start` gives each registry its own `HOME`,
-   audit file, and log. HAProxy checks `GET /readyz` every second, retries no
-   request, and names the replica that answered in an `X-Podium-Replica`
-   response header.
+   audit file, and log. HAProxy checks `GET /readyz` every second, allows each
+   check 3 seconds, which is longer than the registry's 2-second probe deadline
+   (§13.9), retries no request, and names the replica that answered in an
+   `X-Podium-Replica` response header.
 
    ```bash
    start() {  # start <name> <port> [VAR=value ...]
@@ -22935,6 +22936,7 @@ network.
      timeout connect 2s
      timeout client 60s
      timeout server 60s
+     timeout check 3s
      retries 0
    frontend s164
      bind ${LBBIND}:8711
@@ -22996,11 +22998,14 @@ network.
 
    **Expect.** Both registrations print their layer ID with a `null` code, and
    both ingests print `"superseded":false` with no rejected artifact. The load
-   listing prints three lines, one per artifact, each with the count `4`: the
-   four loads of an artifact return one `version`, one `content_hash`, one
-   `layer`, and one `ETag`, whichever replica served them (§13.1; the HTTP
-   reference's *Revalidation* derives the entity tag from the served row). A
-   count below `4` means a replica served another row.
+   listing prints three lines, one per artifact, each with the count `4`,
+   followed by the version `0.1.0`, a content hash that begins `sha256:`, the
+   layer (`fin` for `fin/ledger`, `team` for `ops/big` and `ops/s01`), and a
+   non-empty quoted `ETag`: the four loads of an artifact return one
+   `version`, one `content_hash`, one `layer`, and one `ETag`, whichever
+   replica served them (§13.1; the HTTP reference's *Revalidation* derives the
+   entity tag from the served row). A count below `4` means a replica served
+   another row, and a line with an empty field means a load failed.
 
 5. Send 20 rounds of three concurrent writes of the `team` layer, each to a
    different replica: an update of `groups` through A, an update of
@@ -23033,16 +23038,21 @@ network.
    echo "200 answers: $ok; new layer.config_changed records: $(( $(cfg_events) - before ))"
    ```
 
-   **Expect.** Each round prints `-> ok`. Every status is `200`, or `503`
-   followed by a `registry.unavailable` line, in which case that write stored
-   nothing. A `LOST` verdict is the defect: a write answered `200` whose value
-   another replica's concurrent write replaced with the value it read earlier
-   (§7.3.1 *Concurrent writes of a layer*; the HTTP reference's *Concurrent
-   layer writes*). The last line prints the same number twice, because every
+   **Expect.** Each round prints `-> ok`, and at least one of its three
+   statuses is `200`. Every status is `200`, or `503` followed by a
+   `registry.unavailable` line, in which case that write stored nothing. A
+   write answers `503` only after five attempts in which another write of the
+   layer landed first, so a round always has a `200`, and with three writers
+   a `503` is rare; record each one. A round with no `200`, or any other
+   status, is a defect. A `LOST` verdict is a defect as well: a write answered
+   `200` whose value another replica's concurrent write replaced with the
+   value it read earlier (§7.3.1 *Concurrent writes of a layer*; the HTTP
+   reference's *Concurrent layer writes*). The last line prints the same number twice, because every
    write answered `200` changed the stored layer and records one
    `layer.config_changed` record in the audit file of the replica that served
-   it, and a `503` records none (§7.3.1 *The layer lifecycle event follows
-   what the write changed*).
+   it, and a `503` records none. The number is at least 20, one `200` a
+   round, and it is 60 when no write answered `503` (§7.3.1 *The layer
+   lifecycle event follows what the write changed*).
 
 6. Change every skill of `team`, commit, and run two ingests of `team` at the
    same moment, one through A and one through C. Then commit a second change
@@ -23131,9 +23141,12 @@ network.
    (§6.3.1: the directory lives in the metadata store). Each `PATCH` prints
    `status=200 ... member=1`, or `status=503` with a `retry-after` value and
    `member=0`, and the final count is one more than the number of `200`
-   answers. A `200` with `member=0` is the defect: a membership another
-   replica's concurrent write dropped (*Concurrent `PUT` and `PATCH`
-   requests* in the groups guide).
+   answers. At least one `PATCH` prints `status=200`: a write answers `503`
+   only after eight attempts in which another write of the group applied
+   first, so with ten writers a `503` is rare; record each one. No `200` at
+   all, or any other status, is a defect, and so is a `200` with
+   `member=0`: a membership another replica's concurrent write dropped
+   (*Concurrent `PUT` and `PATCH` requests* in the groups guide).
 
 8. Stop C and start it again without the identity provider. While it is
    refused, load the restricted artifact through A and B as `alice`, as `bob`,
@@ -23214,7 +23227,7 @@ rm -rf "$WORK"
 
 ---
 
-## S165: A rolling restart and a rolling binary replacement of three registries under steady traffic fail no request, lose no change event or webhook delivery, flush usage counts, and continue each audit chain
+## S165: A rolling restart and a rolling binary replacement of three registries under steady traffic fail no request, lose no change event or webhook delivery, and continue each audit chain
 
 **Goal.** Validate what an operator sees when each of three registries behind
 a load balancer that probes `/readyz` is stopped and started again in turn,
@@ -23222,21 +23235,24 @@ first with the same binary and then with a binary that differs only in its
 version, while clients load artifacts, an ingest loop runs, change-event
 subscribers are connected, and a webhook receiver is registered. No request
 fails, a subscriber that resumes through the load balancer loses no event, the
-receiver gets every event, usage counts reach the store, and each audit chain
-continues.
+receiver gets every event, and each audit chain continues.
 
 **Covers.** Rolling restarts behind a load balancer (§13.12 *Shutdown*), the
 end of change-event streams when the drain delay begins and the resume after a
 reconnect (§7.6), webhook receivers and deliveries shared by the replicas
-(§7.3.2), the usage flush on a graceful shutdown (§8.7), per-process audit
-chains continued from each replica's file (§8.3), mixed-version replicas
-during a roll (the upgrading guide's *Mixed-version replicas*), and a
-schema-only binary upgrade without a separate migration step (§13.4). S171
-covers the drain itself (the `/readyz` answer while draining, `Connection:
-close`, and the drain log line), S173 covers the webhook claims, retries, and
-debounce windows across a killed or stopped replica, and S179 covers the
-resume after a hard kill and the retention; this scenario runs them together
-under one mixed load.
+(§7.3.2), per-process audit chains continued from each replica's file (§8.3),
+mixed-version replicas during a roll (the upgrading guide's *Mixed-version
+replicas*), and a schema-only binary upgrade without a separate migration
+step (§13.4). S171 covers the drain itself (the `/readyz` answer while
+draining, `Connection: close`, and the drain log line) with a load of plain
+reads, S173 covers the webhook claims, retries, and debounce windows across a
+killed or stopped replica, S179 covers the resume after a hard kill and the
+retention, and S166 covers the usage flush on a graceful stop. This scenario
+repeats S171's rolling restart and binary replacement because the zero-failure
+property has to hold while the roll also carries a webhook receiver,
+change-event subscribers that resume through the load balancer, an ingest
+loop, and an ingest in flight at a stop signal, none of which S171's load
+exercises.
 
 **Why by hand.** No automated test sends traffic through a load balancer while
 replicas stop and start with subscribers, an ingest loop, and a webhook
@@ -23280,8 +23296,7 @@ through `SSL_CERT_FILE` as in S86. The scenario runs for about 10 minutes.
    export PODIUM_S3_ENDPOINT=http://127.0.0.1:9000 PODIUM_S3_BUCKET="$BUCKET" PODIUM_S3_REGION=us-east-1 \
      PODIUM_S3_ACCESS_KEY_ID=minioadmin PODIUM_S3_SECRET_ACCESS_KEY=minioadmin PODIUM_S3_FORCE_PATH_STYLE=true
    export PODIUM_IDENTITY_PROVIDER=trusted-headers PODIUM_TRUSTED_PROXY_SECRET="s165-proxy-$SFX" \
-     PODIUM_BOOTSTRAP_ADMINS=alice@acme.com PODIUM_WEBHOOK_ALLOWED_TARGETS=127.0.0.1/32 \
-     PODIUM_USAGE_FLUSH_INTERVAL=1h
+     PODIUM_BOOTSTRAP_ADMINS=alice@acme.com PODIUM_WEBHOOK_ALLOWED_TARGETS=127.0.0.1/32
    podium admin signing-key generate --key-file "$PODIUM_SIGN_KEY_PATH" > /dev/null
    VER=$(podium version | awk '{print $2}')
    go -C "$PODIUM_REPO" build -ldflags "-X github.com/lennylabs/podium/internal/buildinfo.Version=$VER+ha.b" \
@@ -23329,15 +23344,16 @@ through `SSL_CERT_FILE` as in S86. The scenario runs for about 10 minutes.
    SINK1=$!
    ```
 
-3. Author the `team` repository with 50 skills, a skill whose resource is
-   larger than the 256 KiB inline cutoff, and a skill that only step 6 loads.
+3. Author the `team` repository with 50 skills and a skill whose resource is
+   larger than the 256 KiB inline cutoff.
    Start the three registries and HAProxy, register receiver R1 for
    `layer.ingested` and `artifact.published` through HAProxy, list the
    receivers through each registry, and register and ingest the layer through
-   A. HAProxy checks `GET /readyz` every second, marks a server down after 2
-   failed checks, retries a failed connection up to 3 times on the same
-   server, and names the replica that answered in an `X-Podium-Replica`
-   response header.
+   A. HAProxy checks `GET /readyz` every second, allows each check 3 seconds,
+   which is longer than the registry's 2-second probe deadline (§13.9), marks
+   a server down after 2 failed checks, retries a failed connection up to 3
+   times on the same server, and names the replica that answered in an
+   `X-Podium-Replica` response header.
 
    ```bash
    skill() {  # skill <dir> <description> <version>
@@ -23353,7 +23369,6 @@ through `SSL_CERT_FILE` as in S86. The scenario runs for about 10 minutes.
    git init -q -b main "$WORK/team"
    skill "$WORK/team/ops/big" "Quarterly report template." 0.1.0
    head -c 300000 /dev/urandom | base64 > "$WORK/team/ops/big/template.txt"
-   skill "$WORK/team/ops/usage" "Usage count probe." 0.1.0
    bump 0.1.0
    SERVE_BIN=podium
    start() {  # start <name> <port>
@@ -23379,6 +23394,7 @@ through `SSL_CERT_FILE` as in S86. The scenario runs for about 10 minutes.
      timeout connect 1s
      timeout client 60s
      timeout server 60s
+     timeout check 3s
      retries 3
    frontend fe
      bind ${LBBIND}:8708
@@ -23567,9 +23583,8 @@ through `SSL_CERT_FILE` as in S86. The scenario runs for about 10 minutes.
 6. Replace each registry's binary in turn with the second binary, under the
    same traffic. Before A stops, pause the ingest loop, commit a new version
    of every skill, send an ingest of `team` directly to A, and send the stop
-   signal while that ingest runs. Before B stops, load `ops/usage` 30 times
-   directly on B, which the load loops never load. After A has stopped, read
-   the ingest's response.
+   signal while that ingest runs. After A has stopped, read the ingest's
+   response.
 
    ```bash
    before_stop() {
@@ -23580,9 +23595,6 @@ through `SSL_CERT_FILE` as in S86. The scenario runs for about 10 minutes.
          as_alice -o "$WORK/inflight.json" -w '%{http_code} %{time_total}\n' -X POST "$A/v1/layers/reingest?id=team" > "$WORK/inflight.status" &
          INFLIGHT=$!
          sleep 0.2
-         ;;
-       b)
-         for i in $(seq 1 30); do as_alice -o /dev/null "$B/v1/load_artifact?id=ops/usage"; done
          ;;
      esac
    }
@@ -23607,7 +23619,7 @@ through `SSL_CERT_FILE` as in S86. The scenario runs for about 10 minutes.
 7. Stop the background work, then the subscriber once the last ingest's
    events have reached it, and wait for R1's deliveries to settle. Then
    check what the roll left: the outcome of every request, the readiness
-   samples, the usage count of `ops/usage`, every receiver delivery, the
+   samples, every receiver delivery, the
    subscriber's events against a replay from the store, the readiness of
    every registry, and each registry's audit chain.
 
@@ -23619,7 +23631,6 @@ through `SSL_CERT_FILE` as in S86. The scenario runs for about 10 minutes.
    awk '$4!="200" && $4!="304"' "$WORK"/gen-*.log | head -n 5
    echo "ingests: $(wc -l < "$WORK/ingest.log" | tr -d ' '); not 200 or superseded: $(awk '$2!="200" || $4!="superseded=false"' "$WORK/ingest.log" | wc -l | tr -d ' ')"
    echo "lowest ready count: $(sed 's/.*ready=\([0-9]\).*/\1/' "$WORK/ready.log" | sort -n | head -n 1); lowest HAProxy servers up: $(sed 's/.*lb_up=//' "$WORK/ready.log" | sort -n | head -n 1)"
-   echo "ops/usage loads: $(as_alice "$A/v1/usage?artifact=ops/usage" | jq '.artifacts[0].loads')"
    INGESTS=$(( 1 + $(awk '$2==200' "$WORK/ingest.log" | wc -l) + $(grep -c '^200 ' "$WORK/inflight.status") ))
    distinct() { grep "^EV [0-9a-f]* sig=[a-zA-Z]* $1 " "$WORK/r1.log" | awk '{print $2}' | sort -u | wc -l | tr -d ' '; }
    i=0; while [ "$(distinct layer.ingested)" -lt "$INGESTS" ] && [ "$i" -lt 60 ]; do sleep 1; i=$((i + 1)); done
@@ -23672,14 +23683,11 @@ through `SSL_CERT_FILE` as in S86. The scenario runs for about 10 minutes.
      up is `2`, so the deployment stayed available while one replica was
      stopped (the clustered deployment guide's *What clustered adds over
      single node*).
-   - `ops/usage loads: 30`. B buffered the 30 loads under a one-hour flush
-     interval and added them to the store when it shut down gracefully
-     (§8.7). A value of `null` or `0` means the shutdown flush did not run.
    - R1 prints `bad signatures 0`. Its count of `layer.ingested` deliveries
      equals the count of ingest cycles, because each completed cycle fires
      one event (the HTTP reference's *Outbound webhooks*) and a graceful
-     shutdown loses no stored delivery (§13.12 *Shutdown*). R1 holds 102
-     `artifact.published` deliveries: 52 from step 3's ingest and 50 from
+     shutdown loses no stored delivery (§13.12 *Shutdown*). R1 holds 101
+     `artifact.published` deliveries: 51 from step 3's ingest and 50 from
      step 6's commit. The last R1 line prints the same number three times,
      for the delivery IDs, the distinct events, and the distinct pairs: a
      delivery that arrived more than once repeated its delivery ID and body
@@ -23884,8 +23892,7 @@ load balancer* names for a stop that fails no request.
    }
    ```
 
-   **Expect.** `git -C "$WORK/git/team" log --oneline` prints one commit. The
-   helpers print nothing. `as` reads the route from `ROUTE`, so every later
+   **Expect.** The helpers print nothing. `as` reads the route from `ROUTE`, so every later
    call sets `ROUTE` on the same line.
 
 3. Start replicas A, B, and C one after another, register the layer through A
@@ -24298,9 +24305,10 @@ audit records, the readiness answers, and the recovery are observable here.
 
    **Expect.**
    - Each replica logs `registry entered read_only mode after 3 probe
-     failures` on its own, 10 to 15 seconds after the stop with the default
-     5-second probe interval: the first failed probe falls within one
-     interval of the stop.
+     failures` on its own, and the step prints about 10 to 16 seconds after
+     the stop: with the default 5-second probe interval the first failed
+     probe falls within one interval of the stop, and the 1-second poll of
+     the log adds up to one second.
    - Both `/healthz` bodies report `"mode":"read_only"`.
    - Both `readyz` lines show status `503` and
      `{"mode":"not_ready","replication_lag_seconds":0}` with no `degraded`
@@ -24364,7 +24372,11 @@ audit records, the readiness answers, and the recovery are observable here.
      consecutive probe successes (§13.2.1).
    - Both `readyz` lines then show status `200` and
      `{"mode":"degraded","replication_lag_seconds":0,"degraded":["object_store"]}`.
-   - `lbstate` prints `a UP` and `b UP`, each with `L7OK 200`.
+   - `lbstate` prints `a UP` and `b UP`, each with `L7OK 200` or with
+     `* L7OK 0`. HAProxy prefixes the check status with `*` and reports
+     code `0` while a check is in progress, which is common in `degraded`
+     mode, because each `/readyz` then waits for the 2-second object-store
+     probe deadline. `wait_lb UP` above already confirmed both servers `UP`.
    - Both registrations print `201 registered`: a registration writes the
      metadata store alone.
    - Through HAProxy, the search prints `200` and the inline load `1.0.0`,
@@ -24805,7 +24817,13 @@ restarts behind a load balancer, the chart's stop settings as §13.1.2 gives
 them, the clustered rolling upgrade, mixed-version replicas, and rolling back
 in `docs/deployment/operations/upgrading.md`, `/readyz` (§13.9), the §8.3
 per-process audit chain on the chart's `stdout` destination, and §13.2.3 with
-the surviving replicas of a rolling update.
+the surviving replicas of a rolling update. Its restart, pod deletion, image
+upgrade, and node drain repeat the windows of S172 because this scenario runs
+the full release lifecycle on one serving catalog: the same traffic reads a
+restricted layer and object-held resources through every roll, the
+`helm rollback` to the earlier image, and a release that drops the identity
+provider and stalls, which S172's registry, with no identity provider and no
+catalog, cannot exercise.
 
 **Why by hand.** `test/chart/` renders the chart and pins its guards, and
 `test/e2e/server_ops_rolling_upgrade_test.go` runs two binaries on one store.
@@ -24846,6 +24864,13 @@ the Service's routing drops the pod's endpoint within that delay, so a client
 that opens a new connection for each request has none refused or cut. A
 `docker build` or another busy cluster on the same host can delay the
 endpoint removal on the nodes, so run the scenario on an otherwise idle host.
+
+A window that an expectation checks passes only when the observers recorded
+it. Besides `failed=0` and `seconds_below_2=0`, each checked window that
+lasts one second or more reads a positive `requests` count and a
+`ready_min` of 2 or 3. `requests=0` means the load pod sent nothing in the
+window, and `ready_min=99` means the readiness sampler wrote no sample, so
+either fails the window.
 
 **Steps.**
 
@@ -25498,8 +25523,8 @@ From step 5 the values file sets `shutdown.drainDelaySeconds: 8` and
 `shutdown.timeoutSeconds: 10`, which render a grace period of 8 plus 30 plus
 40, 78 seconds, and states the budget, spread, and probe values at their
 defaults. The values that differ from the defaults show that the controller
-applies the chart's values rather than its defaults. A failed request and the
-host-load caveat are as S169 states them.
+applies the chart's values rather than its defaults. A failed request, the
+checks of a window, and the host-load caveat are as S169 states them.
 
 **Steps.**
 
@@ -26216,6 +26241,7 @@ package with the same configuration and `127.0.0.1` in place of
      timeout connect 1s
      timeout client 30s
      timeout server 30s
+     timeout check 3s
      retries 3
    frontend fe
      bind :8716
@@ -26240,7 +26266,9 @@ package with the same configuration and `127.0.0.1` in place of
    ```
 
    **Expect.** `a: UP`, `b: UP`, `c: UP`, and `0.1.0`. HAProxy checks
-   `/readyz` every second and marks a server down after 2 failed checks. With
+   `/readyz` every second, allows each check 3 seconds, which is longer than
+   the registry's 2-second probe deadline (§13.9), and marks a server down
+   after 2 failed checks. With
    `retries 3` and no `option redispatch`, it retries a failed connection on
    the same server only, so a request sent to a closed listener still fails
    after the retries and reaches the client as a `503`. The retries cover a
@@ -26827,6 +26855,7 @@ through `SSL_CERT_FILE`. The scenario runs for about 15 minutes.
      timeout connect 2s
      timeout client 60s
      timeout server 60s
+     timeout check 3s
      retries 0
      option httpchk GET /readyz
      http-check expect status 200
@@ -27947,6 +27976,7 @@ container `ha-F-s179-haproxy`.
      timeout connect 2s
      timeout client 1h
      timeout server 1h
+     timeout check 3s
      retries 0
    listen stats
      bind :8791
