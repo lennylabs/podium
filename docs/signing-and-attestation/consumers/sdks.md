@@ -1,12 +1,12 @@
 ---
 title: Verification in the SDKs
 nav_order: 4
-description: "How the Python and TypeScript SDKs check the registry's delivery signature and, under a consumer attestation policy, the authors' attestations: the key configuration, the policy sources of each SDK, the dependencies each check needs, and how a failed check surfaces."
+description: "Describes how the Python and TypeScript SDKs verify the registry's delivery signature and, under a consumer attestation policy, author attestations, with the configuration and dependencies each check needs."
 ---
 
 # Verification in the SDKs
 
-This page is for the developers who build a consumer on the Python or TypeScript SDK. It covers the delivery check that both SDKs run on every response, and the author attestation check that each runs under a [consumer attestation policy](attestation-policy). When it is finished, a client verifies the registry's signature with the registry's key and refuses an artifact that no trusted author signed. The page assumes the terms of [How Podium uses them](../in-podium). [Building custom consumers with the SDK](../../consuming/custom-via-sdk) covers the rest of the SDKs.
+This page describes the delivery check that the Python and TypeScript SDKs run on every response and the author attestation check that each SDK runs under a [consumer attestation policy](attestation-policy). It uses the terms defined in [Signing paths and terms](../in-podium), and [Building custom consumers with the SDK](../../consuming/custom-via-sdk) covers the rest of the SDKs.
 
 ---
 
@@ -22,7 +22,7 @@ A response loaded from the [workspace overlay](../../deployment/content/layers#w
 
 The SDKs keep no revision marks, so the stale `latest` protection that [Verify deliveries](deliveries#stale-latest-protection) describes applies to `podium-mcp` only.
 
-### Give the client the key
+### Configure the verification key
 
 A verification key is configured when any of the following holds:
 
@@ -41,15 +41,15 @@ client = Client(
 )
 ```
 
-### Check that it worked
+### Confirm the setup
 
-The resolved policy is exposed on the client. A client that holds a key resolves `always`:
+The client exposes the resolved policy. A client that holds a key resolves `always`:
 
 ```python
 print(client.verify_signatures)  # always
 ```
 
-A load under `always` that fails the check raises a `RegistryError` with the code, as [How verification failures surface](#how-verification-failures-surface) lists.
+A load under `always` that fails the check raises a `RegistryError` with the code, as [Verification failures](#verification-failures) lists.
 
 ---
 
@@ -69,10 +69,10 @@ In TypeScript the arguments are `attestationPolicyFile` and `attestationPolicy`.
 
 ### The Python SDK
 
-The Python client checks author attestations under the consumer trust policy. Two checks run on every registry-served record, under every mode and with no policy at all:
+The Python client checks author attestations under the consumer trust policy. These checks run on every registry-served record, under every mode, and also when no policy is set:
 
-- **Well-formed rule.** A requested ID with a `..`, `.`, or empty segment, a segment that begins with `.`, a backslash, a control character, an `@`, or a segment that is not a portable name, such as `CON` or `GIT~1`, raises `materialize.request_mismatch` with the constraint `id_form` before any request is sent. A served resource path that breaks the same rule raises the constraint `resource_path`.
-- **Request binding.** A record whose `id` differs from the requested ID, or whose version or content hash does not meet the `version` pin as the registry reads it, raises `materialize.request_mismatch`. In `load_artifacts`, an entry that answers no requested ID, or that repeats one, becomes an error item with the constraint `batch_entry`.
+- Under the well-formed rule, a requested ID with a `..`, `.`, or empty segment, a segment that begins with `.`, a backslash, a control character, an `@`, or a segment that is not a portable name, such as `CON` or `GIT~1`, raises `materialize.request_mismatch` with the constraint `id_form` before any request is sent. A served resource path that breaks the same rule raises the constraint `resource_path`.
+- Under the request binding, a record whose `id` differs from the requested ID, or whose version or content hash does not meet the `version` pin as the registry reads it, raises `materialize.request_mismatch`. In `load_artifacts`, an entry that answers no requested ID, or that repeats one, becomes an error item with the constraint `batch_entry`.
 
 When the requested ID resolves to `warn` or `require`, the client also runs the attestation check: it computes the package digest from the record, fetches each referenced bundle from `GET /v1/attestations/{digest}` with its registry credential, and looks for a bundle from a signer of the policy that lists the artifact under that digest. The client keeps each bundle in memory under the token that fetched it and reads it only while it holds that token, because the registry decides per caller whether it serves a bundle. After `finish_login()` or an assignment to `token` installs another token, the client fetches each bundle again under the new token. Under `require` a failure raises the `materialize.attestation_*` code, or becomes an error item in `load_artifacts`. Under `warn` the client returns the record and raises an `AttestationWarning` whose text names the requested ID, the code, and the constraint. A checked record carries the matched digest in `package_digest`.
 
@@ -82,14 +82,14 @@ The client reads its policy from these sources, once, in its constructor:
 |:--|:--|:--|
 | Constructor arguments | User | `attestation_policy_file`, a path or a list of paths, and `attestation_policy`, a default mode |
 | Environment | User | `PODIUM_ATTESTATION_POLICY_FILE`, `PODIUM_ATTESTATION_POLICY`, and `PODIUM_ATTESTATION_TRUSTED_ROOT_FILE` |
-| `~/.podium/sync.yaml` | User | The `defaults.attestation` keys `policy`, `policy_file`, `trusted_root_file`, and `overlay` |
+| `~/.podium/sync.yaml` | User | The `defaults.attestation` keys `policy`, `policy_file`, `trusted_root_file`, `root_max_age`, and `overlay` |
 | Workspace `.podium/sync.yaml` and `.podium/sync.local.yaml` | Repository | The `defaults.attestation` keys `policy` and `policy_file` |
 
 The client parses the first document of each `sync.yaml` with PyYAML, a dependency of the package, under the scanner rules of the YAML library that `podium sync` uses, and by the rules `podium sync` applies: a key given twice in any mapping of the file refuses it, a YAML anchor (`&name`) or alias (`*name`) anywhere in the file refuses it with the line of the first one, merge keys (`<<`) of inline mappings are followed, plain values resolve as in YAML 1.2 (so `yes` is a string and `0b11` a number), and `~/.podium/sync.yaml` may hold only the keys the `sync.yaml` schema names at the top level and under `defaults`. A file loads for the client when it loads for `podium sync`, except that the client refuses a file nested deeper than 256 levels. A workspace file that does not load stops the constructor only when it lies in the working directory, is no symbolic link, and belongs to the user of the process; the client ignores any other such file, such as one in an ancestor directory, with a `RuntimeWarning` that names it.
 
 A policy file that does not load, a `sync.yaml` whose `defaults.attestation` block does not load, and an invalid `PODIUM_ATTESTATION_MAX_BYTES`, `PODIUM_ATTESTATION_FETCH_TIMEOUT`, or `PODIUM_SIGSTORE_ROOT_MAX_AGE` make the constructor raise `config.attestation_policy_unavailable`. An invalid `PODIUM_LOCK_STALE_AFTER` makes it raise `config.invalid`. The client reads no machine file. `PODIUM_ATTESTATION_FETCH_TIMEOUT` (default 30 seconds) bounds each whole bundle fetch.
 
-Certificate signers need the `podium-sdk[attest]` extra, which installs the Sigstore project's `sigstore` library. The constructor raises `config.attestation_policy_unavailable` when a policy above `none` names a certificate signer and the extra is missing, and when such a signer names an instance without a transparency log, such as `github`, because the library verifies only bundles that carry a log entry. A key-based signer needs only `cryptography`. The library keeps its own copy of the `public-good` trusted root, which it refreshes through TUF, unless `PODIUM_ATTESTATION_TRUSTED_ROOT_FILE` or `trusted_root_file` names one. The client records when TUF last verified the root. When a refresh fails, the client verifies under the cached copy while it is younger than `PODIUM_SIGSTORE_ROOT_MAX_AGE` (default `2160h`, and `0` removes the limit), counted from that time, or from the library's release date for the copy the library embeds. An older copy, or one of unknown age, fails the check with `materialize.attestation_root_stale`.
+Certificate signers need the `podium-sdk[attest]` extra, which installs the Sigstore project's `sigstore` library. The constructor raises `config.attestation_policy_unavailable` when a policy above `none` names a certificate signer and the extra is missing, and when such a signer names an instance without a transparency log, such as `github`, because the library verifies only bundles that carry a log entry. A key-based signer needs only `cryptography`. The library keeps its own copy of the `public-good` trusted root, which it refreshes through TUF, unless `PODIUM_ATTESTATION_TRUSTED_ROOT_FILE` or `trusted_root_file` names one. The client records when TUF last verified the root. When a refresh fails, the client verifies under the cached copy while it is younger than `PODIUM_SIGSTORE_ROOT_MAX_AGE`, or, while that variable is unset, than the `root_max_age` of `~/.podium/sync.yaml` for the rules of the policy file that file names (default `2160h`, and `0` removes the limit), counted from that time, or from the library's release date for the copy the library embeds. An older copy, or one of unknown age, fails the check with `materialize.attestation_root_stale`.
 
 The workspace overlay skips a package whose ID or resource path breaks the well-formed rule, and a package whose ID the user sources resolve to `require`, with a warning, so the registry serves that ID under the check. `overlay: allow` in `~/.podium/sync.yaml` applies every overlay package, and `overlay: deny` applies none.
 
@@ -103,13 +103,13 @@ The TypeScript client checks author attestations under the same consumer trust p
 - `loadArtifacts` matches each `ok` entry to the request by its `id`. An entry that answers no requested ID, or that repeats one, becomes an error result with the constraint `batch_entry`.
 - For an ID whose mode is `warn` or `require`, it computes the package digest from the record, fetches each referenced bundle from `GET /v1/attestations/{digest}` once for each token the client holds, and verifies it. The client keeps each bundle in memory under the token that fetched it, so after `finishLogin()` installs another token it fetches each bundle again under the new token. Under `require` a failure rejects the call with its `materialize.attestation_*` code. Under `warn` the client returns the record and emits the failure through `process.emitWarning` with the type `PodiumAttestationWarning`.
 
-The policy comes from every source that sets one:
+The client reads the policy from every source that sets one:
 
 | Source | Kind | Settings |
 |:--|:--|:--|
 | Constructor arguments | User | `attestationPolicy` (`none`, `warn`, or `require`) and `attestationPolicyFile` (one path or a list) |
 | Environment | User | `PODIUM_ATTESTATION_POLICY` and `PODIUM_ATTESTATION_POLICY_FILE` |
-| `~/.podium/sync.yaml` | User | `defaults.attestation.policy`, `policy_file`, `trusted_root_file`, and `overlay` |
+| `~/.podium/sync.yaml` | User | `defaults.attestation.policy`, `policy_file`, `trusted_root_file`, `root_max_age`, and `overlay` |
 | Workspace `sync.yaml` and `sync.local.yaml` | Repository | `defaults.attestation.policy` and `policy_file` |
 
 The client loads every policy file before its first registry request. A file that cannot be loaded fails the request with `config.attestation_policy_unavailable`. A policy that holds a rule or a default above `none` needs the optional peer dependencies of the package, `@sigstore/verify` 4.1.4, `@sigstore/bundle` 5.0.1, `@sigstore/protobuf-specs` 0.5.2, and `@sigstore/core` 4.0.2, installed beside it at exactly those releases; the client refuses other releases. A client that leaves every mode at `none` does not load them.
@@ -122,7 +122,7 @@ The client reads `sync.yaml` without a YAML library. It reads block and flow for
 
 ---
 
-## Details
+## Reference
 
 ### Signature policy
 
@@ -152,7 +152,7 @@ The Python SDK verifies Ed25519 signatures through the `cryptography` package, w
 
 The TypeScript SDK computes SHA-256 and SHA-384 and verifies Ed25519 through the Web Crypto API (`globalThis.crypto.subtle`). It adds no dependency on the Node.js releases its `engines` field names, which are 22.22.2 or later in the 22 line, 24.15.0 or later in the 24 line, or 26 or later.
 
-### When the policy resolves
+### Policy resolution
 
 The SDK resolves the policy and the key set once, before its first registry request:
 
@@ -161,10 +161,10 @@ The SDK resolves the policy and the key set once, before its first registry requ
 
 When the policy is `always` and no usable key resolves, the client fails with `config.signature_provider_unavailable` before any request. The Python constructor raises, and in TypeScript `fromEnv()` or the first registry call rejects. The Python client fails the same way when the policy is `always` and the `podium-sdk[verify]` extra is not installed, and the error names the extra.
 
-### How verification failures surface
+### Verification failures
 
 | Operation | Result of a failed check |
 |:--|:--|
 | `load_artifact` | Raises a `RegistryError` that carries the error code. |
 | `load_artifacts` item | The item is returned with `status: "error"` and the code. The other items load. |
-| `materialize()` | Fetches every large resource and checks each against its link's `content_hash`. When any check fails with `materialize.content_hash_mismatch`, it writes no file of the artifact. |
+| `materialize()` | Fetches every large resource and checks each against its link's `content_hash` and, for a version 3 record, its `content_digest`. When any check fails with `materialize.content_hash_mismatch`, it writes no file of the artifact. |

@@ -44,11 +44,12 @@ runs on. [Why Podium](why-podium#features) describes the features themselves.
 | Domains and subdomains | The catalog's directory layout, plus the `DOMAIN.md` metadata read from it. | In the catalog, in every deployment mode. |
 | Materialization and discovery | Scope resolution in `podium sync`, from the merged `sync.yaml` and the CLI flags, for sync ahead of time. The meta-tools, backed by the domain renderer and hybrid retrieval, for discovery on demand. | Sync runs on the consumer, in every deployment mode. Discovery runs on the registry server, reached through the MCP server or an SDK. |
 | Layered composition | The layer composer, fed by the layer source providers. | On the registry. A filesystem source composes ordered layers from one root, and identity-aware composition across independent sources runs on a server. |
-| Security and access control | Signing at ingest, the visibility evaluator run against the caller's verified identity, and the audit log. | On the registry server, with signature verification on the consumer. |
+| Access control and audit | The visibility evaluator run against the caller's verified identity, and the hash-chained audit log. | On the registry server. |
 | Usage metrics | Daily counts of loads, syncs, and search hits per layer, artifact, client, and harness, kept in the metadata store and served by the usage report, and the `artifact.loaded` and `artifacts.searched` audit events, which record each call, written to the audit destinations: a local file, stdout, HTTP receivers, or an OpenTelemetry Collector. | On the registry server. The MCP server can also write a local audit stream. |
 | Overlap detection | The word-based lint checks, the semantic check over the vectors the search index stores, and the catalog overlap report. | The word-based checks run in `podium lint` in every deployment mode and at registry ingest. The semantic check and the overlap report run on the registry server. |
+| End-to-end tamper protection | The registry's signature on every record it serves, verified by the MCP server and server-source `podium sync`, and by an SDK that holds the registry's public key, and the author attestation verifier, which checks a layer's CI signatures against the layer's trust policy. | Signing and attestation verification at ingest run on the registry server. Signature verification runs on the consumer, and `podium sync` also checks attestations in the local mode. |
 | Observability | The Prometheus metrics endpoint, the OpenTelemetry tracer, and the notification provider. | On the registry server. The MCP server can also serve metrics and export traces. |
-| Cross-harness delivery | The `HarnessAdapter` step of the materialization pipeline, shared by `podium sync`, the MCP server, and the SDKs. | On the consumer, in every deployment mode. |
+| Cross-harness delivery | The `HarnessAdapter` step of the materialization pipeline, shared by `podium sync` and the MCP server. The language SDKs write the canonical layout only. | On the consumer, in every deployment mode. |
 
 ---
 
@@ -163,8 +164,8 @@ The table lists the components of a server-source deployment:
 | Language SDKs    | Programmatic HTTP clients                                                                                                      | Wherever the calling code runs: LangChain, Bedrock, OpenAI Assistants, custom orchestrators, eval harnesses                        |
 
 The MCP server, `podium sync`, and the language SDKs share the same registry
-HTTP API. They also share identity providers, the content cache, layer
-composition, and the harness adapter. The MCP server and `podium sync` are thin
+HTTP API. The MCP server and `podium sync` also share identity providers, the
+content cache, layer composition, and the harness adapter. The MCP server and `podium sync` are thin
 clients. They delegate composition and visibility to the registry, then run the
 adapter and write to disk locally.
 
@@ -278,7 +279,7 @@ that arrive inline at any size.
 A `podium sync` target of `kind: marketplace` is a further output path. It
 works in these stages:
 
-1. It reads the publishing identity's effective view over the same HTTP API.
+1. It reads the publishing identity's effective view over the same HTTP API, or, for a filesystem-source registry, reads the local view directly.
 2. It renders each harness's git-repo distribution: a plugin marketplace,
    extension, package, or tap.
 3. It runs an operator-configured workflow that clones, commits, and pushes

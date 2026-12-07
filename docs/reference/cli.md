@@ -1752,7 +1752,7 @@ Both subcommands print the following:
 | `1` | Any other error. |
 | `2` | Usage error, including a missing `--key-file`. |
 
-The registry loads the key file once, at start, so a running registry picks a rotated key up at its next start. [Rotating the signing key](../signing-and-attestation/registry/delivery-keys#rotating-the-signing-key) gives the procedure.
+The registry loads the key file once, at start, so a running registry picks a rotated key up at its next start. [Rotating the signing key](../signing-and-attestation/registry/delivery-keys#rotate-the-signing-key) gives the procedure.
 
 ### `podium admin layer-keys`
 

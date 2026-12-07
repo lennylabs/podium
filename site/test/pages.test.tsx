@@ -9,7 +9,7 @@ import { Header, withBase } from "../src/components/layout/Header";
 import { Sidebar } from "../src/components/layout/Sidebar";
 import { TableOfContents } from "../src/components/layout/TableOfContents";
 import { Doc } from "../src/pages/Doc";
-import { Landing } from "../src/pages/Landing";
+import { codeRuns, Landing } from "../src/pages/Landing";
 import { NotFound } from "../src/pages/NotFound";
 import type { NavNode, PageModel } from "../src/build/types";
 import { FIXTURE_CORPUS } from "./support/corpus";
@@ -478,11 +478,26 @@ describe("Landing", () => {
       "Domains and subdomains",
       "Materialization and discovery",
       "Layered composition",
-      "Security and access control",
+      "Access control and audit",
       "Usage metrics",
       "Overlap detection",
+      "End-to-end tamper protection",
     ]);
     expect(grid.match(/<svg class="l-dg"/g)).toHaveLength(titles.length);
+  });
+
+  it("sets a backtick run of a feature card as inline code", () => {
+    const html = markup(<Landing config={CONFIG} />);
+    const grid = html.slice(html.indexOf('class="l-grid"'), html.indexOf('class="l-deploy"'));
+
+    expect(grid).toContain("<code>podium sync</code>");
+    expect(grid).not.toContain("`");
+  });
+
+  it("keeps a backtick without a closing one as plain text", () => {
+    const html = markup(<p>{codeRuns("a `b` c `d")}</p>);
+
+    expect(html).toBe("<p>a <code>b</code> c `d</p>");
   });
 
   it("gives the landing artwork no ids or masks, so no id collides on the page", () => {

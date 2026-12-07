@@ -91,7 +91,10 @@ export type FeatureCard = {
   /** Two-digit ordinal, shown in mono above the title. */
   number: string;
   title: string;
-  /** One or more paragraphs, rendered 8px apart. */
+  /**
+   * One or more paragraphs, rendered 8px apart. A run between backticks, such
+   * as the command name `podium sync`, is set as inline code.
+   */
   body: string[];
   /** The decorative diagram drawn to the left of the text. */
   diagram: FeatureDiagramKey;
@@ -332,18 +335,17 @@ export const landing: LandingContent = {
         number: "03",
         title: "Layered composition",
         body: [
-          "Compose the catalog from multiple independent sources with deterministic merge and explicit precedence.",
-          "Use your own Git repos as sources.",
+          "Compose the catalog from multiple independent sources with deterministic merge and explicit precedence. Use your own Git repos as sources.",
         ],
         diagram: "layers",
       },
       {
         number: "04",
-        title: "Security and access control",
+        title: "Access control and audit",
         body: [
-          "Skills and other artifacts are signed at ingest and verified on every sync. Declare who can see what with RBAC. An audit log records registry activity.",
+          "Decide who sees each layer by user, group, or organization, with groups synced from your identity provider. An audit log records every search, load, and change.",
         ],
-        diagram: "security",
+        diagram: "access",
       },
       {
         number: "05",
@@ -358,6 +360,14 @@ export const landing: LandingContent = {
           "Podium flags skills an agent could mix up: copies, or the same meaning in different words.",
         ],
         diagram: "overlap",
+      },
+      {
+        number: "07",
+        title: "End-to-end tamper protection",
+        body: [
+          "By default, every artifact and delivery is signed, and the MCP server and `podium sync` verify it before use. Optionally, your own CI can sign skills too.",
+        ],
+        diagram: "security",
       },
     ],
   },
@@ -379,6 +389,7 @@ export const landing: LandingContent = {
           "Domains and profiles",
           "Layers (from disk)",
           "Word-based overlap checks",
+          "Attestation checks in sync",
         ],
       },
       {
@@ -401,6 +412,7 @@ export const landing: LandingContent = {
           "Discovery via MCP or SDK",
           "Hybrid search",
           "Remote layers and per-user visibility",
+          "Attestation verification at ingest",
           "Semantic overlap analysis",
           "Audit log to a local file, HTTP, or OTLP",
           "Multi-tenancy and SCIM group sync",
@@ -462,7 +474,7 @@ export const landing: LandingContent = {
       {
         icon: "sparkle",
         name: "Embeddings",
-        builtIn: "BM25 only",
+        builtIn: "ollama, falling back to BM25",
         alternatives: ["OpenAI", "Voyage", "Cohere", "Ollama"],
         note: "A provider is configured by default (ollama, or openai on Postgres) but ships in no binary, so hybrid search needs it reachable. Or let Pinecone, Weaviate, or Qdrant embed on ingest. Vectors are fused with BM25 hits via reciprocal rank fusion.",
       },
@@ -472,6 +484,13 @@ export const landing: LandingContent = {
         builtIn: "Word-based checks",
         alternatives: ["Semantic check"],
         note: "Compares embeddings of each artifact’s name, description, when_to_use, and tags in the vector index above, so it needs no second index. Word-based checks need no services.",
+      },
+      {
+        icon: "seal",
+        name: "Author attestation",
+        builtIn: "Off",
+        alternatives: ["Sigstore public-good", "Private Sigstore", "ECDSA keys"],
+        note: "Turn it on per layer. The public-good trusted root ships in the binary, and key-based signers cover air-gapped deployments.",
       },
       {
         icon: "padlock",
@@ -485,7 +504,7 @@ export const landing: LandingContent = {
         name: "Layer sources",
         builtIn: "Git and local paths",
         alternatives: ["Custom via SPI"],
-        note: "S3 buckets, OCI registries, HTTP archives.",
+        note: "A custom provider can read S3 buckets, OCI registries, or HTTP archives. Podium ships the git and local providers only.",
       },
       {
         icon: "scroll",

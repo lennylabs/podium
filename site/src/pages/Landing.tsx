@@ -204,12 +204,14 @@ export function Landing(props: { config: SiteConfig }): React.ReactElement {
                 <div className="l-card-art">
                   <Diagram />
                 </div>
-                <div className="l-card-text">
+                <div className="l-card-head">
                   <p className="l-card-number">{card.number}</p>
                   <h3 className="l-card-title">{card.title}</h3>
+                </div>
+                <div className="l-card-text">
                   {card.body.map((paragraph) => (
                     <p className="l-card-body" key={paragraph}>
-                      {paragraph}
+                      {codeRuns(paragraph)}
                     </p>
                   ))}
                 </div>
@@ -362,6 +364,29 @@ export function Landing(props: { config: SiteConfig }): React.ReactElement {
         </div>
       </footer>
     </>
+  );
+}
+
+/**
+ * codeRuns splits a feature card paragraph on backticks and sets each quoted
+ * run, such as a command name, as inline code. A backtick without a closing
+ * one is kept as plain text, so a stray backtick never turns the rest of the
+ * paragraph into code.
+ */
+export function codeRuns(paragraph: string): React.ReactNode[] {
+  const runs = paragraph.split("`");
+  // An even count of runs means an odd count of backticks: the last run has no
+  // closing backtick, so it joins the plain text before it.
+  if (runs.length % 2 === 0) {
+    const open = runs.pop() ?? "";
+    runs[runs.length - 1] += `\`${open}`;
+  }
+  return runs.map((run, index) =>
+    index % 2 === 1 ? (
+      <code key={index}>{run}</code>
+    ) : (
+      <Fragment key={index}>{run}</Fragment>
+    ),
   );
 }
 

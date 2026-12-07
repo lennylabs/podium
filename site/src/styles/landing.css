@@ -587,9 +587,10 @@
   font-family: var(--font-ui);
 }
 
+/* The features are one list: a row per feature, separated by 1px rules. */
 .l-grid {
-  display: grid;
-  grid-template-columns: repeat(2, 1fr);
+  display: flex;
+  flex-direction: column;
   gap: 1px;
   overflow: hidden;
   border: 1px solid var(--border);
@@ -597,11 +598,12 @@
   background: var(--border);
 }
 
+/* A row holds the icon, the number and title, and the description. */
 .l-card {
   display: flex;
   align-items: center;
-  gap: 22px;
-  padding: 26px 26px 30px;
+  gap: 36px;
+  padding: 20px 32px;
   background: var(--l-card-bg);
   transition: background var(--transition);
 }
@@ -610,13 +612,21 @@
   background: var(--l-card-hover-bg);
 }
 
-/* The diagram holds its drawn width, so the text takes the rest of the row. */
+/*
+ * The icon and the title hold fixed widths, so the icons, the titles, and the
+ * descriptions each line up down the list and the description takes the rest.
+ */
 .l-card-art {
   display: flex;
   flex: none;
   align-items: center;
   justify-content: center;
-  width: 200px;
+  width: 96px;
+}
+
+.l-card-head {
+  flex: none;
+  width: 280px;
 }
 
 .l-card-text {
@@ -625,7 +635,7 @@
 }
 
 .l-card-number {
-  margin: 0 0 10px;
+  margin: 0 0 8px;
   font-family: var(--font-mono);
   font-size: 11px;
   font-weight: 600;
@@ -634,7 +644,7 @@
 }
 
 .l-card-title {
-  margin: 0 0 8px;
+  margin: 0;
   font-size: 17.5px;
   font-weight: 600;
   color: var(--ink);
@@ -645,6 +655,17 @@
   font-size: 14.5px;
   line-height: 1.55;
   color: var(--secondary);
+}
+
+/* Inline code in a card body, as the documentation pages set it. */
+.l-card-body code {
+  padding: 1px 5px;
+  border-radius: var(--r-kbd);
+  background: var(--chip);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 13.5px;
+  font-weight: 500;
 }
 
 .l-card-body + .l-card-body {
@@ -1079,9 +1100,29 @@
   background: var(--chip);
 }
 
+/*
+ * Below the desktop width the row has no room for three columns, so the
+ * description moves under the title and the icon spans both.
+ */
 @media (max-width: 1100px) {
-  .l-grid {
-    grid-template-columns: 1fr;
+  .l-card {
+    display: grid;
+    grid-template-columns: 96px minmax(0, 1fr);
+    column-gap: 28px;
+    row-gap: 8px;
+  }
+
+  .l-card-art {
+    grid-row: 1 / 3;
+  }
+
+  .l-card-head {
+    width: auto;
+    align-self: end;
+  }
+
+  .l-card-text {
+    align-self: start;
   }
 }
 
@@ -1271,25 +1312,30 @@
     border-radius: 0;
   }
 
+  /* The icon, the title, and the description stack, all from the left edge. */
   .l-card {
+    display: flex;
     flex-direction: column;
     align-items: flex-start;
-    gap: 16px;
+    gap: 12px;
     border: 0;
     border-radius: 0;
     padding: 24px 18px 26px;
   }
 
   .l-card-art {
-    width: 232px;
     max-width: 100%;
-    margin: 0 auto;
   }
 
-  /* The diagrams are drawn at 200px for the desktop row and scale up to the
-     232px the mobile design sets, keeping the viewBox's aspect ratio. */
+  /* The tablet rule aligns these in grid rows; in this column it would push
+     them to the right edge. */
+  .l-card-head,
+  .l-card-text {
+    align-self: stretch;
+  }
+
   .l-card-art .l-dg {
-    width: 100%;
+    max-width: 100%;
     height: auto;
   }
 

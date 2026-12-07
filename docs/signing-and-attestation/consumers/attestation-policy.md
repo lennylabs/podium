@@ -1,16 +1,18 @@
 ---
 title: Consumer attestation policy
 nav_order: 2
-description: "The policy file with which podium-mcp, podium sync, podium verify, and the SDKs check author attestations themselves: writing a policy, naming it where a cloned repository cannot lower it, the sources each consumer reads, the machine file, the workspace overlay, the trusted roots, and the start refusals."
+description: "Describes the policy file that podium-mcp, podium sync, podium verify, and the SDKs use to check author attestations, the sources each consumer reads, and how to set a policy that a cloned repository cannot lower."
 ---
 
 # Consumer attestation policy
 
-This page is for the developers and platform engineers who decide which authors' signatures an artifact must carry before a consumer returns it or writes it to disk. Every consumer reads the same policy file format: the MCP server `podium-mcp`, `podium sync`, `podium verify`, and the SDKs. When it is finished, the consumer verifies the registry's linked bundles on its own machine under signers it chose, so a registry that serves other content, or that trusts other signers, is refused. The page assumes the terms of [How Podium uses them](../in-podium), and the example layer `finance` signed by the workflow of `acme/finance-skills`. The registry's own check at ingest is covered in [Ingest verification](../registry/ingest), and the delivery signature, which a consumer checks first, in [Verify deliveries](deliveries).
+A consumer attestation policy assigns artifact IDs a mode and the signers whose bundles count before a consumer returns an artifact or writes it to disk, and the MCP server `podium-mcp`, `podium sync`, `podium verify`, and the SDKs read the same policy file format. The terms are defined in [Signing paths and terms](../in-podium), and the delivery signature, which a consumer checks before the policy, is described in [Verify deliveries](deliveries).
 
 ---
 
 ## Set a policy
+
+A consumer fetches the bundles that the registry links to a record and verifies them under the signers that the policy names. A registry that serves other content, or that trusts other signers, therefore fails the check. The registry's own check at ingest is described in [Ingest verification](../registry/ingest). The steps below use the example layer `finance`, signed by the workflow of `acme/finance-skills`.
 
 ### 1. Write a policy file
 
@@ -42,7 +44,7 @@ A policy file is JSON. Each rule names the artifact IDs it covers, a mode, and t
 
 The signer has the form of a [layer trust policy](../registry/trust-policy#the-policy) signer, and `podium layer show finance` prints the signer the registry uses. A consumer derives no source binding, so a signer whose identity is a URI names its binding explicitly. Save the file as `~/.podium/acme-policy.json`.
 
-### 2. Name it in the user's own `sync.yaml`
+### 2. Name the policy file in the user's `sync.yaml`
 
 ```yaml
 # ~/.podium/sync.yaml
@@ -51,17 +53,17 @@ defaults:
     policy_file: acme-policy.json
 ```
 
-A relative `policy_file` resolves against the directory of the `sync.yaml` that names it, here `~/.podium/`. The file in the account home is a user source, which a repository the user clones cannot lower, as [Who can set the policy](#who-can-set-the-policy) describes.
+A relative `policy_file` resolves against the directory of the `sync.yaml` that names it, here `~/.podium/`. The file in the account home is a user source, which a repository the user clones cannot lower, as [Policy sources](#policy-sources) describes.
 
-### 3. Check that it worked
+### 3. Confirm the setup
 
-`podium verify` reads the registry from `--registry` or `PODIUM_REGISTRY`:
+Run `podium verify`, which reads the registry from `--registry` or `PODIUM_REGISTRY`:
 
 ```bash
 podium verify --registry https://podium.acme.com finance/close-books
 ```
 
-`podium verify` loads the policy that `podium sync` loads and reports the attestation check on standard output:
+The command loads the policy that `podium sync` loads and reports the attestation check on standard output:
 
 ```text
 request binding: ok
@@ -75,23 +77,26 @@ A refused record prints `attestation: refused:` with the code and exits 1. `podi
 
 ---
 
-## What `podium-mcp` checks
+## Checks run by `podium-mcp`
 
 On every `load_artifact` call, every `resources/read`, and every delivery from its content cache, `podium-mcp` runs these checks after the delivery check:
 
-- **Well-formed request.** The requested ID is a sequence of portable names
-  separated by `/`, with no `.` or `..` segment, no segment that begins with
-  `.`, and no name that Windows or macOS resolves to another one, such as
-  `GIT~1`. The server refuses a malformed ID before it sends the request.
-- **Request binding.** The record the registry returned has the requested ID
-  and meets the requested version. The server trims surrounding white space
-  from the `id` and `version` arguments before it sends them.
-- **Attestation check.** When the policy resolves the requested ID to `warn` or
-  `require`, the server fetches the bundles the record references from
-  `GET /v1/attestations/{digest}`, verifies them under the signers of the
-  matching rules, and checks that a bundle lists the record's package digest.
+- The requested ID must meet the well-formed rule: it is a sequence of
+  portable names separated by `/`, with no `.` or `..` segment, no segment
+  that begins with `.`, and no name that Windows or macOS resolves to another
+  one, such as `GIT~1`. The server refuses a malformed ID before it sends the
+  request.
+- The record that the registry returned must meet the request binding: it has
+  the requested ID and meets the requested version. The server trims
+  surrounding white space from the `id` and `version` arguments before it
+  sends them.
+- When the policy resolves the requested ID to `warn` or `require`, the server
+  runs the attestation check. It fetches the bundles that the record
+  references from `GET /v1/attestations/{digest}`, verifies them under the
+  signers of the matching rules, and checks that a bundle lists the record's
+  package digest.
 
-The first two checks run under every policy, including no policy. A failure of the attestation check refuses the load under `require`, and under `warn` it becomes the `attestation_warning` of the result.
+The well-formed rule and the request binding apply under every policy, including no policy. A failure of the attestation check refuses the load under `require`, and under `warn` it becomes the `attestation_warning` of the result.
 
 The server keeps each fetched bundle under `${PODIUM_CACHE_DIR}/attestations/`, and it checks a cached record again on each delivery. It keeps a bundle under the registry, the `PODIUM_TENANT_ID` value, and the identity of the credential that fetched it, as it keeps resolutions, and it reads a bundle only for the same registry, tenant, and identity. The registry withholds a bundle from a caller who cannot see a version the bundle names, so a `podium-mcp` that runs as another identity over the same cache directory fetches the bundle under its own credential and does not verify from the first identity's copy. When `podium-mcp` cannot read its credential, as when the keychain refuses the read, it reads no cached bundle. Under `PODIUM_CACHE_MODE=offline-only`, a record whose bundles are not cached is refused with `materialize.attestation_missing`. Each bundle fetch has a deadline of 30 seconds, which `PODIUM_ATTESTATION_FETCH_TIMEOUT` changes.
 
@@ -99,9 +104,9 @@ The server keeps each fetched bundle under `${PODIUM_CACHE_DIR}/attestations/`, 
 
 ---
 
-## The policy file
+## Policy file format
 
-Rules are matched in file order against the requested ID, and the first rule whose pattern matches applies. In a pattern, `*` matches one ID segment and `**` matches zero or more. A file can list instances besides the built-in `public-good`, each with its trusted root file, for signers of GitHub's instance for private repositories or of an instance of your own:
+Rules are matched in file order against the requested ID, and the first rule whose pattern matches applies. In a pattern, `*` matches one ID segment and `**` matches zero or more. A file can list instances besides the built-in `public-good`, each with its trusted root file, for signers of GitHub's instance for private repositories or of a self-hosted instance:
 
 ```json
 {
@@ -141,21 +146,21 @@ A relative `trusted_root_file` resolves against the directory of the policy file
 
 ---
 
-## Who can set the policy
+## Policy sources
 
 A consumer combines every source that sets a policy, and none replaces another. Each source is a **user source**, which the user of the machine or its administrator sets, or a **repository source**, which a repository the user works in can set. The strictest default mode among the sources applies to an ID that no rule matches.
 
-A repository source can make the policy stricter. It cannot lower the mode that the user sources give an ID, and it cannot meet a user's `require` rule with signers of its own. A user who needs a policy that a cloned repository cannot lower therefore names the policy file in `~/.podium/sync.yaml` or in the machine file, as [Set a policy](#set-a-policy) does.
+A repository source can make the policy stricter. It cannot lower the mode that the user sources give an ID, and it cannot meet a user's `require` rule with signers of its own. To set a policy that a cloned repository cannot lower, name the policy file in `~/.podium/sync.yaml` or in the machine file, as [Set a policy](#set-a-policy) does.
 
 ### `podium-mcp`
 
 | Source | Who can set it | Settings |
 |:--|:--|:--|
-| `~/.podium/sync.yaml` under the account home | The user | `defaults.attestation.policy`, `policy_file`, `trusted_root_file`, `root_max_age`, `overlay` |
+| `~/.podium/sync.yaml` under the account home | The user | `defaults.attestation.policy`, `policy_file`, `trusted_root_file`, `root_max_age`, and `overlay` |
 | The machine file | An administrator | The same keys |
-| Flags and the configuration file of `podium-mcp` | A repository | `--attestation-policy`, `--attestation-policy-file` |
-| The environment of `podium-mcp` | A repository | `PODIUM_ATTESTATION_POLICY`, `PODIUM_ATTESTATION_POLICY_FILE` |
-| The workspace `.podium/sync.yaml` and `sync.local.yaml` | A repository | `defaults.attestation.policy`, `policy_file` |
+| Flags and the configuration file of `podium-mcp` | A repository | `--attestation-policy` and `--attestation-policy-file` |
+| The environment of `podium-mcp` | A repository | `PODIUM_ATTESTATION_POLICY` and `PODIUM_ATTESTATION_POLICY_FILE` |
+| The workspace `.podium/sync.yaml` and `sync.local.yaml` | A repository | `defaults.attestation.policy` and `policy_file` |
 
 Harnesses read the flags and the environment of `podium-mcp` from project files that a repository commits, such as a project-level `.mcp.json`, so every setting of the server itself counts as a repository source. In a workspace `sync.yaml`, the server ignores `trusted_root_file`, `root_max_age`, `overlay`, and `layer_roots` and names them on standard error.
 
@@ -184,7 +189,7 @@ defaults:
     pin_signers: true
 ```
 
-[Attestation in `podium sync`](podium-sync) describes `layer_roots`, which a filesystem-source sync reads, and `pin_signers`, which pins the signers the lock records. [Details](#podium-sync-and-podium-verify-settings) states the rules of each key.
+[Attestation in `podium sync`](podium-sync) describes `layer_roots`, which a filesystem-source sync reads, and `pin_signers`, which pins the signers the lock records. [`podium sync` and `podium verify` settings](#podium-sync-and-podium-verify-settings) states the rules of each key.
 
 ### The SDKs
 
@@ -192,7 +197,7 @@ The Python and TypeScript SDKs read policy files of the same format from constru
 
 ---
 
-## Variants
+## Other setups
 
 ### The machine file
 
@@ -270,16 +275,17 @@ A signer of another instance verifies under the `trusted_root_file` that the pol
 
 ---
 
-## Details
+## Reference
 
 ### The `sync.yaml` schema of user files
 
 The user's file and the machine file accept only the keys of the `sync.yaml`
 schema: `defaults`, `listing_budgets`, `profiles`, and `targets` at the top
 level, and the documented keys under `defaults`. An unknown top-level key, or
-an unknown key under `defaults`, refuses the start of `podium-mcp` and the run of `podium sync`, and names the key, so a
-block written as a top-level `attestation:` or as `defaults.attestations:` is
-not dropped without an error.
+an unknown key under `defaults`, refuses the start of `podium-mcp` and the run
+of `podium sync`, and the error names the key. A block written as a top-level
+`attestation:` or as `defaults.attestations:` therefore fails with an error
+and is not dropped.
 
 ### `podium sync` and `podium verify` settings
 

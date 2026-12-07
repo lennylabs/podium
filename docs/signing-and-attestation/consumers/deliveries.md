@@ -1,20 +1,18 @@
 ---
 title: Verify deliveries
 nav_order: 1
-description: "Configure a consumer to check the registry's delivery signature: the verification key set, the checks podium-mcp, podium sync, and the SDKs run on each load, the signature policy, cached records after a key rotation, and how podium-mcp refuses a stale latest version."
+description: "Configures podium-mcp, podium sync, and the SDKs to verify the registry's delivery signature, and describes the checks each runs on a load and the stale latest protection of podium-mcp."
 ---
 
 # Verify deliveries
 
-This page is for the developers and platform engineers who configure a consumer of a registry: the MCP server `podium-mcp`, `podium sync`, or an SDK. It covers the check of the registry's delivery signature, which `podium-mcp` and `podium sync` run by default and an SDK runs when it holds a verification key, and the key set the check needs. When it is finished, each consumer refuses a record that changed on the way, and each consumer that verifies the signature also refuses a record that the registry did not sign. Most of the page covers `podium-mcp`, and [Checks in `podium sync` and the SDKs](#checks-in-podium-sync-and-the-sdks) covers the others. The page assumes the terms of [How Podium uses them](../in-podium). [Configure your harness](../../consuming/configure-your-harness#set-up-the-mcp-server) covers the rest of the MCP server setup.
-
-After the delivery check, a consumer checks that the record answers the request and, under an attestation policy, that a trusted author signed it. [Consumer attestation policy](attestation-policy) covers those checks.
+This page covers the delivery signature check, which `podium-mcp` and `podium sync` against a server run by default and an SDK runs when it holds a verification key, and the verification key set the check needs. It assumes the terms of [Signing paths and terms](../in-podium), and [Configure your harness](../../consuming/configure-your-harness#set-up-the-mcp-server) covers the rest of the MCP server setup.
 
 ---
 
 ## Set up the key set
 
-A consumer verifies the delivery signature under the registry's verification key set: the registry's public key, and during a rotation the retired key as well. Give each consumer the key set as the table states:
+A consumer verifies the delivery signature under the registry's verification key set: the registry's public key, and during a rotation the retired key as well. The variables to set depend on the consumer:
 
 | Consumer | Variables to set |
 |:--|:--|
@@ -33,10 +31,10 @@ shows where the operator obtains the public key.
 During a registry key rotation, add the new key to `PODIUM_SIGNATURE_VERIFY_KEY`
 as a comma-separated list, and restart the MCP server, before the registry signs
 under the new key.
-[Rotating the signing key](../registry/delivery-keys#rotating-the-signing-key)
+[Rotating the signing key](../registry/delivery-keys#rotate-the-signing-key)
 gives the full sequence.
 
-### Check that it worked
+### Confirm the setup
 
 `podium verify` reads the registry from `--registry` or `PODIUM_REGISTRY`:
 
@@ -44,7 +42,7 @@ gives the full sequence.
 podium verify --registry https://podium.acme.com finance/close-books
 ```
 
-`podium verify` resolves the key set as `podium sync` does and writes `verify ok` on standard error when the served record reproduces its delivery hash, the delivery signature verifies, and the request binding passes. For `podium-mcp`, a load that passes returns the artifact, and a start that resolves no usable key refuses with `config.signature_provider_unavailable`.
+`podium verify` resolves the key set as `podium sync` does and writes `verify ok` on standard error when the served record reproduces its delivery hash, the delivery signature verifies, the request binding passes, and the consumer attestation policy does not refuse the record under `require`. For `podium-mcp`, a load that passes returns the artifact, and a start that resolves no usable key refuses with `config.signature_provider_unavailable`.
 
 ---
 
@@ -54,15 +52,15 @@ For each artifact the registry serves, `podium-mcp` runs the following checks in
 order. A failed check stops the load before anything is cached, written to disk,
 or returned to the agent.
 
-1. **Record version.** The MCP server reads `delivery_record` before any other
-   member. A record whose `delivery_record` names a version above 3, which a
-   registry of a later release serves, fails with
-   `materialize.record_version_unsupported`, whose message tells the user to
-   update the client. [Later record versions](../../reference/http-api#later-record-versions)
+1. The record version check reads `delivery_record` before any other member. A
+   record whose `delivery_record` names a version above 3, which a registry of a
+   later release serves, fails with `materialize.record_version_unsupported`,
+   whose message tells the user to update the client.
+   [Later record versions](../../reference/http-api#later-record-versions)
    describes the rule.
-2. **Delivery hash.** The MCP server recomputes `delivery_hash` from the bytes it
-   received and compares it with the value the registry served. A response with
-   no `delivery_hash`, or with a value that differs, fails with
+2. The delivery hash check recomputes `delivery_hash` from the bytes the MCP
+   server received and compares it with the value the registry served. A
+   response with no `delivery_hash`, or with a value that differs, fails with
    `materialize.content_hash_mismatch`. Before that comparison, each resource
    body and manifest document fetched from a URL is checked against the SHA-256
    content hash its link carries and, in a version 3 record, against the SHA-384
@@ -71,18 +69,18 @@ or returned to the agent.
    SHA-384 and a version 2 record with SHA-256, so a `delivery_hash` whose
    algorithm does not match the record version fails with the same code too.
    This check runs under every signature policy and for every artifact type.
-3. **Signature.** The MCP server applies its
+3. The signature check applies the MCP server's
    [signature policy](#signature-policy) to `delivery_signature`. Under
    `always`, a response with no signature fails with
    `materialize.signature_missing`, and a signature that does not verify under
    the [key set](#set-up-the-key-set) fails with `materialize.signature_invalid`.
-4. **Stale `latest`.** For a `latest` load the registry answered, the MCP server
-   refuses an older version than one it already accepted, with
+4. The stale `latest` check applies to a `latest` load the registry answered:
+   the MCP server refuses an older version than one it already accepted, with
    `materialize.stale_resolution`. [Stale `latest` protection](#stale-latest-protection)
    describes the check.
-5. **Runtime and sandbox gates.** The MCP server checks the artifact's
-   `runtime_requirements` and `sandbox_profile` against what the host
-   advertises. [Handling artifact responses](../../consuming/handling-artifact-responses)
+5. The runtime and sandbox gates check the artifact's `runtime_requirements` and
+   `sandbox_profile` against what the host advertises.
+   [Handling artifact responses](../../consuming/handling-artifact-responses)
    covers both fields.
 
 A record served from the MCP server's cache runs the delivery-hash and
@@ -97,6 +95,10 @@ delivery-hash, signature, and stale `latest` checks.
 procedure every consumer follows, and
 [Replay detection](../../reference/http-api#replay-detection) describes what the
 signature does not cover.
+
+After the delivery check, a consumer checks that the record answers the request
+and, under an attestation policy, that a trusted author signed it.
+[Consumer attestation policy](attestation-policy) covers those checks.
 
 ### Checks in `podium sync` and the SDKs
 
@@ -119,17 +121,20 @@ not read `PODIUM_SIGNATURE_PROVIDER`.
 [Delivery verification](../../reference/cli#delivery-verification) in the CLI
 reference gives the exit status for each run mode and the routes that resolve
 the key set. The language SDKs run the same checks and resolve their policy as
-[Signature policy](sdks#signature-policy) in the SDK page describes. Neither keeps
-the records behind stale `latest` protection, which only the MCP server runs.
+[Signature policy](sdks#signature-policy) in the SDK page describes. Neither
+`podium sync` nor the SDKs keep the revision marks of the stale `latest`
+protection, which only the MCP server runs.
 
 ---
 
-## Variants
+## Other setups
 
 ### Signature policy
 
-`PODIUM_VERIFY_SIGNATURES` takes `always` or `never`. When the variable is
-unset, the MCP server reads `defaults.verify_signatures` from the merged
+`PODIUM_VERIFY_SIGNATURES`, the `--verify-signatures` flag of `podium-mcp`, and
+the `verify-signatures` configuration-file key take `always` or `never`, with
+the flag over the key and the key over the variable. When none of them is set,
+the MCP server reads `defaults.verify_signatures` from the merged
 `sync.yaml` files, and when that is unset too, the policy is `always`. Any other
 value refuses the start.
 
@@ -147,8 +152,8 @@ names the file.
 
 The MCP server delivers a record from its cache only after the record passes the
 same signature check as a live response. A cached delivery signature fails that
-check when a key the consumer no longer trusts made it. One example is a record
-cached before a rotation whose retired key has since left the set.
+check when a key the consumer no longer trusts made it, such as a record cached
+before a rotation whose retired key has since left the set.
 
 | `PODIUM_CACHE_MODE` | Outcome for a cached record that fails the check |
 |:--|:--|
@@ -170,7 +175,7 @@ it already accepted. The check stops a proxy, a cache, or another party between
 the MCP server and the registry from serving an older version that still carries
 a valid signature.
 
-### How the check works
+### Revision marks
 
 - Each response carries `artifact_revision`, the time the registry stored the
   served version.
@@ -181,8 +186,8 @@ a valid signature.
   layer, so its mark is kept under a reserved key that no layer ID produces. The
   account is named by the registry, the `PODIUM_TENANT_ID` value, and the
   credential the registry call sent. For a JWT, the credential part is the
-  token's claims without these, which describe one token, one sign-in, or one
-  request rather than the user: `exp`, `iat`, `nbf`, `jti`, `auth_time`, `nonce`, `at_hash`, `c_hash`, `uti`, `rh`, `aio`, `sid`, `session_state`, `acr`, `amr`, `event_id`, `origin_jti`, `signin_state`, `ipaddr`, and `authmethod`. A
+  token's claims without the following claims, which describe one token, one sign-in, or one
+  request instead of the user: `exp`, `iat`, `nbf`, `jti`, `auth_time`, `nonce`, `at_hash`, `c_hash`, `uti`, `rh`, `aio`, `sid`, `session_state`, `acr`, `amr`, `event_id`, `origin_jti`, `signin_state`, `ipaddr`, and `authmethod`. A
   token the identity provider refreshes or issues at a new login keeps the
   user's marks when only these claims change; an identity provider that stamps
   another claim with a new value at each sign-in or request gives each such
@@ -204,8 +209,9 @@ a valid signature.
   copy of the artifact, is accepted. A version 2 load names no layer, so it is
   compared with the greatest reference of every layer, the reserved key
   included.
-- When the serving layer of an accepted version 3 `latest` load differs from the
-  layer of the previous one for the same artifact and account, the MCP server
+- When the serving layer of an accepted version 3 `latest` load that names no
+  layer differs from the layer of the previous such load for the same artifact
+  and account, the MCP server
   writes a line such as
   `podium-mcp: finance/ap/pay-invoice: served from layer "team-finance" (was "alice-personal")`
   on standard error. The comparison covers the loads since the MCP server
@@ -275,7 +281,7 @@ hash while their delivery records differ. The MCP server keeps each copy apart:
   signed version 3 record of another layer's copy that has no mark under the
   account. A load that names a layer is bound to it. Behind an intermediary that
   removes the record-version request header, every answer is version 2, so the
-  account keeps one mark per artifact and a legitimate move to an older copy in
+  account keeps one mark per artifact and an intended move to an older copy in
   a lower layer is refused until `podium cache reset-revisions`. The
   [layer verification setting](../../reference/configuration#layer-verification-setting)
   refuses such answers instead.
@@ -286,7 +292,7 @@ hash while their delivery records differ. The MCP server keeps each copy apart:
   mark remains. A mark is used when the MCP server accepts a `latest` load
   under its account, from a full response or from a cached record after a
   revalidation, and it records a use at most once a minute, so the recorded
-  use can lag the real one by up to a minute. An account that keeps loading
+  use can lag the actual use by up to a minute. An account that keeps loading
   the artifact keeps its mark unless every other mark of the artifact was
   written or used within the minute before its recorded use: a burst of 64
   new accounts loading the artifact within that minute evicts the mark of a
@@ -299,7 +305,7 @@ hash while their delivery records differ. The MCP server keeps each copy apart:
   the registry can rewrite `artifact_revision` together with the delivery hash,
   so the check refuses only an unmodified replay.
 
-### Resetting the marks
+### Reset the marks
 
 An honest registry can serve an older `latest` after the following events. Reset
 the marks after any of them:
@@ -318,20 +324,18 @@ artifact, and the marks of an earlier release. The command fails while any MCP s
 [`podium cache reset-revisions`](../../reference/cli#podium-cache-reset-revisions)
 lists its options and exit codes.
 
-### Refusals that a new session clears
+### Refusals cleared by a new session
 
 The following refusals need no reset, because a new session clears them.
 
-- **Read-only lag.** While the registry is in read-only mode, a replica that lags
-  the primary can serve an older `latest`. The MCP server refuses it, and the
-  registry pins that session to the older version. The session stays refused
-  for that artifact after the registry leaves read-only mode. A session that did
-  not load the artifact during the lag loads the current `latest` once read-only
-  mode ends.
-- **Restart with a reused session.** The MCP server keeps session state in
-  memory. After it restarts, a host that reuses a `session_id` whose pinned
-  version is older than a version another session has since loaded is refused
-  for that artifact.
+- While the registry is in read-only mode, a replica that lags the primary can
+  serve an older `latest`. The MCP server refuses it, and the registry pins that
+  session to the older version. The session stays refused for that artifact
+  after the registry leaves read-only mode. A session that did not load the
+  artifact during the lag loads the current `latest` once read-only mode ends.
+- The MCP server keeps session state in memory. After it restarts, a host that
+  reuses a `session_id` whose pinned version is older than a version another
+  session has since loaded is refused for that artifact.
 
 A new session loads the current `latest`. The host starts one by passing a new
 `session_id`, and a load that passes none gets a new session when `podium-mcp`
@@ -340,9 +344,9 @@ lists the error's fields.
 
 ---
 
-## Details
+## Reference
 
-### Checks before the registry serves
+### Stored-row admission
 
 Before the registry serves an artifact's manifest, `SKILL.md`, or bundled
 resources, it admits the stored row the response is built from:
@@ -370,7 +374,7 @@ record reads nothing more from object storage, and it stores neither digest.
 
 ### Signature settings
 
-The following variables are read from the environment only.
+`PODIUM_SIGNATURE_VERIFY_KEY` and `PODIUM_SIGN_KEY_PATH` are read from the environment only. The `--signature-provider` flag and the `signature-provider` configuration-file key of `podium-mcp` take precedence over `PODIUM_SIGNATURE_PROVIDER`, with the flag over the key.
 
 - **`PODIUM_SIGNATURE_PROVIDER`.** The verifier: `registry-managed` (default) or
   `noop`. Under `always`, `noop` refuses the start with
