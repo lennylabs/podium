@@ -116,7 +116,7 @@ The `@podium` scope was already taken on npm, which is why this project uses `@l
 
 ### [x] Reserve `@lennylabs/podium-sdk` with a first publish
 
-With the organization in place, the first publish under the scope creates the package and reserves its name. The release workflow cannot create the package, so the first publish is a manual one:
+With the organization in place, the first publish under the scope creates the package and reserves its name. Trusted publishing applies only to a package that already exists, so the release workflow cannot create the package and the first publish is a manual one:
 
 ```bash
 cd sdks/podium-ts
@@ -128,8 +128,6 @@ npm publish --access public --tag dev  # creates @lennylabs/podium-sdk on npm
 `package.json` carries the pre-release version `0.0.0-dev`, and npm 11 refuses to publish a pre-release, or a version below the published `latest`, without `--tag`.
 
 `--access public` is required for scoped packages — they default to private, which is a paid feature.
-
-The release workflow cannot create the package, because npm trusted publishing applies only to a package that already exists.
 
 ### [ ] Confirm GHCR access and make the package public
 
