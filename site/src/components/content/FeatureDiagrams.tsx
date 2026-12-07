@@ -55,33 +55,35 @@ export type IntegrationIconKey =
 /* --------------------------------------------------------- feature diagrams */
 
 /*
- * The feature diagrams are single-glyph icons drawn from the left edge of the
- * viewBox, so they line up down the feature list. They are simpler than the
- * reference's diagrams: the list row is narrow, and a busy diagram competed
- * with the text beside it.
+ * The feature diagrams are single-glyph icons that share one 120 by 80 box.
+ * Each is drawn about 70 to 76 units tall and centred on x = 60, so the
+ * icons read at the same size down the feature list; the wide ones run to
+ * about 116 units and the upright ones (the padlock and the shield) to 64.
+ * They are simpler than the reference's diagrams: the list row is narrow,
+ * and a busy diagram competed with the text beside it.
  */
 
 /** A catalog that branches into domains, as a text tree. */
 export function DomainsDiagram(): React.ReactElement {
   return (
-    <svg className="l-dg" width="200" height="80" viewBox="0 0 240 96" aria-hidden="true">
-      <g className="l-dg-mono" fontSize="15">
-        <text className="l-dg-ink-fill" x="4" y="18" fontWeight="600">
+    <svg className="l-dg" width="120" height="80" viewBox="0 0 120 80" aria-hidden="true">
+      <g className="l-dg-mono" fontSize="13">
+        <text className="l-dg-ink-fill" x="12" y="15" fontWeight="600">
           catalog
         </text>
         <path
           className="l-dg-meta"
-          d="M12 26 V84 M12 42 H26 M12 63 H26 M12 84 H26"
-          strokeWidth="1.6"
+          d="M18 21 V73 M18 37 H30 M18 55 H30 M18 73 H30"
+          strokeWidth="1.5"
           fill="none"
         />
-        <text className="l-dg-ink-fill" x="32" y="47">
+        <text className="l-dg-ink-fill" x="36" y="41.5">
           platform
         </text>
-        <text className="l-dg-ink-fill" x="32" y="68">
+        <text className="l-dg-ink-fill" x="36" y="59.5">
           analytics
         </text>
-        <text className="l-dg-ink-fill" x="32" y="89">
+        <text className="l-dg-ink-fill" x="36" y="77.5">
           finance
         </text>
       </g>
@@ -91,26 +93,26 @@ export function DomainsDiagram(): React.ReactElement {
 
 /** The catalog's four tiles, the two in the accent copied into a workspace. */
 const CATALOG_TILES = [
-  { x: 16, y: 24, picked: false },
-  { x: 50, y: 24, picked: true },
-  { x: 16, y: 50, picked: true },
-  { x: 50, y: 50, picked: false },
+  { x: 11, y: 18, picked: false },
+  { x: 34, y: 18, picked: true },
+  { x: 11, y: 42, picked: true },
+  { x: 34, y: 42, picked: false },
 ] as const;
 
 /** Two artifacts picked out of a catalog and materialized into a workspace. */
 export function MaterializationDiagram(): React.ReactElement {
   return (
-    <svg className="l-dg" width="200" height="80" viewBox="0 0 240 96" aria-hidden="true">
+    <svg className="l-dg" width="120" height="80" viewBox="0 0 120 80" aria-hidden="true">
       <rect
         className="l-dg-meta"
-        x="6"
-        y="14"
-        width="84"
-        height="68"
+        x="4"
+        y="10"
+        width="56"
+        height="60"
         rx="6"
         fill="none"
-        strokeWidth="1.6"
-        strokeDasharray="5 4"
+        strokeWidth="1.5"
+        strokeDasharray="4 3"
       />
       {CATALOG_TILES.map((tile) =>
         tile.picked ? (
@@ -119,9 +121,9 @@ export function MaterializationDiagram(): React.ReactElement {
             className="l-dg-accent-fill"
             x={tile.x}
             y={tile.y}
-            width="30"
-            height="22"
-            rx="4"
+            width="19"
+            height="20"
+            rx="3"
           />
         ) : (
           <rect
@@ -129,9 +131,9 @@ export function MaterializationDiagram(): React.ReactElement {
             className="l-dg-meta"
             x={tile.x}
             y={tile.y}
-            width="30"
-            height="22"
-            rx="4"
+            width="19"
+            height="20"
+            rx="3"
             fill="none"
             strokeWidth="1.4"
             opacity=".55"
@@ -140,14 +142,14 @@ export function MaterializationDiagram(): React.ReactElement {
       )}
       <path
         className="l-dg-meta"
-        d="M104 48h24m-6-5l6 5-6 5"
-        strokeWidth="1.8"
+        d="M67 40h17m-5-4.5l5 4.5-5 4.5"
+        strokeWidth="1.6"
         fill="none"
         strokeLinecap="round"
         strokeLinejoin="round"
       />
-      <rect className="l-dg-accent-fill" x="142" y="24" width="30" height="22" rx="4" />
-      <rect className="l-dg-accent-fill" x="142" y="50" width="30" height="22" rx="4" />
+      <rect className="l-dg-accent-fill" x="95" y="18" width="19" height="20" rx="3" />
+      <rect className="l-dg-accent-fill" x="95" y="42" width="19" height="20" rx="3" />
     </svg>
   );
 }
@@ -155,25 +157,25 @@ export function MaterializationDiagram(): React.ReactElement {
 /** Three small stacked layers, the topmost in the accent, with their names. */
 export function LayersDiagram(): React.ReactElement {
   return (
-    <svg className="l-dg" width="200" height="80" viewBox="0 0 240 96" aria-hidden="true">
-      <g className="l-dg-paper l-dg-ink" strokeWidth="1.6" strokeLinejoin="round">
-        <path d="M8 72 L40 62 L72 72 L40 82 Z" />
-        <path d="M8 48 L40 38 L72 48 L40 58 Z" />
+    <svg className="l-dg" width="120" height="80" viewBox="0 0 120 80" aria-hidden="true">
+      <g className="l-dg-paper l-dg-ink" strokeWidth="1.5" strokeLinejoin="round">
+        <path d="M4 64 L26 55 L48 64 L26 73 Z" />
+        <path d="M4 40 L26 31 L48 40 L26 49 Z" />
       </g>
       <path
         className="l-dg-accent-fill l-dg-ink"
-        d="M8 24 L40 14 L72 24 L40 34 Z"
-        strokeWidth="1.6"
+        d="M4 16 L26 7 L48 16 L26 25 Z"
+        strokeWidth="1.5"
         strokeLinejoin="round"
       />
-      <g className="l-dg-mono l-dg-ink-fill" fontSize="15">
-        <text x="88" y="29">
+      <g className="l-dg-mono l-dg-ink-fill" fontSize="13">
+        <text x="56" y="20.5">
           personal
         </text>
-        <text x="88" y="53">
+        <text x="56" y="44.5">
           team
         </text>
-        <text x="88" y="77">
+        <text x="56" y="68.5">
           org
         </text>
       </g>
@@ -184,39 +186,39 @@ export function LayersDiagram(): React.ReactElement {
 /** A padlock with an accent keyhole. */
 export function AccessDiagram(): React.ReactElement {
   return (
-    <svg className="l-dg" width="200" height="80" viewBox="0 0 240 96" aria-hidden="true">
+    <svg className="l-dg" width="120" height="80" viewBox="0 0 120 80" aria-hidden="true">
       <path
         className="l-dg-ink"
-        d="M20 44 V32 a18 18 0 0 1 36 0 V44"
+        d="M42 34 V24 a18 18 0 0 1 36 0 V34"
         fill="none"
         strokeWidth="2"
         strokeLinecap="round"
       />
-      <rect className="l-dg-paper l-dg-ink" x="10" y="44" width="56" height="44" rx="6" strokeWidth="2" />
-      <circle className="l-dg-accent-fill" cx="38" cy="62" r="5" />
-      <path className="l-dg-accent" d="M38 66 V76" strokeWidth="3" strokeLinecap="round" />
+      <rect className="l-dg-paper l-dg-ink" x="28" y="34" width="64" height="42" rx="6" strokeWidth="2" />
+      <circle className="l-dg-accent-fill" cx="60" cy="51" r="5" />
+      <path className="l-dg-accent" d="M60 55 V65" strokeWidth="3" strokeLinecap="round" />
     </svg>
   );
 }
 
 /**
  * A gauge: a half-circle track, its filled share in the accent, and a needle
- * from the hub. The accent arc ends 135 degrees round the 40-unit radius, and
+ * from the hub. The accent arc ends 135 degrees round the 50-unit radius, and
  * the needle points along the same angle.
  */
 export function UsageDiagram(): React.ReactElement {
   return (
-    <svg className="l-dg" width="200" height="80" viewBox="0 0 240 96" aria-hidden="true">
+    <svg className="l-dg" width="120" height="80" viewBox="0 0 120 80" aria-hidden="true">
       <path
         className="l-dg-meta"
-        d="M10 80 A40 40 0 0 1 90 80"
+        d="M10 72 A50 50 0 0 1 110 72"
         fill="none"
         strokeWidth="10"
         opacity=".3"
       />
-      <path className="l-dg-accent" d="M10 80 A40 40 0 0 1 78.3 51.7" fill="none" strokeWidth="10" />
-      <path className="l-dg-ink" d="M50 80 L71 59" strokeWidth="3" strokeLinecap="round" />
-      <circle className="l-dg-ink-fill" cx="50" cy="80" r="5" />
+      <path className="l-dg-accent" d="M10 72 A50 50 0 0 1 95.36 36.64" fill="none" strokeWidth="10" />
+      <path className="l-dg-ink" d="M60 72 L86.9 45.1" strokeWidth="3" strokeLinecap="round" />
+      <circle className="l-dg-ink-fill" cx="60" cy="72" r="6" />
     </svg>
   );
 }
@@ -224,13 +226,13 @@ export function UsageDiagram(): React.ReactElement {
 /** Two overlapping cards, the shared area in the accent. */
 export function OverlapDiagram(): React.ReactElement {
   return (
-    <svg className="l-dg" width="200" height="80" viewBox="0 0 240 96" aria-hidden="true">
-      <rect className="l-dg-paper" x="8" y="10" width="100" height="56" rx="6" />
-      <rect className="l-dg-paper" x="60" y="30" width="100" height="56" rx="6" />
-      <rect className="l-dg-accent-fill" x="60" y="30" width="48" height="36" />
+    <svg className="l-dg" width="120" height="80" viewBox="0 0 120 80" aria-hidden="true">
+      <rect className="l-dg-paper" x="4" y="6" width="72" height="46" rx="6" />
+      <rect className="l-dg-paper" x="44" y="28" width="72" height="46" rx="6" />
+      <rect className="l-dg-accent-fill" x="44" y="28" width="32" height="24" />
       <g className="l-dg-ink" fill="none" strokeWidth="1.8">
-        <rect x="8" y="10" width="100" height="56" rx="6" />
-        <rect x="60" y="30" width="100" height="56" rx="6" />
+        <rect x="4" y="6" width="72" height="46" rx="6" />
+        <rect x="44" y="28" width="72" height="46" rx="6" />
       </g>
     </svg>
   );
@@ -239,16 +241,16 @@ export function OverlapDiagram(): React.ReactElement {
 /** A shield outline carrying a check in the accent. */
 export function SecurityDiagram(): React.ReactElement {
   return (
-    <svg className="l-dg" width="200" height="80" viewBox="0 0 240 96" aria-hidden="true">
+    <svg className="l-dg" width="120" height="80" viewBox="0 0 120 80" aria-hidden="true">
       <path
         className="l-dg-paper l-dg-ink"
-        d="M38 6 L72 17 V44 C72 66 57 81 38 90 C19 81 4 66 4 44 V17 Z"
+        d="M60 3 L92 13 V40 C92 59 78 71 60 77 C42 71 28 59 28 40 V13 Z"
         strokeWidth="2"
         strokeLinejoin="round"
       />
       <path
         className="l-dg-accent"
-        d="M23 47l10 10 21-22"
+        d="M45 41l10 10 20-21"
         fill="none"
         strokeWidth="3.5"
         strokeLinecap="round"
