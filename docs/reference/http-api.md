@@ -2476,8 +2476,8 @@ The registry emits outbound webhooks for change events. Configure receivers per 
 | `artifact.published` | A new `(artifact_id, version)` was ingested. |
 | `artifact.deprecated` | An ingested manifest set `deprecated: true`, or, for a skill, the `deprecated` value that its `SKILL.md` `metadata` and `ARTIFACT.md` resolve to is `true`, while the ingesting layer held an earlier version of the ID that was not deprecated. A version of another layer is no earlier version, so the event is decided for each layer's copy alone. |
 | `domain.published` | A `DOMAIN.md` was added or changed. |
-| `layer.ingested` | A layer completed an ingest cycle. Fires once per cycle, so a CI job that runs `podium sync --config` against a `kind: marketplace` target subscribes to it (see [Publishing marketplace repositories](../deployment/content/publishing)). |
-| `layer.history_rewritten` | Force-push detected on a `git`-source layer. |
+| `layer.ingested` | A layer completed an ingest cycle, which happens when the cycle records the layer's new reference. Fires once per cycle, so a CI job that runs `podium sync --config` against a `kind: marketplace` target subscribes to it (see [Publishing marketplace repositories](../deployment/content/publishing)). A cycle that a later cycle supersedes sends none. |
+| `layer.history_rewritten` | An ingest cycle of a `git`-source layer detected a force-push. Sent when the cycle records its new reference, beside its `layer.ingested`; a cycle that fails or is superseded sends none, and the next cycle detects the force-push again. |
 
 Single-event schema:
 
@@ -2490,6 +2490,15 @@ Single-event schema:
   "data": { "...": "..." }
 }
 ```
+
+**Request headers.** Every delivery request carries:
+
+| Header | Value |
+|:--|:--|
+| `X-Podium-Delivery-Id` | A random identifier of the delivery, 32 lowercase hex characters. Every attempt of one delivery repeats it with the same body bytes, whichever registry replica makes the attempt. |
+| `X-Podium-Signature` | `sha256=` followed by the lowercase hex HMAC-SHA256 of the request body under the receiver's secret. The signature covers the body and no header. |
+
+**Delivery guarantee.** Delivery is at least once for a receiver that answers with a 2xx response within the retry budget. A delivery can arrive more than once, with the same `X-Podium-Delivery-Id`, so a receiver that must act once per delivery deduplicates on that header. Deliveries are not ordered. The events `artifact.published`, `artifact.deprecated`, `domain.published`, `layer.ingested`, and `layer.history_rewritten` are recorded with the change they report, so a crash cannot lose them; `layer.config_changed` is recorded right after its change commits, and a process that ends in between loses it. [Outbound webhooks](../deployment/operations/outbound-webhooks#how-a-delivery-is-made) describes retries, claims, and shutdown.
 
 **Tenant scope.**
 
@@ -2513,7 +2522,7 @@ DELETE /v1/webhooks/{id}       remove one receiver
 
 **Authorization.** Every method requires the per-tenant admin role, because a receiver is an org-level configuration. A standalone or no-auth deployment follows the same authorization path as the admin-grant endpoints: receiver registration requires an admin grant plus a token rather than remaining open.
 
-**Body.** `POST` accepts `{ "url": "...", "secret": "...", "event_filter": ["..."], "debounce": "30s", "disabled": false }`. `PUT` accepts the same fields and applies the ones present.
+**Body.** `POST` accepts `{ "url": "...", "secret": "...", "event_filter": ["..."], "debounce": "30s", "disabled": false }`. `PUT` accepts the same fields and writes only the ones present, so a delivery result that a registry replica records at the same time keeps its fields.
 
 | Field | Required | Description |
 |:--|:--|:--|
@@ -2549,7 +2558,7 @@ List, single-read, and `PUT` responses mask the secret as `***`. `GET` and `DELE
 - On a multi-tenant registry, a request routed to no provisioned tenant is refused before any receiver is read. A single-tenant registry does not route by the organization value and serves every request against its sole tenant. With `PODIUM_EXPECTED_ORGANIZATION` set, a caller of another organization or of none is anonymous and holds no admin role.
 - A `DELETE` of another tenant's receiver `id` returns `204 No Content` and leaves the receiver in place.
 - The registry wires the outbound webhook worker at startup, so these routes are mounted on every deployment.
-- Receivers are held in memory unless `PODIUM_WEBHOOK_STORE_PATH` names a file. With a file, the store reloads them on restart. The file stores each receiver under the ID of the tenant that registered it. The registry loads a row that carries no tenant ID and neither lists it nor delivers to it.
+- The registry keeps receivers in its metadata store, so every replica that shares the store lists and serves the same receivers, and a receiver survives a restart.
 
 #### The receiver object
 
@@ -2562,8 +2571,8 @@ Every method that returns a receiver returns the same object, with lower snake_c
 | `secret` | string | The HMAC secret on the creating response, and `***` on the list, the single read, and the update. |
 | `event_filter` | array | The event names the receiver matches. `null` when the receiver matches every event. |
 | `disabled` | boolean | Whether delivery is suspended. |
-| `failure_count` | number | Consecutive delivery failures. A delivery that the registry's shutdown deadline cancels counts as neither a failure nor a success and changes none of `failure_count`, `last_delivery`, and `last_failure`. |
-| `last_delivery` | string | RFC 3339 timestamp in UTC of the last delivery attempt. |
+| `failure_count` | number | Consecutive failed deliveries, counted across every registry replica. A delivered event resets it. A delivery attempt that the registry's shutdown deadline cancels counts as neither a failure nor a success, changes none of `failure_count`, `last_delivery`, and `last_failure`, and is attempted again later. |
+| `last_delivery` | string | RFC 3339 timestamp in UTC of the last successful delivery. |
 | `last_failure` | string | RFC 3339 timestamp in UTC of the last failed delivery. |
 | `created_at` | string | RFC 3339 timestamp in UTC of the receiver's registration. |
 | `debounce` | string | The trailing window as a duration string, in the form the request body accepts, so a read feeds straight back into a `PUT`. Absent on a receiver that sets no window. |
@@ -2605,11 +2614,13 @@ The optional `debounce` field is a duration string, for example `"30s"`.
 
 | Event | Deduplication key |
 |:--|:--|
-| `artifact.published`, `artifact.deprecated` | The artifact ID. |
+| `artifact.published`, `artifact.deprecated` | The layer ID and the artifact ID, so the events of two layers' copies of one ID stay apart. |
 | `layer.ingested`, `layer.history_rewritten` | The layer ID. |
 | `domain.published` | The domain path. |
 
-The registry delivers the batch directly to that one buffered receiver and signs it with the receiver's HMAC secret. The batch inherits the same retry, backoff, concurrency limit, and signing as a single-event delivery. The debounce buffer is in-process, and a registry restart mid-window may drop a buffered batch, consistent with the best-effort delivery the subsystem provides through retries.
+The window closes one `debounce` after the time its first event was recorded. The registry computes it from stored deliveries, so every replica sees the same window, and a registry stop or crash neither closes it early nor drops it: any replica running at the close time sends the batch. Within a pair of event type and key, the batch carries the body of the latest event in the position of the earliest. `window.start` is the time the first event was recorded, and `window.end` and `timestamp` are the time the batch was formed.
+
+The registry delivers the batch directly to that one receiver and signs it with the receiver's HMAC secret. The batch has its own `X-Podium-Delivery-Id`, and its retries resend the same envelope, with the same retry, backoff, concurrency limit, and signing as a single-event delivery.
 
 The batch delivery body is an envelope:
 

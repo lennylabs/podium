@@ -135,7 +135,7 @@ The restored store holds the state of the backup, and every write that 0.8.0 mad
 | Overlap records, pending embeddings, and migration records | Back to the backup. 0.7.0 computes overlap records and embeddings again from the rows it holds. |
 | Removals and erasures made after the upgrade | Undone. A row, a layer, or a user's layers that 0.8.0 removed return as of the backup, and the next ingest of each source applies the removed-artifact rule again. Rollback step 4 unregisters the layers and repeats the erasures. Their audit redaction stays, because audit events live in their sinks. |
 | Vectors | Collocated vectors return with the backup. Rollback step 4 rebuilds a managed backend. |
-| Webhook receivers | Kept as 0.8.0 left them. A receiver of a tenant that the restore removes receives nothing. |
+| Webhook receivers | Dropped with the restore, with their pending deliveries and debounce windows. 0.7.0 reads the receivers of its `PODIUM_WEBHOOK_STORE_PATH` file, which 0.8.0 left untouched, or holds them in memory, so a receiver registered under 0.8.0 is registered again. |
 
 Audit events stay in their sinks, and object storage keeps every object. A sync lock that records `delivery_record: 3` needs the edit of rollback step 6, and a podium-mcp cache needs the reset of the same step.
 
@@ -900,6 +900,35 @@ From 0.8.0, the source column of `podium config show --server` names the file ke
 
 - Change a script that matches the source `registry.yaml` exactly to match the prefix `registry.yaml:`.
 - The registry reads its configuration as before. Only the printed source and the printed value of those settings change.
+
+### Outbound webhook receivers in the metadata store
+
+From 0.8.0, the registry keeps outbound webhook receivers, their pending deliveries, and their debounce windows in its metadata store, so every replica lists and delivers to the same receivers and a restart keeps them. 0.7.0 kept receivers in each process's memory, or in the file `PODIUM_WEBHOOK_STORE_PATH` named. 0.8.0 does not read that variable or the file, and a start where the variable is set logs a warning that the file's receivers are not registered.
+
+Register each receiver of a 0.7.0 file again after the upgrade. The file holds each receiver's URL, secret, event filter, disabled flag, and debounce window (in nanoseconds), so the receivers keep their secrets and the receiver endpoints need no change. With `jq`, an admin token in `$TOKEN`, and the registry URL in `$PODIUM_REGISTRY`, this loop registers every receiver of the file at `$FILE`; on a multi-tenant registry, run it once per tenant with that tenant's admin token and a `select(.TenantID == "<tenant-id>")` filter:
+
+```bash
+jq -c '.[] | {url: .URL, secret: .Secret, event_filter: .EventFilter, disabled: .Disabled}
+  + (if (.Debounce // 0) > 0 then {debounce: "\(.Debounce / 1000000000)s"} else {} end)' "$FILE" |
+while read -r receiver; do
+  curl -fsS -X POST "$PODIUM_REGISTRY/v1/webhooks" \
+    -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+    -d "$receiver"
+done
+```
+
+The registered receivers get new IDs and start with no failure count. Unset `PODIUM_WEBHOOK_STORE_PATH` once the receivers are registered. A deployment that kept receivers in memory registers them again from its own records, as it did after each 0.7.0 restart.
+
+Delivery changes with the move:
+
+- Every delivery request carries `X-Podium-Delivery-Id`, and every attempt of one delivery repeats it. Delivery is at least once, so a receiver that must act once per delivery deduplicates on that header.
+- A crash no longer loses a stored delivery or an open debounce window. Another replica, or the next start, delivers it.
+- A stopping registry no longer sends its open debounce windows early. A window closes at its time, on whichever replica is running then.
+- `layer.history_rewritten` is sent when the cycle that detected the force-push records its new reference, beside `layer.ingested`, rather than at the detection. A cycle that a later cycle supersedes sends no `layer.ingested`.
+- The debounce key of `artifact.published` and `artifact.deprecated` includes the layer, so a batch keeps the events of two layers' copies of one ID apart.
+- `PODIUM_WEBHOOK_ATTEMPT_TIMEOUT` (30 seconds) bounds each attempt and `PODIUM_WEBHOOK_POLL_INTERVAL` (1 second) sets how often each replica looks for due work. A value that is not a duration above zero refuses startup with `config.invalid`.
+
+After a rollback to 0.7.0, receivers are read from the 0.7.0 file again, or held in memory, and the receivers, deliveries, and windows that 0.8.0 stored are dropped with the restore.
 
 ## 0.7.0
 

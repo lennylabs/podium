@@ -586,9 +586,12 @@ These settings are environment variables only. [Outbound webhooks](../deployment
 | Variable | Type | Default | Description |
 |:--|:--|:--|:--|
 | `PODIUM_WEBHOOK_ALLOWED_TARGETS` | string | (none) | Comma-separated hosts or CIDRs that the receiver URL policy permits in addition to public addresses. A malformed entry refuses startup. |
-| `PODIUM_WEBHOOK_STORE_PATH` | string | (none) | JSON file that persists the registered receivers. Unset, receivers are held in memory and lost on restart. A file the registry cannot load logs a warning, and receivers stay in memory. |
-| `PODIUM_WEBHOOK_MAX_FAILURES` | integer | `32` | Consecutive delivery failures after which a receiver is disabled. |
-| `PODIUM_WEBHOOK_RETRY_BACKOFF` | string | `1s,2s,4s,8s,16s,30s,60s` | Comma-separated Go durations between delivery attempts. Entries that do not parse are dropped. |
+| `PODIUM_WEBHOOK_ATTEMPT_TIMEOUT` | duration | `30s` | Longest time one delivery attempt takes, from the URL check to the end of the receiver's response. An attempt still running then counts as a retryable failure. A replica's claim on a delivery lasts twice this value. A value that does not parse or is not above zero refuses startup with `config.invalid`. |
+| `PODIUM_WEBHOOK_POLL_INTERVAL` | duration | `1s` | How often each replica checks the metadata store for events to expand and for deliveries and debounce windows that are due. A replica also checks right after it records events of its own. A value that does not parse or is not above zero refuses startup with `config.invalid`. |
+| `PODIUM_WEBHOOK_MAX_FAILURES` | integer | `32` | The receiver's failure count at which it is disabled. The count is consecutive failed deliveries across every replica, and a delivered event resets it. `0` selects the default. |
+| `PODIUM_WEBHOOK_RETRY_BACKOFF` | string | `1s,2s,4s,8s,16s,30s,60s` | Comma-separated durations between the attempts of one delivery. After the n-th retryable failure the delivery is due again once the n-th entry has passed; a retryable failure with no n-th entry fails the delivery. An entry that is not a duration of zero or more refuses startup with `config.invalid`. |
+
+The registry keeps receivers in its metadata store and reads no receiver file. A release before 0.8.0 read receivers from the file that `PODIUM_WEBHOOK_STORE_PATH` named. A start where that variable is set logs a warning that the file's receivers are not registered. [Upgrade notes](../deployment/operations/upgrade-notes#outbound-webhook-receivers-in-the-metadata-store) give the steps that register them again.
 
 ## Settings in the Helm chart
 

@@ -241,7 +241,7 @@ workflow:
 
 #### Pattern B: event-driven relay
 
-A Podium webhook receiver filtered to `layer.ingested` posts to a small relay. The relay verifies the HMAC and calls GitHub `repository_dispatch`, which the workflow listens for. The relay bridges the HMAC-signed receiver body and the body the dispatch endpoint accepts.
+A Podium webhook receiver filtered to `layer.ingested` posts to a small relay. The relay verifies the HMAC and calls GitHub `repository_dispatch`, which the workflow listens for. The relay bridges the HMAC-signed receiver body and the body the dispatch endpoint accepts. The registry delivers at least once, so the relay skips a request whose `X-Podium-Delivery-Id` header it has already handled.
 
 1. Register the receiver with a credential that carries the per-tenant admin role. The response carries the HMAC secret for the relay.
 
