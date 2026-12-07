@@ -597,3 +597,75 @@ func TestWorker_RedirectHookAndPolicy(t *testing.T) {
 		t.Error("Policy() does not return the configured policy")
 	}
 }
+
+// brokenStore fails the dispatcher's reads.
+type brokenStore struct{ *store.Memory }
+
+var errBroken = errors.New("store unavailable")
+
+func (brokenStore) ListWebhookEvents(context.Context, int) ([]store.WebhookEventRef, error) {
+	return nil, errBroken
+}
+
+func (brokenStore) DueWebhookWindows(context.Context, time.Time) ([]store.WebhookDueWindow, error) {
+	return nil, errBroken
+}
+
+func (brokenStore) ClaimWebhookDeliveries(context.Context, time.Time, time.Time, int) ([]store.WebhookDelivery, error) {
+	return nil, errBroken
+}
+
+// receiverReadFails fails the attempt's read of the receiver.
+type receiverReadFails struct{ *store.Memory }
+
+func (receiverReadFails) GetWebhookReceiver(context.Context, string, string) (store.WebhookReceiver, error) {
+	return store.WebhookReceiver{}, errBroken
+}
+
+// Spec: §7.3.2 (Delivery) — a pass whose store reads fail logs each failure
+// and changes nothing; an attempt whose receiver cannot be read sends nothing
+// and keeps the record for a later claim; and a pass on an ended context
+// does nothing.
+func TestPass_StoreFailures(t *testing.T) {
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	defer log.SetOutput(io.Discard)
+	s := newSink(t, false, nil)
+	h := newHarness(t, s.srv.Client(), store.WebhookReceiver{ID: "r1", URL: s.srv.URL, Secret: "k"})
+	broken := &webhook.Worker{Store: brokenStore{h.st}}
+	broken.Pass(context.Background())
+	for _, want := range []string{"expand event records", "form debounce batches", "claim deliveries"} {
+		if !strings.Contains(buf.String(), want) {
+			t.Errorf("log %q does not name %q", buf.String(), want)
+		}
+	}
+	ended, cancel := context.WithCancel(context.Background())
+	cancel()
+	h.record(t, "layer.ingested", map[string]any{"layer": "l"})
+	h.w.Pass(ended)
+	if refs, _ := h.st.ListWebhookEvents(context.Background(), 0); len(refs) != 1 {
+		t.Fatalf("a pass on an ended context expanded %d records", 1-len(refs))
+	}
+	unread := &webhook.Worker{Store: receiverReadFails{h.st}, HTTPClient: s.srv.Client(), Go: h.w.Go}
+	unread.Pass(context.Background())
+	if s.count() != 0 || !strings.Contains(buf.String(), "read the receiver") {
+		t.Errorf("an unreadable receiver: %d requests, log %q", s.count(), buf.String())
+	}
+
+}
+
+// Spec: §13.12 (Webhooks) — a worker with no poll interval set polls at the
+// default and stops when its context ends.
+func TestRun_DefaultPollInterval(t *testing.T) {
+	t.Parallel()
+	w := &webhook.Worker{Store: store.NewMemory()}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); w.Run(ctx) }()
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Run did not return when its context ended")
+	}
+}

@@ -104,6 +104,10 @@ func (w *Worker) formBatches(ctx context.Context) error {
 		r, err := w.Store.GetWebhookReceiver(ctx, win.TenantID, win.ReceiverID)
 		switch {
 		case errors.Is(err, store.ErrNotFound):
+			// A delete removes the receiver's records with it, so this arm
+			// runs only when a delete commits between the read of the
+			// records and the read of the receiver; the commit below then
+			// finds the records gone and stores nothing.
 		case err != nil:
 			return err
 		case !r.Disabled:
