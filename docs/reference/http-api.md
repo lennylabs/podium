@@ -2224,9 +2224,11 @@ GET /v1/events?type={event}&type={event}&after={id}
 | Status and code | Cause |
 |:--|:--|
 | `400 registry.invalid_argument` | `after` is not 32 lowercase hexadecimal characters. No stream opens. |
-| `503 registry.unavailable` | The registry could not read its record of events to fix the stream's starting point. No stream opens. |
+| `503 registry.unavailable` | The registry could not read its record of events to fix the stream's starting point, or the registry is stopping. No stream opens. |
 
 **Replicas.** The registry records each event in its metadata store, and every replica delivers the stream from that record. A caller connected to any replica receives the events of every replica that shares the store, in the order the store recorded them, under the same `id` on every replica. A replica delivers the events it records itself at once, and the events of other replicas within `PODIUM_CHANGE_EVENT_POLL_INTERVAL` ([Configuration](configuration#change-events)). An event that the registry fails to record reaches no caller, and the registry logs the failure.
+
+**Stopping registry.** A registry that receives a stop signal ends each open stream when its drain delay begins and refuses new streams with `503 registry.unavailable`. The caller reconnects, through a load balancer to another replica, and resumes with `after`.
 
 **Slow callers.** A caller that reads more slowly than events arrive receives every event, later, because the replica reads the events the connection could not take from its record.
 

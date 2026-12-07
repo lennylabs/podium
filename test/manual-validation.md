@@ -21182,11 +21182,12 @@ source column, which an operator reads during an upgrade.
    **Expect.** `0.5s exit=1 config.invalid` and `abc exit=1 config.invalid`,
    with non-zero exit values, and a warning count of `1`.
 
-6. Hold an event-stream request open and stop the registry, once with
-   `PODIUM_SHUTDOWN_TIMEOUT=3s` and once with the default, timing each stop.
-   The step sets `PODIUM_SHUTDOWN_DRAIN_DELAY=0s`, which is a standalone
-   registry's default, so each stop times the deadline alone. S171 covers the
-   drain delay.
+6. Hold a bulk-load request open by sending its body slowly, open an event
+   stream beside it, and stop the registry, once with
+   `PODIUM_SHUTDOWN_TIMEOUT=3s` and once with the default, timing each stop
+   and the end of the stream. The step sets `PODIUM_SHUTDOWN_DRAIN_DELAY=0s`,
+   which is a standalone registry's default, so each stop times the deadline
+   alone. S171 covers the drain delay.
 
    ```bash
    export PODIUM_SHUTDOWN_DRAIN_DELAY=0s
@@ -21196,12 +21197,16 @@ source column, which an operator reads during an upgrade.
      SRV=$!
      curl -s --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:8668/healthz
      server_alive "$SRV" "$WORK/stop-$to.log"
-     curl -s -N http://127.0.0.1:8668/v1/events > /dev/null 2>&1 &
+     { printf '{'; sleep 40; } | curl -s -o /dev/null -X POST -H 'Content-Type: application/json' -T - \
+       'http://127.0.0.1:8668/v1/artifacts:batchLoad?note=secret-query' &
+     BL=$!
+     { curl -s -N http://127.0.0.1:8668/v1/events > /dev/null 2>&1; date +%s > "$WORK/ev-end-$to"; } &
      EV=$!
      sleep 1
      t0=$(date +%s); kill "$SRV"; wait "$SRV"; rc=$?; t1=$(date +%s)
-     echo "$to: stop took $((t1 - t0))s, exit $rc"
-     kill "$EV" 2>/dev/null; wait "$EV" 2>/dev/null
+     wait "$EV" 2>/dev/null
+     echo "$to: stop took $((t1 - t0))s, exit $rc, stream ended after $(( $(cat "$WORK/ev-end-$to") - t0 ))s"
+     kill "$BL" 2>/dev/null; wait "$BL" 2>/dev/null
      echo "shutting down lines: $(grep -c 'podium-server shutting down' "$WORK/stop-$to.log")"
      tail -n 2 "$WORK/stop-$to.log"
    done
@@ -21210,15 +21215,18 @@ source column, which an operator reads during an upgrade.
 
    **Expect.** `3s: stop took 3s, exit 1`, and a default stop of about 15
    seconds with `exit 1`, so the deadline bounds the drain of the open request
-   and a drain that the deadline ends exits with status 1. Each stop prints
-   `shutting down lines: 1`, so its log reads `podium-server shutting down`
-   before the process exits, and one of its last two lines starts with
-   `shutdown: stopped waiting` after the log timestamp and names `GET
-   /v1/events` with no query string. The configuration reference states that
-   line, the method and path it names, and the exit status. A stop that ends at
-   once means the stream was not held, a `3s` stop that takes 15 seconds means
-   the setting was not applied, and a log whose last two lines name no `GET
-   /v1/events` is the defect.
+   and a drain that the deadline ends exits with status 1. Each line reads
+   `stream ended after 0s` or `1s`: the registry ends the event stream when
+   the stop begins, so the stream does not hold the stop. Each stop prints `shutting down lines:
+   1`, so its log reads `podium-server shutting down` before the process
+   exits, and one of its last two lines starts with `shutdown: stopped
+   waiting` after the log timestamp and names `POST /v1/artifacts:batchLoad`
+   with no query string. The configuration reference states that line, the
+   method and path it names, and the exit status. A stop that ends at once
+   means the bulk load was not held, a `3s` stop that takes 15 seconds means
+   the setting was not applied, a stream that ends with the process rather
+   than at the signal is the defect, and so is a log whose last two lines name
+   no `POST /v1/artifacts:batchLoad` or name `GET /v1/events`.
 
 **Cleanup.**
 
