@@ -193,7 +193,7 @@ func TestWebhookEvent_BuildsTheRecordOfAnIngestEvent(t *testing.T) {
 	if ev.TenantID != "default" || ev.Type != "artifact.published" || m["trace_id"] != "trace-pub" || actor["type"] != "public" || actor["source_ip"] != "203.0.113.7" {
 		t.Errorf("record = %+v body %v", ev, m)
 	}
-	if ev.DedupKey != "l\x00finance/run" {
+	if ev.DedupKey != "l/finance/run" {
 		t.Errorf("dedup key = %q, want the layer and the artifact ID", ev.DedupKey)
 	}
 	if _, ok := srv.WebhookEvent(context.Background(), core.EventScope{Layers: []string{"l"}}, "artifact.published", nil); ok {

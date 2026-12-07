@@ -477,8 +477,8 @@ func TestNewEventAndRecordedWithChange(t *testing.T) {
 		}
 	}
 	for typ, want := range map[string]string{
-		"artifact.published":      "l\x00x",
-		"artifact.deprecated":     "l\x00x",
+		"artifact.published":      "l/x",
+		"artifact.deprecated":     "l/x",
 		"layer.ingested":          "l",
 		"layer.history_rewritten": "l",
 		"domain.published":        "finance",

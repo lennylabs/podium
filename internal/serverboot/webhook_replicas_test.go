@@ -207,6 +207,25 @@ func runWebhookReplicas(t *testing.T, tenant string, open func() store.Store) {
 		t.Fatalf("receiver after the redelivery = %+v (%v)", rec, err)
 	}
 
+	// An ingest event's record, whose debounce key joins the layer and the
+	// artifact ID, is stored and delivered on both stores.
+	if err := stA.CreateWebhookReceiver(ctx, store.WebhookReceiver{TenantID: tenant, ID: "published", URL: sink.srv.URL, Secret: "s",
+		EventFilter: []string{"artifact.published"}}); err != nil {
+		t.Fatal(err)
+	}
+	ev, ok := a.srv.WebhookEvent(ctx, core.EventScope{TenantID: tenant, Layers: []string{"team"}}, "artifact.published",
+		map[string]any{"id": "finance/ap/run", "layer": "team", "version": "1.0.0"})
+	if !ok {
+		t.Fatal("WebhookEvent declined the event")
+	}
+	if err := stA.RecordWebhookEvents(ctx, ev); err != nil {
+		t.Fatalf("record an artifact event: %v", err)
+	}
+	b.worker.Pass(ctx)
+	if ids, bodies := sink.snapshot(); len(ids) != 4 || !bytes.Contains([]byte(bodies[3]), []byte("finance/ap/run")) {
+		t.Fatalf("artifact event deliveries = %v", ids)
+	}
+
 	// A debounced receiver's window holds the events both replicas
 	// recorded and closes once, through either replica.
 	window := 300 * time.Millisecond

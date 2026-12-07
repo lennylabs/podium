@@ -68,7 +68,9 @@ func singleEventBody(eventType, traceID string, ts time.Time, actor, data map[st
 // of two copies of one ID stay apart, the layer for layer.ingested and
 // layer.history_rewritten, and the domain path for domain.published. Another
 // type, or a missing field, keys on the empty string, so such events of one
-// type coalesce to one copy per window.
+// type coalesce to one copy per window. The layer and the artifact ID are
+// joined by a slash, which no layer ID holds (§4.6 Layer IDs), so the key
+// is unambiguous and holds only text a TEXT column stores.
 func DedupKey(eventType string, data map[string]any) string {
 	field := func(name string) string {
 		v, _ := data[name].(string)
@@ -76,7 +78,7 @@ func DedupKey(eventType string, data map[string]any) string {
 	}
 	switch eventType {
 	case "artifact.published", "artifact.deprecated":
-		return field("layer") + "\x00" + field("id")
+		return field("layer") + "/" + field("id")
 	case "layer.ingested", "layer.history_rewritten":
 		return field("layer")
 	case "domain.published":
