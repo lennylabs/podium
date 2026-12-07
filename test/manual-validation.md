@@ -22801,7 +22801,7 @@ reached refuses a reingest on all three, also after every replica restarts.
 
 **Covers.** The per-replica search QPS and materialization rate limits, the
 shared daily audit-volume count, its flush interval and graceful-shutdown
-flush, the deletion of earlier days' counts at startup, and the events a
+flush, the deletion of the counts before the previous day at startup, and the events a
 replica loses when it stops without a graceful shutdown.
 
 **Why by hand.** The behavior appears only with several registry processes on
@@ -22950,27 +22950,31 @@ requests evenly; the scenario does not need one.
    refilled the spent cap. A reingest that prints `ok` here is the defect the
    count in the metadata store fixes.
 
-7. Move the stored count to the previous day, which stands in for the change
-   of the UTC day, and reingest through A.
+7. Move the stored count two days back, which stands in for the change of
+   the UTC day, and reingest through A.
 
    ```bash
-   docker exec podium-postgres psql -q -U podium -d "$DB" -c "UPDATE \"$ORG\".audit_volume_daily SET day = day - 1"
+   docker exec podium-postgres psql -q -U podium -d "$DB" -c "UPDATE \"$ORG\".audit_volume_daily SET day = day - 2"
    echo "8723: $(reingest 8723)"
    ```
 
    **Expect.** `8723: ok`. The cap applies to the current UTC day's count,
    which no longer holds the earlier events.
 
-8. Restart A and list the stored days.
+8. Copy the moved row to the previous day, restart A, and list the stored
+   days as their distance from today.
 
    ```bash
+   docker exec podium-postgres psql -q -U podium -d "$DB" -c "INSERT INTO \"$ORG\".audit_volume_daily (tenant_id, day, events) SELECT tenant_id, day + 1, events FROM \"$ORG\".audit_volume_daily WHERE day = (now() AT TIME ZONE 'UTC')::date - 2"
    stop_replica A && start_replica A 8723
    docker exec podium-postgres psql -tA -U podium -d "$DB" \
-     -c "SELECT count(*) FROM \"$ORG\".audit_volume_daily WHERE day < (now() AT TIME ZONE 'UTC')::date"
+     -c "SELECT (now() AT TIME ZONE 'UTC')::date - day FROM \"$ORG\".audit_volume_daily ORDER BY 1"
    ```
 
-   **Expect.** `0`. The startup pass deletes the counts of every UTC day
-   earlier than the current one.
+   **Expect.** Two lines, `0` and `1`. The startup pass deletes the counts of
+   every UTC day before the previous one and keeps the previous day's row, so
+   a replica whose clock runs behind around midnight keeps its current day's
+   count.
 
 9. Restart C with a flush interval of one minute, load the skill 10 times
    through C, stop C with `SIGKILL`, and read the stored count before and

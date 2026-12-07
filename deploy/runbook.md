@@ -129,9 +129,9 @@ against its cached JWKS until the cached set is older than
 minutes after that replica's last successful fetch at the defaults.
 From then on, every request that carries a token is anonymous and sees
 public visibility only, until a refresh succeeds. Each replica caches
-its own set, so replicas cross the bound at different times. A token
-whose `kid` is absent from the cached set is rejected with
-`auth.untrusted_token`. A registry that starts while the discovery
+its own set, so replicas cross the bound at different times. Until
+then, a token whose `kid` is absent from the cached set is rejected
+with `auth.untrusted_token`. A registry that starts while the discovery
 document or the JWKS is unreachable fails to start. New logins fail,
 and refreshes of expired tokens fail. Under `trusted-headers` the
 registry fetches no JWKS, and the outage reaches callers through the
