@@ -133,3 +133,46 @@ type readyzResult struct {
 	status int
 	mode   string
 }
+
+// Spec: §13.9 (Probes) — a probe that panics counts as failed, the next
+// /readyz starts a fresh call, and the process survives: the call runs
+// outside the handler goroutine, so an unrecovered panic would end it.
+func TestReadyz_PanickingProbeCountsAsFailed(t *testing.T) {
+	t.Parallel()
+	var objectCalls, storeCalls, lagCalls atomic.Int32
+	ts, _ := newHealthFixture(t,
+		server.WithStoreReadiness(func(context.Context) error {
+			if storeCalls.Add(1) == 1 {
+				panic("postgres://alice:alice-secret@db/podium")
+			}
+			return nil
+		}),
+		server.WithDegradingReadiness(server.DependencyObjectStore, func(context.Context) error {
+			if objectCalls.Add(1) == 1 {
+				panic("object store client")
+			}
+			return nil
+		}),
+		server.WithLagReporter(func(context.Context) int {
+			if lagCalls.Add(1) == 1 {
+				panic("lag read")
+			}
+			return 4
+		}),
+	)
+
+	st, body := readReadyz(t, ts.URL)
+	if st != http.StatusServiceUnavailable || body.Mode != "not_ready" ||
+		len(body.Degraded) != 1 || body.Degraded[0] != "object_store" || body.ReplicationLagSecs != 0 {
+		t.Fatalf("/readyz with panicking checks = (%d, %+v), want (503, not_ready, [object_store], lag 0)", st, body)
+	}
+	st, body = readReadyz(t, ts.URL)
+	if st != http.StatusOK || body.Mode != "ready" || body.Degraded != nil || body.ReplicationLagSecs != 4 {
+		t.Errorf("next /readyz = (%d, %+v), want (200, ready, no list, lag 4) from fresh calls", st, body)
+	}
+	for name, c := range map[string]*atomic.Int32{"store": &storeCalls, "object store": &objectCalls, "lag": &lagCalls} {
+		if got := c.Load(); got != 2 {
+			t.Errorf("%s calls = %d, want 2: the panicked call, then a fresh one", name, got)
+		}
+	}
+}

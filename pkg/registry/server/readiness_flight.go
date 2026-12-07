@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"log"
 	"sync"
 )
 
@@ -39,7 +40,7 @@ type flightCall[T any] struct {
 func (f *flight[T]) do(parent context.Context, fn func(context.Context) T, onDeadline T) T {
 	ctx, cancel := context.WithTimeout(parent, readyProbeTimeout)
 	defer cancel()
-	c := f.join(parent, fn)
+	c := f.join(parent, fn, onDeadline)
 	select {
 	case <-c.done:
 		return c.val
@@ -48,8 +49,11 @@ func (f *flight[T]) do(parent context.Context, fn func(context.Context) T, onDea
 	}
 }
 
-// join returns the call in flight, starting one when none is.
-func (f *flight[T]) join(parent context.Context, fn func(context.Context) T) *flightCall[T] {
+// join returns the call in flight, starting one when none is. A call
+// whose fn panics records onFailure as its result, because the call runs
+// outside the handler goroutine whose panic net/http would recover, and an
+// unrecovered panic there would end the process.
+func (f *flight[T]) join(parent context.Context, fn func(context.Context) T, onFailure T) *flightCall[T] {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.cur != nil {
@@ -60,11 +64,19 @@ func (f *flight[T]) join(parent context.Context, fn func(context.Context) T) *fl
 	go func() {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), readyProbeTimeout)
 		defer cancel()
+		defer func() {
+			if r := recover(); r != nil {
+				// The panic value can carry a DSN or a credential from the
+				// dependency's client, so the log names only its type.
+				log.Printf("readiness: a probe panicked (%T); it counts as failed", r)
+				c.val = onFailure
+			}
+			f.mu.Lock()
+			f.cur = nil
+			f.mu.Unlock()
+			close(c.done)
+		}()
 		c.val = fn(ctx)
-		f.mu.Lock()
-		f.cur = nil
-		f.mu.Unlock()
-		close(c.done)
 	}()
 	return c
 }
