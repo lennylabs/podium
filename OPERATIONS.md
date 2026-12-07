@@ -100,7 +100,7 @@ A newly created trusted publisher must complete its first successful publish wit
 
 A trusted publisher can be configured only on a package that already exists, which the reservation below covers. A trusted publisher cannot be edited: after an expiry, a renamed workflow file, or a moved repository, revoke it, create a new one, and publish within 2 days.
 
-> **Manual publish from a workstation.** A maintainer's interactive `npm login` session publishes with a two-factor code: `npm publish --access public --otp=123456`, or `npm publish --access public` with a response to the prompt. **Disallow tokens** leaves this path open.
+> **Manual publish from a workstation.** A maintainer's interactive `npm login` session publishes with a two-factor code: `npm publish --access public --tag <dist-tag> --otp=123456`, or the same command without `--otp` and a response to the prompt. npm 11 requires `--tag` for a pre-release or a version below the published `latest`. **Disallow tokens** leaves this path open.
 
 ### [x] Create the `@lennylabs` npm organization
 
@@ -116,16 +116,16 @@ The `@podium` scope was already taken on npm, which is why this project uses `@l
 
 ### [x] Reserve `@lennylabs/podium-sdk` with a first publish
 
-With the organization in place, the first publish under the scope creates the package and reserves its name. Two ways to do this:
-
-**Manually** (gives you a working publish before wiring CI):
+With the organization in place, the first publish under the scope creates the package and reserves its name. The release workflow cannot create the package, so the first publish is a manual one:
 
 ```bash
 cd sdks/podium-ts
 npm install
 npm login                              # interactive; use the org-owning account
-npm publish --access public            # creates @lennylabs/podium-sdk on npm
+npm publish --access public --tag dev  # creates @lennylabs/podium-sdk on npm
 ```
+
+`package.json` carries the pre-release version `0.0.0-dev`, and npm 11 refuses to publish a pre-release, or a version below the published `latest`, without `--tag`.
 
 `--access public` is required for scoped packages — they default to private, which is a paid feature.
 
