@@ -343,7 +343,7 @@ registry:
           root: skills
 ```
 
-`root` names a subtree path inside the repository. Ingest ignores its leading and trailing `/` characters and applies no other normalization, so a `root` with an empty or a `.` segment, such as `skills//x` or `./skills`, names no directory and its reingest fails with `ingest.source_unreachable`.
+`root` names a subtree path inside the repository. Ingest ignores its leading and trailing `/` characters and applies no other normalization, so a `root` with an empty, a `.`, or a `..` segment, such as `skills//x`, `./skills`, or `skills/../x`, names no directory and every ingest of it fails with `ingest.source_unreachable`.
 
 Discovery skips every directory below the layer root whose name begins with a dot. A repository whose skills sit under `.claude/skills/` or `.agents/skills/` names the dot directory in `root`. With `root: .claude/skills` the canonical IDs are `<name>`, and with `root: .claude` they are `skills/<name>`.
 
