@@ -225,7 +225,7 @@ readinessProbe:
 # connections. timeoutSeconds reaches it as PODIUM_SHUTDOWN_TIMEOUT, the
 # deadline of each wait of the shutdown. The pod's
 # terminationGracePeriodSeconds is drainDelaySeconds plus three times
-# timeoutSeconds plus 30, 80 with the defaults, which is longer than the
+# timeoutSeconds plus 40, 90 with the defaults, which is longer than the
 # longest graceful stop at these settings, so the kubelet does not kill a pod
 # that is still delivering webhooks or flushing usage counts.
 #

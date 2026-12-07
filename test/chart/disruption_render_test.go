@@ -185,9 +185,9 @@ func TestChart_GracePeriodCoversTheStop(t *testing.T) {
 		grace         int
 		drain, period string
 	}{
-		{nil, 80, "5s", "15s"},
-		{[]string{"shutdown.drainDelaySeconds=10", "shutdown.timeoutSeconds=20"}, 100, "10s", "20s"},
-		{[]string{"shutdown.drainDelaySeconds=0", "shutdown.timeoutSeconds=1"}, 33, "0s", "1s"},
+		{nil, 90, "5s", "15s"},
+		{[]string{"shutdown.drainDelaySeconds=10", "shutdown.timeoutSeconds=20"}, 110, "10s", "20s"},
+		{[]string{"shutdown.drainDelaySeconds=0", "shutdown.timeoutSeconds=1"}, 43, "0s", "1s"},
 	} {
 		d := oneWorkload(t, render(t, append([]string{withSigningKey, "extraEnv[0].name=EXTRA", "extraEnv[0].value=x"}, tc.sets...)...), "Deployment")
 		if g := d.Spec.Template.Spec.TerminationGracePeriodSecs; g == nil || *g != tc.grace {
@@ -215,8 +215,8 @@ func TestChart_GracePeriodCoversTheStop(t *testing.T) {
 	if err != nil {
 		t.Fatalf("render with a values file: %v\n%s", err, out)
 	}
-	if g := oneWorkload(t, out, "Deployment").Spec.Template.Spec.TerminationGracePeriodSecs; g == nil || *g != 70 {
-		t.Errorf("a values file with 7 and 11 renders a grace period of %v; want 70", g)
+	if g := oneWorkload(t, out, "Deployment").Spec.Template.Spec.TerminationGracePeriodSecs; g == nil || *g != 80 {
+		t.Errorf("a values file with 7 and 11 renders a grace period of %v; want 80", g)
 	}
 	job := oneWorkload(t, renderMigration(t, "dry-run"), "Job")
 	if got := envValue(containerOf(t, job, migrateContainer), "PODIUM_SHUTDOWN_DRAIN_DELAY"); got != "5s" {
@@ -256,8 +256,8 @@ func TestChart_DisruptionGuards(t *testing.T) {
 	if err == nil || !strings.Contains(out, "both zero") {
 		t.Errorf("a string-valued zero maxUnavailable rendered: err=%v\n%s", err, out)
 	}
-	if g := oneWorkload(t, render(t, withSigningKey, "shutdown.drainDelaySeconds=3600", "shutdown.timeoutSeconds=3600"), "Deployment").Spec.Template.Spec.TerminationGracePeriodSecs; g == nil || *g != 14430 {
-		t.Errorf("the largest shutdown values render a grace period of %v; want 14430", g)
+	if g := oneWorkload(t, render(t, withSigningKey, "shutdown.drainDelaySeconds=3600", "shutdown.timeoutSeconds=3600"), "Deployment").Spec.Template.Spec.TerminationGracePeriodSecs; g == nil || *g != 14440 {
+		t.Errorf("the largest shutdown values render a grace period of %v; want 14440", g)
 	}
 	out, err = renderArgs(t, "--set", withSigningKey, "--set-string", "shutdown.timeoutSeconds=15")
 	if err == nil || !strings.Contains(out, "shutdown.timeoutSeconds is 15") {

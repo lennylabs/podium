@@ -287,13 +287,13 @@ env:
 
 {{/*
 The registry pod's termination grace period: the drain delay plus three
-shutdown deadlines plus 30 seconds, which covers the 25 seconds of flushes
+shutdown deadlines plus 40 seconds, which covers the 35 seconds of flushes
 §13.12 allows after the waits and leaves 5 seconds for the process to exit.
 
 Spec: §13.1.2, §13.12 (Shutdown)
 */}}
 {{- define "podium.terminationGracePeriodSeconds" -}}
-{{- add (int64 .Values.shutdown.drainDelaySeconds) (mul 3 (int64 .Values.shutdown.timeoutSeconds)) 30 -}}
+{{- add (int64 .Values.shutdown.drainDelaySeconds) (mul 3 (int64 .Values.shutdown.timeoutSeconds)) 40 -}}
 {{- end -}}
 
 {{/*

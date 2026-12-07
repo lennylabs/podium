@@ -23126,7 +23126,7 @@ version.
 
    **Expect.** `renders identical`, then `kind: PodDisruptionBudget`. The
    strategy and pod lines read `maxUnavailable: 1` (the budget),
-   `maxSurge: 25%`, `maxUnavailable: 0`, `terminationGracePeriodSeconds: 80`,
+   `maxSurge: 25%`, `maxUnavailable: 0`, `terminationGracePeriodSeconds: 90`,
    `topologyKey: "kubernetes.io/hostname"`,
    `whenUnsatisfiable: ScheduleAnyway`, and `- pod-template-hash`. The variables read `value: "5s"` and
    `value: "15s"`, and the probe reads `periodSeconds: 5`, `timeoutSeconds: 3`,
@@ -23201,7 +23201,7 @@ version.
 
    **Expect.** The install reports `STATUS: deployed`. Three pods are ready
    (`true`), the budget line reads `pdb max unavailable 1 allowed 1`, and the
-   last line reads `80 0`. **Record** the node of each pod. The spread is a
+   last line reads `90 0`. **Record** the node of each pod. The spread is a
    scheduling preference, so pods on different workers are the usual result
    and two pods on one worker is not a failure.
 
@@ -23316,7 +23316,7 @@ version.
    **Expect.** One line for each pod that a step replaced, nine or more in
    all, and each reads `drain 1, shutting down 1, stopped waiting 0`: the pod
    drained for the 5-second delay, then shut down within its deadlines and
-   inside the 80-second grace period.
+   inside the 90-second grace period.
 
 **Cleanup.**
 

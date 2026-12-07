@@ -37,7 +37,7 @@ spec:
         {{- toYaml (merge (include "podium.selectorLabels" . | fromYaml) (deepCopy (.Values.podLabels | default dict))) | nindent 8 }}
     spec:
       {{- /* Longer than the registry's longest graceful stop: the drain
-      delay, three shutdown deadlines, and 25 seconds of flushes, plus a
+      delay, three shutdown deadlines, and 35 seconds of flushes, plus a
       margin. Spec: §13.1.2, §13.12 (Shutdown) */}}
       terminationGracePeriodSeconds: {{ include "podium.terminationGracePeriodSeconds" . }}
       securityContext:
