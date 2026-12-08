@@ -1,8 +1,9 @@
 name: test
 
-# Per-PR + per-push CI gate. Runs the Go suite, the SDK suites, and the
+# Per-PR + per-push CI gate. Runs the Go suite, the SDK suites, the
 # web-UI lane that rebuilds the committed §13.10 bundle and fails if the
-# working tree differs, and it uploads coverage. The jobs run in parallel
+# working tree differs, and the checks of the change records under
+# changes/, and it uploads coverage. The jobs run in parallel
 # so a slow Python suite doesn't block Go feedback (and vice versa). The
 # full nightly sweep adds lint + matrix-audit + coverage-budget; see
 # nightly.yml.
@@ -330,7 +331,8 @@ jobs:
         run: |
           rc=0
           hits=$(grep -rn 'web/app\.js' . \
-            --exclude-dir=.git --exclude-dir=node_modules --exclude-dir=proposals) || rc=$?
+            --exclude-dir=.git --exclude-dir=node_modules --exclude-dir=proposals \
+            --exclude-dir=changes) || rc=$?
           case "$rc" in
             0 | 1) ;;
             *)
@@ -343,3 +345,25 @@ jobs:
             echo "$hits"
             exit 1
           fi
+
+  changes:
+    name: changes
+    runs-on: ubuntu-latest
+    # The change records under changes/ are read by scripts/changes/changes.py,
+    # which uses only the standard library, so the runner's stock python3 runs
+    # it without a setup step or an install. BOARD.md is generated from the
+    # records, and the board check fails when a status, dependency, or program
+    # edit was committed without regenerating it.
+    permissions:
+      contents: read
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Records script tests
+        run: python3 -m unittest discover -s scripts/changes
+      - name: Step entries check
+        run: python3 scripts/changes/changes.py check
+      - name: BOARD.md is current
+        run: python3 scripts/changes/changes.py board --check

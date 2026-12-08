@@ -36,7 +36,7 @@ A scenario is not needed for:
 - a test-only change, a CI change that alters no published artifact, a documentation-only change, or a spec-only change;
 - a change whose observable result neither a person nor a consuming tool reads, such as a debug log line.
 
-A small change to an existing surface gets a step in an existing scenario rather than a new scenario. A scenario covers what a person checks by hand before a release. A step that only restates an automated test's assertion, without reaching output that test does not read, is unneeded. The `change-proposal` skill stages scenarios under its own criteria, and where they differ, this rule governs at review.
+A small change to an existing surface gets a step in an existing scenario rather than a new scenario. A scenario covers what a person checks by hand before a release. A step that only restates an automated test's assertion, without reaching output that test does not read, is unneeded.
 
 ## Changing an expected result
 

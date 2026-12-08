@@ -22,7 +22,7 @@ Podium follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) (`MAJO
 
 ## Before a MINOR or MAJOR release
 
-Re-verify the product comparison in spec §1.5 and in `docs/getting-started/why-podium.md` before the prep PR of a MINOR or MAJOR release. Check each listed product's name, availability, and stated capabilities against its current public documentation, and look for new products in the categories the comparison covers. §1.5 is spec text, so a correction goes through the proposal pipeline and merges before the prep PR, and it updates the "current as of" date on the Why Podium page. A check that finds nothing stale is recorded in the prep PR description. A PATCH release skips this step.
+Re-verify the product comparison in spec §1.5 and in `docs/getting-started/why-podium.md` before the prep PR of a MINOR or MAJOR release. Check each listed product's name, availability, and stated capabilities against its current public documentation, and look for new products in the categories the comparison covers. §1.5 is spec text, so a correction lands under [`spec-driven-development.md`](spec-driven-development.md) and merges before the prep PR, and it updates the "current as of" date on the Why Podium page. A check that finds nothing stale is recorded in the prep PR description. A PATCH release skips this step.
 
 ## Before every release
 
@@ -86,7 +86,8 @@ A patch release branches from the released tag rather than from `main`, so unfin
 git checkout -b release/X.Y.x vX.Y.Z
 # land the fix, review the built-in client minimums and the rollback floor (step 3),
 # bump buildinfo.Version and Chart.yaml, add the CHANGELOG entry
-git commit -s -am "chore(release): prep vX.Y.Z+1"
+git add <the fix's files> internal/buildinfo/buildinfo.go deploy/helm/podium/Chart.yaml CHANGELOG.md
+git commit -s -m "chore(release): prep vX.Y.Z+1"
 git push origin release/X.Y.x
 # open the PR, merge it, then tag vX.Y.Z+1 from release/X.Y.x
 ```
