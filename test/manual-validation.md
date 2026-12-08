@@ -386,7 +386,7 @@ rm -rf "$WORK"
 | S176 | Rate limits apply per replica, and the daily audit-volume cap is shared by every replica and survives restarts | standard, three replicas | none | none | Postgres (Docker) |
 | S177 | Background passes across three replicas: one store retention sweep per interval, one purge deferral per sweep, one outbox lag event per entry, and one purge | standard | backend-side (fails) | Qdrant (local) | Postgres (Docker), Qdrant (Docker) |
 | S179 | Change events reach subscribers on every replica, resume after a reconnect to another replica, and expire after the retention | standard | none | none | Postgres, Docker (`haproxy:3.0` image) |
-| S180 | A rotation from an Ed25519 key to ML-DSA-87 serves delivery record version 4 that every 0.9.0 consumer verifies, and a consumer that keeps only the Ed25519 key is refused | standalone | none | none | `jq`; OpenSSL 3.5 or later for step 7 |
+| S180 | A rotation from an Ed25519 key to ML-DSA-87 serves delivery record version 4 that every 0.9.0 consumer verifies, and a consumer that keeps only the Ed25519 key is refused | standalone | none | none | `jq`; Python 3.10+, Node.js 22.22.2+, 24.15.0+, or 26+, and package-index access for step 6; OpenSSL 3.5 or later for step 8 |
 | S181 | An ML-DSA-87 audit anchor key replaces the generated Ed25519 key, anchors the chain head under its context, verifies with OpenSSL, and is refused when it is also the registry signing key | standalone | none | none | `jq`, `xxd`; OpenSSL 3.5 or later for steps 4 and 5 |
 
 ---
@@ -16443,10 +16443,10 @@ rm -rf "$WORK"
 
 **Goal.** Validate that `podium-mcp`, a server-source `podium sync`, the
 Python SDK, and the TypeScript SDK refuse a delivery record whose
-`delivery_record` member names version 4 with
-`materialize.record_version_unsupported`, the upgrade-notice message, and
-`details` `served` 4 and `implemented` 3, and write nothing, and that a target
-whose lock records a `delivery_record` above 3 makes `podium sync` from a
+`delivery_record` member names version 5, above the highest version they
+implement, with `materialize.record_version_unsupported`, the upgrade-notice
+message, and `details` `served` 5 and `implemented` 4, and write nothing, and
+that a target whose lock records a `delivery_record` above 4 makes `podium sync` from a
 server and from a filesystem source, `podium sync override`, and a marketplace
 render fail with the same code before they send any request, leaving the lock
 as it was.
@@ -16526,7 +16526,7 @@ and `tsx`). No container. The scenario binds
    proxy, and `direct.yaml` is the same config pointed at the registry.
 
 3. Start a proxy on 127.0.0.1:8623 that forwards every request to the
-   registry, logs each request it forwards, and, in `v4` mode, rewrites `"delivery_record": 3` to `4` in every
+   registry, logs each request it forwards, and, in `v5` mode, rewrites `"delivery_record": 3` to `5` in every
    successful `load_artifact` answer, as a registry of a later release would
    serve it. Load through it with `podium-mcp`, a fresh `podium sync`, and
    both SDKs.
@@ -16550,10 +16550,10 @@ and `tsx`). No container. The scenario binds
            except urllib.error.HTTPError as e:
                r = e
            body = r.read()
-           if self.command == "GET" and self.path.startswith("/v1/load_artifact") and r.status == 200 and mode == "v4":
+           if self.command == "GET" and self.path.startswith("/v1/load_artifact") and r.status == 200 and mode == "v5":
                d = json.loads(body)
                if d.get("delivery_record") == 3:
-                   d["delivery_record"] = 4
+                   d["delivery_record"] = 5
                body = json.dumps(d).encode()
            self.send_response(r.status)
            for k, v in r.headers.items():
@@ -16572,7 +16572,7 @@ and `tsx`). No container. The scenario binds
      until curl -s -o /dev/null "$PROXY/healthz"; do sleep 1; done
      : > "$WORK/proxy-$1.log"; }
    unproxy() { kill "$PRX" 2>/dev/null; wait "$PRX" 2>/dev/null; }
-   proxy v4
+   proxy v5
    curl -s -H 'X-Podium-Delivery-Record: 3' "$PROXY/v1/load_artifact?id=ops/rotate" \
      | python3 -c 'import json,sys; print(json.load(sys.stdin)["delivery_record"])'
    INIT='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"m","version":"0"}}}'
@@ -16612,20 +16612,20 @@ and `tsx`). No container. The scenario binds
    unproxy
    ```
 
-   **Expect.** The proxied read prints `4`, which confirms the proxy
+   **Expect.** The proxied read prints `5`, which confirms the proxy
    rewrites the member. `podium-mcp` prints
-   `True materialize.record_version_unsupported {"implemented": 3, "served": 4} False`
+   `True materialize.record_version_unsupported {"implemented": 4, "served": 5} False`
    and the message
-   `The registry served delivery record version 4, which this release of the Podium client does not implement; update the client.`,
+   `The registry served delivery record version 5, which this release of the Podium client does not implement; update the client.`,
    and writes no file, so the `grep` prints `1`. The sync prints
-   `sync failed: load_artifact ops/rotate: materialize.record_version_unsupported: The registry served delivery record version 4, which this release of the Podium client does not implement; update the client.`
+   `sync failed: load_artifact ops/rotate: materialize.record_version_unsupported: The registry served delivery record version 5, which this release of the Podium client does not implement; update the client.`
    on standard error, then `sync exit=1` and `1`: the target directory does
    not exist. Each SDK first loads from the registry directly, the negative
    control: Python prints `loaded 0.1.0` and TypeScript prints
    `loaded 0.1.0`. Through the proxy, Python prints
-   `RecordVersionUnsupported True materialize.record_version_unsupported {'served': 4, 'implemented': 3} False`
+   `RecordVersionUnsupported True materialize.record_version_unsupported {'served': 5, 'implemented': 4} False`
    and TypeScript prints
-   `RecordVersionUnsupported true materialize.record_version_unsupported {"served":4,"implemented":3} false`,
+   `RecordVersionUnsupported true materialize.record_version_unsupported {"served":5,"implemented":4} false`,
    each followed by the same message. A loaded artifact or a
    `materialize.content_hash_mismatch` through the proxy means the client read
    the record before it checked the version.
@@ -28192,24 +28192,32 @@ rm -rf "$WORK"
 **Goal.** Validate the rotation of the registry signing key from Ed25519 to
 ML-DSA-87: the startup warning of an Ed25519 key, `podium admin signing-key
 rotate --algorithm ml-dsa-87`, the switch to delivery record version 4 for
-every request, `podium-mcp`, `podium verify`, and `podium sync` verifying it,
+every request, `podium-mcp`, `podium verify`, `podium sync`, and both
+language SDKs verifying it, the SDKs' refusal of an ML-DSA-87 key on a runtime
+without ML-DSA-87,
 the refusal of a consumer that holds only the Ed25519 key, the lock floor that
 stays 3, `sign-stored-rows` re-signing the stored rows, and an auditor's
 OpenSSL check of the delivery signature.
 
 **Covers.** §4.7.9 key formats and rotation, §4.7.10 record version 4, record
 version negotiation, and the delivery signature envelope, §7.2 delivery record
-version, §7.5.3 record version floor, §13.4 `sign-stored-rows`, and §13.12
+version, §7.6.3 the SDK delivery check and its runtime check, §7.5.3 record version floor, §13.4 `sign-stored-rows`, and §13.12
 signing (`--algorithm` and the startup warning).
 
 **Why by hand.** The operator reads the startup warning, the rotate output,
 the served `delivery_record` member, and the per-key summary that decides when
 the Ed25519 key goes. The automated suites assert on parsed values rather than
 on that text, and they do not run the documented OpenSSL commands where
-OpenSSL is older than 3.5.
+OpenSSL is older than 3.5. The SDK step reads each runtime's refusal message,
+which names the runtime requirement.
 
-**Prerequisites.** `jq`. Step 7 needs OpenSSL 3.5 or later on `PATH`
-(`openssl version`); record step 7 as skipped when it is older.
+**Prerequisites.** `jq`. Step 6 needs `python3` 3.10 or later, Node.js
+22.22.2 or later in the 22 line, 24.15.0 or later in the 24 line, or 26 or
+later, with `npm`, and network access to the Python and npm package indexes
+for the SDK dependencies; run it once on Node 24.15.0 or later and
+`cryptography` 48 or later, and, where available, once on Node 22. Step 8
+needs OpenSSL 3.5 or later on `PATH` (`openssl version`); record step 8 as
+skipped when it is older.
 
 **Steps.**
 
@@ -28300,7 +28308,60 @@ OpenSSL is older than 3.5.
    prints `exit=1`. The sync prints `exit=0`, and the lock holds
    `delivery_record: 3`, which keeps it usable by a 0.8.0 `podium sync`.
 
-6. Re-sign the stored rows, remove the Ed25519 `verify:` line, restart, and load
+6. Load through both SDKs, given the printed key set and the Ed25519 key
+   alone. Install them from the checkout first, and note the runtimes, because
+   an ML-DSA-87 key needs Node 24.15.0 or later, or Node 26, and `cryptography`
+   48 or later.
+
+   ```bash
+   python3 -m venv "$WORK/venv"
+   "$WORK/venv/bin/pip" install -q -e "$PODIUM_REPO/sdks/podium-py[verify]"; echo "pip exit=$?"
+   "$WORK/venv/bin/python" -c 'import cryptography; print("cryptography", cryptography.__version__)'
+   mkdir -p "$WORK/node"
+   (cd "$WORK/node" && npm init -y > /dev/null && npm install -s --no-audit --no-fund tsx@4.19.2 "$PODIUM_REPO/sdks/podium-ts"); echo "npm exit=$?"
+   node --version
+   cat > "$WORK/sdk.py" <<'EOF'
+   import sys
+   from podium import Client, RegistryError
+   try:
+       a = Client(registry=sys.argv[1], verify_keys=sys.argv[2]).load_artifact("rotated")
+       print("LOAD", a.delivery_record, a.layer)
+   except RegistryError as e:
+       print("REFUSED", e.code, e.message)
+   EOF
+   cat > "$WORK/node/sdk.mts" <<'EOF'
+   import { Client, RegistryError } from "@lennylabs/podium-sdk";
+   try {
+     const a = await new Client({ registry: process.argv[2], verifyKeys: process.argv[3] }).loadArtifact("rotated");
+     console.log("LOAD", a.deliveryRecord, a.layer);
+   } catch (e) {
+     if (!(e instanceof RegistryError)) throw e;
+     console.log("REFUSED", e.code, e.message);
+   }
+   EOF
+   jq -r .layer "$WORK/response.json"
+   for K in "$KEY_SET" "$OLD_KEY"; do
+     "$WORK/venv/bin/python" -I "$WORK/sdk.py" "$PODIUM_REGISTRY" "$K"
+     (cd "$WORK/node" && npx tsx sdk.mts "$PODIUM_REGISTRY" "$K")
+   done
+   ```
+
+   **Expect.** `pip exit=0` and `npm exit=0`. `jq` prints the serving layer.
+   With the key set, Python on `cryptography` 48 or later prints `LOAD 4`
+   followed by that layer, and TypeScript on Node 24.15.0 or later, or Node 26,
+   prints the same line; Node 24 also writes one `ExperimentalWarning` about
+   ML-DSA-87 on standard error. On Node 22 TypeScript prints `REFUSED
+   config.signature_provider_unavailable` with a message that holds `verifyKeys:
+   the verification key set holds an ML-DSA-87 key` and names Node 24.15.0 and
+   Node 26, and on an earlier `cryptography` Python prints the same code with a
+   message that names `cryptography 48 or later`; neither message mentions
+   `never`. With the Ed25519 key alone, both SDKs print `REFUSED
+   materialize.signature_invalid` with a message that says the key set holds no
+   ML-DSA-87 key, on every runtime. Record the runtimes `node --version` and the
+   `cryptography` line printed. A `LOAD` line under the Ed25519 key alone is a
+   defect.
+
+7. Re-sign the stored rows, remove the Ed25519 `verify:` line, restart, and load
    with the ML-DSA-87 key alone.
 
    ```bash
@@ -28317,7 +28378,7 @@ OpenSSL is older than 3.5.
    `materialize.signature_invalid` means a row was still signed under the
    removed key.
 
-7. Check the delivery signature with OpenSSL, as an auditor does. Skip this step
+8. Check the delivery signature with OpenSSL, as an auditor does. Skip this step
    when `openssl version` reports a release older than 3.5.
 
    ```bash
