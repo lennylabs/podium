@@ -2,7 +2,7 @@
 
 | Field | Value |
 |:--|:--|
-| Status | Draft, revision 30 |
+| Status | Draft, revision 31 |
 | Date | 2026-12-07 |
 | Branch | `design/pqc-cnsa2-plan` |
 | Base | `origin/main` after the `v0.8.0` tag, Go 1.27.4 |
@@ -216,7 +216,7 @@ The profile has two settings, each with a §13.12 entry.
 | Surface | Covers | Decided | Levels |
 |:--|:--|:--|:--|
 | `signing` | Registry, delivery, and anchor keys that are not ML-DSA-87 | startup | bare |
-| `content-pin` | `sha256:` content pins in requests and artifact references, and `sha256:` values given to `podium sign` and `podium verify --content-hash` | per request | bare |
+| `content-pin` | `sha256:` content pins in requests and artifact references, and `sha256:` values given to registry-managed `podium sign` and `podium verify --content-hash` (keyless signing falls under `attestation`) | per request | bare |
 | `identity` | Token signatures from OIDC providers and runtime issuers, and the TLS of discovery, JWKS, the device flow, and the web UI code exchange | startup (runtime keys file) and per connection | bare or `:cnsa1` |
 | `objectstore` | The TLS of the registry's object store, its IAM credentials client, and consumers' presigned fetches | per connection | bare or `:cnsa1` |
 | `postgres` | The TLS of the metadata store and pgvector, the client certificate, and the fallback modes `prefer` and `allow` | startup (`sslmode`, client certificate) and per connection (server TLS) | bare or `:cnsa1`; bare only for `prefer` and `allow` |
@@ -258,7 +258,7 @@ Under `cnsa2`:
 - The audit chain is v2: a `cnsa2` registry writes v2 and records the deployment's marker, which keeps it v2 after the profile is removed, and a `cnsa2` `podium-mcp` writes v2 (T2.4).
 - Outbound webhooks and notifications send only the SHA-384 signature header (T1.9), unless `webhooks` has a bare exception, which keeps the SHA-256 header while receivers move. The operator moves every receiver to the SHA-384 header before removing that entry.
 - Each process reads its own profile. The registry never pushes a profile to consumers, because consumer-side verification exists to protect consumers from the registry.
-- The SDKs read `PODIUM_CRYPTO_PROFILE` for signature and digest checks. Both SDKs refuse construction for any configured TLS surface that is not excepted, and refuse each request whose URL, including a discovered identity endpoint, a presigned URL, and the target of a redirect, uses TLS on a surface that is not excepted, or that goes through an `https://` proxy on such a surface (T1.8). Under `cnsa2` the SDKs follow redirects themselves so they can check each hop: a redirect target keeps the surface of the request that received it, credentials and cookies are dropped on any change of origin or scheme, the method rules of the Fetch standard apply (a 303, and a 301 or 302 on POST, become GET; a 307 or 308 keeps the method and body), except that a redirect from `https` to `http` is refused and a cross-origin 307 or 308 for a request with a body is refused, so a body such as a device-flow `device_code` never leaves its origin; and a chain stops after 20 hops; a test pins each rule. Under `default` the SDKs keep their library's redirect handling. A caller-supplied fetch function (the TypeScript `fetcher`, the Python `opener`) can follow redirects without the SDK seeing each hop, so under `cnsa2` it is refused unless every surface it serves is excepted. Under `cnsa2` the Python SDK sends every request that has no caller-supplied `opener` through its own opener, so an opener installed with `urllib.request.install_opener` does not apply. The TypeScript SDK treats Node's environment-proxy mode as on when `NODE_USE_ENV_PROXY=1` is set or `--use-env-proxy` appears in `process.execArgv` or `NODE_OPTIONS`, and the proxy for an `https` URL as `HTTPS_PROXY`, or `HTTP_PROXY` when `HTTPS_PROXY` is unset, as Node does; when that proxy is an `https://` URL, it refuses each request on a TLS surface that is not excepted, as for any other TLS it cannot restrict. A global undici dispatcher cannot be told apart from one that a dependency installs, so the documentation states that a `cnsa2` process installs no global dispatcher that changes TLS or proxies, and the SDK does not check it. A plain-HTTP URL needs no exception. Per-connection CNSA TLS in the SDKs is T3.4. The SDKs change no process-wide TLS default.
+- The SDKs read `PODIUM_CRYPTO_PROFILE` for signature and digest checks. Both SDKs refuse construction for any configured TLS surface that is not excepted, and refuse each request whose URL, including a discovered identity endpoint, a presigned URL, and the target of a redirect, uses TLS on a surface that is not excepted, or that goes through an `https://` proxy on such a surface (T1.8). Under `cnsa2` the SDKs follow redirects themselves so they can check each hop: a redirect target keeps the surface of the request that received it, credentials and cookies are dropped on any change of origin or scheme, the method rules of the Fetch standard apply (a 303, and a 301 or 302 on POST, become GET; a 307 or 308 keeps the method and body), except that a redirect from `https` to `http` is refused and a cross-origin 307 or 308 for a request with a body is refused, so a body such as a device-flow `device_code` never leaves its origin; and a chain stops after 20 hops; a test pins each rule. Under `default` the SDKs keep their library's redirect handling. A caller-supplied fetch function (the TypeScript `fetcher`, the Python `opener`) can follow redirects without the SDK seeing each hop, so under `cnsa2` it is refused unless every surface it serves is excepted. Under `cnsa2` the Python SDK sends every request that has no caller-supplied `opener` through its own opener, so an opener installed with `urllib.request.install_opener` does not apply. The TypeScript SDK treats Node's environment-proxy mode as on when `NODE_USE_ENV_PROXY=1` is set or `--use-env-proxy` appears in `process.execArgv` or `NODE_OPTIONS`, and, while it is on, refuses `cnsa2` construction when any of `https_proxy`, `HTTPS_PROXY`, `http_proxy`, or `HTTP_PROXY` names an `https://` proxy, because a request of either scheme can then reach the proxy over TLS that the SDK cannot restrict. A global undici dispatcher cannot be told apart from one that a dependency installs, so the documentation states that a `cnsa2` process installs no global dispatcher that changes TLS or proxies, and the SDK does not check it. A plain-HTTP URL needs no exception. Per-connection CNSA TLS in the SDKs is T3.4. The SDKs change no process-wide TLS default.
 - The Helm chart exposes the profile and omits the variable rather than rendering it empty. It refuses nothing on behalf of the profile. The bundled Postgres connects with a password over `sslmode=disable`, so it is reported as *no cryptography* with password authentication *by protocol*; the chart's plaintext service port is outside the profile.
 
 ## Ecosystem status on 2026-12-07
@@ -448,6 +448,13 @@ Revisions 1 to 17 each received independent adversarial reviews; their findings 
 - **No dual signing of one record.** Dual signatures keep old consumers trusting Ed25519 and add a list to every envelope. Record version 4 gives each record one signature under the registry's key.
 - **No in-pod TLS sidecar in the chart.** It disabled the bind guards (open question 6).
 - **The profile constrains algorithms only.** It does not force signature verification, TLS, or binds.
+
+## Changes in revision 31
+
+Revision 31 applies the minor findings of a verification pass over revision 30, which found nothing important or moderate.
+
+- **TypeScript env-proxy rule.** While Node's environment-proxy mode is on, the SDK refuses `cnsa2` when any of the four proxy variables names an `https://` proxy, which covers plain-HTTP requests and the lowercase variables that Node reads first.
+- **Smaller.** The `content-pin` scope excludes keyless `podium sign`, which has no SHA-384 form; the remaining `content-pin` mentions and the Python opener row are aligned.
 
 ## Changes in revision 30
 
