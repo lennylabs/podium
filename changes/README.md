@@ -7,7 +7,7 @@ This folder holds every change to Podium that is planned or in progress: what is
 ```text
 changes/
   README.md                          this file
-  BOARD.md                           generated: steps ready, building, and blocked, by milestone
+  BOARD.md                           generated: steps ready, waiting, and blocked, by milestone
   0072-example-change/
     change.md                        the design, in the template below
     decisions.md                     open decisions, then settled decisions
@@ -111,11 +111,11 @@ Each step merges through a pull request under `.claude/rules/merging-pull-reques
 - the documentation pages edited, with their readers, or the reason none needed an edit;
 - the manual-validation scenarios added or changed, or the reason none was needed, as `.claude/rules/manual-validation.md` requires;
 - the checks run on the head with their results;
-- the review outcome: the fixes made, the open decisions raised, and the issues filed;
+- the review outcome: "Review: pending" until the review comment that "Adversarial review before the merge" in `.claude/rules/merging-pull-requests.md` defines is posted, then a link to that comment, which lists the fixes made, the open decisions raised, and the issues filed;
 - every default the agent applied without asking the owner;
 - a `Closes #<number>` line for each issue the step's `closes` lists, except an issue the step closes only in part.
 
-The last commit of the pull request sets each step it builds to `Landed`, sets the change to `Implemented` and archives it when the step is the change's last, and regenerates the board. That commit reaches `main` only when the pull request merges, so the records on `main` say a step has landed exactly when it has.
+Once the review's findings are resolved, the merging session adds one records-only commit right before the merge. It sets each step the pull request builds to `Landed`, sets the change to `Implemented` and archives it when the step is the change's last, and regenerates the board. The records exemption under "Adversarial review before the merge" in `.claude/rules/merging-pull-requests.md` covers that commit, and "Landing" in the `build` skill gives the procedure. The commit reaches `main` only when the pull request merges, so the records on `main` say a step has landed exactly when it has. A step is `Building` only on its branch, and `main` shows it `Planned` until its pull request merges. A step being built is visible as its `change/<step>-<slug>` branch and its open pull request.
 
 ## `review-history.md`
 
@@ -146,7 +146,7 @@ current: M1
 
 The front matter uses the keys the example shows and no others, with space indentation and no flow mappings; `changes.py` refuses any other form rather than guess.
 
-`BOARD.md` is generated from the steps and the programs and is never edited by hand. For each milestone it lists the steps ready to start (every dependency landed or cancelled, and no open decision touching them), the steps building, and the blocked steps with what blocks them, and it lists the number of open decisions of each change.
+`BOARD.md` is generated from the steps and the programs and is never edited by hand. For each milestone it lists the steps ready to start (every dependency landed or cancelled, and no open decision touching them), the steps waiting on decisions, and the blocked steps with what blocks them, and it lists the number of open decisions of each change. A step appears as building only on the board of its own branch, because `main` shows it `Planned` until its pull request merges.
 
 ## Workflow
 
@@ -156,7 +156,20 @@ A change moves through these activities. Their order is typical rather than fixe
 2. **Decide.** The owner settles the open decisions, steering the design through as many rounds as it takes.
 3. **Build.** On one branch, edit the specification, then the code and the tests, then the documentation each reader needs, until the checks and the tests pass. A choice that neither the specification nor the Decisions section settles becomes an open decision, and the work on other items continues.
 4. **Review.** Check the result, confirm or refute each finding, fix what needs no decision, and raise the rest as open decisions or issues.
-5. **Land.** Merge the step's pull request, whose last commit records the step as landed, and confirm that the issues it lists are closed. A cancelled change is archived in a pull request of its own.
+5. **Land.** Add the records-only commit that records the step as landed, merge the step's pull request, and confirm that the issues it lists are closed. A cancelled change is archived in a pull request of its own.
+
+## Helpers
+
+The helpers are skills under `.claude/skills/` that any of these activities can use, in any order. A generic helper takes its target and its conventions as arguments, so it also works on documents and code outside this folder. A bound helper reads the layout of this folder. The logic of the bound helpers that needs no model is in `scripts/changes/changes.py`.
+
+| Helper | What it does | Generic or bound |
+| :-- | :-- | :-- |
+| `review` | Reviews a target (a change, documents, a diff, a branch, or a pull request) with two subagents in parallel: a general reviewer, who reviews the target itself and cross-references it against the tree, the documentation, and the other changes of the same program, and a security reviewer. The session verifies each finding before it fixes or reports it, and it runs one round. An agent runs the adversarial review that `.claude/rules/merging-pull-requests.md` requires before every merge with it. | Generic |
+| `tidy` | Brings a document into a template given as an argument: section order, terms first, each statement made once, history moved out, and the documentation style applied. A verifier refuses the edit if any decision, requirement, value, or dependency changes meaning. | Generic |
+| `fact-check` | Checks each factual claim in a document against the tree, and optionally against live external sources, and reports the claims it cannot confirm. | Generic |
+| `ask` | Turns the open questions in a document into multiple-choice questions with the recommendation first, and records each answer with its date in the section the caller names. In a change folder it records the answers in `decisions.md` with their sources and writes each decision into the change. | Generic |
+| `build` | Carries out a change's steps on a branch cut from `main`: the specification first, then the code with its tests and manual-validation scenarios, then the documentation. It opens the step's pull request with the digest as its description, stops on a choice the change does not settle by recording it as an open decision, and gives the merging session the landing commit. | Bound |
+| `change` | Runs the records commands below at the right moments in a change's life. | Bound |
 
 ## Records commands
 
@@ -166,7 +179,7 @@ A change moves through these activities. Their order is typical rather than fixe
 | :-- | :-- |
 | `python3 scripts/changes/changes.py new <slug> [title]` | Create the next numbered change folder with `change.md`, `decisions.md`, `steps.md`, and `review-history.md`. |
 | `python3 scripts/changes/changes.py status <number> <status>` | Set a change's status. It refuses a status the steps contradict, such as `Implemented` with a step open. |
-| `python3 scripts/changes/changes.py step <step> <status>` | Set a step's status: `Building` when work starts, `Landed` in the last commit of its pull request, and `Cancelled` when it is dropped. It refuses `Landed` while a step it depends on, other than through `(part)`, has neither landed nor been cancelled. |
+| `python3 scripts/changes/changes.py step <step> <status>` | Set a step's status: `Building` when work starts, `Landed` in the records-only commit made right before its pull request merges, and `Cancelled` when it is dropped. It refuses `Landed` while a step it depends on, other than through `(part)`, has neither landed nor been cancelled. |
 | `python3 scripts/changes/changes.py archive <number>` | Move an `Implemented` or `Cancelled` change to `changes/archive/<date>-<folder>/` and rewrite every relative link into and out of it. |
 | `python3 scripts/changes/changes.py check` | Check every step entry (format, identifiers, `closes` entries, lane order, dependencies, cycles, and a landed step with an open dependency), each change's status against its steps, its open decisions, and its place in or out of `archive/`, and each program (its front matter, members, step references, milestone ids, and `current`). |
 | `python3 scripts/changes/changes.py board` | Regenerate `changes/BOARD.md`. Run it after any status, dependency, or program edit, and commit it with that edit. It refuses to run while a program cannot be parsed. |
