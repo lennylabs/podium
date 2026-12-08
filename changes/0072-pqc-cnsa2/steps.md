@@ -21,6 +21,7 @@ The verifier half of T1.4 in Go, which is additive: key carriers read ML-DSA-87 
 - lanes: [specification, code, documentation]
 - depends-on: [0072.S1]
 - closes: []
+- ruled-ready: 2026-12-08, owner: "keep going. Use whatever branch makes sense. I want the entire change (all steps) in a feature branch, and then we can merge the whole thing to main at the end" (this session, https://claude.ai/code/session_013fHJ7MPNbQ3Tx7hXAhBZHG); built on change/0072-pqc-cnsa2 following each open decision's recommendation
 
 The rest of T1.4 in Go: `podium admin signing-key generate` and `rotate` take `--algorithm`, an ML-DSA-87 registry key signs stored rows over `content_digest` and serves delivery record version 4 (D3), the entity tag covers the served version, the lock floor stays 3, and every version 3 rule applies to version 4. Touched by open decision 4.
 
@@ -29,6 +30,7 @@ The rest of T1.4 in Go: `podium admin signing-key generate` and `rotate` take `-
 - lanes: [code, documentation]
 - depends-on: [0072.S2]
 - closes: []
+- ruled-ready: 2026-12-08, owner: "keep going. Use whatever branch makes sense. I want the entire change (all steps) in a feature branch, and then we can merge the whole thing to main at the end" (this session, https://claude.ai/code/session_013fHJ7MPNbQ3Tx7hXAhBZHG); built on change/0072-pqc-cnsa2 following each open decision's recommendation
 
 The Python and TypeScript halves of T1.4: ML-DSA-87 keys in the key lists, version 4 records, the version 3 rules applied to version 4 with a substituted-layer test, and the construction-time capability check with its runtime message.
 
@@ -37,6 +39,7 @@ The Python and TypeScript halves of T1.4: ML-DSA-87 keys in the key lists, versi
 - lanes: [specification, code, documentation]
 - depends-on: [0072.S1]
 - closes: []
+- ruled-ready: 2026-12-08, owner: "keep going. Use whatever branch makes sense. I want the entire change (all steps) in a feature branch, and then we can merge the whole thing to main at the end" (this session, https://claude.ai/code/session_013fHJ7MPNbQ3Tx7hXAhBZHG); built on change/0072-pqc-cnsa2 following each open decision's recommendation
 
 The anchor part of T1.4: an ML-DSA-87 anchor key signs the decoded chain head under `podium/audit-anchor/v1`, the shared-key refusal compares keys of any algorithm, and the documentation states how auditors verify with OpenSSL 3.5 or later.
 
@@ -45,6 +48,7 @@ The anchor part of T1.4: an ML-DSA-87 anchor key signs the decoded chain head un
 - lanes: [specification, code, documentation]
 - depends-on: [0072.S2, 0072.S3, 0072.S4]
 - closes: []
+- ruled-ready: 2026-12-08, owner: "keep going. Use whatever branch makes sense. I want the entire change (all steps) in a feature branch, and then we can merge the whole thing to main at the end" (this session, https://claude.ai/code/session_013fHJ7MPNbQ3Tx7hXAhBZHG); built on change/0072-pqc-cnsa2 following each open decision's recommendation
 
 T2.1: the release default of `generate` and of first-start generation becomes `ml-dsa-87`, `rotate` warns when it writes an Ed25519 key, and tests that generate keys for older binaries pass `--algorithm ed25519`.
 
@@ -53,6 +57,7 @@ T2.1: the release default of `generate` and of first-start generation becomes `m
 - lanes: [specification, code, documentation]
 - depends-on: [0072.S2]
 - closes: []
+- ruled-ready: 2026-12-08, owner: "keep going. Use whatever branch makes sense. I want the entire change (all steps) in a feature branch, and then we can merge the whole thing to main at the end" (this session, https://claude.ai/code/session_013fHJ7MPNbQ3Tx7hXAhBZHG); built on change/0072-pqc-cnsa2 following each open decision's recommendation
 
 T2.5, together with issue #345: the built-in `cli` and `sdk` minimums become 0.8.0, the floor admits a release part of 0.0.0, and a 0.9.0 registry serves every request the version its key selects. Touched by open decisions 1, 3, and 4.
 
@@ -61,6 +66,7 @@ T2.5, together with issue #345: the built-in `cli` and `sdk` minimums become 0.8
 - lanes: [specification, code, documentation]
 - depends-on: [0072.S1]
 - closes: []
+- ruled-ready: 2026-12-08, owner: "keep going. Use whatever branch makes sense. I want the entire change (all steps) in a feature branch, and then we can merge the whole thing to main at the end" (this session, https://claude.ai/code/session_013fHJ7MPNbQ3Tx7hXAhBZHG); built on change/0072-pqc-cnsa2 following each open decision's recommendation
 
 T1.5, T1.19, and T1.20: `sha384:` accepted wherever `sha256:` is, the `/2` package and layer digests in attestation subjects, `sha384:` content pins resolved among the `sha256:` candidates, the lock `package_digest` under `/2` where the subject lists it, the plan digest under `podium/sign-stored-rows-plan/3`, and the `--content-hash` behavior of D1 and D4. Touched by open decision 5.
 
@@ -69,6 +75,7 @@ T1.5, T1.19, and T1.20: `sha384:` accepted wherever `sha256:` is, the `/2` packa
 - lanes: [specification, code, documentation]
 - depends-on: []
 - closes: []
+- ruled-ready: 2026-12-08, owner: "keep going. Use whatever branch makes sense. I want the entire change (all steps) in a feature branch, and then we can merge the whole thing to main at the end" (this session, https://claude.ai/code/session_013fHJ7MPNbQ3Tx7hXAhBZHG); built on change/0072-pqc-cnsa2 following each open decision's recommendation
 
 T2.4 and the audit rules of D4: `audit-event.v2.schema.json`, the audit marker, `PODIUM_AUDIT_SCHEMA`, the link-length and version-regression rules, the rewrite rule, SHA-384 tombstones, and the `migrate-to-standard` and `sign-stored-rows` handling. Touched by open decisions 2 and 7.
 
@@ -77,6 +84,7 @@ T2.4 and the audit rules of D4: `audit-event.v2.schema.json`, the audit marker, 
 - lanes: [specification, code, documentation]
 - depends-on: [0072.S1, 0072.S8]
 - closes: []
+- ruled-ready: 2026-12-08, owner: "keep going. Use whatever branch makes sense. I want the entire change (all steps) in a feature branch, and then we can merge the whole thing to main at the end" (this session, https://claude.ai/code/session_013fHJ7MPNbQ3Tx7hXAhBZHG); built on change/0072-pqc-cnsa2 following each open decision's recommendation
 
 T1.1, T1.8, and T1.17: the policy package with one transport per surface, the profile settings, the exception surfaces and the *by protocol* list, startup and use-time evaluation with the new §6.10 codes, the posture table under every profile, and the SDK refusal rules. Touched by open decisions 6, 9, and 10.
 
@@ -85,6 +93,7 @@ T1.1, T1.8, and T1.17: the policy package with one transport per surface, the pr
 - lanes: [specification, code, documentation]
 - depends-on: []
 - closes: []
+- ruled-ready: 2026-12-08, owner: "keep going. Use whatever branch makes sense. I want the entire change (all steps) in a feature branch, and then we can merge the whole thing to main at the end" (this session, https://claude.ai/code/session_013fHJ7MPNbQ3Tx7hXAhBZHG); built on change/0072-pqc-cnsa2 following each open decision's recommendation
 
 T1.2: the RSA minimum and the curve binding for identity-provider and runtime keys, and `ML-DSA-87` JWS for runtime keys and OIDC tokens.
 
@@ -93,6 +102,7 @@ T1.2: the RSA minimum and the curve binding for identity-provider and runtime ke
 - lanes: [specification, code, documentation]
 - depends-on: [0072.S7]
 - closes: []
+- ruled-ready: 2026-12-08, owner: "keep going. Use whatever branch makes sense. I want the entire change (all steps) in a feature branch, and then we can merge the whole thing to main at the end" (this session, https://claude.ai/code/session_013fHJ7MPNbQ3Tx7hXAhBZHG); built on change/0072-pqc-cnsa2 following each open decision's recommendation
 
 T1.6 and T1.18: P-384 and ML-DSA-87 key-based author signers in Go, Python, and TypeScript, the external signing flow, the P-256 signer retirement procedure, and `timestamp: required` with its policy-key rule. Touched by open decisions 8 and 14.
 
@@ -101,6 +111,7 @@ T1.6 and T1.18: P-384 and ML-DSA-87 key-based author signers in Go, Python, and 
 - lanes: [specification, code, documentation]
 - depends-on: []
 - closes: []
+- ruled-ready: 2026-12-08, owner: "keep going. Use whatever branch makes sense. I want the entire change (all steps) in a feature branch, and then we can merge the whole thing to main at the end" (this session, https://claude.ai/code/session_013fHJ7MPNbQ3Tx7hXAhBZHG); built on change/0072-pqc-cnsa2 following each open decision's recommendation
 
 T1.9 and T1.16: the SHA-384 webhook signature header beside the SHA-256 header, and `PODIUM_NOTIFICATION_SMTP_TLS`. Touched by open decision 12.
 
@@ -109,5 +120,6 @@ T1.9 and T1.16: the SHA-384 webhook signature header beside the SHA-256 header, 
 - lanes: [code, documentation]
 - depends-on: []
 - closes: []
+- ruled-ready: 2026-12-08, owner: "keep going. Use whatever branch makes sense. I want the entire change (all steps) in a feature branch, and then we can merge the whole thing to main at the end" (this session, https://claude.ai/code/session_013fHJ7MPNbQ3Tx7hXAhBZHG); built on change/0072-pqc-cnsa2 following each open decision's recommendation
 
 T1.10 and T1.11: `SHA384SUMS` with ML-DSA-87 and ECDSA P-384 signatures from KMS-held keys, and the deployment page for the CNSA 2.0 profile.
