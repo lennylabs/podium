@@ -10,23 +10,35 @@ All new code aligns to the spec. Every behavior in `pkg/`, `cmd/`, `internal/`, 
 
 - Implement what the spec says. When the code and the spec disagree, the spec is right and the code is the defect, unless the spec itself is wrong (see below).
 - Cite the spec on spec-derived logic with `// Spec: §X.Y`, and cite a matrix cell with `// Matrix: §X.Y (<cell>)`. Both are machine-checked: `speccov-drift` maps tests to the sections they verify through the first, and `matrix-audit` maps them to matrix cells through the second. Cite by section number and never by line number, because line numbers shift.
-- Do not edit `spec/` to match code you want to write. Spec changes go through the pipeline below.
+- Do not edit `spec/` ad hoc to match code you want to write. A specification change goes through a change, as below.
 
 ## When the spec is silent, wrong, or contradictory
 
-Change the spec first, through the proposal pipeline, then write the code:
+Change the spec first, through a change folder under `changes/`, then write the code. [`changes/README.md`](../../changes/README.md) describes the records, the workflow, and the records commands:
 
-1. `change-proposal` writes and adversarially converges a proposal under `proposals/` that stages the spec edits.
-2. A human approves it by setting the proposal's status to `Approved`.
-3. `implement-proposal` lands the staged edits in `spec/`, verifies them, commits them on their own, and then implements the code against the now-current spec.
+1. **Frame.** The change states the problem, the scope, and the open decisions, with evidence from the tree.
+2. **Decide.** The owner settles the open decisions in the change's `decisions.md`.
+3. **Build.** Each step lands through a pull request, and small steps may share one: the specification edits first, then the code and the tests against the specification as edited, then the documentation.
 
-Never let code lead the spec. A spec change lands and is verified before the code that depends on it is written.
+Never let code lead the spec. On a step's branch, the specification edit is committed before the code that depends on it, and `make coverage-gate` passes on the pull request's head after the code and the tests land.
+
+An edit that changes no spec requirement, no defined value, and no behavior needs no change folder, as "Edits that need no change" in [`changes/README.md`](../../changes/README.md#edits-that-need-no-change) states.
+
+When the change belongs to a program under `changes/programs/`, read the program's "Reading the program" section before working on it. It states how the program's changes are read together and how a conflict between them is raised.
 
 ## Test-driven
 
 - Tests encode the spec's required behavior, including the empty, error, concurrent, boundary, and spec-named-failure paths, at every level the change reaches (see [`test-coverage.md`](test-coverage.md)). Happy-path coverage alone does not satisfy this rule.
 - A behavior is not done until a test pins it to its spec section and that test passes. Run the tests; writing them is half the work.
-- Tests are first-class spec artifacts. A test that verifies a spec section carries the `// Spec: §X.Y` annotation, and every behavioral spec section has at least one test that cites it. `speccov-drift` fails when a section loses its last citation.
+- Tests are first-class spec artifacts. A test that verifies a spec section carries the `// Spec: §X.Y` annotation, and every behavioral spec section has at least one test that cites it. `make speccov-drift` fails when a test cites a section that no longer exists, and `make speccov-uncovered` lists the sections that no test cites.
+
+## A finished record is not edited
+
+An archived change under `changes/archive/`, and a proposal under `proposals/`, are historical records of what was decided and done at the time. They are not edited afterwards, and that includes adding a pointer recording that a later change retired or reverted part of what they delivered. The one exception is a link inside them that a later move rewrites so it still resolves.
+
+A change that landed may be undone by a later one. The earlier record keeps the words it was written with, because its value is as evidence of what was true when it landed. A change that reverts or retires part of an earlier one records that in its own text, and lands it in `spec/`, in the code, and in the issues it closes.
+
+A change that has not finished is still being written or built, so editing it is expected, and each revision is recorded in its `review-history.md`.
 
 ## The consistency gate
 
@@ -44,17 +56,17 @@ Some spec content is mirrored in code, and the mirror is authoritative for what 
 - The §6.7 per-type target paths live in `spec/06` and in the adapters, pinned by the golden files in `test/materialization/testdata/golden/`.
 - The §6.10 error codes live in `spec/06` and in the code that returns them, checked by `matrix-audit`.
 
-Verify direction in the code rather than from memory, and change both sides in the same commit.
+Verify direction in the code rather than from memory, and change both sides in the same pull request.
 
 ## Where this rule applies
 
 - All Go under `pkg/`, `cmd/`, and `internal/`, the SDKs under `sdks/`, and the tests under `test/`.
-- It governs the proposal pipeline skills, `change-proposal` and `implement-proposal`, which exist to keep the code and the spec in lockstep.
+- Every change to `spec/`, and the change records under `changes/`.
 
 ## How to apply when implementing a change
 
-1. Find the spec section the change implements. When none exists, or the existing one is wrong, stop and take it through the proposal pipeline before writing code.
-2. Land and verify any spec change first, then implement the code against the committed spec.
+1. Find the spec section the change implements. When none exists, or the existing one is wrong, stop and raise it as a change, or as an open decision on the change being built.
+2. Land the spec edit first on the step's branch, then implement the code against the edited spec.
 3. Write the tests that encode the spec's behavior at every level the change reaches, with the `// Spec:` annotation, and run them to green.
 4. Cite the spec section in the code and in the tests.
 5. Run `make coverage-gate` and resolve what it reports.
