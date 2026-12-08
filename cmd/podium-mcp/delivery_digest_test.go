@@ -63,6 +63,48 @@ func TestCache_Version3RecordKeepsItsContentDigest(t *testing.T) {
 	}
 }
 
+// Spec: §6.5 (Content cache), §4.7.10 — every version 3 rule applies to
+// version 4: a verified version 4 record is cached under the layer it frames,
+// keeps its record version and content digest, and a cache-served load
+// reproduces its version 4 delivery hash; a directory whose record_version
+// names another value is a miss.
+func TestCache_Version4RecordKeepsItsVersion(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t, &config{harness: "none"})
+	s.cfg.cacheDir = s.cache.dir
+	rec := v3Cached()
+	rec.RecordVersion = version.DeliveryRecordV4
+	rec = sealDelivery(rec)
+	if err := checkDeliveryHash(rec); err != nil {
+		t.Fatalf("fixture does not verify: %v", err)
+	}
+	if err := s.cacheVerifiedRecord(rec); err != nil {
+		t.Fatalf("cacheVerifiedRecord: %v", err)
+	}
+	ref := copyRefOf(rec)
+	if ref != version.EncodeLayerRef("team-finance") {
+		t.Errorf("copy reference = %q, want the framed layer", ref)
+	}
+	got, err := s.loadCopyFromCache(rec.ContentHash, ref, rec.ID, rec.DeliveryHash, nil)
+	if err != nil {
+		t.Fatalf("loadCopyFromCache: %v", err)
+	}
+	if got.RecordVersion != version.DeliveryRecordV4 || got.Layer != "team-finance" || got.ContentDigest != rec.ContentDigest {
+		t.Fatalf("cached record = version %d layer %q digest %q", got.RecordVersion, got.Layer, got.ContentDigest)
+	}
+	if err := checkDeliveryHash(*got); err != nil {
+		t.Fatalf("cache-served record fails its delivery check: %v", err)
+	}
+	dir := filepath.Join(s.cache.dir, sanitizeHash(rec.ContentHash), "delivery",
+		deliverySegment(ref, rec.ID), recordName(rec.DeliveryHash, nil))
+	if err := os.WriteFile(filepath.Join(dir, "record_version"), []byte("5"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.loadCopyFromCache(rec.ContentHash, ref, rec.ID, rec.DeliveryHash, nil); err == nil || !strings.Contains(err.Error(), "is not 2, 3, or 4") {
+		t.Errorf("a directory naming record version 5 = %v, want a miss", err)
+	}
+}
+
 // Spec: §6.5 (Content cache) — a version 2 record carries no content digest,
 // and its directory holds an empty content_digest file that the reader
 // accepts.
