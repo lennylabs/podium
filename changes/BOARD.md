@@ -9,12 +9,32 @@ A step is ready when every step it depends on has landed or been cancelled and i
 | State | Steps |
 | :-- | --: |
 | Building | 0 |
-| Ready | 0 |
-| Waiting on decisions | 0 |
-| Blocked | 0 |
+| Ready | 1 |
+| Waiting on decisions | 4 |
+| Blocked | 8 |
 | Landed | 0 |
 | Cancelled | 0 |
 
+## Not yet in a milestone
+
+| Step | Title | State | Waiting on |
+| :-- | :-- | :-- | :-- |
+| [0072.S1](0072-pqc-cnsa2/steps.md#0072s1-ml-dsa-87-verification-in-the-go-module) | ML-DSA-87 verification in the Go module | Ready |  |
+| [0072.S10](0072-pqc-cnsa2/steps.md#0072s10-identity-keys) | Identity keys | Waiting on decisions | 0072 is `Draft` |
+| [0072.S12](0072-pqc-cnsa2/steps.md#0072s12-webhook-and-notification-transport) | Webhook and notification transport | Waiting on decisions | 0072 is `Draft` |
+| [0072.S13](0072-pqc-cnsa2/steps.md#0072s13-release-signing-and-deployment-documentation) | Release signing and deployment documentation | Waiting on decisions | 0072 is `Draft` |
+| [0072.S8](0072-pqc-cnsa2/steps.md#0072s8-audit-schema-version-2) | Audit schema version 2 | Waiting on decisions | 0072 is `Draft` |
+| [0072.S11](0072-pqc-cnsa2/steps.md#0072s11-author-signers-and-sigstore-time-sources) | Author signers and Sigstore time sources | Blocked | 0072.S7 |
+| [0072.S2](0072-pqc-cnsa2/steps.md#0072s2-ml-dsa-87-signing-and-delivery-record-version-4) | ML-DSA-87 signing and delivery record version 4 | Blocked | 0072.S1 |
+| [0072.S3](0072-pqc-cnsa2/steps.md#0072s3-sdk-verification-of-ml-dsa-87-and-record-version-4) | SDK verification of ML-DSA-87 and record version 4 | Blocked | 0072.S2 |
+| [0072.S4](0072-pqc-cnsa2/steps.md#0072s4-ml-dsa-87-audit-anchors) | ML-DSA-87 audit anchors | Blocked | 0072.S1 |
+| [0072.S5](0072-pqc-cnsa2/steps.md#0072s5-new-keys-default-to-ml-dsa-87) | New keys default to ML-DSA-87 | Blocked | 0072.S2, 0072.S3, 0072.S4 |
+| [0072.S6](0072-pqc-cnsa2/steps.md#0072s6-built-in-client-minimums-and-the-end-of-record-version-2) | Built-in client minimums and the end of record version 2 | Blocked | 0072.S2 |
+| [0072.S7](0072-pqc-cnsa2/steps.md#0072s7-sha-384-acceptance-content-pins-lock-digests-and-the-plan-digest) | SHA-384 acceptance, content pins, lock digests, and the plan digest | Blocked | 0072.S1 |
+| [0072.S9](0072-pqc-cnsa2/steps.md#0072s9-outbound-policy-package-and-the-cnsa2-profile) | Outbound policy package and the `cnsa2` profile | Blocked | 0072.S1, 0072.S8 |
+
 ## Changes
 
-No change is open.
+| Change | Title | Status | Steps landed | Open decisions |
+| :-- | :-- | :-- | :-- | --: |
+| [0072](0072-pqc-cnsa2/change.md) | Post-quantum cryptography: CNSA 2.0 | `Draft` | 0 of 13 | 16 |

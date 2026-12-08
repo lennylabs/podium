@@ -1,24 +1,10 @@
-# Post-quantum cryptography: CNSA 2.0 plan
+# Post-quantum cryptography: CNSA 2.0
 
-| Field | Value |
-|:--|:--|
-| Status | Draft, revision 31 |
-| Date | 2026-12-07 |
-| Branch | `design/pqc-cnsa2-plan` |
-| Base | `origin/main` after the `v0.8.0` tag, Go 1.27.4 |
-| Depends on | 0.8.0 (released), which shipped option B, delivery record version 3 with SHA-384 digests, record version negotiation, the digest tag rule, and the §13.4 rollback floors. Issue #345, planned for 0.9.0, makes consumers require record version 3. Release N is 0.9.0. |
-| Scope | Every signature, key exchange, digest, MAC, and TLS connection that Podium creates, verifies, or depends on, in the Go module, the Python and TypeScript SDKs, the release pipeline, and the Helm chart |
-| Review | Revisions 1 to 17 received independent adversarial reviews (see [Review history](#review-history)). Revision 18 applied three reviews made after the 0.8.0 release and after the December 2026 reports about 256-bit elliptic curves: a threat-model review, a security and simplification review, and a backward-compatibility review. Revision 19 made every value that Podium controls CNSA 2.0 by default in 0.9.0. Revision 20 applied a convergence review of revisions 18 and 19. Revisions 21 to 26 apply full reviews of revisions 20 to 25 from the same angles. The review of revision 26 found all three angles clean, with no important or moderate finding; revision 27 applied its minor findings, revisions 28 and 29 corrected changes that verification passes rated moderate, and a verification pass over revision 29 found nothing important or moderate; revision 30 applies its minor findings. The upgrade path and the configuration space are described in `designs/pqc-cnsa2-upgrade-and-config.md`. |
+Status: `Draft`, revision 1, 2026-12-08.
 
-## Summary
+## Problem
 
 Podium uses classical public-key cryptography on most surfaces. The registry-managed key, the delivery signature, and the audit anchor use Ed25519. Sigstore keyless signing and key-based author attestation use ECDSA P-256. Identity tokens are verified under RSA, ECDSA, or Ed25519. Outbound TLS uses the Go defaults, which negotiate `X25519MLKEM768` where the peer supports it. Delivery record version 3, released in 0.8.0, carries SHA-384 digests; stored values and the other integrity digests use SHA-256. Only the record 3 digests meet CNSA 2.0.
-
-Release N (0.9.0) makes ML-DSA-87 the algorithm of newly generated registry and anchor keys and lets operators rotate existing keys to it. A registry whose signing key is ML-DSA-87 serves delivery record version 4, which carries an ML-DSA-87 signature, so a consumer that cannot verify it receives the upgrade notice that 0.8.0 consumers already implement. Stored-row signatures follow the key: an ML-DSA-87 key signs the SHA-384 content digest and an Ed25519 key keeps signing the SHA-256 content hash. The audit chain of a new deployment, the lock `package_digest` where the accepted subject lists the SHA-384 form, the erasure tombstone, and the `sign-stored-rows` plan digest use SHA-384. Every signature key, integrity digest, and keyed MAC that Podium generates for a new deployment therefore uses a CNSA 2.0 algorithm by default. The exceptions are named: existing state that its operator moves (an unrotated Ed25519 key and the SHA-256 audit chain of an existing deployment, each with a startup warning); the audit chain of `podium-mcp`, which has no store and writes v2 only when configured or when it appends to a v2 file; the SHA-256 webhook header kept for external receivers, keyless `podium sign`, `podium attest --format checksums`, the generated GitHub attestation workflow, the `sha256` attestation subjects and `/1` lock digests that Sigstore and the hidden-version filter need, SHA-256 identifiers, the MACs and hashes that a peer's protocol fixes (SigV4, PKCE, Postgres password authentication, Git object IDs, and inbound forge HMAC), and TLS sessions, whose groups and cipher suites the peer chooses. A later release switches the audit chain of every deployment and every `podium-mcp` to SHA-384. Podium's own TLS clients offer the CNSA hybrid group `SecP384r1MLKEM1024` under every profile. Author attestations accept ECDSA P-384 and ML-DSA-87 keys. The posture table, logged under every profile, names each use of a 256-bit elliptic curve. An opt-in `cnsa2` profile refuses non-CNSA cryptography on every surface that the operator has not named as an exception, and reports the hashes that a peer's protocol fixes. The profile constrains algorithms only. Whether a connection uses TLS, whether a consumer verifies signatures, and which addresses Podium binds stay with the existing settings.
-
-External parties that cannot produce or verify CNSA 2.0 algorithms today become documented exceptions. They include SaaS identity providers, GitHub, AWS, the Sigstore public-good instance, and every public TLS endpoint tested. Changes are ranked on two axes: backward compatibility and ecosystem compatibility. The plan also records which changes the December 2026 curve reports move earlier.
-
-## Requirement
 
 The NSA Commercial National Security Algorithm Suite 2.0 sets these algorithms:
 
@@ -36,15 +22,21 @@ The NSA advisory "Immediate Actions to Push Toward Post-Quantum" (PP-26-4956, 20
 
 CNSA 2.0 binds National Security Systems and the vendors that supply them. Federal systems outside that scope follow NIST IR 8547, which deprecates quantum-vulnerable algorithms in 2030 and disallows them in 2035. The advisory details in this section come from secondary coverage, because the primary documents refused automated retrieval.
 
-The plan targets this reading of "supports CNSA 2.0": an operator can configure Podium to use only the approved algorithms, and Podium reports every surface where a dependency prevents that.
+The change targets this reading of "supports CNSA 2.0": an operator can configure Podium to use only the approved algorithms, and Podium reports every surface where a dependency prevents that.
 
 ### Threat information from December 2026
 
 On 2026-12-02 the NSA, CISA, and the Office of the National Cyber Director stated that US frontier AI companies had privately disclosed discoveries that affect some cryptography in use, and assessed them as no immediate and widespread threat. No algorithm has been named. The most cited informed reading is a classical attack that weakens 256-bit elliptic curves (P-256 and Curve25519, and so Ed25519 and X25519), possibly to about 2^85 operations per key. Chrome and Edge stop trusting certificate chains that contain an ECDSA P-256 certificate-authority key on 2027-03-15. RSA-2048, P-384, P-521, SHA-256, AES, ML-KEM, and ML-DSA are reported as unaffected. A separate paper on structured lattices affects only parameters far larger than the standardized ones and needs large-scale quantum computation, and NIST, NCSC, ANSSI, and CSA assess it as no threat to ML-KEM or ML-DSA. Nothing about the curves is published.
 
-The plan treats the curve report as plausible and unconfirmed. A per-key cost near 2^85 makes long-lived, public, widely trusted keys the targets, so the plan ranks Podium's exposures by key lifetime and reach. The changes that the report moves into release N are marked *(curve report)*. The rest of the plan holds on the quantum timeline alone, because Ed25519, X25519, and P-256 meet neither CNSA suite.
+The change treats the curve report as plausible and unconfirmed. A per-key cost near 2^85 makes long-lived, public, widely trusted keys the targets, so the change ranks Podium's exposures by key lifetime and reach. The changes that the report moves into release N are marked *(curve report)*. The rest of the plan holds on the quantum timeline alone, because Ed25519, X25519, and P-256 meet neither CNSA suite.
 
-## Classification
+## Scope
+
+The change covers every signature, key exchange, digest, MAC, and TLS connection that Podium creates, verifies, or depends on, in the Go module, the Python and TypeScript SDKs, the release pipeline, and the Helm chart. It ships in 0.9.0, which also carries issue #345. It leaves out what external parties cannot yet produce or verify: those surfaces become documented exceptions (Tier 3 and Tier 4 under [Work items](#work-items)), and a later release switches the audit chain of every deployment to SHA-384.
+
+External parties that cannot produce or verify CNSA 2.0 algorithms today become documented exceptions. They include SaaS identity providers, GitHub, AWS, the Sigstore public-good instance, and every public TLS endpoint tested. Changes are ranked on two axes: backward compatibility and ecosystem compatibility. The change also records which changes the December 2026 curve reports move earlier.
+
+### Classification
 
 Each change carries two ratings.
 
@@ -68,7 +60,32 @@ Each change carries two ratings.
 
 A tier classifies a change; the release that ships it is in [Release sequencing](#release-sequencing). T2.1 is the one exception to the tier table: its ecosystem rating is `partial` until Node 22 reaches its end of life in April 2027, which would place it in Tier 3, and the curve report places it in Tier 2 and in release N with this dated note, because the partial party is a consumer runtime that its operator chooses and the refusal names its cause.
 
-## Shipped in 0.8.0
+## Terms
+
+| Term | Meaning |
+| :-- | :-- |
+| CNSA 2.0 | The NSA Commercial National Security Algorithm Suite 2.0: ML-KEM-1024, ML-DSA-87, LMS and XMSS for software signing, SHA-384 or SHA-512, and AES-256 |
+| CNSA 1.0 | The earlier suite, accepted during the transition: ECDH and ECDSA P-384, RSA of at least 3072 bits, SHA-384, and AES-256 |
+| ML-DSA-87 | The FIPS 204 lattice signature at its highest parameter set, the CNSA 2.0 signature algorithm |
+| `SecP384r1MLKEM1024` | The TLS hybrid key-exchange group that combines P-384 with ML-KEM-1024, the one hybrid group whose components both meet CNSA strength |
+| Delivery record version | The framing version of the signed delivery record (§4.7.10). Version 3 shipped in 0.8.0 with SHA-384 digests and a 64-byte Ed25519 signature; version 4 is defined here with an ML-DSA-87 signature |
+| `content_hash`, `content_digest` | The SHA-256 and SHA-384 digests of an artifact's §4.7.6 content serialization. `content_digest` shipped in 0.8.0 |
+| Context string | The per-purpose value an ML-DSA signature binds (`podium/artifact/v1`, `podium/delivery/v1`, `podium/audit-anchor/v1`), which keeps signatures of one purpose from verifying as another |
+| Profile | The `PODIUM_CRYPTO_PROFILE` setting: `default`, or `cnsa2`, which refuses non-CNSA cryptography on every surface not named as an exception |
+| Surface | A named place where Podium uses cryptography (for example `identity`, `objectstore`, `signing`), the unit of an exception |
+| Exception | An entry of `PODIUM_CRYPTO_EXCEPTIONS`, bare or at the `:cnsa1` level, that admits non-CNSA cryptography on one surface |
+| By protocol | The posture state of a hash that a peer's protocol fixes (SigV4, Postgres password authentication, PKCE, Git object IDs, inbound forge HMAC), reported without an exception entry |
+| Posture table | The startup report of each surface's state and settings, with warnings for each use of a 256-bit elliptic curve |
+| `audit-event.v2` | The audit record schema with 96-digit SHA-384 `hash` and `prev_hash` values, beside the published `audit-event.v1` |
+| Audit marker | The `audit-schema-2` record in the store's data-migration table that sets a deployment's audit chain to v2 |
+| Curve report | The December 2026 reports that a classical attack may weaken 256-bit elliptic curves (see [Threat information](#threat-information-from-december-2026)) |
+| Release N | 0.9.0, the release that carries this change |
+
+## High-level design
+
+Release N (0.9.0) makes ML-DSA-87 the algorithm of newly generated registry and anchor keys and lets operators rotate existing keys to it. A registry whose signing key is ML-DSA-87 serves delivery record version 4, which carries an ML-DSA-87 signature, so a consumer that cannot verify it receives the upgrade notice that 0.8.0 consumers already implement. Stored-row signatures follow the key: an ML-DSA-87 key signs the SHA-384 content digest and an Ed25519 key keeps signing the SHA-256 content hash. The audit chain of a new deployment, the lock `package_digest` where the accepted subject lists the SHA-384 form, the erasure tombstone, and the `sign-stored-rows` plan digest use SHA-384. Every signature key, integrity digest, and keyed MAC that Podium generates for a new deployment therefore uses a CNSA 2.0 algorithm by default. The exceptions are named: existing state that its operator moves (an unrotated Ed25519 key and the SHA-256 audit chain of an existing deployment, each with a startup warning); the audit chain of `podium-mcp`, which has no store and writes v2 only when configured or when it appends to a v2 file; the SHA-256 webhook header kept for external receivers, keyless `podium sign`, `podium attest --format checksums`, the generated GitHub attestation workflow, the `sha256` attestation subjects and `/1` lock digests that Sigstore and the hidden-version filter need, SHA-256 identifiers, the MACs and hashes that a peer's protocol fixes (SigV4, PKCE, Postgres password authentication, Git object IDs, and inbound forge HMAC), and TLS sessions, whose groups and cipher suites the peer chooses. A later release switches the audit chain of every deployment and every `podium-mcp` to SHA-384. Podium's own TLS clients offer the CNSA hybrid group `SecP384r1MLKEM1024` under every profile. Author attestations accept ECDSA P-384 and ML-DSA-87 keys. The posture table, logged under every profile, names each use of a 256-bit elliptic curve. An opt-in `cnsa2` profile refuses non-CNSA cryptography on every surface that the operator has not named as an exception, and reports the hashes that a peer's protocol fixes. The profile constrains algorithms only. Whether a connection uses TLS, whether a consumer verifies signatures, and which addresses Podium binds stay with the existing settings.
+
+## Current state
 
 These items of earlier revisions shipped in 0.8.0 and are part of the base:
 
@@ -81,7 +98,15 @@ These items of earlier revisions shipped in 0.8.0 and are part of the base:
 
 The two defects found during the assessment are fixed on `main`: Bitbucket webhook verification splits the `sha256=` prefix, and the hidden-version filter ignores subjects without a well-formed `sha256` digest.
 
-## Cross-cutting decisions
+- Bearer secrets (SCIM tokens, the operator token, the metrics token, the trusted-proxy secret, and GitLab webhook tokens) are random values compared in constant time, and involve no hash or signature.
+- The web UI session cookie carries the identity provider's access token, so its posture is the identity provider's (Tier 4) plus browser TLS (Tier 4). The pre-authorization cookie holds the state and the PKCE verifier and needs no MAC.
+- Podium encrypts no data at rest itself. Secrets are 32 random bytes from `crypto/rand`.
+- Keyless `podium sign` and GitHub-instance attestations take their verified time from a P-384 timestamp authority, so the curve report gives no path through them.
+- Test harnesses (`internal/testharness`, `tools/minttoken`) gain ML-DSA-87 and P-384 fixtures with T1.4 and T1.6 and need no profile handling.
+
+The ecosystem facts this change rests on, with the experiments behind them, are in [`evidence/README.md`](evidence/README.md).
+
+## Detailed design
 
 ### D1. The algorithm comes from the key
 
@@ -141,7 +166,7 @@ From step 3, which rewrites the registry key file and gives consumers the new ke
 - **The erasure tombstone.** Every tombstone written from release N is `redacted-<sha384(user_id + salt)>`, in audit records of either schema version and in the change-event log, so one erasure gives a user one value that SIEM consumers can correlate. The v1 schema does not constrain the tombstone's form. Tombstones written before release N keep their SHA-256 form.
 - **Verification rule.** A verifier accepts `sha256:` and `sha384:` on read for values the registry cannot rewrite: committed attestation bundles, committed lock files, audit history, and anchors. When a value lists several digests, as an in-toto subject does, every digest the verifier recognizes must match. A subject without a well-formed `sha256` member matches no artifact, as on `main`, which keeps the §7.3.5 hidden-version filter exact. Under `cnsa2`, every subject of a bundle accepted under an ML-DSA-87 signer, or a P-384 signer at `attestation:cnsa1`, must also carry `sha384`. A bundle accepted under a keyless, certificate, or P-256 key-based signer is admitted only when `attestation` is excepted, and may carry `sha256` alone, because its ECDSA P-256 signature over SHA-256 adds nothing that a `sha384` subject would strengthen. `podium attest --format checksums` stays SHA-256 for that reason. Checking an extra digest never admits more.
 - **Audit links** follow the schema version of their record (T2.4): `audit-event.v1` records carry 64-digit SHA-256 links and `audit-event.v2` records carry 96-digit SHA-384 links. A verifier checks each link under its record's version, treating a record without `schema_version` as v1, and checks the length of its `prev_hash` against that version: 64 digits for v1, and 96, or 64 when it names a v1 record, for v2. A v1 record whose `prev_hash` has 96 digits, which a 0.8.0 writer appends after a v2 record in a shared file, is reported as a version regression, distinct from a broken link: the record's own hash and link are still checked, verification continues past it so later tampering is still detected, and a broken link elsewhere in the file takes precedence in the result. The registry records one `audit.version_regressed` event per regressing record, keyed by that record's hash, and the periodic verification (`PODIUM_AUDIT_VERIFY_INTERVAL_SECONDS`) skips a regression whose event the file already holds, so a restart does not re-append it; the event takes the retention class of the other audit-integrity events; the remedy is to point the destination at a new file. A file whose only finding is a version regression verifies with a warning: the periodic verification appends no `audit.gap_detected` event for it. A test pins each of these, and another runs `sign-stored-rows` on a fresh store, starts the registry, and expects v2. A shared file that interleaves several writers' chains verifies. A registry's version is set per deployment and only rises, so an existing deployment keeps v1 until its operator moves it, as with existing keys, and a later release makes v2 the default for every deployment (T2.4).
-- **Audit schema version** (T2.4). A registry's audit version comes from a marker, `audit-schema-2`, in the deployment-marker table that holds `identity-verified`, whose name 0.8.0 ignores: the marker present means 2, absent means 1. Every command that opens the store decides the version before it writes anything and before the audit stream opens: a store with no manifest row and no record in its data-migration table (0.5.0 to 0.7.0 record `content-hash-framing` even on an empty store, and 0.8.0 and later record a `rollback-floor/` record at every start; an empty store from before 0.5.0 is treated as new) is new. The marker is written in the same transaction as the first `rollback-floor/` record that any command writes, whether that record comes from the `MigrateKeys` transaction of a start or `layer-keys migrate`, or from the floor write of a `sign-stored-rows` run, so a `sign-stored-rows` or `layer-keys migrate` run before the first start does not make a new store look upgraded. A new deployment is therefore v2 and an upgraded one, even with no artifacts, stays v1. Replicas that start together on an empty store each decide v2 and record the same marker, and one that opens after the first floor record sees the marker. A store that does not persist across restarts counts as new at every start. `PODIUM_AUDIT_SCHEMA=2`, which joins the §13.12 white-space class and takes no other value, and the `cnsa2` profile also record the marker, so removing the setting later keeps v2. A 0.9.0 `podium admin retention` or `podium admin erase` run with `PODIUM_AUDIT_SCHEMA=2` or `cnsa2` rewrites the file it names as v2, which raises a registry that writes that file in the same way; the documentation tells operators to run these commands with the registry's own settings. A registry raised to v2 by its file records the marker when it next appends; a `podium-mcp` set to v2 on a file it shares with a registry, such as `~/.podium/audit.log`, therefore moves that registry, its streams included, to v2 permanently, which the documentation states. The marker is not removed by a rollback; a restore of a store backup taken before it was recorded returns the registry to v1, and its files stay v2 through the raise rule. `podium admin migrate-to-standard` sets or clears the target's marker to match the source, as it does for the layer-order record, and `sign-stored-rows`, which opens the audit stream before the store, opens the store first in release N so it applies the same decision. `podium-mcp` has no store: it writes v2 when `PODIUM_AUDIT_SCHEMA=2` or `cnsa2` is set, or when its first record chains from a v2 record in its file, and v1 otherwise, so its streams and new files keep v1 at upgrade, and a `podium-mcp` whose destinations name no file returns to v1 when its setting is removed; it reports its v1 chain in its posture row without a warning. A writer appending to a file raises its version to that of the record it chains from. A retention or erasure rewrite re-chains every kept record under the file's highest version, or v2 when `cnsa2` or `PODIUM_AUDIT_SCHEMA=2` is set, and sets the records' `schema_version` to it; `schema_version` is part of the hashed body, so the rewrite changes those records and records the superseded head as every rewrite does. Records written under v2 use `audit-event.v2.schema.json`; its `hash` is a 96-digit SHA-384 value, and its `prev_hash` has 96 digits, or 64 when it names a v1 record or a record without `schema_version`. A 0.8.0 process that writes a v2 file appends v1 records after v2 records, and a 0.8.0 `podium admin retention` or `podium admin erase`, with `--local` or with `--audit-path` naming the file, rewrites v2 records with SHA-256; this arises on a machine where a 0.8.0 `podium-mcp` with `PODIUM_AUDIT_SINK=default`, or a 0.8.0 `podium` CLI, writes the `~/.podium/audit.log` of a new registry, and the upgrade notes tell such machines to upgrade every Podium binary together. The anchor key signs the 48-byte head of a v2 chain, so an unrotated Ed25519 anchor key signs 48-byte heads. The changelog announces the v2 schema to external chain verifiers, SIEM rules that recompute `prev_hash`, and receivers that validate against the published schema. **A later release makes v2 the default for every deployment and every `podium-mcp`** (open question 9), announced one release ahead with a **Required:** upgrade-notes item for receivers; until then a registry's posture warns while it writes v1.
+- **Audit schema version** (T2.4). A registry's audit version comes from a marker, `audit-schema-2`, in the deployment-marker table that holds `identity-verified`, whose name 0.8.0 ignores: the marker present means 2, absent means 1. Every command that opens the store decides the version before it writes anything and before the audit stream opens: a store with no manifest row and no record in its data-migration table (0.5.0 to 0.7.0 record `content-hash-framing` even on an empty store, and 0.8.0 and later record a `rollback-floor/` record at every start; an empty store from before 0.5.0 is treated as new) is new. The marker is written in the same transaction as the first `rollback-floor/` record that any command writes, whether that record comes from the `MigrateKeys` transaction of a start or `layer-keys migrate`, or from the floor write of a `sign-stored-rows` run, so a `sign-stored-rows` or `layer-keys migrate` run before the first start does not make a new store look upgraded. A new deployment is therefore v2 and an upgraded one, even with no artifacts, stays v1. Replicas that start together on an empty store each decide v2 and record the same marker, and one that opens after the first floor record sees the marker. A store that does not persist across restarts counts as new at every start. `PODIUM_AUDIT_SCHEMA=2`, which joins the §13.12 white-space class and takes no other value, and the `cnsa2` profile also record the marker, so removing the setting later keeps v2. A 0.9.0 `podium admin retention` or `podium admin erase` run with `PODIUM_AUDIT_SCHEMA=2` or `cnsa2` rewrites the file it names as v2, which raises a registry that writes that file in the same way; the documentation tells operators to run these commands with the registry's own settings. A registry raised to v2 by its file records the marker when it next appends; a `podium-mcp` set to v2 on a file it shares with a registry, such as `~/.podium/audit.log`, therefore moves that registry, its streams included, to v2 permanently, which the documentation states. The marker is not removed by a rollback; a restore of a store backup taken before it was recorded returns the registry to v1, and its files stay v2 through the raise rule. `podium admin migrate-to-standard` sets or clears the target's marker to match the source, as it does for the layer-order record, and `sign-stored-rows`, which opens the audit stream before the store, opens the store first in release N so it applies the same decision. `podium-mcp` has no store: it writes v2 when `PODIUM_AUDIT_SCHEMA=2` or `cnsa2` is set, or when its first record chains from a v2 record in its file, and v1 otherwise, so its streams and new files keep v1 at upgrade, and a `podium-mcp` whose destinations name no file returns to v1 when its setting is removed; it reports its v1 chain in its posture row without a warning. A writer appending to a file raises its version to that of the record it chains from. A retention or erasure rewrite re-chains every kept record under the file's highest version, or v2 when `cnsa2` or `PODIUM_AUDIT_SCHEMA=2` is set, and sets the records' `schema_version` to it; `schema_version` is part of the hashed body, so the rewrite changes those records and records the superseded head as every rewrite does. Records written under v2 use `audit-event.v2.schema.json`; its `hash` is a 96-digit SHA-384 value, and its `prev_hash` has 96 digits, or 64 when it names a v1 record or a record without `schema_version`. A 0.8.0 process that writes a v2 file appends v1 records after v2 records, and a 0.8.0 `podium admin retention` or `podium admin erase`, with `--local` or with `--audit-path` naming the file, rewrites v2 records with SHA-256; this arises on a machine where a 0.8.0 `podium-mcp` with `PODIUM_AUDIT_SINK=default`, or a 0.8.0 `podium` CLI, writes the `~/.podium/audit.log` of a new registry, and the upgrade notes tell such machines to upgrade every Podium binary together. The anchor key signs the 48-byte head of a v2 chain, so an unrotated Ed25519 anchor key signs 48-byte heads. The changelog announces the v2 schema to external chain verifiers, SIEM rules that recompute `prev_hash`, and receivers that validate against the published schema. **A later release makes v2 the default for every deployment and every `podium-mcp`** (an open decision in [`decisions.md`](decisions.md)), announced one release ahead with a **Required:** upgrade-notes item for receivers; until then a registry's posture warns while it writes v1.
 - SHA-256 is not practically broken by quantum computers or by any reported classical attack. Grover's algorithm reduces preimage resistance to about 2^128, and the theoretical quantum collision bound of about 2^85 is impractical. The digest changes are a compliance and margin requirement, and they rank below the signature changes.
 
 ### D5. One outbound policy package, enforced at the connection under `cnsa2`
@@ -171,8 +196,8 @@ A single policy package builds Podium's own outbound HTTP clients, `tls.Config` 
 
 | Dual path | Removal condition |
 |:--|:--|
-| SHA-256 and SHA-384 forms side by side: verifiers accept both digest tags, `podium attest` writes `/1` and `/2` subject digests, content pins take both tags, and webhook deliveries carry both signature headers | Podium drops SHA-256 integrity digests (open question 4), announced in the changelog |
-| Delivery record versions 3 and 4, chosen by the registry's signing key | Podium retires Ed25519 delivery keys (open question 4) |
+| SHA-256 and SHA-384 forms side by side: verifiers accept both digest tags, `podium attest` writes `/1` and `/2` subject digests, content pins take both tags, and webhook deliveries carry both signature headers | Podium drops SHA-256 integrity digests (an open decision in [`decisions.md`](decisions.md)), announced in the changelog |
+| Delivery record versions 3 and 4, chosen by the registry's signing key | Podium retires Ed25519 delivery keys (an open decision in [`decisions.md`](decisions.md)) |
 | Audit schema versions 1 and 2, chosen per deployment | The later release that makes v2 the default for every deployment; v1 verification stays while a file holds v1 records |
 
 The stored-row digest chosen by the key is permanent agility and needs no exception.
@@ -183,9 +208,9 @@ The Sigstore project builds its post-quantum support as a separate stack with Bu
 
 The verified time of a certificate signer's bundle decides whether its short-lived P-256 leaf was valid. On the GitHub instance and in §4.7.9 keyless `podium sign`, the time comes from an RFC 3161 timestamp under a P-384 timestamp authority, so a recovered P-256 leaf key gains an attacker nothing after the leaf expires. On the public-good instance, §4.7.11 also accepts the integrated time of a Rekor v1 signed entry timestamp, which the Rekor v1 P-256 key alone vouches for, with no end to its validity. If that one key were recovered, every past public-good leaf would become reusable. T1.18 adds an instance option that refuses a signed entry timestamp as a verified time.
 
-## Profile model
+### Profile model
 
-### Enforced for every deployment
+#### Enforced for every deployment
 
 - A verifier selects the signature algorithm from the trusted key (D1), and a delivery record's version selects its envelope (D3).
 - Identity-provider and runtime keys meet a minimum: RSA keys of at least 2048 bits, and ECDSA keys whose curve matches the JWS algorithm. golang-jwt checks only the signature length, so an `ES384` token signed with a P-256 key passes without this check. A JWKS key below the minimum is skipped and logged, as unsupported keys are today. An entry below the minimum in the runtime keys file refuses startup with `config.runtime_keys_unavailable` and a message that names the entry and the remedy.
@@ -193,7 +218,7 @@ The verified time of a certificate signer's bundle decides whether its short-liv
 - Inbound webhook signatures stay HMAC-SHA256 with no SHA-1 form, as today.
 - The registry and `podium-mcp` log the posture table at startup (T1.17).
 
-### The posture table
+#### The posture table
 
 The posture table lists each surface with one state and the effective setting as text, for example `postgres: excepted, sslmode=require`. Under `default` every surface that uses cryptography is reported by its algorithms. Under `cnsa2` the states are:
 
@@ -206,7 +231,7 @@ The posture table lists each surface with one state and the effective setting as
 
 Under both profiles, a row names each configured use of a 256-bit elliptic curve: an Ed25519 registry or anchor key, a consumer key set that still holds an Ed25519 key beside an ML-DSA-87 key, a P-256 key-based signer in a registry or consumer trust policy, an `ES256` or `EdDSA` runtime key, and a P-256 or Ed25519 TLS client certificate key. The registry and `podium-mcp` log the table at startup; CLI commands and the SDKs log no table. A row also names an audit chain that is still v1. Under `default` these rows are warnings and refuse nothing, except that `podium-mcp` reports its own v1 chain without a warning. A startup-decided exception that covers no violation is marked in its row. The table reflects configuration at startup. Run-time observations go to the log: a JWKS key that is `ES256` or `EdDSA` logs a warning the first time its key ID is fetched, an SSH user key from an agent that is Ed25519 or P-256 logs a warning at its first use, a bundle whose only verified time is a signed entry timestamp logs a line once per signer and instance, a refresh of a Sigstore trusted root that changes its set of CA, timestamp-authority, or log keys logs a notice, and run-time refusals are logged as today.
 
-### The `cnsa2` profile
+#### The `cnsa2` profile
 
 The profile has two settings, each with a §13.12 entry.
 
@@ -261,24 +286,11 @@ Under `cnsa2`:
 - The SDKs read `PODIUM_CRYPTO_PROFILE` for signature and digest checks. Both SDKs refuse construction for any configured TLS surface that is not excepted, and refuse each request whose URL, including a discovered identity endpoint, a presigned URL, and the target of a redirect, uses TLS on a surface that is not excepted, or that goes through an `https://` proxy on such a surface (T1.8). Under `cnsa2` the SDKs follow redirects themselves so they can check each hop: a redirect target keeps the surface of the request that received it, credentials and cookies are dropped on any change of origin or scheme, the method rules of the Fetch standard apply (a 303, and a 301 or 302 on POST, become GET; a 307 or 308 keeps the method and body), except that a redirect from `https` to `http` is refused and a cross-origin 307 or 308 for a request with a body is refused, so a body such as a device-flow `device_code` never leaves its origin; and a chain stops after 20 hops; a test pins each rule. Under `default` the SDKs keep their library's redirect handling. A caller-supplied fetch function (the TypeScript `fetcher`, the Python `opener`) can follow redirects without the SDK seeing each hop, so under `cnsa2` it is refused unless every surface it serves is excepted. Under `cnsa2` the Python SDK sends every request that has no caller-supplied `opener` through its own opener, so an opener installed with `urllib.request.install_opener` does not apply. The TypeScript SDK treats Node's environment-proxy mode as on when `NODE_USE_ENV_PROXY=1` is set or `--use-env-proxy` appears in `process.execArgv` or `NODE_OPTIONS`, and, while it is on, refuses `cnsa2` construction when any of `https_proxy`, `HTTPS_PROXY`, `http_proxy`, or `HTTP_PROXY` names an `https://` proxy, because a request of either scheme can then reach the proxy over TLS that the SDK cannot restrict. A global undici dispatcher cannot be told apart from one that a dependency installs, so the documentation states that a `cnsa2` process installs no global dispatcher that changes TLS or proxies, and the SDK does not check it. A plain-HTTP URL needs no exception. Per-connection CNSA TLS in the SDKs is T3.4. The SDKs change no process-wide TLS default.
 - The Helm chart exposes the profile and omits the variable rather than rendering it empty. It refuses nothing on behalf of the profile. The bundled Postgres connects with a password over `sslmode=disable`, so it is reported as *no cryptography* with password authentication *by protocol*; the chart's plaintext service port is outside the profile.
 
-## Ecosystem status on 2026-12-07
+### Work items
 
-Rows marked *tested* come from experiments run for this plan.
+The work items carry the identifiers that [`steps.md`](steps.md) builds and that the rest of this file cites. A tier classifies an item by the [Classification](#classification); the step that builds it is in `steps.md`.
 
-| Party | Status |
-|:--|:--|
-| Go 1.27.4 | `crypto/mldsa` (32-byte seeds, context strings), ML-DSA in `crypto/x509` and `crypto/tls`, and the `SecP384r1MLKEM1024` and `MLKEM1024` groups. The default curve list is `X25519MLKEM768`, `SecP256r1MLKEM768`, `SecP384r1MLKEM1024`, `X25519`, P-256, P-384, and P-521, with key shares for `X25519MLKEM768` and `X25519`; it omits `MLKEM1024`. *Tested:* a Go or OpenSSL 3.6 server that lists `SecP384r1MLKEM1024` first in one tier selects `X25519MLKEM768`; an OpenSSL server with the group in a tier of its own selects it after a HelloRetryRequest. TLS 1.3 cipher suites are not configurable, and `ConnectionState` does not expose the handshake signature scheme. *Tested:* `crypto/mldsa` fails under FIPS module v1.0.0 and works under v1.26.0. The CMVP-certified iteration of v1.26.0 ships from Go 1.27.5, which is unreleased. |
-| Python | *Tested:* pyca/cryptography 48.0.0 and later provide ML-DSA-87 with context strings; earlier releases do not. Every supported release verifies ECDSA P-384. Python 3.14.5 cannot restrict TLS 1.3 groups or cipher suites per context; an `OPENSSL_CONF` `system_default` section restricts them for the whole process. Per-context controls in Python 3.15 are unverified. |
-| Node.js | The TypeScript SDK declares `^22.22.2 || ^24.15.0 || >=26.0.0`. *Tested:* WebCrypto ML-DSA-87 from 24.7.0, with the `context` parameter from 24.8.0. Node 22.22.0 bundles OpenSSL 3.5.4. It has no WebCrypto ML-DSA and cannot generate ML-DSA keys; its `node:crypto` verifies an empty-context ML-DSA-87 signature through an imported SPKI key and ignores the context parameter, an undocumented path. Its default TLS groups offer `X25519MLKEM768` and omit `SecP384r1MLKEM1024`, which it negotiates once the group is listed, and a restricted CNSA agent works on it. Every supported release verifies ECDSA P-384 through WebCrypto. On Node 24.8.0, an `https.Agent` restricted to TLS 1.3, the CNSA groups, and AES-256-GCM reaches `SecP384r1MLKEM1024` and `MLKEM1024` servers and refuses others. |
-| Signing services | AWS KMS offers `ML_DSA_87` and `ECC_NIST_P384` keys in FIPS 140-3 Level 3 HSMs, signing ML-DSA messages up to 4 KB in `RAW` mode and larger messages through an external μ value. Google Cloud KMS offers ML-DSA signatures. *Tested:* OpenSSL 3.6 signs ML-DSA-87 raw messages and RFC 9882 CMS signatures. |
-| Interop | *Tested:* Go, cryptography 48 and later, Node 24.8.0 and later, and OpenSSL 3.6 sign and verify each other's ML-DSA-87 signatures with context strings, using a 32-byte seed or seed-only PKCS#8 and a raw or SPKI public key. OpenSSL's default private-key file holds the seed and the expanded key; `-provparam ml-dsa.output_formats=seed-only` produces the form Go and cryptography accept. |
-| Sigstore tools | *Tested:* cosign v3.1.6 verifies ML-DSA-44, 65, and 87 blob signatures and key-signed v0.3 bundles. No cosign version generates, imports, or signs with ML-DSA. cosign imports and signs with a P-384 key. sigstore-go v1.4.1 verifies ML-DSA-87 and P-384 key-signed bundles with the empty context. `@sigstore/verify` 4.1.4 verifies ML-DSA-87 and refuses P-384 with SHA-384. sigstore-python 4.6.0 has no key-signed verification. |
-| Sigstore services | The Sigstore post of 2026-10-02 announces a separate post-quantum stack with a new bundle format, a keyless mode in which the transparency log's proof replaces the Fulcio certificate and timestamp, a new ML-DSA-signed TUF repository, and a production public instance targeted for mid-2027; the classical instance is planned to turn down in 2029 or 2030, and Rekor v2's rollout is paused, so Rekor v1 stays the default. cosign issue #5269 (opened 2026-11-30, cosign v4.0.0) adds experimental `--experimental-pqc` signing with ML-DSA-44 first; ML-DSA-65 and ML-DSA-87 are future work. The Sigstore algorithm registry marks ML-DSA as experimental and deprecates neither P-256 nor Ed25519. No Sigstore statement after 2026-12-02 changes the timeline. *Tested:* the public-good trusted root holds P-384 Fulcio and timestamp-authority certificates, a P-256 Rekor v1 key valid from 2021 with no end, an Ed25519 Rekor v2 key, and P-256 CT log keys. The public-good TUF root (version 16, expiring 2027-04-22) signs its root and targets roles with 3 of 5 P-256 keys. GitHub's instance holds P-384 CA and timestamp-authority certificates and no log. A GitHub Actions build-provenance bundle for a public repository, sampled on 2026-11-25, carries a Rekor v1 signed entry timestamp and no RFC 3161 timestamp. |
-| TLS peers | *Tested:* no public endpoint accepts `SecP384r1MLKEM1024`, including GitHub, GitLab, Bitbucket, S3, Google, Entra, Okta, Auth0, the Sigstore services, OpenAI, PyPI, npm, and Cloudflare. Google endpoints accept `MLKEM1024`. GitHub and Bitbucket refuse P-384 and every post-quantum group. Entra negotiates P-384 with AES-256-GCM. Every peer tested accepts AES-256-GCM when it is the only suite offered. npm and Okta tenant domains serve TLS 1.2 only. Chrome and Edge distrust chains with a P-256 CA key from 2027-03-15. |
-| Identity providers | *Tested:* Google, Entra, Okta, Auth0, GitHub Actions, and Sigstore publish only RSA-2048 keys, and GitLab adds one RSA-4096 key. RFC 9964 registers ML-DSA-87 for JWS with the empty context and the `AKP` key type. A custom golang-jwt method needs about 40 lines, and an ML-DSA-87 token is about 6.4 KB. |
-| SSH | `golang.org/x/crypto` v0.59.0 implements `ssh-mldsa-44`, `ssh-mldsa-65`, and `ssh-mldsa-87` host and user keys under Go 1.27 and offers ML-KEM-768 as its strongest key exchange. *Tested:* GitHub, GitLab, and Bitbucket negotiate `mlkem768x25519-sha256` and offer no P-384 or ML-DSA host key. No library or forge offers ML-KEM-1024. |
-
-## Tier 1
+#### Tier 1
 
 Every change in this tier is additive or refuses only an unsafe input, and every party it depends on can do it today.
 
@@ -299,7 +311,7 @@ Every change in this tier is additive or refuses only an unsafe input, and every
 | T1.19 | **`sha384:` content pins** (former T2.2, D4). The registry resolves `sha384:` pins by the rule of D4. Consumers apply the request binding to `sha384:` pins. Nothing changes until an author writes such a pin; an author writes one only after every consumer that loads the reference runs release N. | §4.7.6, §4.7.10, §7.2, §7.5.3 |
 | T1.20 | **Lock `package_digest` under `/2` where the subject lists it** (revision 19's T2.3, D4). A 0.8.0 sync keeps or rewrites the value and refuses nothing. The §11 equivalence test runs under both forms. | §7.5.3, §11 |
 
-## Tier 2
+#### Tier 2
 
 Every change in this tier needs an ordered rollout that Podium documents, and Podium controls both ends unless the row says otherwise.
 
@@ -309,7 +321,7 @@ Every change in this tier needs an ordered rollout that Podium documents, and Po
 | T2.4 | **Audit schema version 2 for new deployments** (former T1.14). A new deployment's registry writes `audit-event.v2` records; an existing deployment and `podium-mcp` keep v1 until their operator sets `PODIUM_AUDIT_SCHEMA=2` or enables `cnsa2`. The mechanism is in D4. Ships in release N. | none for existing deployments; wire for external receivers of a new deployment or of an operator's switch, announced | §8.1, §8.4, §8.5, §8.6, §13.4, §13.12 |
 | T2.5 | **Built-in `cli` and `sdk` minimums 0.8.0, and the end of record version 2** (D3). A release-N registry refuses a 0.7.0 `podium` CLI or SDK with `registry.client_version_unsupported` and an upgrade message, and serves every request the version its signing key selects (D3). Scripts and external verifiers that send no record header and read version 2 move to version 3 or 4. 0.7.0 clients move to 0.8.0 before their registry moves. The floor admits a reported version whose release part is 0.0.0 (D3). An operator minimum for `cli` or `sdk` below 0.8.0, in `PODIUM_CLIENT_MIN_VERSIONS` or the `client_min_versions` key of `registry.yaml`, refuses the start, as an operator minimum below a built-in one does today. The release test pins the new minimums, and the record-version tests, vectors, and end-to-end fixtures that expect version 2 change with this item. Ships in release N. | wire for 0.7.0 CLIs and SDKs, ordered, and for scripts and external verifiers that read version 2, announced; the refusal names its cause except for a 0.7.0 SDK with a program-set client name, no version, or a source tree | §4.7.10, §7.2, §7.2.3, §11 |
 
-## Tier 3
+#### Tier 3
 
 Every change in this tier depends on a party that supports the algorithm only partially. The `cnsa2` profile already enforces these surfaces (T1.8). The rows record what the operator can reach without an exception.
 
@@ -322,7 +334,7 @@ Every change in this tier depends on a party that supports the algorithm only pa
 | T3.6 | LMS release signing | Needs an HSM that tracks state, and user-side LMS verification tooling is sparse. ML-DSA-87 (T1.10) is allowed for software signing. |
 | T3.7 | FIPS build variant | A build with `GOFIPS140=v1.26.0` runs `crypto/mldsa` under the in-process module. The CMVP-certified iteration ships from Go 1.27.5, which is unreleased. |
 
-## Tier 4: documented exceptions
+#### Tier 4: documented exceptions
 
 These surfaces depend on parties that cannot produce or verify CNSA 2.0 algorithms. A `cnsa2` deployment that uses one names its surface in `PODIUM_CRYPTO_EXCEPTIONS`, except for the hashes on the closed *by protocol* list, which the posture reports without an entry. Release provenance and browser-facing TLS are outside the runtime posture.
 
@@ -335,15 +347,7 @@ These surfaces depend on parties that cannot produce or verify CNSA 2.0 algorith
 | SSH key exchange | No library or forge offers ML-KEM-1024. Key exchange with the forges is hybrid; host-key authentication is the exposed part. |
 | Hashes fixed by a protocol | SigV4, Postgres password authentication, PKCE `S256`, Git SHA-1 object IDs, and inbound forge HMAC-SHA256, reported as *by protocol*. Rekor Merkle hashing is part of the excepted `attestation` surface. |
 
-## Reviewed with no change
-
-- Bearer secrets (SCIM tokens, the operator token, the metrics token, the trusted-proxy secret, and GitLab webhook tokens) are random values compared in constant time, and involve no hash or signature.
-- The web UI session cookie carries the identity provider's access token, so its posture is the identity provider's (Tier 4) plus browser TLS (Tier 4). The pre-authorization cookie holds the state and the PKCE verifier and needs no MAC.
-- Podium encrypts no data at rest itself. Secrets are 32 random bytes from `crypto/rand`.
-- Keyless `podium sign` and GitHub-instance attestations take their verified time from a P-384 timestamp authority, so the curve report gives no path through them.
-- Test harnesses (`internal/testharness`, `tools/minttoken`) gain ML-DSA-87 and P-384 fixtures with T1.4 and T1.6 and need no profile handling.
-
-## Release sequencing
+### Release sequencing
 
 0. 0.8.0 shipped delivery record version 3 with SHA-384, record version negotiation, the digest tag rule, and the rollback floors.
 1. The spec changes for D1, D3, D4, D5, the profile, Tier 1, and Tier 2 land as spec-only commits, and the implementation follows in pull requests against the committed spec, each with an adversarial review recorded in the pull request and a merge commit, as `.claude/rules/spec-driven-development.md` and `.claude/rules/merging-pull-requests.md` require. The change-proposal pipeline is not used.
@@ -356,73 +360,378 @@ These surfaces depend on parties that cannot produce or verify CNSA 2.0 algorith
    - Authors may register P-384 or ML-DSA-87 signers once every registry and consumer that loads the trust policy runs release N, and, for an ML-DSA-87 signer, every SDK consumer runs on a runtime that provides ML-DSA-87; they then delete the P-256 signer.
 3. Tier 3 and Tier 4 rows move as their constraints clear.
 
-If the curve report is confirmed before release N, for example at the US House hearing on 2026-12-10 or by a publication, the T1.6 acceptance of P-384 author signers and T1.18 can ship in a 0.8.x patch release, and the release notes recommend rotating registry keys as soon as release N is available (open question 10).
+If the curve report is confirmed before release N, for example at the US House hearing on 2026-12-10 or by a publication, the T1.6 acceptance of P-384 author signers and T1.18 can ship in a 0.8.x patch release, and the release notes recommend rotating registry keys as soon as release N is available (an open decision in [`decisions.md`](decisions.md)).
 
 The steps after which a plain binary revert no longer works are D3 step 3 (an ML-DSA-87 key in a registry key file or a consumer key list), the generation of ML-DSA-87 keys by a new release-N registry, and the first `audit-event.v2` record in an audit file, which a new deployment writes from its first event and an existing deployment writes after `PODIUM_AUDIT_SCHEMA=2` or `cnsa2`.
 
-## Rolling back
+### Operator configuration
 
-**From release N to 0.8.0 (or a later 0.8.x) before a rotation.** A binary revert works for a registry that still signs under Ed25519 and still writes v1 audit records, with the remedies below that apply.
+#### Profile settings
 
-**From release N to 0.8.0 after a rotation, or with other release-N data.** Each item below fails closed on 0.8.0. The operator applies the remedies on release N, in order, before reverting the binaries:
+| Setting | Values | Default | Read by |
+|:--|:--|:--|:--|
+| `PODIUM_CRYPTO_PROFILE` | `default`, `cnsa2` | `default` | The registry (`podium-server` and `podium serve`) at startup, `podium-mcp` at startup, `podium` commands per invocation, and the Python and TypeScript SDK clients at construction |
+| `PODIUM_CRYPTO_EXCEPTIONS` | Comma-separated entries, each `<surface>` or `<surface>:cnsa1` where the surface allows it | empty | The same processes. It has no effect under `default`. |
 
-| Data or setting on release N | Behavior on 0.8.0 | Remedy on release N |
+Rules for both settings:
+
+- **Empty values.** An empty or white-space value of `PODIUM_CRYPTO_PROFILE` refuses startup or construction in every process. An unset variable means `default`.
+- **Exception levels.** A bare entry admits the `default` behavior on that surface. A `:cnsa1` entry admits, on a TLS surface, TLS 1.3 with AES-256-GCM, a P-384-based or ML-KEM-1024-based group, and a P-384 or ML-DSA-87 leaf key, with RSA of at least 3072 bits for JWS and certificate-chain signatures only. On `attestation` it admits P-384 key-based signers. It never admits SHA-256, MD5, HMAC-SHA256, TLS 1.2, or a 256-bit curve.
+- **Name checks.** An unknown surface name refuses the start of a Go process with a message that lists the valid names. A name that a later release retires produces a warning in that release.
+- **SDK entries.** The SDKs use the names of their own surfaces (`registry-client`, `identity`, `sigstore`, `objectstore`, `attestation`, `signing`, and `content-pin`) and ignore names they do not use or do not know. They accept only bare entries for their TLS surfaces and refuse a `:cnsa1` entry on one with a named error; `attestation:cnsa1` is accepted.
+- **No profile push.** Each process reads its own profile. The registry never sends its profile to consumers.
+- **Older releases.** A release older than 0.9.0 ignores both variables and runs `default` without a warning. The registry and `podium-mcp` report the profile in their posture log, and `podium version` reports it.
+- **Shared environment.** An SDK reads `PODIUM_CRYPTO_PROFILE` and `PODIUM_CRYPTO_EXCEPTIONS` from the process environment. A shell that exports them for `podium-mcp` also applies them to an SDK application started from that shell.
+
+The exception surfaces and the hashes fixed by a protocol are in [The `cnsa2` profile](#the-cnsa2-profile).
+
+#### Posture
+
+The registry and `podium-mcp` log a posture table at startup; CLI commands and the SDKs log none. Each row names a surface, its state, and the effective setting as text, for example `postgres: excepted, sslmode=require`. Under `cnsa2` the states are *cnsa2*, *excepted:cnsa1*, *excepted*, *by protocol*, *no cryptography*, and *unanchored*. *No cryptography* covers a connection without TLS, a registry with `PODIUM_SIGN=none`, an outbound receiver with no secret, and a consumer whose verification policy is `never`. *Unanchored* is an audit chain with no anchor signer, reported with its link algorithm. A startup-decided exception that covers no violation is marked in its row.
+
+Under both profiles, the table warns about each use of a 256-bit elliptic curve:
+
+- an Ed25519 registry or anchor key;
+- a consumer key set that holds an Ed25519 key beside an ML-DSA-87 key;
+- a P-256 key-based signer in a registry or consumer trust policy;
+- an `ES256` or `EdDSA` runtime key;
+- a P-256 or Ed25519 TLS client certificate key.
+
+It also warns about a registry's audit chain that is still `audit-event.v1`; `podium-mcp` reports its own v1 chain without a warning. Under `default` these rows refuse nothing. A JWKS key that is `ES256` or `EdDSA` logs a warning the first time its key ID is fetched, and an Ed25519 or P-256 SSH user key from an agent logs a warning at its first use. A bundle whose only verified time is a Rekor v1 signed entry timestamp logs a line once per signer and instance. A refresh of a Sigstore trusted root that changes its set of CA, timestamp-authority, or log keys logs a notice.
+
+#### Signing keys
+
+| Setting | Values | Default | Notes |
+|:--|:--|:--|:--|
+| `podium admin signing-key generate --algorithm` and `rotate --algorithm` (new flag) | `ed25519`, `ml-dsa-87` | `generate`: `ml-dsa-87`. `rotate`: the algorithm of the key it replaces. | The command reads no environment variable, as today. `rotate` keeps the previous public key on a `verify:` line and warns when it writes an Ed25519 key. |
+| First-start key generation | none | `ml-dsa-87` | Applies to the registry key and the anchor key when no key file exists. A new registry whose consumers run a release older than 0.9.0, or whose SDK consumers run Node 22 or cryptography earlier than 48, runs `generate --algorithm ed25519` for both keys before the first start. |
+| `PODIUM_SIGN_KEY_PATH` (contents) | Lines may hold ML-DSA-87 values | unchanged | A `private:` line holds a 32-byte seed for ML-DSA-87 and a 64-byte value for Ed25519. A `public:` or `verify:` line holds 2592 bytes for ML-DSA-87 and 32 bytes for Ed25519. The reader identifies the algorithm from the length. |
+| `PODIUM_SIGNATURE_VERIFY_KEY` and the SDK key lists (contents) | May list ML-DSA-87 public keys of about 3456 base64 characters | unchanged | A 32-byte seed pasted here reads as an Ed25519 public key and fails at the first verification with `materialize.signature_invalid`. A 0.8.0 consumer refuses an ML-DSA-87 key at startup; give the key only to consumers that run 0.9.0. |
+| `PODIUM_AUDIT_SIGNING_KEY_PATH` (contents) | May hold an ML-DSA-87 key | unchanged | The registry still refuses an anchor key equal to a registry key, for keys of any algorithm. Replace an Ed25519 anchor key with `generate --algorithm ml-dsa-87` at a new path. |
+| `PODIUM_RUNTIME_KEYS_PATH` (contents) | May hold `ML-DSA-87` entries | unchanged | An entry below the key minimum refuses startup and names the entry. `ES384`, `RS256` with RSA of at least 2048 bits, and `ML-DSA-87` are the recommended runtime algorithms. |
+
+#### Delivery records
+
+- **Version 3** (0.8.0) frames the SHA-384 `content_digest` and the SHA-384 digest of each resource beside its SHA-256 content hash. Its `delivery_hash` is `sha384:<96 hex>` and its signature is a 64-byte Ed25519 signature.
+- **Version 4** (0.9.0) uses the same serialization under the tag `podium/delivery-record/4` and carries an ML-DSA-87 signature with the context `podium/delivery/v1`.
+- **Which version a registry serves.** A 0.9.0 registry serves every request the version its signing key selects, whatever version the request names: version 3 for an Ed25519 key and version 4 for an ML-DSA-87 key. A 0.9.0 consumer names 4 and implements both. A 0.8.0 consumer that receives version 4 refuses it with `materialize.record_version_unsupported` and a message that tells the user to update the client.
+- **Upgrade notice.** The built-in client minimums do not change with the signing key. A 0.8.0 client receives the upgrade notice from the version 4 refusal on every load. A 0.7.0 client reads no record version, so 0.9.0 sets the built-in `cli` and `sdk` minimums to 0.8.0 and refuses 0.7.0 clients with `registry.client_version_unsupported` and an upgrade message. The floor identifies a client by its name and version, so a 0.7.0 SDK that sends a program-set client name, or no version, passes it and reports `materialize.content_hash_mismatch`. The floor admits a version whose release part is 0.0.0, which SDKs run from a source tree report. An operator who wants 0.8.0 clients refused on every request sets `PODIUM_CLIENT_MIN_VERSIONS`.
+- **Signing off.** A registry with `PODIUM_SIGN=none` serves version 3 with no delivery signature, as 0.8.0 does.
+- **Locks.** The lock records `delivery_record: 3` whichever version the registry served, so a committed lock stays usable by teammates on 0.8.0.
+- **Version 2.** Issue #345 makes 0.9.0 consumers require version 3 or later, and a 0.9.0 registry no longer serves version 2: every request receives the version the registry's signing key selects, whatever version it names. Scripts and external verifiers that read version 2 move to version 3 or 4.
+
+#### Settings whose meaning changes under `cnsa2`
+
+| Setting | Under `default` | Under `cnsa2` |
 |:--|:--|:--|
-| An ML-DSA-87 registry key, and stored rows re-signed under it | The registry and `podium-mcp` refuse a key file or key list with an ML-DSA-87 value (`private key is 32 bytes, want 64`, `public key is 2592 bytes, want 32`), and every re-signed row fails stored-row admission | Rotate back by the existing procedure with `--algorithm ed25519`: give every consumer the printed key set, restart every replica (two rollouts across replicas), run `sign-stored-rows` until it reports no row under the ML-DSA-87 `key_id`, delete that `verify:` line, restart, and remove the ML-DSA-87 key from every consumer's set. The alternative is the key file and store backed up at D3 step 2, restored together. |
-| A new registry's generated ML-DSA-87 keys | The registry refuses to start | Generate Ed25519 keys and rotate to them, as above |
-| Records cached by consumers after the rotation | A 0.8.0 MCP server treats a cached version 4 directory as a cache miss; an `offline-only` consumer cannot refetch | Finish the reverse rotation before reverting consumers, and empty the cache of each `offline-only` consumer |
+| `PODIUM_VERIFY_SIGNATURES` | unchanged | Unchanged. When the consumer verifies, it accepts only ML-DSA-87 keys and version 4 records. A value of `never` is reported as *no cryptography*. |
+| `PODIUM_POSTGRES_DSN` and the pgvector DSN | unchanged, including every `sslmode` value | The connection is resolved as lib/pq resolves it, from the DSN, the environment, and the service file. `require`, `verify-ca`, and `verify-full` negotiate CNSA TLS and check the server's leaf key, and the verifying modes also check its chain. A verifying mode with `sslsni=0` is refused. `prefer` and `allow` need bare `postgres`. `disable` is reported as *no cryptography*. Password authentication is *by protocol*. A configured client certificate must hold an ML-DSA-87 key, or a P-384 key at `postgres:cnsa1`. |
+| `PODIUM_AUDIT_TLS_CERT_FILE` and the OTLP client certificate | unchanged | The key must be ML-DSA-87, or P-384 at the `:cnsa1` level of its surface. |
+| `OTEL_EXPORTER_OTLP[_TRACES]_CERTIFICATE`, `_CLIENT_CERTIFICATE`, `_CLIENT_KEY`, and `_TIMEOUT` | Read by the exporter, as today | Read by Podium's policy package into the client it passes to the exporter, plus the client certificate check |
+| `PODIUM_REGISTRY`, webhook receiver URLs, and every other outbound URL | unchanged | An `https` URL negotiates CNSA TLS. A plain-HTTP URL or a `git://` remote works as configured and is reported as *no cryptography*. |
+| `PODIUM_NOTIFICATION_SMTP_TLS` (new, independent of the profile) | `opportunistic` (default): STARTTLS when the server offers it, as today. `required`: a notification is not sent without STARTTLS. An empty value refuses startup. | Same values. STARTTLS uses the CNSA configuration. |
+| `PODIUM_AUDIT_SCHEMA` (new) | `2` switches the process to `audit-event.v2`; on a registry it records a marker that keeps the deployment there. Any other value, or an empty one, refuses startup. Unset: a registry first started on 0.9.0 on an empty store writes v2, an upgraded registry writes v1, and `podium-mcp` writes v1 unless it appends to a file whose last record is v2. | v2 in every case; a registry records the marker |
+| Git over SSH | `golang.org/x/crypto/ssh` defaults | Needs bare `git-transport`, because no library or forge offers an ML-KEM-1024 key exchange |
+
+#### Sigstore time sources
+
+An instance entry in `sigstore.instances` and in the consumer policy file takes `timestamp: required`, which refuses a Rekor v1 signed entry timestamp as a verified time and requires an RFC 3161 timestamp. The registry key `sigstore.public_good.timestamp` and the consumer policy member `public_good.timestamp` apply the same option to the built-in `public-good` instance, and the stricter source wins where several apply, as for the default mode. Turn the option on only after every registry replica runs 0.9.0. The default stays `optional`. Turning the option on re-evaluates stored attestation links, so versions whose only verified time was a signed entry timestamp stop being served as verified. Both SDKs implement the option. A consumer policy file committed with the option breaks the sync of teammates on 0.8.0, which refuse unknown members, so a team upgrades together before adding it.
+
+- **What it protects.** The Rekor v1 key of the public-good instance is P-256 and has no end date. If it were recovered, every past public-good certificate could be reused for its identity. An RFC 3161 timestamp comes from a P-384 timestamp authority.
+- **What it refuses today.** GitHub Actions build provenance for public repositories, as sampled on 2026-11-25, carries only a signed entry timestamp, so `timestamp: required` on `public-good` refuses it until the action adds an RFC 3161 timestamp. Keyless `podium sign` and the GitHub instance already use RFC 3161 timestamps.
+- **The TUF root.** The public-good TUF root signs its root and targets roles with 3 of 5 P-256 keys. `PODIUM_ATTESTATION_TRUSTED_ROOT_FILE` pins a trusted root and turns off the refresh, at the cost of manual root updates.
+
+#### Audit records
+
+A deployment writes `audit-event.v1` or `audit-event.v2` records, and its version only rises. A store that holds no manifest row and no data-migration record is new: the first rollback-floor record any command writes to it is written in the same transaction as the marker `audit-schema-2`, so a deployment first started on 0.9.0 writes v2 records and an upgraded one, even with no artifacts, stays v1. A v2 record's `hash` is a 96-digit SHA-384 value, and its `prev_hash` has 96 digits, or 64 when it names a v1 record or a record without `schema_version`. An upgraded deployment keeps writing v1 records to every destination, including `stdout`, HTTP, and OTLP streams, until its operator sets `PODIUM_AUDIT_SCHEMA=2` or enables `cnsa2`, either of which records the marker; removing the setting later keeps v2, and so does a rollback, because the marker stays. `podium admin migrate-to-standard` sets or clears the target's marker to match the source. `podium-mcp` writes a local audit stream only when `PODIUM_AUDIT_SINK` is set; it then writes v2 when `PODIUM_AUDIT_SCHEMA=2` or `cnsa2` is set, or when it appends to a file whose last record is v2, and v1 otherwise. A writer appending to a file raises its version to that of the record it chains from, and a retention or erasure rewrite re-chains every kept record under the file's highest version, or v2 under `cnsa2` or `PODIUM_AUDIT_SCHEMA=2`. Every erasure tombstone written from 0.9.0, in either schema version and in the change-event log, is `redacted-<sha384(user_id + salt)>`.
+
+- **Switching an existing deployment to v2.** Tell external receivers first: chain verifiers and SIEM rules that recompute `prev_hash` accept 96-digit values, and receivers that validate against the published schema validate by `schema_version`. Upgrade every Podium binary that writes each audit file to 0.9.0, because a 0.8.0 writer appends v1 records after v2 records and a 0.8.0 `podium admin retention` or `podium admin erase`, with `--local` or with `--audit-path` naming the file, rewrites v2 records with SHA-256. The registry and `podium-mcp` share `~/.podium/audit.log` when `podium-mcp` runs with `PODIUM_AUDIT_SINK` naming the default file (`default`, an empty value, or the path itself), and the `podium` CLI's local audit commands act on the same file. Then set `PODIUM_AUDIT_SCHEMA=2` on the registry and on every `podium-mcp` that writes the same file, and restart them. A v1 record that chains from a v2 record is reported once as a version regression (`audit.version_regressed`), and verification continues past it; the remedy is a new file. A `podium-mcp` set to v2 on a file it shares with a registry, or a 0.9.0 `podium admin retention` or `erase` run with `PODIUM_AUDIT_SCHEMA=2` or `cnsa2` against the registry's file, moves that registry, its streams included, to v2 permanently; run those commands with the registry's own settings.
+- **A later release** makes v2 the default for every deployment. It is announced one release ahead with a **Required:** item for receivers.
+- **Auditors** verify an anchor over the 48 decoded bytes of a 96-digit chain head. An unrotated Ed25519 anchor key signs such heads too.
+
+#### Webhook signatures
+
+Every outbound webhook and notification delivery carries a second header with `sha384=<hex>` under the receiver's secret, beside `X-Podium-Signature: sha256=<hex>`. The header's name is open. Under `cnsa2` the SHA-256 header is omitted unless `webhooks` has a bare exception.
+
+#### SDK runtime requirements
+
+| SDK | Declared floor (unchanged) | With an ML-DSA-87 key | Under `cnsa2` |
+|:--|:--|:--|:--|
+| TypeScript | `^22.22.2 || ^24.15.0 || >=26.0.0` | Node 24.15.0 or later, or 26. Node 22 has no WebCrypto ML-DSA. | Construction is refused for a configured TLS surface that is not excepted, and each request is refused whose URL (a configured, discovered, or presigned URL, or a redirect target) uses TLS on such a surface, or that would go through an `https://` proxy on such a surface. The SDK follows redirects itself: it drops credentials on any change of origin or scheme, refuses an `https` to `http` redirect, and refuses a cross-origin 307 or 308 for a request with a body. A caller-supplied `fetcher` is refused unless every surface it serves is excepted, and construction is refused while Node's environment-proxy mode is on and any proxy variable names an `https://` proxy. A `cnsa2` process installs no global undici dispatcher that changes TLS or proxies, which the SDK cannot detect. A plain-HTTP URL needs no exception. |
+| Python | cryptography 42 or later for the `verify` extra | cryptography 48 or later, with OpenSSL 3.5 or later | As TypeScript, with a caller-supplied `opener` in place of the `fetcher`; an opener installed with `urllib.request.install_opener` does not apply, because the SDK uses its own for every request that has no caller-supplied `opener` |
+
+When a configured delivery key, or a signer in its attestation policy, is ML-DSA-87, an SDK checks at construction that its runtime provides ML-DSA-87 with context strings, and refuses with `config.signature_provider_unavailable` and a message that names the runtime requirement if it does not. Under `default` both SDKs use their runtime's TLS groups, which offer `X25519MLKEM768` on Node 22.22, 24.15, and 26 and on Python with OpenSSL 3.5 or later. To also offer `SecP384r1MLKEM1024`, point `OPENSSL_CONF` at one file with `nodejs_conf` and `openssl_conf` sections that set `Groups = DEFAULT:SecP384r1MLKEM1024`; the same file serves Node and Python processes. An SDK on the registry's host reads the registry key file by default, so on a new 0.9.0 single-node install it receives the ML-DSA-87 key without any configuration.
+
+#### Helm chart values
+
+The chart gains values for `PODIUM_CRYPTO_PROFILE` and `PODIUM_CRYPTO_EXCEPTIONS`, and omits both variables when the values are unset. It refuses nothing on behalf of the profile.
+
+- **Keys.** The chart's key Secret comes from `podium admin signing-key generate`, which produces ML-DSA-87 keys from 0.9.0. The registry cannot rotate a key held in the read-only Secret, so a rotation replaces the Secret by the multi-replica procedure.
+- **Bundled Postgres.** It connects with a password over `sslmode=disable`, so it is reported as *no cryptography* with password authentication *by protocol*, and needs no entry.
+- **Inbound path.** The chart's service port is plaintext, and an Ingress that terminates client TLS is outside Podium's view.
+
+#### Behavior with no setting
+
+These rules apply to every deployment on 0.9.0:
+
+- A verifier takes the signature algorithm from the trusted key, and a delivery record's version selects its envelope.
+- Stored-row and `podium sign <artifact>` signatures cover `content_digest` under an ML-DSA-87 key and `content_hash` under an Ed25519 key. The `--content-hash` forms sign and verify the value they are given under either key type, except that `podium sign` refuses a `sha384:` value under an Ed25519 key; `podium verify` checks such an envelope made by 0.8.0, with a warning.
+- Identity-provider and runtime keys need RSA of at least 2048 bits, and ECDSA keys need the curve that matches their algorithm. A JWKS key below the minimum is skipped and logged.
+- Podium's own outbound clients go through the policy package, which returns today's client under `default`. Third-party libraries keep their own clients under `default`.
+- A new deployment's registry writes `audit-event.v2` records; `podium-mcp` and an existing deployment write v1 until `PODIUM_AUDIT_SCHEMA=2` or `cnsa2`. Erasure tombstones are SHA-384.
+- Sync records the `/2` lock `package_digest` where the accepted subject lists it.
+- Podium's own TLS clients advertise `SecP384r1MLKEM1024`. A server selects it when it ranks the group in a tier of its own, which T1.11 documents for OpenSSL front ends.
+- The posture table is logged at startup, with warnings for 256-bit elliptic-curve keys.
+
+### Configuration recipes
+
+The startup refusal under `cnsa2` lists every violation that configuration shows, at once. It cannot see whether a peer of a per-connection surface supports CNSA 2.0, and such a peer shows up as a refusal at run time. Before relying on a list, add an exception for every per-connection surface whose peer lacks CNSA support.
+
+#### Default deployment
+
+Change nothing. Upgrade to 0.9.0 following [the upgrade path](#upgrade-path). A new install's registry gets ML-DSA-87 keys and a v2 audit chain; `podium-mcp` writes a local audit stream only when `PODIUM_AUDIT_SINK` is set, and then v1 unless configured. An existing registry logs warnings about its Ed25519 key and its v1 audit chain until its operator rotates the key and sets `PODIUM_AUDIT_SCHEMA=2`.
+
+#### `cnsa2` on Kubernetes with SaaS dependencies
+
+This recipe is for a chart install on 0.9.0 that uses:
+
+- a SaaS identity provider;
+- S3;
+- a managed Postgres over TLS;
+- GitHub layers with push webhooks;
+- the generated GitHub attestation workflow.
+
+It sets:
+
+```text
+PODIUM_CRYPTO_PROFILE=cnsa2
+PODIUM_CRYPTO_EXCEPTIONS=identity,objectstore,postgres,git-transport,attestation,sigstore,url-probes
+```
+
+Adjust the list:
+
+- Drop `postgres` when the bundled Postgres is used, because it runs without TLS.
+- Add `signing` while the registry still holds an Ed25519 key, and remove it after the rotation.
+- Add `content-pin` when requests or artifact references use `sha256:` content pins, or when scripts run `podium sign` or `podium verify --content-hash` with `sha256:` values.
+- Add `webhooks`, `smtp`, `audit-export`, `tracing`, `embedding`, or `vector` for each of those surfaces it configures against a peer without CNSA key exchange.
+- Set `PODIUM_INGEST_OFFLINE=true` in place of `url-probes`.
+
+#### `cnsa2` with self-hosted dependencies
+
+A deployment reaches the shortest exception list when all of these hold:
+
+- Its identity provider signs ML-DSA-87 tokens.
+- Its Postgres server selects AES-256-GCM and the CNSA groups, presents an ML-DSA-87 certificate, and authenticates Podium by an ML-DSA-87 client certificate.
+- Its object store, its Git server, and every other peer sit behind an OpenSSL 3.5 or later front end.
+- Its registry and anchor keys are ML-DSA-87.
+- Its authors sign attestations with ML-DSA-87 keys.
+
+Such a deployment still needs `url-probes`, or `PODIUM_INGEST_OFFLINE=true`, whenever artifacts link public URLs, and `content-pin` if it uses `sha256:` content pins or signs `sha256:` values with `podium sign --content-hash`. SigV4, Git SHA-1 object IDs, and inbound webhook HMAC are reported *by protocol*.
+
+A dependency that runs a Go TLS server (MinIO, the OpenTelemetry Collector, Caddy, or Traefik) selects AES-128-GCM, so it needs an OpenSSL front end or an exception. The inbound path is outside the profile. T1.11 describes an OpenSSL front end for it.
+
+#### Single machine
+
+A workstation registry started on 0.9.0 generates ML-DSA-87 keys under either profile. Under `cnsa2` it names these exceptions as they apply:
+
+- `url-probes`, or it sets `PODIUM_INGEST_OFFLINE=true`;
+- `content-pin` if it uses `sha256:` content pins or runs `podium sign` or `podium verify --content-hash` with `sha256:` values;
+- `objectstore` if it uses an S3-compatible store without CNSA TLS;
+- `git-transport` for a Git host without CNSA TLS.
+
+Its bind and the bind guards behave as they do without the profile. A registry started before 0.9.0 names `signing` until it rotates.
+
+#### `cnsa2` consumer
+
+A `podium-mcp` or `podium sync` consumer under `cnsa2` names these exceptions as they apply:
+
+- `registry-client` when its registry sits behind a front end without CNSA support, which today includes every chart Ingress;
+- `objectstore` for presigned fetches from a cloud store;
+- `signing` while its registry serves version 3 and it holds the Ed25519 key;
+- `content-pin` when it loads `sha256:` pinned references;
+- `identity` when it signs in against a SaaS identity provider;
+- `attestation` and `sigstore` when its attestation policy accepts keyless or certificate signers.
+
+A Python or TypeScript SDK consumer under `cnsa2` names a bare entry for every TLS surface it uses, regardless of the peer's algorithms (`registry-client`, and `objectstore`, `identity`, and, for the Python SDK's trusted-root refresh, `sigstore` where it uses them), because the SDKs refuse every TLS surface that is not excepted. It names `signing`, `content-pin`, and `attestation` as above.
+
+### Upgrade path
+
+#### 0.9.0 (release N)
+
+0.9.0 is not a rollback floor for this change's items. A binary revert to 0.8.0 works for a registry that has not rotated, has not generated ML-DSA-87 keys, and still writes v1 audit records. Its rollback floor stays 0.8.0. Issue #345 makes 0.9.0 consumers require record version 3 or later and removes `require_layer_verification`; it states no client minimums. 0.9.0 stops serving version 2 and sets the built-in `cli` and `sdk` minimums to 0.8.0, because a 0.7.0 client cannot read the version 3 or 4 records that a 0.9.0 registry serves. The `mcp` minimum stays 0.8.0.
+
+##### Upgrade checklist
+
+An item that starts with **Required:** names a change that refuses a start, a render, or a command, or breaks a client, until the item is handled.
+
+**Before the upgrade**
+
+- **Required:** Upgrade every registry to 0.8.0 or later before any consumer moves to 0.9.0, because a 0.9.0 consumer requires record version 3 or later.
+- **Required:** Remove or replace each runtime keys file entry below the key minimum (RSA under 2048 bits, or an ECDSA key whose curve does not match its algorithm), because it refuses the start.
+- **Required:** Check each identity provider's JWKS for keys below the minimum. A JWKS that holds only such keys fails every login.
+- **Required:** Upgrade 0.7.0 `podium` CLIs and SDKs to 0.8.0 or later before the registry moves to 0.9.0, because a 0.9.0 registry refuses them with `registry.client_version_unsupported`. A 0.7.0 SDK that sets its own client name is not identified by the floor and fails its loads with `materialize.content_hash_mismatch`.
+- **Required:** Move scripts that run `podium sign --content-hash sha384:...` under an Ed25519 key to a `sha256:` value before any CLI moves to 0.9.0, because a 0.9.0 CLI refuses that signature. A `sha256:` value works on 0.8.0 and on 0.9.0 under either key type.
+- **Required:** Raise any operator minimum for `cli` or `sdk` below 0.8.0, in `PODIUM_CLIENT_MIN_VERSIONS` or the `client_min_versions` key of `registry.yaml`, because an operator minimum below the built-in minimum refuses the start.
+- On a machine where a new 0.9.0 registry writes `~/.podium/audit.log`, upgrade every Podium binary that writes that file with the registry: a 0.8.0 `podium-mcp` run with `PODIUM_AUDIT_SINK` naming the default file (`default`, an empty value, or the path itself) appends v1 records, which verification reports as a version regression, and a 0.8.0 `podium admin retention` or `podium admin erase`, with `--local` or with `--audit-path` naming any v2 file, rewrites v2 records with SHA-256, after which the file no longer verifies.
+- **Required:** Move scripts and external verifiers that send no record header and read version 2 to version 3 or 4, because a 0.9.0 registry serves no version 2 and such a script fails on the version 3 or 4 record.
+- Erasure tombstones written from 0.9.0 are `redacted-<sha384(user_id + salt)>`; update SIEM rules that match the SHA-256 form.
+- **Required:** Remove `require_layer_verification` from Python and TypeScript SDK constructors, where #345 removes the option and a Python constructor that still passes it raises `TypeError`, and remove `PODIUM_REQUIRE_LAYER_VERIFICATION` from consumer configurations.
+- Upgrade the CLI of every member of a team that commits a lock file together, because a 0.9.0 sync records `/2` package digests where the attestation lists them and a 0.8.0 sync of the same lock writes `/1` digests back.
+- **Required:** Remove any empty or white-space `PODIUM_CRYPTO_PROFILE` value, because it refuses the start in every process.
+- **Required:** On a new registry whose consumers stay on 0.8.0 for a while, or whose SDK consumers run Node 22 or cryptography earlier than 48, run `podium admin signing-key generate --algorithm ed25519` for the registry key and the anchor key before the first start.
+
+**The upgrade**
+
+- New registries generate ML-DSA-87 keys, serve record version 4, and write v2 audit records. Existing registries keep their keys, serve version 3, and keep writing v1 audit records. A registry that regenerates a lost key on its first 0.9.0 start gets an ML-DSA-87 key and serves version 4.
+
+**After the upgrade**
+
+- Optionally, after rotating the registry key to ML-DSA-87, move scripts back to `podium sign --content-hash sha384:...`, which an ML-DSA-87 key signs. `podium verify` still checks the Ed25519 `sha384:` envelopes 0.8.0 made, with a warning.
+- If a 0.8.0 registry key signed `sha384:` values supplied by another party, rotate the registry key, because such an envelope is also a valid version 3 delivery signature over the same bytes. A rotation to a new Ed25519 key works while 0.8.0 consumers remain; the hazard ends when every consumer has removed the old key from its key set.
+- Read the posture log. It warns about an Ed25519 signing or anchor key, a P-256 key-based signer in a trust policy, `ES256` or `EdDSA` runtime keys, P-256 or Ed25519 client certificate keys, and a v1 audit chain. The log also records `ES256` or `EdDSA` JWKS keys when fetched, and each signer whose bundles rely on a signed entry timestamp.
+- Decide on the rotation to ML-DSA-87 ([Rotate the registry key](#optional-rotate-the-registry-key-to-ml-dsa-87)).
+- Decide when to switch the audit chain to v2 with `PODIUM_AUDIT_SCHEMA=2`, and tell external audit receivers before doing so ([Audit records](#audit-records)). A later release switches every deployment.
+- Decide on `timestamp: required` for each Sigstore instance ([Sigstore time sources](#sigstore-time-sources)).
+- Move webhook receivers to the SHA-384 header when convenient. The SHA-256 header stays under `default`.
+
+**Helm chart and GitOps**
+
+- Set the profile values only when adopting `cnsa2`. A rotation replaces the key Secret by the two-rollout procedure, because the registry cannot rotate a read-only Secret.
+- A key file generated by a 0.9.0 `podium admin signing-key generate` holds ML-DSA-87 keys, which a 0.8.x registry refuses. Generate with `--algorithm ed25519` for a chart pinned to 0.8.x.
+- **Required:** Set the chart's `planDigest` value to the `sha384:` form that a 0.9.0 dry run prints, because 0.9.0 refuses a `sha256:` plan digest.
+
+**Consumers**
+
+- **Required:** Before a registry rotates to ML-DSA-87, upgrade every consumer to 0.9.0, whatever its verification policy, including CI jobs and administrators' CLIs, because a 0.8.0 consumer refuses record version 4 under every policy.
+- **Required:** Give an ML-DSA-87 verification key only to consumers that run 0.9.0, on Node 24.15.0 or later or 26 for the TypeScript SDK, and cryptography 48 or later with OpenSSL 3.5 or later for the Python SDK. A 0.8.0 consumer refuses the key at startup with "public key is 2592 bytes, want 32"; the remedy is to upgrade it, never to set `PODIUM_VERIFY_SIGNATURES=never`.
+- A 0.8.0 consumer of a registry that serves version 4 fails every load with `materialize.record_version_unsupported` and an upgrade message.
+- Remove the Ed25519 key from each consumer once its registry serves version 4. `podium-mcp` warns while its key set holds both keys.
+
+**Builds and plugins**
+
+- `pkg/sign` changes its Ed25519-typed exports (`KeyFile`, `KeyIDFor`, `PublicKeysFromList`, and `RegistryManagedKey`), and `pkg/audit` gains the v2 record schema, for programs that import them.
+
+##### Optional: rotate the registry key to ML-DSA-87
+
+This follows the existing rotation procedure in `docs/signing-and-attestation/registry/delivery-keys.md`, including its two rollouts across replicas.
+
+1. Upgrade every registry replica and every consumer to 0.9.0, whatever its verification policy. Include CI jobs and administrators' CLIs. Run each verifying consumer on a runtime that provides ML-DSA-87. To refuse 0.8.0 clients on every request once the registry serves version 4, set `PODIUM_CLIENT_MIN_VERSIONS` to 0.9.0 for `cli`, `mcp`, and `sdk` in the restart of step 4; this also refuses release candidates that report an earlier version.
+2. Back up the key file and the store.
+3. Run `podium admin signing-key rotate --algorithm ml-dsa-87`, with `--staged-out` across replicas. Give the printed key set to every consumer.
+4. Restart every replica with the rotated file. The registry signs under the ML-DSA-87 key and serves version 4.
+5. Run `sign-stored-rows`. It re-signs every stored row over its `content_digest`.
+6. Remove the Ed25519 key from each consumer once step 4 has completed on every replica. A consumer in `offline-only` mode first empties its content cache, or loads every cached artifact once.
+7. When `sign-stored-rows` reports no row under the Ed25519 `key_id`, delete the Ed25519 `verify:` line from the registry key file and restart the registry.
+
+An attacker who can forge signatures under the retired Ed25519 key can present them to any consumer that still trusts it, so keep the steps between 3 and 7 short. From step 3, a rollback to 0.8.0 needs the reverse procedure in [Rolling back](#rolling-back), or the backup from step 2.
+
+Each ML-DSA-87 signature adds about 6.2 KB to a response or a stored row, and a 100-entry batch grows by about 617 KB.
+
+The anchor key is not part of the verification key set. Replace it with `podium admin signing-key generate --algorithm ml-dsa-87` at a new path, and restart. Give auditors the new public key. The first ML-DSA-87 anchor covers the whole chain before it, so auditors verify history up to that anchor under the new key. They verify anchors with OpenSSL 3.5 or later under the context `podium/audit-anchor/v1`; the signed message is the 48 decoded bytes of a 96-digit chain head, or the 32 bytes of a 64-digit head.
+
+##### Optional: enable `cnsa2`
+
+1. Upgrade every process that should honor the profile to 0.9.0, and confirm that each one reports the profile.
+2. Start with the exceptions that the startup refusal lists, plus every per-connection surface whose peer lacks CNSA support.
+3. Remove each startup-decided exception that the posture marks as not needed. Remove a per-connection exception only after its peer is known to support CNSA 2.0, because a run-time refusal is the first sign of a mistake.
+4. Move every webhook receiver to the SHA-384 header before removing a `webhooks` exception.
+5. Empty the content cache of each `offline-only` `cnsa2` consumer, or load every cached artifact once.
+
+To disable `cnsa2`, unset the variable. The SHA-256 webhook header returns, and the refusals stop.
+
+##### Optional: move author attestation keys off P-256
+
+The immediate path uses cosign with a P-384 key:
+
+1. Generate a P-384 key pair and sign with cosign, as for a P-256 key.
+2. Keep the existing P-256 bundle beside the new one.
+3. Register the new public key in each trust policy only after every registry and consumer that loads the policy runs 0.9.0, and, for an ML-DSA-87 key, after every SDK consumer runs on Node 24.15.0 or later or 26, or cryptography 48 or later with OpenSSL 3.5 or later, and announce the signer change to consumers whose `podium sync` targets set `pin_signers`, because each change of a layer's signer set refuses their sync until they acknowledge it.
+4. Once every consumer verifies the new signer, delete the P-256 signer from each trust policy and announce that change too.
+
+An ML-DSA-87 key needs the external signing flow, because no Sigstore tool signs ML-DSA-87:
+
+1. Run `podium attest --format statement --root <root> --commit <commit> --public-key <file>`. For each statement `podium-statement-<n>.json` it writes `podium-statement-<n>.pae`, the bytes to sign, and `podium-statement-<n>.mu`, the 64-byte value that a KMS with a raw-message limit signs instead. Run the command in the signing environment, because a KMS that signs the `.mu` file cannot see the statement it covers.
+2. Sign the `.pae` file with the empty context (`openssl pkeyutl -sign -rawin`), or the `.mu` file with a KMS in its external-μ mode. AWS KMS, Google Cloud KMS, and HSMs work the same way.
+3. Run `podium attest import --root <root> --commit <commit> --public-key <file> --statement <file> --signature <file>`, repeating the `--statement` and `--signature` pair for each statement. The command recomputes the bytes, checks the subjects against the layer, builds the bundle, and verifies it.
+4. Follow steps 2 to 4 of the P-384 path, including the SDK runtime requirement of step 3 for an ML-DSA-87 key.
+
+OpenSSL writes ML-DSA private keys with the seed and the expanded key by default. Convert them with `openssl pkey -provparam ml-dsa.output_formats=seed-only` for tools that read seed-only keys.
+
+##### Optional: verify release signatures
+
+0.9.0 publishes `SHA384SUMS` with two detached signatures: ML-DSA-87, which OpenSSL 3.5 or later verifies, and ECDSA P-384, which any OpenSSL verifies. The public keys are in the repository and on the documentation site.
+
+#### Version skew
+
+| Registry (signing key) | Consumer | Result |
+|:--|:--|:--|
+| 0.7.0 | 0.9.0 | Refused under every profile, because 0.9.0 requires record version 3 or later |
+| 0.8.0 | 0.9.0 | Works, with version 3. A 0.8.0 registry reads the requested value 4 as 3. |
+| 0.8.0 | 0.9.0 under `cnsa2`, verifying | Refused unless `signing` is excepted |
+| 0.9.0 (either key) | 0.7.0 CLI or SDK | Refused with `registry.client_version_unsupported` under the built-in minimum of 0.8.0. A 0.7.0 SDK that sends a program-set client name, or no version, is not identified by the floor and reports `materialize.content_hash_mismatch`. |
+| 0.9.0 (either key) | TypeScript SDK run from a source tree (`0.0.0-dev`), or Python SDK from a tree without version metadata (no version sent) | Admitted by the floor |
+| 0.9.0 (either key) | Script or external verifier that sends no record header and reads version 2 | Receives version 3 or 4 |
+| New 0.9.0 registry writing `~/.podium/audit.log` | 0.8.0 `podium-mcp` with `PODIUM_AUDIT_SINK` naming the default file (`default`, an empty value, or the path itself), or a 0.8.0 `podium admin retention` or `erase` with `--local` or `--audit-path` | `podium-mcp`'s v1 records are reported as version regressions; a 0.8.0 rewrite leaves the file unverifiable. Upgrade every Podium binary that writes the file. |
+| 0.8.0 registry writing an audit file | 0.9.0 `podium admin retention`, or `erase` with `--local` or `--audit-path`, run with `PODIUM_AUDIT_SCHEMA=2` or `cnsa2` against that file | The file becomes v2 and the 0.8.0 registry reports a false gap; run the command with the registry's own settings |
+| 0.9.0 with an ML-DSA-87 signer in a trust policy | 0.9.0 SDK on Node 22 or cryptography earlier than 48 | Refuses construction with `config.signature_provider_unavailable`; authors register such a signer only after SDK consumers move |
+| 0.9.0 (Ed25519) | 0.8.0 | Works, with version 3 |
+| 0.9.0 (ML-DSA-87) | 0.8.0, under any verification policy | Every load fails with `materialize.record_version_unsupported`; every request is refused with `registry.client_version_unsupported` only if the operator raised `PODIUM_CLIENT_MIN_VERSIONS` |
+| 0.9.0 (ML-DSA-87) | 0.8.0 given the ML-DSA-87 key | Refuses to start with "public key is 2592 bytes, want 32". Upgrade the consumer. |
+| 0.9.0 (ML-DSA-87) | 0.9.0 Go consumer, Node 24.15.0 or later or 26, or cryptography 48 with OpenSSL 3.5 | Works, with version 4 |
+| 0.9.0 (ML-DSA-87) | 0.9.0 TypeScript SDK on Node 22, or Python SDK on cryptography earlier than 48, configured with the ML-DSA-87 key | Refuses construction with `config.signature_provider_unavailable`, naming the runtime requirement |
+| 0.9.0 (ML-DSA-87) | External verifier with a pinned Ed25519 key | Fails in its own code. The changelog announces version 4. |
+| Any | Older than 0.9.0 with `PODIUM_CRYPTO_PROFILE=cnsa2` | Runs `default` without a warning |
+
+| State | Reader | Result |
+|:--|:--|:--|
+| Lock written by a 0.9.0 sync | 0.8.0 `podium sync` | Works, with floor 3. It keeps a `/2` package digest it does not re-check and writes `/1` for one it does. |
+| `podium-mcp` cache written by 0.9.0 after a rotation | 0.8.0 `podium-mcp` | Version 4 entries are cache misses; an `offline-only` consumer cannot refetch |
+| Registry key file with an ML-DSA-87 line | 0.8.0 replica | Refuses to start with "private key is 32 bytes, want 64" |
+| Audit file with `audit-event.v2` records | 0.8.0 | Reports a false gap on every pass, and a 0.8.0 retention or erasure pass rewrites the v2 records with SHA-256 |
+| Existing deployment's v1 audit chain | 0.8.0 and 0.9.0 | Works; 0.9.0 continues v1 until `PODIUM_AUDIT_SCHEMA=2` |
+| Consumer policy file with `timestamp` | 0.8.0 `podium sync` | Refuses the unknown member |
+
+#### Rolling back
+
+**From 0.9.0 to 0.8.0 before a rotation.** Revert the binaries, after applying the rows below that apply. A deployment that still writes v1 audit records needs no audit remedy.
+
+**From 0.9.0 to 0.8.0 after a rotation, or with other 0.9.0 data.** Every item below fails closed on 0.8.0. Apply the remedies on 0.9.0, in order, before reverting the binaries.
+
+| Data or setting on 0.9.0 | Behavior on 0.8.0 | Remedy on 0.9.0 |
+|:--|:--|:--|
+| An ML-DSA-87 registry key, and stored rows re-signed under it | The registry and `podium-mcp` refuse the key file or key list, and every re-signed row fails stored-row admission | Rotate back with the existing procedure, using `--algorithm ed25519`: give every consumer the printed key set, restart every replica in two rollouts, run `sign-stored-rows` until it reports no row under the ML-DSA-87 `key_id`, delete that `verify:` line, restart, and remove the ML-DSA-87 key from every consumer's set. The alternative is to restore the key file and store from the backup of rotation step 2, together. |
+| A new registry's generated ML-DSA-87 keys | The registry refuses to start | Generate Ed25519 keys and rotate to them before reverting, as above |
+| Records cached by consumers after the rotation | A 0.8.0 MCP server treats a cached version 4 entry as a cache miss; an `offline-only` consumer cannot refetch | Finish the reverse rotation before reverting consumers, and empty the cache of each `offline-only` consumer |
 | An ML-DSA-87 anchor key | The registry refuses to start with `config.audit_anchor_key_unavailable` | Generate or restore an Ed25519 anchor key, and keep the ML-DSA-87 public key for auditors |
-| ML-DSA-87 entries in the runtime keys file | The registry refuses to start | Remove the entries |
-| P-384 or ML-DSA-87 key-based signers in a trust policy | The policy, or the registry start, is refused | Remove them, keeping a P-256 signer |
+| ML-DSA-87 runtime keys | The registry refuses to start | Remove the entries |
+| P-384 or ML-DSA-87 signers in a trust policy | The policy, or the registry start, is refused | Remove them, keeping a P-256 signer |
 | Audit streams with no file destination, written as v2 | A reverted registry writes v1 records again, which receivers see as a version change; the marker stays, so a re-upgrade resumes v2 | Tell receivers before reverting |
 | SHA-384 erasure tombstones | 0.8.0 writes SHA-256 tombstones again, so one user can carry two tombstone forms | None; SIEM rules match both forms |
-| An `audit-event.v2` file | 0.8.0 reports a false gap on every pass, and a 0.8.0 retention or erasure pass rewrites its v2 records with SHA-256, after which release N reports the file broken | Point the audit destination at a new file in the same change that starts the 0.8.0 binaries (on Helm, a `helm upgrade` with the new path, because `helm rollback` restores the old one). Keep the v2 file for release-N verifiers, and run retention and erasure on it only with a release-N binary; erasures made on 0.8.0 do not reach it. |
+| An `audit-event.v2` file | 0.8.0 reports a false gap on every pass, and a 0.8.0 retention or erasure pass rewrites its v2 records with SHA-256, after which 0.9.0 reports the file broken | Point the audit destination at a new file in the same change that starts the 0.8.0 binaries; on Helm, use `helm upgrade` with the new path, because `helm rollback` restores the old one. Keep the v2 file for 0.9.0 verifiers, and run retention and erasure on it only with a 0.9.0 binary; erasures made on 0.8.0 do not reach it. |
 | `/2` lock `package_digest` values | A 0.8.0 sync keeps a value it does not re-check and writes `/1` for one it does | None |
 | `sha384:` content pins in artifact references | A 0.8.0 consumer refuses the pin syntax | Replace them with `sha256:` pins before reverting consumers |
 | `timestamp: required` on a Sigstore instance | 0.8.0 ignores the key in `registry.yaml` without a warning and accepts a signed entry timestamp again; a 0.8.0 consumer refuses the policy file's unknown member | Remove the option from consumer policy files, and treat the registry as accepting signed entry timestamps |
-| `PODIUM_NOTIFICATION_SMTP_TLS=required` | 0.8.0 ignores it and sends over opportunistic STARTTLS | Treat notification email as opportunistic until release N runs again |
-| Signatures made with an ML-DSA-87 key | A 0.8.0 `podium verify --signature` or `--content-hash` refuses them, because it reads only Ed25519 keys | Verify them with a release-N binary or OpenSSL 3.5 or later |
-| `PODIUM_CLIENT_MIN_VERSIONS` raised to release N | A reverted registry refuses every reverted 0.8.0 client with `registry.client_version_unsupported` | Lower the minimums to 0.8.0, or unset them |
+| `PODIUM_NOTIFICATION_SMTP_TLS=required` | 0.8.0 ignores it and sends over opportunistic STARTTLS | Treat notification email as opportunistic until 0.9.0 runs again |
+| Signatures made with an ML-DSA-87 key | A 0.8.0 `podium verify --signature` or `--content-hash` refuses them, because it reads only Ed25519 keys | Verify them with a 0.9.0 binary or OpenSSL 3.5 or later |
+| `PODIUM_CLIENT_MIN_VERSIONS` raised to 0.9.0 | A reverted registry refuses every reverted 0.8.0 client | Lower the minimums to 0.8.0, or unset them |
 | #345 removed `PODIUM_REQUIRE_LAYER_VERIFICATION` | A reverted consumer reads the setting again with the default `false` | Set `PODIUM_REQUIRE_LAYER_VERIFICATION=true` on each consumer before reverting it |
-| `PODIUM_CRYPTO_PROFILE=cnsa2` | 0.8.0 ignores it and runs `default` without a warning | Treat the deployment as not under `cnsa2` until it runs release N again |
+| `PODIUM_CRYPTO_PROFILE=cnsa2` | 0.8.0 ignores it and runs `default` without a warning | Treat the deployment as not under `cnsa2` until it runs 0.9.0 again |
 | Webhook receivers that verify only the SHA-384 header | 0.8.0 sends only `X-Podium-Signature: sha256=` | Re-enable SHA-256 verification on each receiver |
 
-**Below 0.8.0.** 0.8.0 is a rollback floor: a restore of the backup taken before the 0.8.0 upgrade, by the procedure in the 0.8.0 upgrade notes.
+The 0.8.0 refusal messages name byte lengths rather than algorithms. The troubleshooting page maps "public key is 2592 bytes, want 32" and "private key is 32 bytes, want 64" to an ML-DSA-87 key read by a 0.8.0 process.
 
-## Open questions
+**Below 0.8.0.** 0.8.0 is a rollback floor: restore the backup taken before the 0.8.0 upgrade, by the procedure in the 0.8.0 upgrade notes.
 
-1. Whether ML-DSA-87 key-signed attestations use the v0.3 bundle label now (T1.6), which cosign v3.1.6, sigstore-go, and `@sigstore/verify` verify today but the Sigstore plan rejects, or wait for Bundle v2 (T3.5). The plan recommends v0.3 now, because Podium's verifiers carry the trust decision.
-2. Whether the surface names need further splitting before the spec change, for example separate surfaces for presigned fetches and the registry's object store.
-3. Whether the registry exposes its posture through an endpoint in addition to the startup log.
-4. When Podium drops SHA-256 integrity digests and Ed25519 delivery keys, and so the D6 read paths and record version 3. Dropping the `sha256` subject requirement needs a stored `/2` package digest for every row and a hidden-version filter that matches on it.
-5. The name of the SHA-384 webhook signature header (T1.9).
-6. Whether the Helm chart later renders an in-pod OpenSSL front end, so that a chart install's inbound path is CNSA 2.0.
-7. Whether the registry confirms, at ingest, a Rekor v1 entry that supplies a bundle's only verified time against the live log by its log index. It adds a network dependency at ingest, needs a §13.12 setting and a failure mode, and depends on the Rekor v1 read API staying available after the Rekor v1 freeze.
-8. Closed in revision 22; see Decisions and T2.5.
-9. When the later release that makes audit schema v2 the default for every deployment ships (D4).
-10. Whether to ship the T1.6 P-384 acceptance, T1.18, and the refusal of Ed25519 signatures over `sha384:` values in a 0.8.x patch release if the curve report is confirmed.
+#### Steps that a binary revert does not undo
 
-## Decisions
+- Rotating the registry key file to ML-DSA-87 (rotation step 3), or giving consumers an ML-DSA-87 key.
+- The first start of a new 0.9.0 registry, which generates ML-DSA-87 keys.
+- The first `audit-event.v2` record in an audit file, written by a new deployment or after `PODIUM_AUDIT_SCHEMA=2` or `cnsa2`.
+- Any rollback below 0.8.0.
 
-- 2026-12-04: delivery record version 3 takes the SHA-384 values in 0.8.0 (shipped).
-- 2026-12-04: add `PODIUM_NOTIFICATION_SMTP_TLS` (T1.16).
-- 2026-12-07: ML-DSA-87 delivery signatures use record version 4, chosen by the registry's single signing key (D3).
-- 2026-12-07: ML-DSA-87 is the default for new keys in release N (T2.1); P-384 is not an interim algorithm for registry keys (D2).
-- 2026-12-07: the attestation hardening (T1.6, T1.18) ships in release N, and the posture is logged under every profile with 256-bit elliptic-curve warnings (T1.17).
-- 2026-12-07: protocol-fixed hashes are reported *by protocol* from a closed list; stored-row signatures follow the key; SHA-384 audit links in `audit-event.v2` records (made the default for every deployment later the same day, then set per deployment by revisions 21 and 22); the `:cnsa1` level stays for TLS surfaces, `identity`, and `attestation`; no registration-time check; third-party transports are replaced only under `cnsa2`.
-- 2026-12-07: the 0.8.0 rollback floors replace the proposed extension of `config.store_from_newer_release`.
-- 2026-12-07: every value that Podium generates and controls is CNSA 2.0 by default in 0.9.0: the audit chain (`audit-event.v2`), the lock `package_digest`, the erasure tombstone, and the plan digest move to SHA-384 for every deployment. Existing Ed25519 keys are rotated by their operators, with a startup warning. Outbound webhooks keep the SHA-256 header beside the SHA-384 header for external receivers. Podium's own TLS clients offer `SecP384r1MLKEM1024` under every profile without making it the first key share. The audit chain part is refined by revisions 21 and 22.
-- 2026-12-07 (convergence review): a new audit file is v2 and an existing file stays v1 until its operator starts a new one, as existing keys move by rotation (refined by revision 21); the TLS client keeps Go's key shares, and the documentation gives the server configuration that selects `SecP384r1MLKEM1024` and AES-256-GCM.
-- 2026-12-07 (revision 21): the client minimum that follows the signing key is dropped, because an operator minimum below it refuses startup and source builds report older versions; record version 4 alone gives old clients the upgrade notice. The audit chain version is set per deployment (`PODIUM_AUDIT_SCHEMA`, defaulting from the store; refined by revision 22), with a later release to make v2 the default for every deployment. The TypeScript SDK keeps the global `fetch` under `default`, and the documentation gives the process-wide setting for `SecP384r1MLKEM1024`. The change-proposal pipeline is not used; spec-only commits are followed by reviewed implementation pull requests.
-- 2026-12-07 (revision 22, refined by revisions 23 to 25): release N stops serving record version 2 and sets the built-in `cli` and `sdk` minimums to 0.8.0 as fixed release values, because a 0.7.0 client reads no record version (D3, T2.5). A registry's audit version comes from the `audit-schema-2` marker, which only rises and is recorded on an empty store, by `PODIUM_AUDIT_SCHEMA=2`, and by `cnsa2`; `podium-mcp` writes v1 unless configured; a writer raises its version to the record it chains from, and a rewrite re-chains under the file's highest version (T2.4).
-- 2026-12-07 (revision 23, refined by revision 24): the client floor admits versions whose release part is 0.0.0, so SDKs run from a source tree keep working; `podium-mcp` reports a v1 chain without a warning; the v2 schema admits a 64-digit `prev_hash` that names a v1 record.
-- 2026-12-07 (revision 24): a release-N registry serves every request the version its signing key selects, whatever the request names; a v1 record after a v2 record is reported as a version regression and verification continues past it; the audit marker is recorded with the first `rollback-floor/` record any command writes.
-- 2026-12-07 (revision 26): release N refuses `podium sign --content-hash sha384:` under an Ed25519 key and keeps verifying 0.8.0's envelopes with a warning; the SDK refusal covers run-time URLs and redirects. Carried count and wording nits are left for the spec-only commit's editing pass.
-- 2026-12-07 (revision 25): the TypeScript SDK refuses non-excepted TLS surfaces under `cnsa2`, as the Python SDK does, and per-connection CNSA TLS in the SDKs is Tier 3 (T3.4).
+### Release obligations
 
-## Release obligations
-
-- Every new startup refusal, changed default, and noticeable behavior change gets an upgrade note and a changelog entry, as `documentation-updates.md` and `release-process.md` require. `designs/pqc-cnsa2-upgrade-and-config.md` lists them in the structure of the shipped upgrade notes.
+- Every new startup refusal, changed default, and noticeable behavior change gets an upgrade note and a changelog entry, as `documentation-updates.md` and `release-process.md` require. [Upgrade path](#upgrade-path) lists them in the structure of the shipped upgrade notes.
 - Release N's pull requests that change `pkg/sign` (T1.4, T1.5, and T1.6) run the Sigstore live smoke before the tag.
 - `pkg/sign` exports Ed25519-typed members (`KeyFile.Private`, `KeyFile.Public`, `KeyFile.Verify`, `KeyIDFor`, `PublicKeysFromList`, and `RegistryManagedKey`) that T1.4 changes. The changelog gets a `Changed` entry for importers.
 - T1.10 changes the release workflow, so `release-process.md` and `RELEASING.md` change with it.
@@ -435,149 +744,65 @@ The steps after which a plain binary revert no longer works are D3 step 3 (an ML
 - RFC 9964 (ML-DSA for JOSE and COSE) and RFC 9882 (ML-DSA in CMS) were confirmed against the IANA JOSE registry and the RFC Editor.
 - The chart's new values get `docs/deployment/modes/helm-chart.md` entries and chart tests.
 
-## Spec sections affected
+- The 0.9.0 notes open with the floor statement above (rollback floor 0.8.0) and the built-in client minimums (`cli`, `mcp`, and `sdk` 0.8.0; `cli` and `sdk` are raised from absent), and group the checklist as above. The spec-only commit rewords the spec's sentence about retired record versions, and the T1.4 pull request rewords the HTTP reference and the 0.8.0 upgrade notes, to include a registry that serves a later version the client refuses with an upgrade notice.
+- The release that later makes audit schema v2 the default for every deployment is announced in the 0.9.0 notes and again, with a **Required:** receiver item, one release before it ships.
+- The 0.9.0 changelog announces record version 4 for external verifiers, the raised `cli` and `sdk` minimums, the end of record version 2, and the refusal of Ed25519 signatures over `sha384:` values, each as its own backward-incompatible entry, the `audit-event.v2` schema for every external audit receiver, the `/2` lock digests, the SHA-384 erasure tombstone, the floor's admission of source-tree versions (release part 0.0.0), the `audit.version_regressed` event, the plan digest's `sha384:` form, and the `Changed` entries for `pkg/sign` and `pkg/audit` importers.
+- Each release whose diff touches `pkg/sign` runs the Sigstore live smoke before its tag.
+- 0.9.0 is a MINOR release, so its prep pull request re-checks the product comparison and updates the status lines, as `release-process.md` requires.
 
-§4.7.6, §4.7.9, §4.7.10, §4.7.11, §6.2, §6.3.2, §6.3.3, §6.5, §6.6, §6.10, §7.2, §7.2.3, §7.3.1, §7.3.2, §7.3.5, §7.5.3, §7.6.2, §7.6.3, §8.1, §8.2, §8.4, §8.5, §8.6, §11, §13.4, §13.10, and §13.12. The change to §4.7.9 includes the exception to the empty-value convention for `PODIUM_CRYPTO_PROFILE`.
+## Worked example
 
-## Review history
+An existing single-replica registry on 0.8.0 signs with an Ed25519 key, writes `~/.podium/audit.log` as `audit-event.v1`, and serves two `podium-mcp` consumers that verify deliveries.
 
-Revisions 1 to 17 each received independent adversarial reviews; their findings and dispositions are in the Git history of this file. These decisions from earlier revisions still constrain the design:
+1. The operator upgrades the registry to 0.9.0 with no setting changed. The registry finds rollback-floor records in its store, so it records no audit marker and keeps writing v1 records. It serves version 3, because its signing key is Ed25519. Its posture table warns about the Ed25519 signing key and the v1 audit chain, and links the rotation procedure. Both 0.8.0 consumers keep working.
+2. The operator upgrades both consumers to 0.9.0. They name record version 4 in each request and still receive version 3.
+3. The operator rotates (D3): `podium admin signing-key rotate --algorithm ml-dsa-87` writes the ML-DSA-87 seed and moves the Ed25519 key to a `verify:` line; each consumer adds the printed key set; the registry restarts. From then on the registry serves version 4 to every request, signed with ML-DSA-87 under the context `podium/delivery/v1` over the 48-byte `delivery_hash`.
+4. The operator runs `sign-stored-rows`, which re-signs each stored row over its `content_digest`. Each consumer removes the Ed25519 key, and the operator deletes the `verify:` line.
+5. A third consumer still on 0.8.0 loads an artifact. It receives version 4 and refuses it with `materialize.record_version_unsupported` and a message that tells the user to update the client.
+6. The operator sets `PODIUM_AUDIT_SCHEMA=2` after telling the SIEM that receives the audit stream. The registry records the audit marker and appends v2 records after the existing v1 records; the first v2 record's `prev_hash` names the last v1 record with 64 digits, and every later link has 96.
+
+## Limits, and alternatives rejected
+
+The surfaces that external parties do not yet support are the Tier 3 and Tier 4 rows under [Work items](#work-items). The change gives no CNSA 2.0 guarantee for them: a `cnsa2` deployment names each as an exception or, for a protocol-fixed hash, sees it reported *by protocol*. The audit chain of an existing deployment and of `podium-mcp` stays SHA-256 until its operator moves it or a later release switches it.
+
+These alternatives were considered and rejected:
 
 - **No single switch.** A profile with no exceptions refuses every SaaS identity provider, GitHub, AWS S3, the Sigstore public-good instance, and every public TLS endpoint tested.
 - **No setting per surface.** A value carried over from an old configuration would silently weaken a deployment that believes it complies.
 - **No dual signing of one record.** Dual signatures keep old consumers trusting Ed25519 and add a list to every envelope. Record version 4 gives each record one signature under the registry's key.
-- **No in-pod TLS sidecar in the chart.** It disabled the bind guards (open question 6).
+- **No in-pod TLS sidecar in the chart.** It disabled the bind guards (an open decision in [`decisions.md`](decisions.md)).
 - **The profile constrains algorithms only.** It does not force signature verification, TLS, or binds.
+- **ECDSA P-384 as an interim algorithm for registry keys.** It would add a third algorithm to five verifiers and make operators rotate twice (D2).
+- **A built-in client minimum that follows the signing key.** An operator minimum below it refuses startup, it cannot be resolved before the key loads, and source builds report older versions; record version 4 gives old clients the upgrade notice instead.
+- **Per-connection CNSA TLS in the TypeScript SDK.** Node does not expose the chain it verified, and every rebuilt check had a hole (a single-read certificate API, session resumption, an issuer chain assembled by name, and inconsistent proxy settings), so the SDK refuses non-excepted TLS surfaces under `cnsa2` instead (T3.4).
+- **Audit v2 for every deployment at upgrade.** Shared audit files written by several releases, and 0.8.0 retention passes that rewrite v2 records with SHA-256, would break existing chains; existing deployments move by an operator action.
 
-## Changes in revision 31
+## Specification changes
 
-Revision 31 applies the minor findings of a verification pass over revision 30, which found nothing important or moderate.
+§4.7.6, §4.7.9, §4.7.10, §4.7.11, §6.2, §6.3.2, §6.3.3, §6.5, §6.6, §6.10, §7.2, §7.2.3, §7.3.1, §7.3.2, §7.3.5, §7.5.3, §7.6.2, §7.6.3, §8.1, §8.2, §8.4, §8.5, §8.6, §11, §13.4, §13.10, and §13.12. The change to §4.7.9 includes the exception to the empty-value convention for `PODIUM_CRYPTO_PROFILE`.
 
-- **TypeScript env-proxy rule.** While Node's environment-proxy mode is on, the SDK refuses `cnsa2` when any of the four proxy variables names an `https://` proxy, which covers plain-HTTP requests and the lowercase variables that Node reads first.
-- **Smaller.** The `content-pin` scope excludes keyless `podium sign`, which has no SHA-384 form; the remaining `content-pin` mentions and the Python opener row are aligned.
+Mirrored surfaces of `.claude/rules/spec-driven-development.md` that the change touches: the §6.10 error codes (`config.crypto_profile_violation`, `materialize.crypto_profile_violation`, and the new causes of existing codes listed under [Release obligations](#release-obligations)), each with a `// Matrix:` test. Each step edits the sections it builds.
 
-## Changes in revision 30
+## Documentation
 
-Revision 30 applies the minor findings of a verification pass over revision 29, which found nothing important or moderate.
+| Page or file | Reader | What changes |
+| :-- | :-- | :-- |
+| `docs/signing-and-attestation/registry/delivery-keys.md` | operator | ML-DSA-87 keys, `--algorithm`, the rotation to ML-DSA-87, record version 4, and the 0.8.0 key-length messages mapped to "upgrade this process" |
+| `docs/signing-and-attestation/consumers/deliveries.md`, `consumers/sdks.md` | user | record version 4, the runtime requirement for an ML-DSA-87 key, and the `cnsa2` SDK refusal rules |
+| `docs/signing-and-attestation/authors/` | author | P-384 and ML-DSA-87 author keys, the external signing flow, and retiring a P-256 signer |
+| `docs/reference/audit-events.md` and `pkg/audit/schema/audit-event.v2.schema.json` | operator | the v2 schema, the audit marker, `PODIUM_AUDIT_SCHEMA`, and the version-regression event |
+| `docs/reference/http-api.md`, `docs/reference/cli.md`, `docs/reference/error-codes.md` | user, operator | record version 4, the serving rule, the new codes, and the `podium sign` and `podium verify` behavior |
+| `docs/deployment/configuration.md`, `docs/deployment/modes/helm-chart.md` | operator | `PODIUM_CRYPTO_PROFILE`, `PODIUM_CRYPTO_EXCEPTIONS`, `PODIUM_AUDIT_SCHEMA`, `PODIUM_NOTIFICATION_SMTP_TLS`, and the chart values |
+| A new deployment page for the CNSA 2.0 profile (T1.11) | operator | the posture table, the recipes, the OpenSSL front end, `OPENSSL_CONF` for the SDKs, and the server configuration that selects `SecP384r1MLKEM1024` |
+| `docs/deployment/operations/upgrade-notes.md`, `CHANGELOG.md` | operator | the 0.9.0 notes in the structure of [Upgrade path](#upgrade-path) and the entries under [Release obligations](#release-obligations) |
+| `RELEASING.md`, `.claude/rules/release-process.md` | contributor | release signing (T1.10) and the rollback-floor and client-minimum exceptions |
 
-- **Corrections.** The write-up no longer says `podium verify` refuses an Ed25519 `sha384:` envelope; only `podium sign` refuses one. D4's admission sentence is replaced by the fact that no Podium path stores a `--content-hash` envelope.
-- **TypeScript env-proxy rule.** It defines how the mode is detected, falls back to `HTTP_PROXY` as Node does, and refuses per non-excepted TLS surface like the other SDK rules.
-- **Smaller.** The key-rotation item is advisory, covers a rotation to a new Ed25519 key while 0.8.0 consumers remain, and says the hazard ends when each consumer drops the old key; `content-pin` is named where `--content-hash sha256:` scripts meet `cnsa2`.
+## Tests
 
-## Changes in revision 29
+Each step adds the tests its items name, at the levels `.claude/rules/test-coverage.md` assigns, each citing the spec section it verifies:
 
-Revision 29 applies a verification pass over revision 28.
-
-- **`--content-hash` round trip.** D4's stored-row rule now covers stored rows and the `<artifact>` form only; the `--content-hash` forms sign and verify the value they are given under either key type, so a `sha256:` signature made under an ML-DSA-87 key verifies. Under `cnsa2` a `sha256:` value there needs `content-pin`.
-- **Process-wide transports.** The undetectable checks are replaced: the Python SDK uses its own opener under `cnsa2`, the TypeScript SDK refuses Node's environment-proxy mode with an `https://` proxy, and the documentation states that a `cnsa2` process installs no global dispatcher that changes TLS or proxies.
-- **Smaller.** The key-rotation instruction for 0.8.0 `sha384:` envelopes is its own checklist item; the offline-rewrite skew row names `--local` and `--audit-path`.
-
-## Changes in revision 28
-
-Revision 28 applies a verification pass over revision 27.
-
-- **`sha256:` under ML-DSA-87.** Revision 27 refused `podium sign --content-hash sha256:` under an ML-DSA-87 key, which would break the documented form on every new registry and after every rotation, and contradict an existing end-to-end test. The refusal is removed: the `--content-hash` form signs the value it is given, and the ML-DSA-87 artifact context separates it from a delivery signature. Only the Ed25519 `sha384:` refusal remains.
-- **Redirects.** Under `cnsa2` an `https` to `http` redirect is refused, and so is a cross-origin 307 or 308 for a request with a body. Process-wide transports (a global undici dispatcher, Node's environment-proxy mode with an `https://` proxy, and a Python opener installed process-wide) make the SDKs refuse `cnsa2`.
-- **Smaller.** The regression-only rule drops a command that does not exist. The Ed25519 checklist item splits into a `sha256:` move before the upgrade and an optional ML-DSA-87 move after it. T1.8 lists the SDK transport rules. A skew row covers a 0.8.0 registry whose file a 0.9.0 offline rewrite raised.
-
-## Changes in revision 27
-
-Revision 27 applies the minor findings of a full review of revision 26, in which all three angles reported no important or moderate finding.
-
-- **Redirects.** The SDKs drop credentials on any change of origin or scheme, apply the Fetch method rules, stop after 20 hops, and keep the original surface, under `cnsa2` only; caller-supplied fetch functions are refused there unless their surfaces are excepted; an `https://` proxy counts as TLS.
-- **Signing.** The Ed25519 `sha384:` refusal sits in the artifact-signature path, T1.5 owns it, and an operator whose 0.8.0 registry signed `sha384:` values supplied by another party rotates the key.
-- **Audit.** An offline rewrite with the v2 setting raises a registry that writes the file; a regression-only file verifies with a warning and appends no gap event; a test covers `sign-stored-rows` on a fresh store.
-- **Write-up.** The SDK table and recipe carry the redirect rule and `sigstore`; `--audit-path` reaches every shared-file passage; the Ed25519 checklist item moves to after the upgrade.
-
-## Changes in revision 26
-
-Revision 26 applies a full review of revision 25. The security and simplification angles were clean; the backward-compatibility angle had one moderate finding.
-
-- **Ed25519 over `sha384:`.** 0.8.0 lets `podium sign --content-hash sha384:` sign under an Ed25519 key, and release N refuses it, so the refusal is announced as a backward-incompatible change with a **Required:** item, and `podium verify` keeps verifying the envelopes 0.8.0 made, with a warning.
-- **SDK refusal.** T1.8 owns the refusal for both SDKs, with a test each; the refusal covers URLs learned at run time and redirects, which the SDKs follow themselves.
-- **Audit.** The marker joins whichever command writes the first floor record, `sign-stored-rows` included; a version regression is recognized after a restart by its event; pre-0.5.0 empty stores are named.
-- **Smaller.** The consumer recipe and shared-file guidance in the write-up match the SDK rule and every form of `PODIUM_AUDIT_SINK` that names the default file; **Required:** markers follow the definition; open question 9 cites D4.
-- **Not applied.** Carried count and wording nits from earlier rounds that change no rule are left for the editing pass of the spec-only commit.
-
-## Changes in revision 25
-
-Revision 25 applies a full review of revision 24. The simplification angle had no important or moderate finding; the security and backward-compatibility angles had moderate findings only in the TypeScript SDK's `cnsa2` TLS check.
-
-- **TypeScript SDK TLS.** Each of the last three reviews found a new hole in the per-connection check: a certificate API that can be read once, session resumption that hides the certificate, an issuer chain that Node assembles by name rather than by the signatures it verified, and a proxy setting that Node 22 does not expose consistently. Node's TLS API does not expose the verified chain, so the TypeScript SDK now refuses non-excepted TLS surfaces under `cnsa2`, as the Python SDK does, and per-connection CNSA TLS in the SDKs moves to Tier 3 (T3.4). T1.21 is removed. The user chose this on 2026-12-07.
-- **Audit.** The marker is written in the same transaction as the first `rollback-floor/` record, which on a fresh store is the `MigrateKeys` transaction; the empty-store test looks for any data-migration record, so an empty 0.7.0 store that upgrades directly stays v1; `sign-stored-rows` opens the store first. A version regression records one `audit.version_regressed` event, keeps checking the record, and lets a broken link take precedence. Sharing `~/.podium/audit.log` needs `PODIUM_AUDIT_SINK=default`, and 0.8.0 `podium admin retention` and `erase --local` are named. The audit mechanism moves from T2.4 into D4.
-- **Smaller.** Revision 24's decisions are recorded. A failing `sha384:` candidate's error is chosen deterministically. The serving rule, tombstone, and 0.0.0 rule reach the write-up and the changelog lists.
-
-## Changes in revision 24
-
-Revision 24 applies a full review of revision 23. The backward-compatibility and simplification angles were clean; the security angle had two moderate findings.
-
-- **TypeScript check.** It reads `getPeerCertificate(true)` only, because `getPeerX509Certificate()` can be read once per socket and returns no issuer chain; it runs on a reused keep-alive socket; the P-384 branch is gone; the proxy follows `https.globalAgent`; the SDK refuses `cnsa2` on runtimes other than Node.
-- **Shared audit files.** A 0.8.0 `podium-mcp` appending v1 after a new registry's v2 records is reported as a version regression, distinct from a broken link, and verification continues past it; upgrading such a `podium-mcp` with the registry is a **Required:** item. A `podium-mcp` set to v2 on a shared file moves the registry to v2, which is stated.
-- **Marker timing.** The marker is recorded with the first `rollback-floor/` record any command writes, so a refused start records none and a pre-start `sign-stored-rows` or `layer-keys migrate` does not make a new store look upgraded.
-- **Serving rule.** A release-N registry serves every request the version its key selects, whatever the request names, which covers reserved forms, repeated header lines, and out-of-range values; spec §11's record-version tests change with it, and scripts that read version 2 are a T2.5 compatibility note.
-- **Smaller.** The 0.0.0 rule applies to every minimum and needs only the TypeScript case. The lock value's prefix distinguishes `/1` from `/2`. T2.1's tier exception is stated. The tombstone change and the scripts that read version 2 get upgrade-note and changelog items, and the ML-DSA author runtime requirement joins the author procedure.
-
-## Changes in revision 23
-
-Revision 23 applies a full review of revision 22. No finding was important.
-
-- **Client floor.** A request that names no version receives the version the signing key selects, and T2.5 classifies the minimums and the end of version 2. The floor admits a release part of 0.0.0, so source-tree SDKs keep working. A 0.7.0 SDK with a program-set client name passes the floor and reports `content_hash_mismatch`, which the upgrade notes state. An operator minimum below 0.8.0 for `cli` or `sdk` is a **Required:** item. The spec-only commit rewords the spec and the T1.4 pull request the documentation.
-- **Audit.** The marker is decided when the store opens, before the audit stream, with an empty-store test that also requires no `rollback-floor/` record; a registry raised by its file records it; `migrate-to-standard` sets or clears it; rollback and restore behavior are stated. The v2 schema admits a 64-digit `prev_hash` that names a v1 record, and per-version schema checks replace the separate regression rule. `schema_version` is hashed, so a relabeling rewrite records a superseded head. `podium-mcp`'s v1 default is a named exception and logs no warning.
-- **`sha384:` pins** use the same candidate set as `sha256:` pins.
-- **TypeScript SDK.** The check allowlists key and signature-algorithm OIDs read from the certificate bytes, because Node 22.22 exposes no ML-DSA key type; it tests for a peer certificate to decide its timing; the agent uses a proxy only when the global `fetch` would; the SDK refuses `cnsa2` when `node:https` cannot load; each fetcher's surfaces are named.
-- **Smaller.** ML-DSA-87 author signers need the SDK runtime requirement. Only `podium-mcp` warns about a key set with both algorithms; `podium version` reports the profile. D6 drops a duplicate sentence and a duplicated row clause. The revision 22 decisions are recorded, superseded entries are marked, and open question 8 is closed.
-- **Not applied.** A single `timestamp` setting per side (T1.18) is declined, because a deployment can keep an operator-defined instance relaxed while `public-good` is strict. The Levels column of the exception table stays, because the exceptions to the general rule would otherwise need listing anyway.
-
-## Changes in revision 22
-
-Revision 22 applies a full review of revision 21.
-
-- **0.7.0 clients.** An ML-DSA-87 registry serves version 4 to every request, and a 0.7.0 client reads no record version, so it reported tampering. Release N stops serving version 2 and sets the built-in `cli` and `sdk` minimums to 0.8.0 as fixed release values, which closes open question 8. The 0.8.0 promise is reworded in the spec-only commit, where it also appears in §4.7.10, §7.2.3, and the HTTP reference.
-- **Audit.** The marker `audit-schema-2` lives in the deployment-marker table, is recorded before the first ingest on a store with no manifest row, only rises, is recorded by `PODIUM_AUDIT_SCHEMA=2` and `cnsa2`, and is copied by `migrate-to-standard`. `podium-mcp` writes v1 unless configured, so it no longer switches at upgrade. A writer raises its version to the record it chains from, the verifier compares each record with the one its `prev_hash` names, and a rewrite re-chains under the file's highest version. A shared file such as `~/.podium/audit.log` verifies when writers of different versions interleave.
-- **TypeScript SDK.** The agent honors proxies through `proxyEnv`; the check runs when the socket is assigned if the handshake is complete, which covers proxy tunnels where `secureConnect` never fires. Per-call fetchers are refused under `cnsa2` unless excepted. The agent is imported dynamically. One `OPENSSL_CONF` file gives both SDKs the CNSA group under `default`.
-- **SDK rules.** SDKs refuse `:cnsa1` on their TLS surfaces and ignore unknown names. The known-answer test and the self-test API are replaced by a capability check.
-- **Smaller.** `timestamp: required` is turned on after every replica runs release N. A failing candidate no longer blocks a `sha384:` pin that another version matches. Only the registry and `podium-mcp` log the posture table; JWKS warnings fire once per key ID; SSH agent keys warn at first use; *unanchored* is a listed state. The rollback-floor exception and the minimums exception are recorded for the release prep. The CNSA claim names the protocol-fixed MACs.
-
-## Changes in revision 21
-
-Revision 21 applies a full review of revision 20 from the security, backward-compatibility, and simplification angles.
-
-- **Client minimum dropped.** A built-in minimum that follows the signing key would refuse startup wherever an operator minimum is below it, could not be computed before the key loads, and would refuse source builds. Record version 4 alone gives 0.8.0 clients the upgrade notice, and the 0.8.0 promise about retired record versions is reworded on `main`. A registry with signing off serves version 3 unsigned.
-- **Audit chain per deployment.** The chart's default `stdout` destination has no file, so the file-based rule of revision 20 would have switched every chart install at upgrade. `PODIUM_AUDIT_SCHEMA` now sets the version, defaulting to `2` for a new deployment and `1` for an existing one through a marker in the store; `cnsa2` requires `2`. A later release makes v2 the default for every deployment. A verifier reports a version going backwards, and a rewrite's gap and closing records take the file's highest version.
-- **TLS.** A surface excepted at `:cnsa1` also offers P-384. The TypeScript SDK keeps the global `fetch` under `default`; under `cnsa2` its check runs on `secureConnect` and a caller's `fetcher` is refused unless excepted. The Entra statement depends on its leaf key type.
-- **Attestation.** `timestamp` joins the policy key only when `required`, the `public-good` setting is named, and a committed policy file with it breaks 0.8.0 teammates.
-- **Digests.** A `sha384:` pin resolves among versions the caller can see, a candidate that fails admission is refused with its error, and the cache leaves the spec. The re-sign planner reads bodies before checking an ML-DSA-87 envelope. The plan digest frames a fixed number of values per row.
-- **Process.** Spec-only commits and reviewed implementation pull requests replace the change-proposal pipeline. `RollbackFloor` stays 0.8.0. Issue #345 is cited for what it states, and whether 0.9.0 stops serving version 2 is an open question.
-- **Smaller.** D6 has three rows. The SDK surface names add `signing` and `content-pin`. JWKS warnings and the signed-entry-timestamp line move to the log. Client certificate keys join the curve warnings. An unanchored audit chain has its own posture label.
-
-## Changes in revision 20
-
-Revision 20 applies a convergence review of revisions 18 and 19. The security and simplification reviews found nothing important, and record version 4 held against the released code.
-
-- **Audit.** A new audit file is v2 and an existing file stays v1 until its operator starts a new one, because the registry and `podium-mcp` share `~/.podium/audit.log` across releases, a 0.8.0 writer appends v1 after v2, and a 0.8.0 retention pass rewrites v2 records with SHA-256. The rollback repoints the destination in the same change that starts 0.8.0. Tombstones are SHA-384 everywhere from release N, including the change-event log.
-- **Rotation.** Every consumer upgrades before the rotation, whatever its verification policy. While the signing key is ML-DSA-87, the built-in client minimum is release N, which keeps the 0.8.0 promise about retired record versions. Every version 3 rule applies to version 4, and the entity tag covers the served version.
-- **TLS groups.** Go sends key shares for `X25519MLKEM768` and `X25519`, so a server selects `SecP384r1MLKEM1024` only when it ranks the group in a tier of its own; the documentation gives that configuration. Node 22.22 bundles OpenSSL 3.5.4, so the TypeScript SDK's TLS work moves to Tier 1 (T1.21) and only Python stays in Tier 3.
-- **Digests.** The lock records `/2` where the accepted subject lists it. The `content_digest` column becomes an in-process cache. The plan digest uses the tag `/3`. `sha384:` pins and the lock change move to Tier 1 (T1.19, T1.20).
-- **Attestation.** `timestamp: required` joins the policy key, is implemented in both SDKs, acts as a floor across sources, and has a rollback row.
-- **Removed.** The webhook secret length check, the P-256 CA posture row and its open question, T3.3, the exit-status change of T1.5, raw ECDSA normalization in T1.6, and the Rekor row of the *by protocol* list.
-- **Smaller.** The CNSA 2.0 claim names its exceptions. Entra cannot reach `identity:cnsa1`. The `known_hosts` hash is HMAC-SHA1. Rollback rows for `sha384:` pins, `timestamp: required`, SMTP `required`, and ML-DSA-87 signatures read by 0.8.0. The #345 items state what the issue holds.
-
-## Changes in revision 19
-
-- **CNSA 2.0 by default for what Podium controls.** The audit chain moves to `audit-event.v2` for every deployment (T2.4, former T1.14), the lock `package_digest` moves to `/2` in release N (T2.3), and the erasure tombstone follows the record's schema version. Release N+1 is removed, because nothing remains for it.
-- **TLS groups.** Podium's own clients keep `SecP384r1MLKEM1024` in Go's default list under every profile, a test pins it, and the reference front end offers it. The SDKs' runtime group lists are recorded in T3.4.
-- **Sigstore.** The ecosystem row records the 2026-10-02 post-quantum announcement and cosign's ML-DSA-44 first step, and T3.5 accepts Sigstore post-quantum bundles under `cnsa2` only with ML-DSA-87.
-
-## Changes in revision 18
-
-Revision 18 applies three reviews made after the 0.8.0 release: a threat-model review after the December 2026 curve reports, a security and simplification review, and a backward-compatibility review. It also applies the open decisions of the review of revision 17.
-
-- **Record version 4.** 0.8.0 shipped the rule that a record version fixes its signature envelope, and the 0.8.0 SDKs refuse a delivery signature that is not 64 bytes. ML-DSA-87 delivery signatures therefore use version 4, served by a registry whose signing key is ML-DSA-87, so 0.8.0 consumers receive the upgrade notice instead of `signature_invalid` or a start refusal that suggests `never`. The lock floor stays 3.
-- **Rotation.** Consumers remove the Ed25519 key once every replica signs under the new key, without waiting for `sign-stored-rows`. Older consumers do not receive the key set. The statement that an Ed25519 forgery needs a quantum computer is removed. Rotation is offered, never forced under `default`, with a startup warning.
-- **Curve report.** ML-DSA-87 becomes the default for new keys in release N (T2.1). Author signers accept P-384 and ML-DSA-87 in release N, and the author procedure deletes the P-256 signer (T1.6). An instance option refuses a signed entry timestamp as a verified time (T1.18). The posture is logged under every profile with warnings for each use of a 256-bit curve (T1.17). Release signing adds a P-384 signature (T1.10). P-384 is not added as an interim algorithm for registry keys (D2).
-- **Stored rows.** Stored-row signatures follow the key, so no release rewrites stored values for SHA-384, `stored-rows` and the `podium verify` fallback are removed, and N+1 is no longer a migrating release. `sha384:` pins resolve through an index filled on demand and ship in release N.
-- **Audit.** SHA-384 links appear only under `cnsa2`, in `audit-event.v2` records, and a rewrite keeps each record's algorithm. The default audit switch (former T2.3) is removed.
-- **Profile.** Protocol-fixed hashes are reported *by protocol* from a closed list that names the Postgres password methods; `git-objects`, `webhook-receiver`, and `stored-rows` are removed. The `:cnsa1` level stays for TLS surfaces and `attestation`, with a definition that excludes TLS 1.2, SHA-256, and RSA leaves. The SSH CNSA 1.0 lists, `PS*`, and P-384 Sigstore instances (former T1.7) are removed. The registration-time check is removed. The posture has one state per surface, including *no cryptography* for unsigned producers. The SDKs refuse any TLS surface that is not excepted, and the TypeScript per-surface agents move to T3.4.
-- **Outbound policy.** Third-party transports are replaced only under `cnsa2`. One transport serves one surface. Postgres resolves through `pq.NewConfig`, including the service file. The static check covers more constructors.
-- **Shipped and stale.** T1.3, T1.13, the record negotiation, the lock floor refusal, the rollback floors, and both listed defects shipped in 0.8.0. T1.12 is already implemented. Release N is 0.9.0 with issue #345, so the `/2` rules are removed and registries upgrade first. The extension of `config.store_from_newer_release` is unnecessary.
-- **Smaller.** The context strings need no SPI change. `podium verify --self-test`, `<stem>.sha384`, and `--signature-format` are removed. The plan digest moves to SHA-384. The FIPS build moves to Tier 3. The SSH rows record x/crypto's ML-DSA keys. The rollback table gains the client minimum, the layer-verification setting, and cached records.
+- **Unit:** ML-DSA-87 and record version 4 vectors in `test/vectors` and the SDK vector suites (§4.7.9, §4.7.10); key-file parsing by length (§4.7.9); the stored-row digest rule (§13.4); the audit link and version-regression rules (§8.4); the client floor's 0.0.0 rule (§7.2.3); the posture states (§13.12).
+- **Integration:** the registry serving version 3 or 4 by its signing key, the entity tag, and a version 4 record with a substituted layer refused in Go, Python, and TypeScript (§4.7.10); the outbound policy package with one transport per surface, against TLS 1.2-only, X25519-only, and `SecP384r1MLKEM1024`-only servers (§13.12); `sha384:` pin resolution (§4.7.6); the audit marker on a fresh store, after `sign-stored-rows`, and after `migrate-to-standard` (§8.4).
+- **End-to-end:** key generation and rotation through the CLI, including `TestStandaloneCLI_SignAndVerifyWithTheGeneratedKey` under a generated ML-DSA-87 key; startup refusals under `cnsa2` with `config.crypto_profile_violation`; a 0.8.0 consumer refused with `materialize.record_version_unsupported`; the release test pinning the built-in minimums.
+- **SDK suites:** the capability check, the `cnsa2` refusal of non-excepted TLS URLs learned at run time or reached by redirect, and the redirect rules.
+- **Manual validation:** scenarios for the rotation to ML-DSA-87, enabling `cnsa2`, and switching an existing deployment's audit chain to v2, under `.claude/rules/manual-validation.md`.
