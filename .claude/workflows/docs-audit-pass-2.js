@@ -112,7 +112,7 @@ Do not report these. Report anything else you find of the same kind.
 
 The deployment tiers are Local, Single node, and Clustered. These must not appear: "filesystem mode", "standalone mode", "standard mode", "server mode" as a tier name, "skill pack", "Solo / filesystem", "Small team", "Organization". \`--standalone\` is a real flag and may be named.
 
-Never reference anything under \`proposals/\` or \`changes/\`, or use the word "proposal".
+Never reference anything under \`proposals/\` or \`changes/\`, or use the word "proposal", except on \`docs/about/governance.md\`, which describes the change process and the proposals archive.
 `
 
 const FINDINGS_SCHEMA = {

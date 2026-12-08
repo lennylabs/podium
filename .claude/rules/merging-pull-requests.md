@@ -23,8 +23,23 @@ Every pull request gets an adversarial review before `gh pr merge` runs. Run it 
 - The reviewer applies the *Review* section of [`manual-validation.md`](manual-validation.md): it decides whether the PR adds, modifies, or removes a user surface, checks the scenario work in `test/manual-validation.md` that the change needs, and runs the changed scenarios as that section describes. What that section lists as a finding is a finding.
 - Before the merge, each confirmed finding is either fixed, with the fix reviewed again, or explicitly accepted by the user.
 - Every commit pushed after the most recent review is reviewed before the merge as well. This includes a merge of the base branch into the PR's branch and a rebase onto it, whether or not Git reported a conflict, because a merge that Git completes on its own can still be wrong in ways CI does not test. The reviewer checks each resolution, which `git show --remerge-diff <sha>` prints for a merge commit and `git range-diff <old-base>..<old-head> <new-base>..<new-head>` shows for a rebase. The reviewer also compares what the base branch brought in since the reviewed head, `git diff <old-merge-base> <new-merge-base>`, against what the branch changes, including a helper or a rule added in a file the branch does not touch. Examples are a helper or a rule that the branch's new code must now use, a renumbered spec section that the branch cites, a check that a new path on the branch bypasses, and a release cut that moves the branch's `CHANGELOG.md` entry into a released section.
+- A commit needs no new review when its diff changes only these records and `python3 scripts/changes/changes.py check` and `board --check` pass on it: a step's `- status:` line moving from `Building` in the reviewed head to `Landed`, a change's `Status:` line moving to `Implemented`, `changes/BOARD.md`, and the moves and link rewrites that `changes.py archive` makes. The merger confirms this with `git diff -M --name-status <reviewed-head> <head>`, and reads each changed line, and each rename below 100% similarity, with `git diff -U0 -M <reviewed-head> <head>`. Any other edit under `changes/`, such as a move to `Building`, `Decided`, or `In progress`, a step moving to `Landed` from another status or to `Cancelled`, a change moving to `Cancelled`, an entry in `decisions.md`, a `ruled-ready` mark, design text, or a program, is reviewed like any other commit, and a merge of `main` into the branch is reviewed as the previous item states.
 - The review runs after CI is green or alongside CI.
 - The review's outcome, with its findings and how each was resolved, is recorded in the PR as a comment or in the PR description. A review of commits pushed after an earlier review is recorded the same way and names the commits it covered.
+
+## Pull requests that touch `changes/`
+
+`changes/BOARD.md` is generated from every change's records, so two pull requests that each regenerate it can merge cleanly and still leave it stale on `main`. Before merging a pull request whose diff touches `changes/`:
+
+1. Confirm that the branch contains the current `main`: `git fetch origin main` and `git merge-base --is-ancestor origin/main <head>`.
+2. When it does not, merge `origin/main` into the branch, regenerate the board with `python3 scripts/changes/changes.py board`, and resolve a conflict in `changes/BOARD.md` by regenerating it rather than editing it. Run `check` and `board --check`, commit, push, and wait for CI on the new head before merging.
+3. Repeat the check of step 1 immediately before `gh pr merge`, and merge only that head with `--match-head-commit`. `--match-head-commit` pins the pull request's own head and does not notice another pull request merging into `main`, so the repeated check is what catches one.
+
+CI runs `board --check` on every pull request, so a board left stale on `main` fails the next pull request's `changes` job until a pull request regenerates it.
+
+## Delete a branch once merged
+
+After a pull request merges, delete its remote branch with `git push origin --delete <branch>`, its local branch with `git branch -d <branch>`, and its worktree. Do not pass `--delete-branch` to `gh pr merge`, which deletes the local branch with `-D`. Use `-d` rather than `-D`: a branch that `-d` refuses is not fully merged, and its unique commits are accounted for before it is deleted. Remove a worktree only after `git status --short` in it shows nothing, as [`working-practices.md`](working-practices.md) states.
 
 ## When a squash is justified
 

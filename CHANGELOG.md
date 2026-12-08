@@ -12,7 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Documentation
 
-- **Change process for spec changes**: spec changes are recorded as change folders under `changes/` in place of proposals under `proposals/`, which stay as an archive. Each folder records a change's problem, decisions, steps, and reviews, and each step lands its spec edits, code, tests, and documentation through one pull request. See the [governance page](docs/about/governance.md#decision-making) and [`changes/README.md`](changes/README.md).
+- **Change process for spec changes**: spec changes are recorded as change folders under `changes/` in place of proposals under `proposals/`, which stay as an archive. Each folder records a change's problem, decisions, steps, and reviews, and each step lands its spec edits, code, tests, and documentation through one pull request. See the [governance page](docs/about/governance.md#decision-making) and [`changes/README.md`](https://github.com/lennylabs/podium/blob/main/changes/README.md).
 
 ## [0.8.0] - 2026-12-07
 
