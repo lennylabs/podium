@@ -83,8 +83,8 @@ which podium    # must print $PODIUM_BIN/podium
 otherwise. The block names the parent directory because `mktemp -d` on macOS
 ignores `TMPDIR`.
 
-The registry signs at ingest by default and generates its signing key on first
-run, and a standalone start bootstraps `~/.podium/sync.yaml`, so the block moves
+The registry signs at ingest by default and generates its signing key, an
+ML-DSA-87 key, on first run, and a standalone start bootstraps `~/.podium/sync.yaml`, so the block moves
 `HOME` into `$WORK` and names the key file there. `PODIUM_SIGN_KEY_PATH` also
 keeps a default-mode `podium serve` from being refused for a key that would sit
 outside the directory holding `$PODIUM_SQLITE_PATH`, and a `podium-mcp` in the
@@ -387,7 +387,7 @@ rm -rf "$WORK"
 | S177 | Background passes across three replicas: one store retention sweep per interval, one purge deferral per sweep, one outbox lag event per entry, and one purge | standard | backend-side (fails) | Qdrant (local) | Postgres (Docker), Qdrant (Docker) |
 | S179 | Change events reach subscribers on every replica, resume after a reconnect to another replica, and expire after the retention | standard | none | none | Postgres, Docker (`haproxy:3.0` image) |
 | S180 | A rotation from an Ed25519 key to ML-DSA-87 serves delivery record version 4 that every 0.9.0 consumer verifies, and a consumer that keeps only the Ed25519 key is refused | standalone | none | none | `jq`; Python 3.10+, Node.js 22.22.2+, 24.15.0+, or 26+, and package-index access for step 6; OpenSSL 3.5 or later for step 8 |
-| S181 | An ML-DSA-87 audit anchor key replaces the generated Ed25519 key, anchors the chain head under its context, verifies with OpenSSL, and is refused when it is also the registry signing key | standalone | none | none | `jq`, `xxd`; OpenSSL 3.5 or later for steps 4 and 5 |
+| S181 | A generated audit anchor key is ML-DSA-87, an ML-DSA-87 key replaces an Ed25519 anchor key, anchors the chain head under its context, verifies with OpenSSL, and is refused when it is also the registry signing key | standalone | none | none | `jq`, `xxd`; OpenSSL 3.5 or later for steps 5 and 6 |
 
 ---
 
@@ -7085,7 +7085,8 @@ done
 
    **Expect.** `cc delivery_record: fs=0 srv=delivery_record: 3` and the same
    line for `codex`: a server-source sync that writes an artifact from a
-   version 3 delivery record records the top-level `delivery_record: 3`, and a
+   version 3 or version 4 delivery record records the top-level
+   `delivery_record: 3`, and a
    target that only a filesystem source served records none, so the comparison
    leaves that member out. Then `LOCKS IDENTICAL cc` and `LOCKS IDENTICAL
    codex`. Each lock carries four entries in ascending `id` order, and both
@@ -7390,11 +7391,12 @@ one algorithm and read by another, which no in-process test constructs.
 
 **Goal.** Validate that a standalone registry and a `podium-mcp` consumer on
 the same machine sign and verify with no signing configuration at all: the
-registry signs by default, the bridge verifies under its `always` default, and
+registry signs by default under an ML-DSA-87 key it generates and serves
+delivery record version 4, the bridge verifies under its `always` default, and
 both resolve the same key file.
 
 **Covers.** §4.7.9 key resolution, the §6.2 consumer defaults, the §13.10
-signing default, the standalone bootstrap of `~/.podium/sync.yaml`, the
+signing default, the §13.12 algorithm of a generated key, the standalone bootstrap of `~/.podium/sync.yaml`, the
 §4.7.10 delivery check in server-source `podium sync` and the Python SDK, and
 §7.6.3.
 
@@ -7415,7 +7417,8 @@ in Python, for example because the batch entry omits `sensitivity`.
    ```
 
 2. Serve one artifact with no signing flag, read the bootstrapped `sync.yaml`,
-   and read the key file's mode.
+   read the key file's mode and the lengths of its lines, and read the record
+   version the registry serves to a request that names 3.
 
    ```bash
    podium artifact scaffold --type skill --description "First run skill" "$WORK/reg/first-run" > /dev/null
@@ -7425,11 +7428,20 @@ in Python, for example because the batch entry omits `sensitivity`.
    server_alive "$SRV" "$WORK/srv.log"
    cat "$HOME/.podium/sync.yaml"
    ls -l "$HOME/.podium/standalone/registry-signing.key"
+   awk '{print $1, length($2)}' "$HOME/.podium/standalone/registry-signing.key"
+   grep -c 'is an Ed25519 key' "$WORK/srv.log"
+   curl -s -H 'X-Podium-Delivery-Record: 3' "http://127.0.0.1:8165/v1/load_artifact?id=first-run" \
+     | python3 -c 'import sys,json; print("record", json.load(sys.stdin)["delivery_record"])'
    ```
 
    **Expect.** `sync.yaml` names the registry at `http://127.0.0.1:8165`, carries
    no `verify_signatures` key, and carries no `public:` or `private:` line. `ls
-   -l` reads `-rw-------`.
+   -l` reads `-rw-------`. `awk` prints `private: 44` and `public: 3456`: the
+   generated key is an ML-DSA-87 key, a 32-byte seed and a 2592-byte public
+   key. An Ed25519 key would print `private: 88` and `public: 44`. `grep -c`
+   prints `0`, because only an Ed25519 signing key draws the startup warning.
+   `record 4`: a registry whose key is ML-DSA-87 serves version 4 whatever
+   version the request names.
 
 3. Load the artifact through the bridge with no policy, provider, or key in
    its environment. The bridge reads `~/.podium/sync.yaml` from the account's
@@ -7488,7 +7500,10 @@ in Python, for example because the batch entry omits `sensitivity`.
 
    **Expect.** The first run prints `POLICY never`, `LOAD first-run`, and
    `BATCH ['ok', 'ok']`. The second prints `POLICY always`, `LOAD first-run`,
-   and `BATCH ['ok', 'ok']`. A `materialize.content_hash_mismatch` on a batch
+   and `BATCH ['ok', 'ok']`: the venv installs the newest `cryptography`, which
+   verifies the ML-DSA-87 key. Under a `cryptography` earlier than 48 the
+   second run instead raises `config.signature_provider_unavailable` naming
+   the requirement. A `materialize.content_hash_mismatch` on a batch
    entry only means the registry did not serve `sensitivity` on batch entries.
    A `materialize.signature_invalid` in the second run means the SDK's
    envelope verification disagrees with the registry's signing.
@@ -7989,7 +8004,8 @@ rather than on the text an operator reads.
    load_mcp "$OLD_KEY"
    ```
 
-   **Expect.** `generate` prints one base64 key and a
+   **Expect.** `generate` prints one base64 key of 3456 characters, the
+   ML-DSA-87 public key that `generate` writes without `--algorithm`, and a
    `key_id=<16 hex digits> role=signing` line, and the load prints `loaded`.
 
 3. Stop the registry, rotate the key file, and restart.
@@ -8005,7 +8021,9 @@ rather than on the text an operator reads.
 
    **Expect.** The rotate output's first line holds two comma-separated base64
    keys, the second of which is `$OLD_KEY`, followed by a `role=signing` line
-   and a `role=verify` line whose `key_id` matches step 2's. `grep -c` prints
+   and a `role=verify` line whose `key_id` matches step 2's. The new key is an
+   ML-DSA-87 key of 3456 characters, because `rotate` keeps the algorithm of
+   the key it replaces, and `rotate` writes no warning. `grep -c` prints
    `1`.
 
 4. Load through the bridge with the printed list, then with the old key alone.
@@ -8272,7 +8290,7 @@ The isolation block's `HOME` also keeps the kind cluster's kubeconfig under
    docker build -t podium-live:current "$REPO"
    docker build -t podium-live:v0.4.0 "$WORK/v040"
    go -C "$REPO" build -o "$WORK/podium" ./cmd/podium
-   "$WORK/podium" admin signing-key generate --key-file "$WORK/registry-signing.key"
+   "$WORK/podium" admin signing-key generate --key-file "$WORK/registry-signing.key" --algorithm ed25519
    kind create cluster --name podium-s76 --wait 180s
    kind load docker-image podium-live:current podium-live:v0.4.0 --name podium-s76
    arch="$(docker version --format '{{.Server.Arch}}')"
@@ -16215,11 +16233,11 @@ external service. The scenario binds 127.0.0.1:8620 for the registry and
 
 1. Run the isolation block from "Per-scenario isolation" above.
 
-2. Generate the signing key, scaffold skill `ops/rotate` with a bundled
-   script, and serve it.
+2. Generate an Ed25519 signing key, whose registry serves version 3,
+   scaffold skill `ops/rotate` with a bundled script, and serve it.
 
    ```bash
-   podium admin signing-key generate --key-file "$PODIUM_SIGN_KEY_PATH" > /dev/null
+   podium admin signing-key generate --key-file "$PODIUM_SIGN_KEY_PATH" --algorithm ed25519 > /dev/null
    KEY="$(awk '/^public:/{print $2}' "$PODIUM_SIGN_KEY_PATH")"
    podium artifact scaffold --type skill --description "Rotate the staging credentials safely" \
      "$WORK/reg/ops/rotate" > /dev/null
@@ -16486,12 +16504,14 @@ and `tsx`). No container. The scenario binds
 
    **Expect.** `True`, `pip exit=0`, and `npm exit=0`.
 
-2. Generate the signing key, scaffold skill `ops/rotate`, serve it, and
-   materialize it into a workspace target and a marketplace render target, so
-   both locks record the record version floor `delivery_record: 3`.
+2. Generate an Ed25519 signing key, whose registry serves version 3 and
+   which the SDKs verify on every runtime they declare, scaffold skill
+   `ops/rotate`, serve it, and materialize it into a workspace target and a
+   marketplace render target, so both locks record the record version floor
+   `delivery_record: 3`.
 
    ```bash
-   podium admin signing-key generate --key-file "$PODIUM_SIGN_KEY_PATH" > /dev/null
+   podium admin signing-key generate --key-file "$PODIUM_SIGN_KEY_PATH" --algorithm ed25519 > /dev/null
    KEY="$(awk '/^public:/{print $2}' "$PODIUM_SIGN_KEY_PATH")"
    podium artifact scaffold --type skill --description "Rotate the staging credentials safely" \
      "$WORK/reg/ops/rotate" > /dev/null
@@ -17668,8 +17688,8 @@ a signing setup, and this scenario does not exercise it.
    resolution answered another's load.
 
 4. Load `team/notes` as `bob`, which records `bob`'s revision mark at the
-   1.0.0 row's ingest time, and capture the registry's version 3 `latest`
-   body of 1.0.0. Record a `session_id` pin for `alice` at 1.0.0.
+   1.0.0 row's ingest time, and capture the registry's `latest` body of
+   1.0.0. Record a `session_id` pin for `alice` at 1.0.0.
 
    ```bash
    printf 'bob latest: '; load "$BOB" always-revalidate team/notes
@@ -17682,8 +17702,9 @@ a signing setup, and this scenario does not exercise it.
    ```
 
    **Expect.** `bob latest: loaded 1.0.0`. The body line prints `1.0.0
-   sha384: <time>`, a version 3 record whose ingest time is an RFC 3339 UTC
-   timestamp. `alice session s-1: 1.0.0`.
+   sha384: <time>`, a version 4 record, which the registry's generated
+   ML-DSA-87 key selects whatever version the request names, whose ingest
+   time is an RFC 3339 UTC timestamp. `alice session s-1: 1.0.0`.
 
 5. Publish 2.0.0 and reingest `shared` as `alice`. Load `team/notes` with
    the session `alice` pinned, as `bob` with the same `session_id`, and as
@@ -19755,10 +19776,12 @@ warnings under an older Node.
 
    **Expect.** No output.
 
-4. Start the registry, register both layers, and ingest them.
+4. Write an Ed25519 registry key, which both SDKs verify on every runtime
+   they declare, start the registry, register both layers, and ingest them.
 
    ```bash
    export PODIUM_ATTESTATION_TRUSTED_ROOT_FILE="$PODIUM_REPO/pkg/sign/embedded/public-good.trusted_root.json"
+   podium admin signing-key generate --key-file "$PODIUM_SIGN_KEY_PATH" --algorithm ed25519 > /dev/null
    podium serve --standalone --no-embeddings --bind 127.0.0.1:8648 > "$WORK/srv.log" 2>&1 & SRV=$!
    curl -s --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:8648/healthz
    server_alive "$SRV" "$WORK/srv.log"
@@ -25616,7 +25639,7 @@ checks of a window, and the host-load caveat are as S169 states them.
    kc apply --server-side -f "$WORK/backing.yaml"
    kc rollout status deployment/pg deployment/minio deployment/gitd --timeout=5m
    mc_run 'mc mb -p m/podium'
-   podium admin signing-key generate --key-file "$WORK/argo-signing.key"
+   podium admin signing-key generate --key-file "$WORK/argo-signing.key" --algorithm ed25519
    kc create secret generic podium-signing-key --from-file=registry-signing.key="$WORK/argo-signing.key"
    kc create secret generic podium-secrets \
      --from-literal=PODIUM_POSTGRES_DSN="postgres://podium:podium@pg:5432/podium?sslmode=disable" \
@@ -28227,7 +28250,7 @@ skipped when it is older.
    bridge under that key.
 
    ```bash
-   podium admin signing-key generate --key-file "$PODIUM_SIGN_KEY_PATH"
+   podium admin signing-key generate --key-file "$PODIUM_SIGN_KEY_PATH" --algorithm ed25519
    OLD_KEY="$(awk '/^public:/{print $2}' "$PODIUM_SIGN_KEY_PATH")"
    podium artifact scaffold --type skill --description "Rotation skill" "$WORK/reg/rotated" > /dev/null
    serve() { podium serve --standalone --no-embeddings --layer-path "$WORK/reg" \
@@ -28402,11 +28425,11 @@ skipped when it is older.
 
 ---
 
-## S181: An ML-DSA-87 audit anchor key replaces the generated Ed25519 key, anchors the chain head under its context, verifies with OpenSSL, and is refused when it is also the registry signing key
+## S181: A generated audit anchor key is ML-DSA-87, an ML-DSA-87 key replaces an Ed25519 anchor key, anchors the chain head under its context, verifies with OpenSSL, and is refused when it is also the registry signing key
 
-**Goal.** Validate the audit anchor key under both algorithms: the Ed25519 key
-the registry generates when anchoring starts with no key file, the documented
-replacement with `podium admin signing-key generate --algorithm ml-dsa-87` at a
+**Goal.** Validate the audit anchor key under both algorithms: the ML-DSA-87
+key the registry generates when anchoring starts with no key file, an Ed25519
+key written with `--algorithm ed25519`, the documented replacement with `podium admin signing-key generate --algorithm ml-dsa-87` at a
 new path, the anchors the registry then signs, an auditor's OpenSSL check of an
 ML-DSA-87 anchor under the context `podium/audit-anchor/v1` and of an Ed25519
 anchor with no context, and the shared-key refusal for an ML-DSA-87 key.
@@ -28419,7 +28442,7 @@ anchor with no context, and the shared-key refusal for an ML-DSA-87 key.
 commands against a real audit file. The automated suite runs those commands
 only where OpenSSL 3.5 or later is installed.
 
-**Prerequisites.** `jq` and `xxd`. Steps 4 and 5 need OpenSSL 3.5 or later on
+**Prerequisites.** `jq` and `xxd`. Steps 5 and 6 need OpenSSL 3.5 or later on
 `PATH` (`openssl version`); record them as skipped when it is older.
 
 **Steps.**
@@ -28431,7 +28454,7 @@ only where OpenSSL 3.5 or later is installed.
 
    ```bash
    export PODIUM_AUDIT_ANCHOR_INTERVAL_SECONDS=2
-   export PODIUM_AUDIT_SIGNING_KEY_PATH="$WORK/audit-ed25519.key"
+   export PODIUM_AUDIT_SIGNING_KEY_PATH="$WORK/audit-generated.key"
    podium artifact scaffold --type skill --description "Anchored skill" "$WORK/reg/anchored" > /dev/null
    serve() { podium serve --standalone --no-embeddings --layer-path "$WORK/reg" \
        --bind 127.0.0.1:8181 > "$WORK/srv$1.log" 2>&1 & SRV=$!
@@ -28449,12 +28472,31 @@ only where OpenSSL 3.5 or later is installed.
    stop
    ```
 
-   **Expect.** `awk` prints `88` and `44`: the generated key file holds a
-   64-byte Ed25519 private key and a 32-byte public key. `anchors` prints a
-   number of 1 or more, and `jq` prints `64`, the digit count of the anchored
-   head.
+   **Expect.** `awk` prints `44` and `3456`: the generated key file holds the
+   32-byte seed and the 2592-byte public key of an ML-DSA-87 key. `anchors`
+   prints a number of 1 or more, and `jq` prints `64`, the digit count of the
+   anchored head.
 
-3. Replace the anchor key with an ML-DSA-87 key at a new path, as the
+3. Write an Ed25519 anchor key at a new path with `--algorithm ed25519`, as
+   a deployment that needs one does before anchoring first runs, restart, and
+   make another audited request.
+
+   ```bash
+   podium admin signing-key generate --algorithm ed25519 --key-file "$WORK/audit-ed25519.key" > /dev/null; echo "exit=$?"
+   export PODIUM_AUDIT_SIGNING_KEY_PATH="$WORK/audit-ed25519.key"
+   awk '/^private:/{print length($2)} /^public:/{print length($2)}' "$PODIUM_AUDIT_SIGNING_KEY_PATH"
+   BEFORE="$(anchors)"
+   serve 1b
+   curl -s -o /dev/null "http://127.0.0.1:8181/v1/search_artifacts?query=anchored"
+   wait_anchor "$BEFORE"
+   echo "anchors before=$BEFORE after=$(anchors)"
+   stop
+   ```
+
+   **Expect.** `exit=0`, then `awk` prints `88` and `44`: a 64-byte Ed25519
+   private key and a 32-byte public key. The anchor count rises.
+
+4. Replace the anchor key with an ML-DSA-87 key at a new path, as the
    documentation describes, restart, and make another audited request.
 
    ```bash
@@ -28482,7 +28524,7 @@ only where OpenSSL 3.5 or later is installed.
    prints `0`, and `shasum -c` prints `OK`: the registry signs with the key
    file as written and does not rewrite it.
 
-4. Check the last anchor with OpenSSL as an auditor does, under the anchor
+5. Check the last anchor with OpenSSL as an auditor does, under the anchor
    context and under another purpose's context. Skip this step when
    `openssl version` reports a release older than 3.5.
 
@@ -28506,7 +28548,7 @@ only where OpenSSL 3.5 or later is installed.
    and an ML-DSA-87 signature. The first `pkeyutl` prints `Signature Verified
    Successfully`. The second prints `Signature Verification Failure`.
 
-5. Check an anchor of the Ed25519 period with the previous public key and no
+6. Check an anchor of the Ed25519 period with the previous public key and no
    context string. Skip this step when `openssl version` reports a release
    older than 3.5.
 
@@ -28525,10 +28567,10 @@ only where OpenSSL 3.5 or later is installed.
 
    **Expect.** `pkeyutl` prints `Signature Verified Successfully`.
 
-6. Make the ML-DSA-87 anchor key the registry signing key as well, and start.
+7. Make the ML-DSA-87 anchor key the registry signing key as well, and start.
 
    ```bash
-   mv "$PODIUM_SIGN_KEY_PATH" "$WORK/registry-ed25519.key"
+   mv "$PODIUM_SIGN_KEY_PATH" "$WORK/registry-original.key"
    cp "$PODIUM_AUDIT_SIGNING_KEY_PATH" "$PODIUM_SIGN_KEY_PATH"
    KEY_ID="$(sed -n 2p "$WORK/generate.out" | sed 's/^key_id=\([^ ]*\).*/\1/')"
    podium serve --standalone --no-embeddings --layer-path "$WORK/reg" \
