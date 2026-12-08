@@ -10,15 +10,15 @@ All new code aligns to the spec. Every behavior in `pkg/`, `cmd/`, `internal/`, 
 
 - Implement what the spec says. When the code and the spec disagree, the spec is right and the code is the defect, unless the spec itself is wrong (see below).
 - Cite the spec on spec-derived logic with `// Spec: §X.Y`, and cite a matrix cell with `// Matrix: §X.Y (<cell>)`. Both are machine-checked: `speccov-drift` maps tests to the sections they verify through the first, and `matrix-audit` maps them to matrix cells through the second. Cite by section number and never by line number, because line numbers shift.
-- Do not edit `spec/` to match code you want to write. Spec changes go through the pipeline below.
+- Do not edit `spec/` to match code you want to write. Spec changes follow the procedure below.
 
 ## When the spec is silent, wrong, or contradictory
 
-Change the spec first, through the proposal pipeline, then write the code:
+Change the spec first, then write the code:
 
-1. `change-proposal` writes and adversarially converges a proposal under `proposals/` that stages the spec edits.
-2. A human approves it by setting the proposal's status to `Approved`.
-3. `implement-proposal` lands the staged edits in `spec/`, verifies them, commits them on their own, and then implements the code against the now-current spec.
+1. Edit `spec/` in a commit that touches only `spec/`. The commit message names the sections it changes and the reason.
+2. Verify the edit before writing code: the changed sections agree with the sections that cite them and with the §6.10 error codes and the matrices they touch, and `make speccov-drift` passes.
+3. Implement the code against the committed spec in later commits of the same pull request. The adversarial review before the merge covers the spec commit.
 
 Never let code lead the spec. A spec change lands and is verified before the code that depends on it is written.
 
@@ -49,11 +49,11 @@ Verify direction in the code rather than from memory, and change both sides in t
 ## Where this rule applies
 
 - All Go under `pkg/`, `cmd/`, and `internal/`, the SDKs under `sdks/`, and the tests under `test/`.
-- It governs the proposal pipeline skills, `change-proposal` and `implement-proposal`, which exist to keep the code and the spec in lockstep.
+- Every change to `spec/`.
 
 ## How to apply when implementing a change
 
-1. Find the spec section the change implements. When none exists, or the existing one is wrong, stop and take it through the proposal pipeline before writing code.
+1. Find the spec section the change implements. When none exists, or the existing one is wrong, stop and change the spec as described above before writing code.
 2. Land and verify any spec change first, then implement the code against the committed spec.
 3. Write the tests that encode the spec's behavior at every level the change reaches, with the `// Spec:` annotation, and run them to green.
 4. Cite the spec section in the code and in the tests.

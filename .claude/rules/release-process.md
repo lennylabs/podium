@@ -22,7 +22,7 @@ Podium follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) (`MAJO
 
 ## Before a MINOR or MAJOR release
 
-Re-verify the product comparison in spec §1.5 and in `docs/getting-started/why-podium.md` before the prep PR of a MINOR or MAJOR release. Check each listed product's name, availability, and stated capabilities against its current public documentation, and look for new products in the categories the comparison covers. §1.5 is spec text, so a correction goes through the proposal pipeline and merges before the prep PR, and it updates the "current as of" date on the Why Podium page. A check that finds nothing stale is recorded in the prep PR description. A PATCH release skips this step.
+Re-verify the product comparison in spec §1.5 and in `docs/getting-started/why-podium.md` before the prep PR of a MINOR or MAJOR release. Check each listed product's name, availability, and stated capabilities against its current public documentation, and look for new products in the categories the comparison covers. §1.5 is spec text, so a correction lands as a spec-only commit under [`spec-driven-development.md`](spec-driven-development.md) and merges before the prep PR, and it updates the "current as of" date on the Why Podium page. A check that finds nothing stale is recorded in the prep PR description. A PATCH release skips this step.
 
 ## Before every release
 
