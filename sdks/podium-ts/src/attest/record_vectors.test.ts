@@ -95,6 +95,7 @@ describe("request binding vectors (§4.7.11)", () => {
             id: c.served_id,
             version: c.served_version,
             contentHash: c.served_content_hash,
+            contentDigest: c.served_content_digest,
             recordVersion: c.served_record_version,
             layer: c.served_layer,
           },

@@ -33,9 +33,13 @@ export interface CheckedRecord {
   resources: Map<string, string>;
   // record_version is the §4.7.10 record version, absent read as 2, and
   // layer the layer a version 3 or version 4 record frames; the request binding reads
-  // both.
+  // both. content_digest and resource_digests are the content digest and the
+  // resource content digests such a record frames, which the request binding
+  // of a sha384: pin and the /2 package digest read.
   record_version?: number;
   layer?: string;
+  content_digest?: string;
+  resource_digests?: Map<string, string>;
 }
 
 export function bytesOf(v: string | Uint8Array): Uint8Array {

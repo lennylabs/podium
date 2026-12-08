@@ -73,3 +73,37 @@ func TestPin_ContentHashLowercasesTheDigits(t *testing.T) {
 		}
 	}
 }
+
+// Spec: §4.2, §4.7.6 — a sha384: pin carries 96 hexadecimal digits in either
+// case and parses as a content-digest pin with its digits as written; its
+// ContentDigest and CanonicalPin forms carry them in lowercase. A digit count
+// other than 96, a non-hex digit, and a sha256: pin of 96 digits are refused.
+func TestParsePin_ContentDigest(t *testing.T) {
+	t.Parallel()
+	digits := strings.Repeat("AB", 48)
+	pin, err := ParsePin("sha384:" + digits)
+	if err != nil {
+		t.Fatalf("ParsePin(sha384:): %v", err)
+	}
+	want := "sha384:" + strings.Repeat("ab", 48)
+	if pin.Kind != PinContentDigest || pin.Hash != digits || pin.ContentDigest() != want {
+		t.Errorf("pin = %+v, ContentDigest %q; want PinContentDigest with %q", pin, pin.ContentDigest(), want)
+	}
+	if got := CanonicalPin("sha384:" + digits); got != want {
+		t.Errorf("CanonicalPin = %q, want %q", got, want)
+	}
+	for _, bad := range []string{
+		"sha384:" + strings.Repeat("a", 64),
+		"sha384:" + strings.Repeat("a", 97),
+		"sha384:" + strings.Repeat("g", 96),
+		"sha256:" + strings.Repeat("a", 96),
+	} {
+		if _, err := ParsePin(bad); !errors.Is(err, ErrInvalidPin) {
+			t.Errorf("ParsePin(%q) = %v, want ErrInvalidPin", bad[:10], err)
+		}
+	}
+	ref, err := ParseReference("finance/pay@layer:team@sha384:" + digits)
+	if err != nil || ref.Pin != "sha384:"+digits || ref.Layer != "team" {
+		t.Errorf("ParseReference = %+v, %v", ref, err)
+	}
+}

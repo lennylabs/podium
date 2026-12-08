@@ -958,11 +958,11 @@ func (r *resolutionCache) resolveCopy(id, version, layerRef string, now time.Tim
 }
 
 // immutablePin reports whether a pin names one version of a copy for good:
-// an exact version, a registry-assigned version, or a content hash. A range
-// pin resolves afresh as the copy gains versions.
+// an exact version, a registry-assigned version, or a content hash or content
+// digest. A range pin resolves afresh as the copy gains versions.
 func immutablePin(pin string) bool {
 	p, err := version.ParsePin(pin)
-	return err == nil && (p.Kind == version.PinExact || p.Kind == version.PinContentHash)
+	return err == nil && (p.Kind == version.PinExact || p.Kind == version.PinContentHash || p.Kind == version.PinContentDigest)
 }
 
 // Len returns the number of cached resolution keys, surfaced as the §13.9

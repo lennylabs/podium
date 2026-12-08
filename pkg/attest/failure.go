@@ -27,6 +27,7 @@ const (
 	ConstraintID              = "id"
 	ConstraintVersion         = "version"
 	ConstraintContentHash     = "content_hash"
+	ConstraintContentDigest   = "content_digest"
 	ConstraintDeliveryRecord  = "delivery_record"
 	ConstraintLayer           = "layer"
 	ConstraintBatchEntry      = "batch_entry"

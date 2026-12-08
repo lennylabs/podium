@@ -36,10 +36,14 @@ const (
 	PinMajor
 	PinContentHash
 	PinLatest
+	// PinContentDigest is a sha384: pin, which selects by the §4.7.10
+	// content digest.
+	PinContentDigest
 )
 
 // Pin is a parsed reference. Major / Minor / Patch are populated when
-// applicable; Hash is the sha256 hex content hash for PinContentHash. Auto
+// applicable; Hash is the hex digits of a content pin as written: 64 for a
+// PinContentHash and 96 for a PinContentDigest. Auto
 // marks the registry-assigned 0.0.0-auto.<N> form of a PinExact, and AutoN
 // carries its N.
 type Pin struct {
@@ -59,6 +63,7 @@ type Pin struct {
 //	"1.2.x"         -> PinMinor
 //	"1.x"           -> PinMajor
 //	"sha256:<hex>"  -> PinContentHash
+//	"sha384:<hex>"  -> PinContentDigest
 //	"0.0.0-auto.N"  -> PinExact (registry-assigned)
 //
 // The registry-assigned form is the only suffix accepted. Every other
@@ -73,20 +78,11 @@ func ParsePin(s string) (Pin, error) {
 	if n, ok := manifest.IsAutoVersion(s); ok {
 		return Pin{Kind: PinExact, Auto: true, AutoN: n}, nil
 	}
-	if strings.HasPrefix(s, "sha256:") {
-		hash := strings.TrimPrefix(s, "sha256:")
-		if len(hash) != 64 {
-			return Pin{}, fmt.Errorf("%w: sha256 must be 64 hex chars", ErrInvalidPin)
-		}
-		for i := 0; i < len(hash); i++ {
-			c := hash[i]
-			isHex := (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
-			if !isHex {
-				return Pin{}, fmt.Errorf("%w: sha256 must be hex; non-hex %q at offset %d",
-					ErrInvalidPin, c, i)
-			}
-		}
-		return Pin{Kind: PinContentHash, Hash: hash}, nil
+	if hash, ok := strings.CutPrefix(s, "sha256:"); ok {
+		return contentPin(PinContentHash, "sha256", hash, 64)
+	}
+	if hash, ok := strings.CutPrefix(s, "sha384:"); ok {
+		return contentPin(PinContentDigest, "sha384", hash, 96)
 	}
 	parts := strings.Split(s, ".")
 	switch len(parts) {
@@ -121,6 +117,33 @@ func ParsePin(s string) (Pin, error) {
 	return Pin{}, fmt.Errorf("%w: %q", ErrInvalidPin, s)
 }
 
+// contentPin parses the digits of a content pin of kind, which carry n
+// hexadecimal digits in either case.
+//
+// Spec: §4.2, §4.7.6
+func contentPin(kind PinKind, tag, hash string, n int) (Pin, error) {
+	if len(hash) != n {
+		return Pin{}, fmt.Errorf("%w: %s must be %d hex chars", ErrInvalidPin, tag, n)
+	}
+	for i := 0; i < len(hash); i++ {
+		c := hash[i]
+		isHex := (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+		if !isHex {
+			return Pin{}, fmt.Errorf("%w: %s must be hex; non-hex %q at offset %d",
+				ErrInvalidPin, tag, c, i)
+		}
+	}
+	return Pin{Kind: kind, Hash: hash}, nil
+}
+
+// ContentDigest returns the §4.7.10 content digest a sha384: pin selects:
+// "sha384:" followed by the pin's digits in lowercase.
+//
+// Spec: §4.7.6
+func (p Pin) ContentDigest() string {
+	return "sha384:" + strings.ToLower(p.Hash)
+}
+
 // ContentHash returns the stored content_hash form a content pin selects:
 // "sha256:" followed by the pin's digits in lowercase. ParsePin keeps the
 // digits as written, so a pin in uppercase compares with a stored hash only
@@ -138,14 +161,20 @@ func (p Pin) ContentHash() string {
 // Spec: §4.7.6
 func CanonicalPin(s string) string {
 	p, err := ParsePin(s)
-	if err != nil || p.Kind != PinContentHash {
+	switch {
+	case err != nil:
 		return s
+	case p.Kind == PinContentHash:
+		return p.ContentHash()
+	case p.Kind == PinContentDigest:
+		return p.ContentDigest()
 	}
-	return p.ContentHash()
+	return s
 }
 
 // StripPin returns the canonical ID portion of a §4.7.6 reference by
-// dropping a trailing @<semver>, @<semver>.x, or @sha256:<hash> pin. It cuts
+// dropping a trailing @<semver>, @<semver>.x, @sha256:<hash>, or
+// @sha384:<hash> pin. It cuts
 // at the first "@" because canonical-ID segments cannot contain "@"
 // (filesystem.ValidateCanonicalID), so the pin always begins there.
 //

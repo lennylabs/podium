@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -83,6 +84,7 @@ type requestBindingVector struct {
 	ServedID                 string `json:"served_id"`
 	ServedVersion            string `json:"served_version"`
 	ServedContentHash        string `json:"served_content_hash"`
+	ServedContentDigest      string `json:"served_content_digest,omitempty"`
 	ServedRecordVersion      int    `json:"served_record_version"`
 	ServedLayer              string `json:"served_layer"`
 	Constraint               string `json:"constraint"`
@@ -223,6 +225,7 @@ func wellFormedVectors(t *testing.T) []wellFormedVector {
 func requestBindingVectors(t *testing.T) []requestBindingVector {
 	t.Helper()
 	const h = "sha256:00000000000000000000000000000000000000000000000000000000000000ab"
+	d := "sha384:" + strings.Repeat("0", 94) + "ab"
 	cases := []requestBindingVector{
 		{Name: "other id under latest", RequestedID: "finance/close-books", ServedID: "personal/x", ServedVersion: "1.0.0"},
 		{Name: "latest any version", RequestedID: "a", ServedID: "a", ServedVersion: "7.0.0"},
@@ -243,6 +246,14 @@ func requestBindingVectors(t *testing.T) []requestBindingVector {
 		{Name: "content pin other", RequestedID: "a", Pin: "sha256:00000000000000000000000000000000000000000000000000000000000000ac", ServedID: "a", ServedVersion: "1.0.0", ServedContentHash: h},
 		{Name: "invalid pin", RequestedID: "a", Pin: "1.2", ServedID: "a", ServedVersion: "1.2.0"},
 		{Name: "prerelease pin", RequestedID: "a", Pin: "1.2.3-rc.1", ServedID: "a", ServedVersion: "1.2.3-rc.1"},
+		// Spec: §4.7.11 (Request binding) — a sha384: pin binds the content
+		// digest of a version 3 or version 4 record.
+		{Name: "content digest pin uppercase", RequestedID: "a", Pin: "sha384:" + strings.Repeat("0", 94) + "AB", ServedID: "a", ServedVersion: "1.0.0", ServedContentHash: h, ServedContentDigest: d, ServedRecordVersion: version.DeliveryRecordV3},
+		{Name: "content digest pin version 4", RequestedID: "a", Pin: d, ServedID: "a", ServedVersion: "1.0.0", ServedContentHash: h, ServedContentDigest: d, ServedRecordVersion: version.DeliveryRecordV4},
+		{Name: "content digest pin other", RequestedID: "a", Pin: "sha384:" + strings.Repeat("0", 94) + "ac", ServedID: "a", ServedVersion: "1.0.0", ServedContentHash: h, ServedContentDigest: d, ServedRecordVersion: version.DeliveryRecordV3},
+		{Name: "content digest pin absent", RequestedID: "a", Pin: d, ServedID: "a", ServedVersion: "1.0.0", ServedContentHash: h, ServedRecordVersion: version.DeliveryRecordV3},
+		{Name: "content digest pin version 2", RequestedID: "a", Pin: d, ServedID: "a", ServedVersion: "1.0.0", ServedContentHash: h, ServedContentDigest: d},
+		{Name: "content digest pin short", RequestedID: "a", Pin: "sha384:" + strings.Repeat("0", 62) + "ab", ServedID: "a", ServedVersion: "1.0.0", ServedContentHash: h, ServedContentDigest: d, ServedRecordVersion: version.DeliveryRecordV3},
 	}
 	cases = append(cases, layerBindingVectors()...)
 	for i, c := range cases {
@@ -252,7 +263,7 @@ func requestBindingVectors(t *testing.T) []requestBindingVector {
 		err := attest.BindRequest(attest.Request{ID: c.RequestedID, Pin: c.Pin, Layer: c.Layer,
 			RequireLayerVerification: c.RequireLayerVerification},
 			version.DeliveryRecord{ID: c.ServedID, Version: c.ServedVersion, ContentHash: c.ServedContentHash,
-				RecordVersion: cases[i].ServedRecordVersion, Layer: c.ServedLayer})
+				ContentDigest: c.ServedContentDigest, RecordVersion: cases[i].ServedRecordVersion, Layer: c.ServedLayer})
 		_, cases[i].Constraint = failureParts(t, err)
 	}
 	return cases

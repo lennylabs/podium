@@ -207,6 +207,16 @@ func bindPin(pin string, rec version.DeliveryRecord) error {
 			return fail(CodeRequestMismatch, ConstraintContentHash, "the served content hash differs from the content pin", nil)
 		}
 		return nil
+	case version.PinContentDigest:
+		// Spec: §4.7.11 (Request binding) — a version 2 record frames no
+		// content digest, so it answers no sha384: pin.
+		if !version.FramesLayer(rec.RecordVersion) {
+			return fail(CodeRequestMismatch, ConstraintContentDigest, "a sha384: content pin needs a delivery record of version 3 or later, and the registry served a version 2 record, which carries no content digest", nil)
+		}
+		if rec.ContentDigest != p.ContentDigest() {
+			return fail(CodeRequestMismatch, ConstraintContentDigest, "the served content digest differs from the content pin", nil)
+		}
+		return nil
 	case version.PinExact:
 		if p.Auto {
 			if rec.Version != pin {

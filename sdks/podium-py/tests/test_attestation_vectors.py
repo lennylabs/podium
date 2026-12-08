@@ -108,6 +108,7 @@ def test_request_binding(case):
         "id": case["served_id"],
         "version": case["served_version"],
         "content_hash": case["served_content_hash"],
+        "content_digest": case.get("served_content_digest", ""),
         "record_version": case["served_record_version"],
         "layer": case["served_layer"],
     }

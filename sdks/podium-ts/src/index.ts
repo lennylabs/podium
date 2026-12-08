@@ -1429,6 +1429,8 @@ function checkedRecordOf(rec: ParsedLoad["served"]["record"]): CheckedRecord {
     resources: rec.resources,
     record_version: rec.record_version,
     layer: rec.layer,
+    content_digest: rec.content_digest,
+    resource_digests: rec.resource_digests,
   };
 }
 
@@ -2400,6 +2402,7 @@ export class Client {
           id: recordText(rec.id),
           version: recordText(rec.version),
           contentHash: recordText(rec.content_hash),
+          contentDigest: rec.content_digest,
           recordVersion: rec.record_version,
           layer: rec.layer,
         };

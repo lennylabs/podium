@@ -154,6 +154,7 @@ export class Checker {
       id: d.record.id,
       version: d.record.version,
       contentHash: d.record.content_hash,
+      contentDigest: d.record.content_digest,
       recordVersion: d.record.record_version,
       layer: d.record.layer,
     });

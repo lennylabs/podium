@@ -169,6 +169,7 @@ export function checkRecordPaths(paths: Iterable<string>): void {
 export type Pin =
   | { kind: "latest" }
   | { kind: "content"; hash: string }
+  | { kind: "digest"; hash: string }
   | { kind: "auto"; value: string }
   | { kind: "exact" | "minor" | "major"; numbers: bigint[] };
 
@@ -196,15 +197,20 @@ export function isSemver(v: string): boolean {
 }
 
 // parsePin reads a pin as the registry's pin parser reads it, and returns
-// undefined for a pin that names no version a registry can serve.
+// undefined for a pin that names no version a registry can serve. A sha256:
+// pin is a content pin and a sha384: pin a content-digest pin.
 //
-// Spec: §4.7.6
+// Spec: §4.2, §4.7.6
 export function parsePin(s: string): Pin | undefined {
   if (s === "") return { kind: "latest" };
   if (isAutoVersion(s)) return { kind: "auto", value: s };
   if (s.startsWith("sha256:")) {
     const hash = s.slice("sha256:".length);
     return /^[0-9a-fA-F]{64}$/.test(hash) ? { kind: "content", hash } : undefined;
+  }
+  if (s.startsWith("sha384:")) {
+    const hash = s.slice("sha384:".length);
+    return /^[0-9a-fA-F]{96}$/.test(hash) ? { kind: "digest", hash } : undefined;
   }
   const parts = s.split(".");
   if (parts.length === 2) {
@@ -242,6 +248,7 @@ export interface ServedIdentity {
   id: string;
   version: string;
   contentHash: string;
+  contentDigest?: string;
   recordVersion?: number;
   layer?: string;
 }
@@ -323,6 +330,20 @@ function bindPin(req: Request, served: ServedIdentity): void {
     case "content":
       if (served.contentHash !== "sha256:" + pin.hash.toLowerCase()) {
         throw fail(CODE_REQUEST_MISMATCH, C.contentHash, "the served content hash differs from the content pin");
+      }
+      return;
+    case "digest":
+      // Spec: §4.7.11 (Request binding) — a version 2 record carries no
+      // content digest, so it answers no sha384: pin.
+      if (served.recordVersion !== RECORD_V3 && served.recordVersion !== RECORD_V4) {
+        throw fail(
+          CODE_REQUEST_MISMATCH,
+          C.contentDigest,
+          "a sha384: content pin needs a delivery record of version 3 or later, and the registry served a version 2 record, which carries no content digest",
+        );
+      }
+      if (served.contentDigest !== "sha384:" + pin.hash.toLowerCase()) {
+        throw fail(CODE_REQUEST_MISMATCH, C.contentDigest, "the served content digest differs from the content pin");
       }
       return;
     case "auto":

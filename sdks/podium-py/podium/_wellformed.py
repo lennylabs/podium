@@ -23,6 +23,7 @@ from typing import Any
 from . import _skill_document
 from ._attest_failure import (
     C_BATCH_ENTRY,
+    C_CONTENT_DIGEST,
     C_CONTENT_HASH,
     C_DELIVERY_RECORD,
     C_ID,
@@ -201,11 +202,12 @@ def _atoi(s: str) -> int | None:
 def parse_pin(pin: str) -> tuple[str, tuple[int, ...] | str] | None:
     """Read a pin as the registry reads it, or return None for no version.
 
-    The result is ``("latest", ())``, ``("auto", ())``, ``("content", hex)``,
+    The result is ``("latest", ())``, ``("auto", ())``, ``("content", hex)``
+    for a ``sha256:`` pin, ``("digest", hex)`` for a ``sha384:`` pin,
     ``("exact", (major, minor, patch))``, ``("minor", (major, minor))``, or
     ``("major", (major,))``.
 
-    Spec: §4.7.6
+    Spec: §4.2, §4.7.6
     """
     if pin == "":
         return ("latest", ())
@@ -216,6 +218,11 @@ def parse_pin(pin: str) -> tuple[str, tuple[int, ...] | str] | None:
         if len(digits) != 64 or any(ch not in _HEX for ch in digits):
             return None
         return ("content", digits)
+    if pin.startswith("sha384:"):
+        digits = pin[len("sha384:") :]
+        if len(digits) != 96 or any(ch not in _HEX for ch in digits):
+            return None
+        return ("digest", digits)
     parts = pin.split(".")
     if len(parts) == 2:
         if parts[1] != "x":
@@ -275,7 +282,7 @@ def bind_request(
     client requires layer verification, and the layer such a record frames
     equals a ``layer`` the request names. A failure raises
     ``materialize.request_mismatch`` with the constraint ``id``, ``version``,
-    ``content_hash``, ``delivery_record``, or ``layer``.
+    ``content_hash``, ``content_digest``, ``delivery_record``, or ``layer``.
 
     Spec: §4.7.11 (Request binding), §4.7.10 (Layer verification setting)
     """
@@ -296,6 +303,19 @@ def _bind_pin(pin: str, record: Mapping[str, Any]) -> None:
     if kind == "content":
         if record.get("content_hash") != "sha256:" + str(value).lower():
             raise fail(CODE_REQUEST_MISMATCH, C_CONTENT_HASH, "the served content hash differs from the content pin")
+        return
+    if kind == "digest":
+        # Spec: §4.7.11 (Request binding) — a version 2 record carries no
+        # content digest, so it answers no sha384: pin.
+        if record.get("record_version") not in _RECORDS_WITH_LAYER:
+            raise fail(
+                CODE_REQUEST_MISMATCH,
+                C_CONTENT_DIGEST,
+                "a sha384: content pin needs a delivery record of version 3 or later, and the registry served a "
+                "version 2 record, which carries no content digest",
+            )
+        if record.get("content_digest") != "sha384:" + str(value).lower():
+            raise fail(CODE_REQUEST_MISMATCH, C_CONTENT_DIGEST, "the served content digest differs from the content pin")
         return
     if kind == "auto":
         if served_version != pin:
