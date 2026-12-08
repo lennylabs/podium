@@ -387,6 +387,7 @@ rm -rf "$WORK"
 | S177 | Background passes across three replicas: one store retention sweep per interval, one purge deferral per sweep, one outbox lag event per entry, and one purge | standard | backend-side (fails) | Qdrant (local) | Postgres (Docker), Qdrant (Docker) |
 | S179 | Change events reach subscribers on every replica, resume after a reconnect to another replica, and expire after the retention | standard | none | none | Postgres, Docker (`haproxy:3.0` image) |
 | S180 | A rotation from an Ed25519 key to ML-DSA-87 serves delivery record version 4 that every 0.9.0 consumer verifies, and a consumer that keeps only the Ed25519 key is refused | standalone | none | none | `jq`; OpenSSL 3.5 or later for step 7 |
+| S181 | An ML-DSA-87 audit anchor key replaces the generated Ed25519 key, anchors the chain head under its context, verifies with OpenSSL, and is refused when it is also the registry signing key | standalone | none | none | `jq`, `xxd`; OpenSSL 3.5 or later for steps 4 and 5 |
 
 ---
 
@@ -28335,6 +28336,153 @@ OpenSSL is older than 3.5.
    **Expect.** The first `pkeyutl` prints `Signature Verified Successfully`.
    The second, under another purpose's context, prints `Signature Verification
    Failure`.
+
+**Cleanup.** `stop` then `rm -rf "$WORK"`.
+
+---
+
+## S181: An ML-DSA-87 audit anchor key replaces the generated Ed25519 key, anchors the chain head under its context, verifies with OpenSSL, and is refused when it is also the registry signing key
+
+**Goal.** Validate the audit anchor key under both algorithms: the Ed25519 key
+the registry generates when anchoring starts with no key file, the documented
+replacement with `podium admin signing-key generate --algorithm ml-dsa-87` at a
+new path, the anchors the registry then signs, an auditor's OpenSSL check of an
+ML-DSA-87 anchor under the context `podium/audit-anchor/v1` and of an Ed25519
+anchor with no context, and the shared-key refusal for an ML-DSA-87 key.
+
+**Covers.** §4.7.9 key formats, §8.6 local chain-head anchoring, and §13.12
+`PODIUM_AUDIT_SIGNING_KEY_PATH`.
+
+**Why by hand.** The operator follows the replacement procedure of
+`docs/deployment/operations/observability.md` and runs the auditor's OpenSSL
+commands against a real audit file. The automated suite runs those commands
+only where OpenSSL 3.5 or later is installed.
+
+**Prerequisites.** `jq` and `xxd`. Steps 4 and 5 need OpenSSL 3.5 or later on
+`PATH` (`openssl version`); record them as skipped when it is older.
+
+**Steps.**
+
+1. Run the isolation block.
+
+2. Start a registry that anchors every two seconds with no anchor key file,
+   make one audited request, and read the generated key and the anchor.
+
+   ```bash
+   export PODIUM_AUDIT_ANCHOR_INTERVAL_SECONDS=2
+   export PODIUM_AUDIT_SIGNING_KEY_PATH="$WORK/audit-ed25519.key"
+   podium artifact scaffold --type skill --description "Anchored skill" "$WORK/reg/anchored" > /dev/null
+   serve() { podium serve --standalone --no-embeddings --layer-path "$WORK/reg" \
+       --bind 127.0.0.1:8181 > "$WORK/srv$1.log" 2>&1 & SRV=$!
+     curl -s --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:8181/healthz
+     server_alive "$SRV" "$WORK/srv$1.log"; }
+   stop() { kill "$SRV" 2>/dev/null; wait "$SRV" 2>/dev/null; }
+   anchors() { grep -c '"type":"audit.anchored"' "$PODIUM_AUDIT_LOG_PATH"; }
+   wait_anchor() { n=0; until [ "$(anchors)" -gt "$1" ] || [ $n -ge 30 ]; do sleep 1; n=$((n+1)); done; }
+   serve 1
+   curl -s -o /dev/null "http://127.0.0.1:8181/v1/search_artifacts?query=anchored"
+   wait_anchor 0
+   awk '/^private:/{print length($2)} /^public:/{print length($2)}' "$PODIUM_AUDIT_SIGNING_KEY_PATH"
+   anchors
+   grep '"type":"audit.anchored"' "$PODIUM_AUDIT_LOG_PATH" | tail -n 1 | jq -r '.target | length'
+   stop
+   ```
+
+   **Expect.** `awk` prints `88` and `44`: the generated key file holds a
+   64-byte Ed25519 private key and a 32-byte public key. `anchors` prints a
+   number of 1 or more, and `jq` prints `64`, the digit count of the anchored
+   head.
+
+3. Replace the anchor key with an ML-DSA-87 key at a new path, as the
+   documentation describes, restart, and make another audited request.
+
+   ```bash
+   cp "$PODIUM_AUDIT_LOG_PATH" "$WORK/audit-ed25519.log"
+   podium admin signing-key generate --algorithm ml-dsa-87 --key-file "$PODIUM_AUDIT_SIGNING_KEY_PATH"; echo "exit=$?"
+   podium admin signing-key generate --algorithm ml-dsa-87 --key-file "$WORK/audit-mldsa.key" > "$WORK/generate.out"; echo "exit=$?"
+   head -1 "$WORK/generate.out" | awk '{print length($0)}'
+   export PODIUM_AUDIT_SIGNING_KEY_PATH="$WORK/audit-mldsa.key"
+   shasum "$PODIUM_AUDIT_SIGNING_KEY_PATH" > "$WORK/key.sum"
+   BEFORE="$(anchors)"
+   serve 2
+   curl -s -o /dev/null "http://127.0.0.1:8181/v1/search_artifacts?query=anchored"
+   wait_anchor "$BEFORE"
+   echo "anchors before=$BEFORE after=$(anchors)"
+   grep -c 'audit_anchor_key' "$WORK/srv2.log"
+   stop
+   shasum -c "$WORK/key.sum"
+   ```
+
+   **Expect.** The first `generate`, which names the existing Ed25519 key file,
+   writes an error that names the file and `podium admin signing-key rotate`
+   and prints `exit=1`. The second prints `exit=0`, and its first line holds
+   one base64 key of 3456 characters, the 2592-byte ML-DSA-87 public key that
+   auditors receive. The registry starts, the anchor count rises, `grep -c`
+   prints `0`, and `shasum -c` prints `OK`: the registry signs with the key
+   file as written and does not rewrite it.
+
+4. Check the last anchor with OpenSSL as an auditor does, under the anchor
+   context and under another purpose's context. Skip this step when
+   `openssl version` reports a release older than 3.5.
+
+   ```bash
+   mkdir -p "$WORK/auditor" && cd "$WORK/auditor"
+   cp "$PODIUM_AUDIT_LOG_PATH" audit.log
+   awk '/^public:/{printf "%s", $2}' "$PODIUM_AUDIT_SIGNING_KEY_PATH" > public.b64
+   grep '"type":"audit.anchored"' audit.log | tail -n 1 > anchored.json
+   { printf '30820a32300b060960864801650304031303820a2100' | xxd -r -p
+     base64 -d < public.b64; } > public.der
+   openssl pkey -pubin -inform DER -in public.der -out public.pem
+   jq -r .target anchored.json | xxd -r -p > message.bin
+   jq -r .context.envelope anchored.json | jq -r .signature | base64 -d > signature.bin
+   wc -c < message.bin; wc -c < signature.bin
+   openssl pkeyutl -verify -pubin -inkey public.pem -rawin -in message.bin -sigfile signature.bin -pkeyopt context-string:podium/audit-anchor/v1
+   openssl pkeyutl -verify -pubin -inkey public.pem -rawin -in message.bin -sigfile signature.bin -pkeyopt context-string:podium/artifact/v1
+   cd "$WORK"
+   ```
+
+   **Expect.** `wc` prints `32` and `4627`: the 32 bytes of a 64-digit head
+   and an ML-DSA-87 signature. The first `pkeyutl` prints `Signature Verified
+   Successfully`. The second prints `Signature Verification Failure`.
+
+5. Check an anchor of the Ed25519 period with the previous public key and no
+   context string. Skip this step when `openssl version` reports a release
+   older than 3.5.
+
+   ```bash
+   mkdir -p "$WORK/auditor-ed" && cd "$WORK/auditor-ed"
+   awk '/^public:/{printf "%s", $2}' "$WORK/audit-ed25519.key" > public.b64
+   grep '"type":"audit.anchored"' "$WORK/audit-ed25519.log" | tail -n 1 > anchored.json
+   { printf '302a300506032b6570032100' | xxd -r -p
+     base64 -d < public.b64; } > public.der
+   openssl pkey -pubin -inform DER -in public.der -out public.pem
+   jq -r .target anchored.json | xxd -r -p > message.bin
+   jq -r .context.envelope anchored.json | jq -r .signature | base64 -d > signature.bin
+   openssl pkeyutl -verify -pubin -inkey public.pem -rawin -in message.bin -sigfile signature.bin
+   cd "$WORK"
+   ```
+
+   **Expect.** `pkeyutl` prints `Signature Verified Successfully`.
+
+6. Make the ML-DSA-87 anchor key the registry signing key as well, and start.
+
+   ```bash
+   mv "$PODIUM_SIGN_KEY_PATH" "$WORK/registry-ed25519.key"
+   cp "$PODIUM_AUDIT_SIGNING_KEY_PATH" "$PODIUM_SIGN_KEY_PATH"
+   KEY_ID="$(sed -n 2p "$WORK/generate.out" | sed 's/^key_id=\([^ ]*\).*/\1/')"
+   podium serve --standalone --no-embeddings --layer-path "$WORK/reg" \
+     --bind 127.0.0.1:8181 > "$WORK/srv3.log" 2>&1; echo "exit=$?"
+   grep -o 'config.audit_anchor_key_shared' "$WORK/srv3.log" | head -1
+   echo "$KEY_ID"
+   grep -c "$KEY_ID" "$WORK/srv3.log"
+   grep -c 'listening on' "$WORK/srv3.log"
+   ```
+
+   **Expect.** The start prints a nonzero `exit=`, the log names
+   `config.audit_anchor_key_shared`, the second `grep -c` prints `1` or more
+   (the refusal names the shared `key_id` that `generate` printed), and the
+   last `grep -c` prints `0`: the registry refuses a shared ML-DSA-87 key
+   before it binds.
 
 **Cleanup.** `stop` then `rm -rf "$WORK"`.
 
