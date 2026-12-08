@@ -56,7 +56,7 @@ The specification, the code, and the documentation are edited on each step's bra
 
 Each open decision is one line that starts in the first column: a bullet (`- `), a numbered item (`1. `), or a table data row. Its options and recommendation are nested under it, indented, and an indented line is never counted as a decision. A section whose text starts with "None" holds none. When the owner settles an open decision, it moves to Decisions with the answer. A change with no decisions writes "None." under both headings.
 
-Only a maintainer settles a decision, sets a change to `Decided`, or rules a step ready. Each Decisions entry and each `ruled-ready` mark quotes the owner's words with the date and the source, as "Owner decisions" in [`.claude/rules/working-practices.md`](../.claude/rules/working-practices.md#owner-decisions) states, and `changes.py check` reports an Open decisions section that holds a heading or no first-column item.
+Only a maintainer settles a decision or rules a step ready, and a change becomes `Decided` only when every Decisions entry meets that rule. Each Decisions entry and each `ruled-ready` mark quotes the owner's words with the date and the source, as "Owner decisions" in [`.claude/rules/working-practices.md`](../.claude/rules/working-practices.md#owner-decisions) states, and `changes.py check` reports an Open decisions section that holds a heading or no first-column item.
 
 ## `steps.md`
 
@@ -92,7 +92,7 @@ A step can be built while its change is `Draft` when none of the change's open d
 | :-- | :-- |
 | `Draft` | The change is being written, or it has open decisions, and no step has started other than a step ruled ready. |
 | `Decided` | Every decision is settled, and no step has started. |
-| `In progress` | At least one step is `Building` or `Landed`. Open decisions that arise during the build are listed in the change and on the board. |
+| `In progress` | At least one step is `Building` or `Landed`. Open decisions that arise during the build are listed in the change and on the board. While open decisions remain, only steps ruled ready may start. |
 | `Implemented` | Every step is `Landed` or `Cancelled`, and at least one is `Landed`. The folder moves to `archive/`. |
 | `Cancelled` | The change will not be done. The reason is in `review-history.md`, and the folder moves to `archive/`. |
 

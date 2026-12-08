@@ -192,7 +192,13 @@ def open_decisions_problem(text: str) -> str | None:
     body = text.strip()
     if not body or re.match(r"(?i)^none\b", body):
         return None
-    if re.search(r"(?m)^#{3,6} ", body):
+    unfenced, fenced = [], False
+    for line in body.split("\n"):
+        if line.lstrip().startswith("```"):
+            fenced = not fenced
+        elif not fenced:
+            unfenced.append(line)
+    if re.search(r"(?m)^#{3,6} ", "\n".join(unfenced)):
         return "Open decisions holds a heading; write each open decision as one first-column list item or table row"
     if count_open_decisions(body) == 0:
         return "Open decisions holds text but no first-column list item or table row; write each open decision as one"
@@ -336,6 +342,10 @@ def change_problem(change: dict, steps: dict, states: dict[str, str], status: st
     sids = change["steps"]
     status = status or change["status"]
     p = status_problem(status, [states[s] for s in sids], change["open"])
+    if not p and status == "In progress" and change["open"]:
+        unruled = [s for s in sids if states[s] in ("Building", "Landed") and not steps[s]["ruled_ready"]]
+        if unruled:
+            p = f"status In progress with {change['open']} open decisions, and {', '.join(unruled)} started without a ruled-ready mark"
     if p and status == "Draft":
         others = [states[s] for s in sids if not steps[s]["ruled_ready"]]
         if not status_problem("Draft", others):
