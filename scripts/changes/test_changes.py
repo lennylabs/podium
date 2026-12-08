@@ -13,6 +13,7 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 
@@ -24,11 +25,11 @@ program: "1.0"
 goal: >-
   The 1.0 surface is implemented,
   and the specification states the result.
-members: [0100, 0101, 0105]
+members: [0100, 0101]  # a comment
 milestones:
   - id: M1
     title: Registry read path
-    steps: [0100.S1, 0105]
+    steps: [0100.S1]
     exit: The read path applies every rule, and the integration tests pass.
   - id: M2
     title: Nothing yet
@@ -101,7 +102,7 @@ class Fixture(unittest.TestCase):
 
     def problems(self):
         changes, steps, errors = C.load(self.tree)
-        return C.check(changes, steps, errors), C.warnings(steps)
+        return C.check(changes, steps, errors, C.programs(self.tree)), C.warnings(steps)
 
     def board(self):
         self.assertEqual(self.run_cli("board")[0], 0)
@@ -212,7 +213,6 @@ class BoardTest(Fixture):
         board = self.board()
         self.assertIn("## Program 1.0\n\nGoal: The 1.0 surface is implemented, and the specification states the result.\n", board)
         self.assertIn("### M1: Registry read path (current)\n\nExit: The read path applies every rule", board)
-        self.assertIn("Not yet resolved to steps: 0105.", board)
         self.assertIn("### M2: Nothing yet\n\nExit: Folded exit criteria.\n\nNo open step is assigned to this milestone.", board)
         self.assertIn("| [0100.S1](0100-alpha/steps.md#0100s1-one) | One | Ready |  |", board)
         self.assertIn("## Not yet in a milestone", board)
@@ -228,6 +228,7 @@ class BoardTest(Fixture):
         self.edit("0101-beta/change.md", "`Draft`", "`Decided`")
         self.edit("0101-beta/decisions.md", "1. **A question.** Options.", "None.")
         self.assertIn("| Uno | Ready | a part waits on 0100.S2 |", self.board())
+        self.run_cli("step", "0100.S1", "Landed")
         self.run_cli("step", "0100.S2", "Landed")
         self.assertIn("| Uno | Ready |  |", self.board())
 
@@ -281,15 +282,16 @@ class BoardTest(Fixture):
 
     def test_program_reader_handles_quotes_comments_and_folded_values(self):
         prog = C.parse_program(PROGRAM, "1.0.md")
-        self.assertEqual(prog["name"], "1.0")
-        self.assertEqual(prog["members"], ["0100", "0101", "0105"])
+        self.assertEqual(prog["errors"], [])
+        self.assertEqual(prog["program"], "1.0")
+        self.assertEqual(prog["members"], ["0100", "0101"])
         self.assertEqual(prog["current"], "M1")
         self.assertEqual([m["id"] for m in prog["milestones"]], ["M1", "M2"])
-        self.assertEqual(prog["milestones"][0]["refs"], ["0100.S1", "0105"])
+        self.assertEqual(prog["milestones"][0]["steps"], ["0100.S1"])
         self.assertEqual(prog["milestones"][1]["exit"], "Folded exit criteria.")
         other = C.parse_program("---\nprogram: 'next'  # a comment\ncurrent: M9\n---\n", "x.md")
-        self.assertEqual((other["name"], other["current"]), ("next", "M9"))
-        self.assertEqual(C.parse_program("# No front matter\n", "y.md")["name"], "y")
+        self.assertEqual((other["program"], other["current"], other["errors"]), ("next", "M9", []))
+        self.assertIn("does not open with", C.parse_program("# No front matter\n", "y.md")["errors"][0])
 
 
 class EditTest(Fixture):
@@ -419,6 +421,265 @@ class LinksTest(Fixture):
         self.assertEqual(got, {"a", "notes", "notes-1", "x", "custom", "raw"})
 
 
+class LinearTimeTest(Fixture):
+    """Each reader handles a 1 MB pathological line in well under a second.
+    The table-separator and comment patterns took quadratic time on such a
+    line before they were rewritten."""
+
+    N = 1_000_000
+
+    def fast(self, fn, *args):
+        start = time.monotonic()
+        result = fn(*args)
+        self.assertLess(time.monotonic() - start, 1.0, fn.__name__)
+        return result
+
+    def test_pathological_lines_are_linear(self):
+        spaces = " " * self.N
+        self.assertEqual(self.fast(C.count_open_decisions, f"|-{spaces}x\n| a |\n"), 2)
+        self.assertFalse(self.fast(C.is_separator, f"| --{spaces}x"))
+        self.assertEqual(self.fast(C.unquote, f"a{spaces}b"), f"a{spaces}b")
+        self.assertEqual(self.fast(C.strip_comment, f"a{spaces}# c"), "a")
+        self.fast(C.anchors, f"# a{spaces}b\n# {'{#' * (self.N // 2)}\n")
+        self.fast(C.slug, "[" * self.N)
+        self.assertEqual(self.fast(C.link_matches, f"](a{spaces}x\n[r]:{spaces}\n"), [])
+        self.assertEqual(self.fast(C.rewrite_links, f"[t](a{spaces}x", lambda t: "z"), f"[t](a{spaces}x")
+
+
+class RulesTest(Fixture):
+    def test_a_step_lands_only_after_its_whole_step_dependencies(self):
+        rc, _, err = self.run_cli("step", "0100.S2", "Landed")
+        self.assertEqual(rc, 2)
+        self.assertIn("0100.S2 cannot land before 0100.S1", err)
+        self.assertIn("- status: Planned\n- lanes: [specification, code]\n- depends-on: [0100.S1]",
+                      C.read(os.path.join(self.root, "changes", "0100-alpha", "steps.md")))
+        self.assertEqual(self.run_cli("step", "0100.S2", "Building")[0], 0)
+        self.assertEqual(self.run_cli("step", "0100.S1", "Cancelled")[0], 0)
+        self.assertEqual(self.run_cli("step", "0100.S2", "Landed")[0], 0)
+
+    def test_a_partial_dependency_does_not_hold_a_step_back_from_landing(self):
+        self.edit("0101-beta/steps.md", "- lanes: [specification, code]", "- lanes: [specification, code]\n- ruled-ready: 2026-02-03, names only")
+        self.assertEqual(self.run_cli("step", "0101.S1", "Landed")[0], 0)
+
+    def test_check_reports_a_landed_step_whose_dependency_is_open(self):
+        self.edit("0100-alpha/steps.md", "- status: Planned\n- lanes: [specification, code]\n- depends-on", "- status: Landed\n- lanes: [specification, code]\n- depends-on")
+        self.edit("0100-alpha/change.md", "`Decided`", "`In progress`")
+        self.assertEqual(self.problems()[0], ["0100.S2: Landed but its dependency 0100.S1 is Planned"])
+
+    def test_check_reports_archive_placement(self):
+        self.change("0102-gamma", "Gamma", "Implemented", [step("0102.S1", "X", status="Landed")])
+        self.change("0103-delta", "Delta", "Cancelled", [step("0103.S1", "X", status="Cancelled")])
+        self.change(os.path.join("archive", "2026-01-02-0104-eps"), "Eps", "Decided", [step("0104.S1", "X")])
+        text = "\n".join(self.problems()[0])
+        self.assertIn("0102-gamma: status Implemented but the change is not archived", text)
+        self.assertIn("0103-delta: status Cancelled but the change is not archived", text)
+        self.assertIn("archive/2026-01-02-0104-eps: archived but status Decided", text)
+
+    def test_duplicate_closes_and_lanes_out_of_order(self):
+        self.change(
+            "0102-gamma", "Gamma", "Draft",
+            [step("0102.S1", "X", closes=["#5", "#5 (part)", "#6"], lanes="documentation, code"),
+             step("0102.S2", "Y", lanes="specification, documentation")],
+        )
+        self.assertEqual(
+            sorted(self.problems()[0]),
+            ["0102.S1: closes lists #5 more than once",
+             "0102.S1: lanes are not in the order specification, code, documentation"],
+        )
+
+    def test_implemented_needs_a_landed_step(self):
+        self.change("0102-gamma", "Gamma", "Decided", [])
+        rc, _, err = self.run_cli("status", "0102", "Implemented")
+        self.assertEqual(rc, 2)
+        self.assertIn("status Implemented but no step has landed", err)
+        self.change("0103-delta", "Delta", "Decided", [step("0103.S1", "X", status="Cancelled")])
+        self.assertIn("no step has landed", self.run_cli("status", "0103", "Implemented")[2])
+        self.assertEqual(self.run_cli("status", "0103", "Cancelled")[0], 0)
+
+    def test_status_accepts_a_draft_change_building_a_ruled_ready_step(self):
+        self.edit("0101-beta/steps.md", "- status: Planned", "- status: Building")
+        self.edit("0101-beta/steps.md", "- lanes: [specification, code]", "- lanes: [specification, code]\n- ruled-ready: 2026-02-03, names only")
+        self.edit("0101-beta/change.md", "`Draft`", "`In progress`")
+        self.assertEqual(self.run_cli("status", "0101", "Draft")[0], 0)
+        self.assertIn("Status: `Draft`", C.read(os.path.join(self.root, "changes", "0101-beta", "change.md")))
+
+    def test_today_must_be_a_date(self):
+        for bad in ("2026-13-01", "20260203", "tomorrow", "2026-02-03/../x"):
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                rc = C.main(["--root", self.root, "--today", bad, "new", "zeta"])
+            self.assertEqual(rc, 2, bad)
+            self.assertIn("is not a date", err.getvalue())
+        self.assertFalse(os.path.exists(os.path.join(self.root, "changes", "0102-zeta")))
+
+    def test_open_decisions_ignore_nested_bullets(self):
+        text = "1. **First.** Options:\n   - (a) one\n   - (b) two\n  1. nested\n- **Second.**\n    | not | a row |\n"
+        self.assertEqual(C.count_open_decisions(text), 2)
+
+
+class ProgramTest(Fixture):
+    def program(self, text):
+        C.write(os.path.join(self.root, "changes", "programs", "1.0.md"), text)
+        return C.programs(self.tree)[0]
+
+    def test_quotes_keep_a_hash_and_block_lists_are_read(self):
+        prog = self.program(
+            '---\nprogram: "1.0"\ngoal: "Ship #1 thing"  # comment\nmembers:\n  - 0100\n  - "0101"\n'
+            "milestones:\n  - id: M1\n    title: 'A | B'\n    steps:\n      - 0100.S1\n      # a comment\n      - 0100.S2\n"
+            "  - id: M2\n    exit: |\n      Line one.\n      Line two.\ncurrent: M2\n---\n"
+        )
+        self.assertEqual(prog["errors"], [])
+        self.assertEqual(prog["goal"], "Ship #1 thing")
+        self.assertEqual(prog["members"], ["0100", "0101"])
+        self.assertEqual(prog["milestones"][0]["steps"], ["0100.S1", "0100.S2"])
+        self.assertEqual(prog["milestones"][1]["exit"], "Line one.\nLine two.")
+        self.assertEqual(self.problems()[0], [])
+        board = self.board()
+        self.assertIn("### M1: A | B\n", board)
+        self.assertIn("### M2:  (current)", board)
+
+    def test_forms_the_reader_cannot_parse_are_refused(self):
+        cases = {
+            "---\nprogram: x\nmilestones:\n  - {id: M1, title: T}\n---\n": "flow mapping",
+            "---\nprogram: x\nmilestones:\n  - id: M1\n    owner: alice\n---\n": "unknown key 'owner'",
+            "---\nprogram: x\nmilestones:\n  - title: No id\n---\n": "has no id",
+            "---\nprogram: x\nmilestones:\n  - id: M1\n      title: deep\n---\n": "unexpected indentation",
+            "---\nprogram: x\nmilestones: [M1]\n---\n": "block list",
+            "---\nprogram: x\nmilestones:\n  - id: M1\n    steps: 0100.S1\n---\n": "expected a list",
+            "---\nprogram: x\nmilestones:\n  - id: M1\n    steps:\n      0100.S1\n---\n": "expected a list item",
+            "---\nprogram: x\nmilestones:\n  - id: M1\n\t  title: T\n---\n": "tab indentation",
+            "---\nprogram: x\nowner: alice\n---\n": "unknown key 'owner'",
+            "---\nprogram: x\nprogram: y\n---\n": "given twice",
+            '---\nprogram: "x\n---\n': "unterminated quote",
+            "---\nprogram: x\n": "not closed",
+        }
+        for text, message in cases.items():
+            errors = self.program(text)["errors"]
+            self.assertEqual(len(errors), 1, text)
+            self.assertIn(message, errors[0], text)
+            self.assertIn(message, "\n".join(self.problems()[0]), text)
+            rc, _, err = self.run_cli("board")
+            self.assertEqual(rc, 2, text)
+            self.assertIn("fix the program", err)
+
+    def test_check_validates_members_steps_and_milestones(self):
+        self.program(
+            "---\nprogram: x\nmembers: [0100, 0177]\nmilestones:\n  - id: M1\n    steps: [0100.S1, 0100.S9, 0100]\n"
+            "  - id: M1\n    title: Again\ncurrent: M7\n---\n"
+        )
+        self.assertEqual(
+            self.problems()[0],
+            [
+                "programs/1.0.md: member '0177' names no change",
+                "programs/1.0.md: milestone id M1 is used more than once",
+                "programs/1.0.md: milestone M1 lists '0100.S9', which names no step",
+                "programs/1.0.md: milestone M1 lists '0100', which names no step",
+                "programs/1.0.md: current milestone 'M7' names no milestone",
+            ],
+        )
+
+    def test_board_escapes_pipes_in_table_cells(self):
+        self.change("0102-gamma", "Gamma | the sequel", "Draft", [step("0102.S1", "Read | write")])
+        board = self.board()
+        self.assertIn("| Read \\| write | Waiting on decisions |", board)
+        self.assertIn("| Gamma \\| the sequel | `Draft` |", board)
+
+
+class LinkFormsTest(Fixture):
+    BODY = (
+        'Titled [a](../0100-alpha/change.md "Alpha") and [b](<../0100-alpha/steps.md#steps> \'t\'), '
+        "a definition below, [root](/changes/0100-alpha/change.md), [web](https://example.com/0100-alpha/x.md), "
+        "and [here](#problem).\n\n[ref]: ../0100-alpha/change.md#problem \"Ref\"\n   [ref2]: <../0100-alpha/decisions.md>\n"
+    )
+
+    def setUp(self):
+        super().setUp()
+        self.edit("0101-beta/change.md", "Text.\n", "Text.\n\n" + self.BODY)
+
+    def test_links_reads_titled_angle_and_reference_links(self):
+        self.assertEqual(C.broken_links(self.tree, C.md_files(self.tree)), [])
+        self.edit("0101-beta/change.md", "#problem \"Ref\"", "#nope \"Ref\"")
+        self.edit("0101-beta/change.md", "steps.md#steps>", "gone.md>")
+        self.edit("0101-beta/change.md", '"Alpha")', '"Alpha") [c](../x.md "T")')
+        found = sorted(C.broken_links(self.tree, C.md_files(self.tree)))
+        self.assertEqual(
+            found,
+            [
+                ("changes/0101-beta/change.md", "../0100-alpha/change.md#nope", "anchor"),
+                ("changes/0101-beta/change.md", "../0100-alpha/gone.md", "file"),
+                ("changes/0101-beta/change.md", "../x.md", "file"),
+            ],
+        )
+
+    def test_archive_rewrites_every_link_form_and_leaves_rooted_links_and_urls(self):
+        self.run_cli("step", "0100.S1", "Landed")
+        self.run_cli("step", "0100.S2", "Landed")
+        self.run_cli("status", "0100", "Implemented")
+        self.assertEqual(self.run_cli("archive", "0100")[0], 0)
+        beta = C.read(os.path.join(self.root, "changes", "0101-beta", "change.md"))
+        new = "../archive/2026-02-03-0100-alpha"
+        self.assertIn(f'[a]({new}/change.md "Alpha")', beta)
+        self.assertIn(f"[b](<{new}/steps.md#steps> 't')", beta)
+        self.assertIn(f'[ref]: {new}/change.md#problem "Ref"', beta)
+        self.assertIn(f"   [ref2]: <{new}/decisions.md>", beta)
+        self.assertIn("[root](/changes/0100-alpha/change.md)", beta)
+        self.assertIn("[web](https://example.com/0100-alpha/x.md)", beta)
+        self.assertIn("[here](#problem)", beta)
+        self.assertEqual(C.broken_links(self.tree, C.md_files(self.tree)), [])
+
+
+class AtomicArchiveTest(Fixture):
+    """archive plans every write and checks each target before the first
+    write, so a refusal leaves the tree as it was."""
+
+    def setUp(self):
+        super().setUp()
+        self.run_cli("step", "0100.S1", "Landed")
+        self.run_cli("step", "0100.S2", "Landed")
+        self.run_cli("status", "0100", "Implemented")
+        self.readme = os.path.join(self.root, "changes", "README.md")
+        C.write(self.readme, "[alpha](0100-alpha/change.md)\n")
+        self.outside = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.outside)
+        super().tearDown()
+
+    def assert_untouched(self, victim, victim_text):
+        self.assertEqual(C.read(self.readme), "[alpha](0100-alpha/change.md)\n")
+        self.assertTrue(os.path.isdir(os.path.join(self.root, "changes", "0100-alpha")))
+        self.assertFalse(os.path.exists(os.path.join(self.root, "changes", "archive")))
+        self.assertEqual(C.read(victim), victim_text)
+
+    def test_a_symlinked_file_that_needs_a_rewrite_refuses_the_whole_archive(self):
+        victim = os.path.join(self.outside, "page.md")
+        C.write(victim, "[alpha](../changes/0100-alpha/change.md)\n")
+        os.makedirs(os.path.join(self.root, "zz"))
+        os.symlink(victim, os.path.join(self.root, "zz", "page.md"))
+        rc, _, err = self.run_cli("archive", "0100")
+        self.assertEqual(rc, 2)
+        self.assertIn("symbolic link", err)
+        self.assert_untouched(victim, "[alpha](../changes/0100-alpha/change.md)\n")
+
+    def test_a_symlinked_file_inside_the_change_refuses_the_whole_archive(self):
+        victim = os.path.join(self.outside, "notes.md")
+        C.write(victim, "[readme](../README.md)\n")
+        os.symlink(victim, os.path.join(self.root, "changes", "0100-alpha", "notes.md"))
+        rc, _, err = self.run_cli("archive", "0100")
+        self.assertEqual(rc, 2)
+        self.assertIn("symbolic link", err)
+        self.assert_untouched(victim, "[readme](../README.md)\n")
+
+    def test_an_archive_folder_that_resolves_elsewhere_in_the_repository_is_refused(self):
+        os.makedirs(os.path.join(self.root, "elsewhere"))
+        os.symlink(os.path.join(self.root, "elsewhere"), os.path.join(self.root, "changes", "archive"))
+        rc, _, err = self.run_cli("archive", "0100")
+        self.assertEqual(rc, 2)
+        self.assertIn("outside changes/archive/", err)
+        self.assertEqual(os.listdir(os.path.join(self.root, "elsewhere")), [])
+        self.assertEqual(C.read(self.readme), "[alpha](0100-alpha/change.md)\n")
+
+
 class SymlinkTest(Fixture):
     """The commands refuse to write through a symbolic link or into a directory
     that resolves outside the repository."""
@@ -455,7 +716,7 @@ class SymlinkTest(Fixture):
         os.symlink(self.outside, os.path.join(self.root, "changes", "archive"))
         rc, _, err = self.run_cli("archive", "0100")
         self.assertEqual(rc, 2)
-        self.assertIn("outside the repository", err)
+        self.assertIn("outside", err)
         self.assertTrue(os.path.isdir(os.path.join(self.root, "changes", "0100-alpha")))
         self.assertEqual(sorted(os.listdir(self.outside)), ["victim.txt"])
 
