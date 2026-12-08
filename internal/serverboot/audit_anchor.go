@@ -344,7 +344,7 @@ func auditKeyPath(path string) (string, error) {
 // fs.ErrNotExist, so an unreadable or malformed file is an error and is never
 // overwritten. Both callers, the registry key and the §8.6 anchor key, sign
 // under either algorithm, so a file with no private: line is refused. A
-// generated key is Ed25519 for both (§13.12).
+// generated key is an ML-DSA-87 key for both (§8.6, §13.12).
 func readOrCreateKeyFile(path string) (sign.KeyFile, error) {
 	kf, err := sign.ReadKeyFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -359,11 +359,15 @@ func readOrCreateKeyFile(path string) (sign.KeyFile, error) {
 	return kf, nil
 }
 
-// generateKeyFile writes a fresh keypair to path and returns it.
+// generateKeyFile writes a fresh keypair of sign.DefaultAlgorithm to path and
+// returns it.
+//
+// Spec: §8.6, §13.12 (Signing) — the registry key and the anchor key a
+// registry generates on first run are ML-DSA-87 keys.
 func generateKeyFile(path string) (sign.KeyFile, error) {
 	// GenerateKey reads crypto/rand, which does not return an error on the
 	// supported platforms, so the error branch has no test.
-	priv, err := sign.GenerateKey(sign.AlgorithmEd25519)
+	priv, err := sign.GenerateKey(sign.DefaultAlgorithm)
 	if err != nil {
 		return sign.KeyFile{}, err
 	}

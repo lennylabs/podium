@@ -94,6 +94,40 @@ func TestReadOrCreateKeyFile_LoadsExistingKey(t *testing.T) {
 	}
 }
 
+// Spec: §8.6, §13.12 (Signing) — the registry key and the anchor key a
+// registry generates for an absent file are ML-DSA-87 keys, which sign under
+// their purpose's context, and an existing Ed25519 key file keeps its
+// algorithm.
+func TestGeneratedKeys_AreMLDSA87(t *testing.T) {
+	dir := t.TempDir()
+	registry, err := loadRegistrySigner(filepath.Join(dir, "registry-signing.key"), true)
+	if err != nil {
+		t.Fatalf("loadRegistrySigner(generate) = %v", err)
+	}
+	if registry.SigningAlgorithm() != sign.AlgorithmMLDSA87 || registry.Context != sign.ContextArtifact {
+		t.Errorf("generated registry key = %s under %q, want ML-DSA-87 under %q", registry.SigningAlgorithm(), registry.Context, sign.ContextArtifact)
+	}
+	anchor, _, err := loadOrGenerateAuditSigner(filepath.Join(dir, "audit.key"))
+	if err != nil {
+		t.Fatalf("loadOrGenerateAuditSigner = %v", err)
+	}
+	if anchor.SigningAlgorithm() != sign.AlgorithmMLDSA87 || anchor.Context != sign.ContextAuditAnchor {
+		t.Errorf("generated anchor key = %s under %q, want ML-DSA-87 under %q", anchor.SigningAlgorithm(), anchor.Context, sign.ContextAuditAnchor)
+	}
+	ed, err := sign.GenerateKey(sign.AlgorithmEd25519)
+	if err != nil {
+		t.Fatal(err)
+	}
+	existing := filepath.Join(dir, "existing.key")
+	if err := sign.WriteKeyFile(existing, sign.KeyFile{Private: ed, Public: ed.Public()}); err != nil {
+		t.Fatal(err)
+	}
+	kf, err := readOrCreateKeyFile(existing)
+	if err != nil || !kf.Private.Equal(ed) {
+		t.Errorf("readOrCreateKeyFile(existing Ed25519) = %v, %s key; want the Ed25519 key unchanged", err, kf.Private.Algorithm())
+	}
+}
+
 // Spec: §8.6, §13.12 — readOrCreateKeyFile generates only for an absent file.
 // A malformed file and a public-only file are refused and left unchanged, so a
 // damaged key is never silently replaced by a fresh one.

@@ -242,6 +242,35 @@ func downgradeRows(t *testing.T, st store.Store, keyPath string) []store.Manifes
 	return out
 }
 
+// writeEd25519KeyFile writes an Ed25519 key file at path, the key a release
+// before 0.9.0 generated on first run. A case that models a store the previous
+// release signed starts from it, because a registry now generates an
+// ML-DSA-87 key (§13.12), which signs the content digest rather than the
+// content hash the previous release's envelopes cover.
+func writeEd25519KeyFile(t *testing.T, path string) {
+	t.Helper()
+	priv, err := sign.GenerateKey(sign.AlgorithmEd25519)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sign.WriteKeyFile(path, sign.KeyFile{Private: priv, Public: priv.Public()}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// verifyStoredRow verifies rec's stored envelope under key by the message its
+// key covers: the content hash under an Ed25519 key and the content digest of
+// the stored bytes under an ML-DSA-87 key (§4.7.9, §13.4).
+func verifyStoredRow(key sign.RegistryManagedKey, rec store.ManifestRecord) error {
+	resources := map[string][]byte{}
+	for _, ref := range rec.Resources {
+		resources[ref.Path] = ref.Inline
+	}
+	_, digest := version.CanonicalDigests(rec.Frontmatter, rec.SkillRaw, resources)
+	_, err := key.VerifiedStoredKeyID(context.Background(), rec.ContentHash, digest, rec.Signature)
+	return err
+}
+
 func framedHashOfRecord(rec store.ManifestRecord) string {
 	resources := map[string][]byte{}
 	for _, ref := range rec.Resources {
@@ -259,6 +288,7 @@ func TestRun_RehashesStoredRowsBeforeTheBootstrapIngest(t *testing.T) {
 	f := newBootFixture(t)
 	t.Setenv("PODIUM_SIGN", "registry-key")
 	t.Setenv("PODIUM_SIGN_KEY_PATH", f.keyPath)
+	writeEd25519KeyFile(t, f.keyPath)
 
 	if _, err := f.boot(t); err != nil {
 		t.Fatalf("first start: %v", err)
@@ -287,7 +317,7 @@ func TestRun_RehashesStoredRowsBeforeTheBootstrapIngest(t *testing.T) {
 		if got, want := rec.ContentHash, framedHashOfRecord(seeded); got != want {
 			t.Errorf("%s content_hash = %s, want %s", rec.ArtifactID, got, want)
 		}
-		if err := signer.Verify(ctx, rec.ContentHash, rec.Signature); err != nil {
+		if err := verifyStoredRow(signer, rec); err != nil {
 			t.Errorf("%s envelope does not verify under the configured key: %v", rec.ArtifactID, err)
 		}
 	}
@@ -469,11 +499,13 @@ func TestRun_UnopenableSinkRefusesWhateverAnchoring(t *testing.T) {
 
 // downgradedSignedStore boots the fixture once with registry signing on and
 // moves every stored row back to the previous release's signed digest, so the
-// next start runs the §13.4 rewrite. Signing stays on for that start.
+// next start runs the §13.4 rewrite. Signing stays on for that start, under
+// the previous release's Ed25519 key.
 func downgradedSignedStore(t *testing.T, f *bootFixture) []store.ManifestRecord {
 	t.Helper()
 	t.Setenv("PODIUM_SIGN", "registry-key")
 	t.Setenv("PODIUM_SIGN_KEY_PATH", f.keyPath)
+	writeEd25519KeyFile(t, f.keyPath)
 	if _, err := f.boot(t); err != nil {
 		t.Fatalf("first start: %v", err)
 	}
@@ -845,7 +877,6 @@ func TestRun_StoreOutsideTheKeyDirectoryNeedsAKeyPath(t *testing.T) {
 		t.Fatalf("the first start generated no key under home A: %v", err)
 	}
 	st := f.openStoreDirect(t)
-	ctx := context.Background()
 	rec := onlyRow(t, st)
 	if rec.Signature == "" {
 		t.Fatal("the first start stored the row unsigned")
@@ -883,7 +914,7 @@ func TestRun_StoreOutsideTheKeyDirectoryNeedsAKeyPath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load A's key: %v", err)
 	}
-	if err := signer.Verify(ctx, row.ContentHash, row.Signature); err != nil {
+	if err := verifyStoredRow(signer, row); err != nil {
 		t.Errorf("the row's signature does not verify under A's key: %v", err)
 	}
 }
@@ -1089,7 +1120,7 @@ func TestRun_FirstStartMintsUnsignedRowsBesideTheKey(t *testing.T) {
 	if lerr != nil {
 		t.Fatalf("load signing key: %v", lerr)
 	}
-	if verr := key.Verify(context.Background(), rec.ContentHash, rec.Signature); verr != nil {
+	if verr := verifyStoredRow(key, rec); verr != nil {
 		t.Errorf("minted envelope does not verify: %v", verr)
 	}
 	if applied, aerr := after.DataMigrationApplied(context.Background(), store.DataMigrationContentHashFraming); aerr != nil || !applied {
@@ -1352,7 +1383,7 @@ func (f *bootFixture) verifyOnlyRow(t *testing.T, keyPath string) {
 	if err != nil {
 		t.Fatalf("load signing key: %v", err)
 	}
-	if err := key.Verify(ctx, rec.ContentHash, rec.Signature); err != nil {
+	if err := verifyStoredRow(key, rec); err != nil {
 		t.Errorf("the row's envelope does not verify: %v", err)
 	}
 	if applied, err := st.DataMigrationApplied(ctx, store.DataMigrationContentHashFraming); err != nil || !applied {
@@ -1412,10 +1443,11 @@ func TestRun_EmptyStoreOutsideTheKeyDirectoryIngestsNothingOnABindFailure(t *tes
 	f.verifyOnlyRow(t, keyPath)
 }
 
-// Spec: §13.4, §4.7.9 — the zero-configuration standalone store sits in the
-// directory of the default key location, so a signing start over its v0.4.0
-// unsigned rows with no key file yet is exempt from the refusal: it generates
-// the key, rewrites the row, mints its envelope, and records completion.
+// Spec: §13.4, §4.7.9, §13.12 (Signing) — the zero-configuration standalone
+// store sits in the directory of the default key location, so a signing start
+// over its v0.4.0 unsigned rows with no key file yet is exempt from the
+// refusal: it generates an ML-DSA-87 key, rewrites the row, mints its envelope
+// over the content digest, and records completion.
 func TestRun_ZeroConfigurationUpgradeGeneratesTheKey(t *testing.T) {
 	f := newBootFixture(t)
 	f.defaultKeyDirStore(t)
@@ -1438,6 +1470,9 @@ func TestRun_ZeroConfigurationUpgradeGeneratesTheKey(t *testing.T) {
 	}
 	if _, err := os.Stat(defaultKey); err != nil {
 		t.Fatalf("the upgrade start generated no key: %v", err)
+	}
+	if kf, err := sign.ReadKeyFile(defaultKey); err != nil || kf.Private.Algorithm() != sign.AlgorithmMLDSA87 {
+		t.Errorf("the generated key file = %v, %s key; want an ML-DSA-87 key", err, kf.Private.Algorithm())
 	}
 	f.verifyOnlyRow(t, defaultKey)
 	after := f.openStoreDirect(t)

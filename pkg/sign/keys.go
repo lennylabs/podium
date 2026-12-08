@@ -26,6 +26,15 @@ const (
 	AlgorithmMLDSA87 Algorithm = "ml-dsa-87"
 )
 
+// DefaultAlgorithm is the algorithm of a newly generated registry-managed
+// key: the key `podium admin signing-key generate` writes without
+// --algorithm, and the registry key and audit anchor key a registry generates
+// on first run. Existing key files keep their algorithm, and a rotation keeps
+// the algorithm of the key it replaces unless told otherwise.
+//
+// Spec: §4.7.9, §8.6, §13.12 (Signing).
+const DefaultAlgorithm = AlgorithmMLDSA87
+
 // The FIPS 204 context strings of registry-managed ML-DSA-87 signatures, one
 // per purpose, so a signature made for one purpose verifies for no other. An
 // Ed25519 signature carries no context.

@@ -96,11 +96,13 @@ func algorithmUsage(name string) string {
 	if name == "rotate" {
 		return "algorithm of the new signing key: ed25519 or ml-dsa-87 (default: the algorithm of the key it replaces)"
 	}
-	return "algorithm of the signing key: ed25519 or ml-dsa-87 (default ed25519)"
+	return "algorithm of the signing key: ed25519 or ml-dsa-87 (default " + string(sign.DefaultAlgorithm) + ")"
 }
 
 // signingKeyGenerate writes a new key file and refuses to replace an existing
-// one, because the key it holds may have signed stored rows.
+// one, because the key it holds may have signed stored rows. --algorithm
+// defaults to ml-dsa-87; an operator whose consumers cannot read record
+// version 4 passes --algorithm ed25519.
 //
 //	podium admin signing-key generate --key-file F [--algorithm ed25519|ml-dsa-87]
 //
@@ -112,7 +114,7 @@ func signingKeyGenerate(args []string, stdout, stderr io.Writer) int {
 	}
 	path, alg := opts.path, opts.algorithm
 	if alg == "" {
-		alg = sign.AlgorithmEd25519
+		alg = sign.DefaultAlgorithm
 	}
 	_, err := os.Lstat(path)
 	if err == nil {

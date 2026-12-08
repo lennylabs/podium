@@ -251,14 +251,18 @@ func TestSigningKey_WriteFailures(t *testing.T) {
 
 // Spec: §13.12 (Signing), §4.7.9 (Key formats) — generate --algorithm
 // ml-dsa-87 writes an ML-DSA-87 key file, whose private: line is the 32-byte
-// seed of its public: line, and generate defaults to ed25519.
+// seed of its public: line, and generate defaults to ml-dsa-87, which its
+// help names.
 func TestSigningKeyGenerate_Algorithm(t *testing.T) {
 	t.Parallel()
+	if code, _, stderr := runKeyTool(generate, "--help"); code != 0 || !strings.Contains(stderr, "(default ml-dsa-87)") {
+		t.Errorf("generate --help = %d, usage %q does not name the ml-dsa-87 default", code, stderr)
+	}
 	for _, c := range []struct {
 		args []string
 		want sign.Algorithm
 	}{
-		{nil, sign.AlgorithmEd25519},
+		{nil, sign.AlgorithmMLDSA87},
 		{[]string{"--algorithm", "ed25519"}, sign.AlgorithmEd25519},
 		{[]string{"--algorithm", "ml-dsa-87"}, sign.AlgorithmMLDSA87},
 	} {
