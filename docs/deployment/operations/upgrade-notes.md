@@ -8,6 +8,26 @@ description: "Release-specific upgrade steps, newest release first, with the 0.8
 
 This page lists the upgrade steps that belong to one release, newest release first. [Upgrading](upgrading) gives the general procedure that every upgrade follows. Each release's entry in `CHANGELOG.md` is the authoritative statement of its changes.
 
+## 0.9.0 (unreleased)
+
+### ML-DSA-87 registry keys and delivery record version 4
+
+The registry signing key can be an ML-DSA-87 key (FIPS 204) as well as an Ed25519 key. `podium admin signing-key generate` and `rotate` take `--algorithm ed25519` or `--algorithm ml-dsa-87`. `generate` defaults to `ed25519`, `rotate` defaults to the algorithm of the key it replaces and warns on standard error when it writes an Ed25519 key, and a registry that generates its key at start generates an Ed25519 key. An existing registry keeps its key and its behavior: it serves delivery record version 3, as 0.8.0 does.
+
+A registry that signs under an Ed25519 key logs a startup warning that names the key's `key_id` and the rotation to ML-DSA-87. The warning needs no action to keep serving.
+
+A registry whose signing key is ML-DSA-87 serves delivery record version 4 to every request, whatever version the request names. Version 4 carries an ML-DSA-87 delivery signature, and an ML-DSA-87 key signs stored rows over their SHA-384 content digest. Before a registry signs under an ML-DSA-87 key, through `generate --algorithm ml-dsa-87` or a rotation, take these steps:
+
+- **Required:** Upgrade every consumer of the registry to 0.9.0, whatever its verification policy, including CI jobs and administrators' CLIs. A 0.8.0 consumer refuses every version 4 record with `materialize.record_version_unsupported` and a message that tells the user to update the client, under every policy, `PODIUM_VERIFY_SIGNATURES=never` included.
+- **Required:** Give an ML-DSA-87 verification key only to consumers that run 0.9.0. A 0.8.0 process refuses an ML-DSA-87 key at start with `public key is 2592 bytes, want 32`, and an ML-DSA-87 key file with `private key is 32 bytes, want 64`. The remedy is to upgrade that process.
+- Follow [Rotate the key to ML-DSA-87](../../signing-and-attestation/registry/delivery-keys#rotate-the-key-to-ml-dsa-87), which keeps the Ed25519 key on a `verify:` line until `sign-stored-rows` has re-signed every stored row, and has each consumer drop the Ed25519 key once every registry process signs under the ML-DSA-87 key.
+
+A `podium sync` run that writes an artifact from a version 4 record records `delivery_record: 3` in the lock, so a committed lock stays usable by teammates on 0.8.0.
+
+**Rolling back to 0.8.0 after a rotation.** 0.8.0 refuses an ML-DSA-87 key file at start, and a row re-signed under the ML-DSA-87 key fails its stored-row admission. Rotate back before reverting the binaries: run `podium admin signing-key rotate --key-file <path> --algorithm ed25519`, give every consumer the printed key set, restart every registry process, run `sign-stored-rows` until it reports no row under the ML-DSA-87 `key_id`, delete that `verify:` line, restart, and remove the ML-DSA-87 key from every consumer's set. The alternative is to restore the key file and the store from the backup taken before the rotation, together. A 0.8.0 `podium-mcp` treats a cached version 4 record as a cache miss, so empty the cache of each `offline-only` consumer before reverting it.
+
+**Programs that import Podium's Go packages.** `sign.SigningKey` returns an ML-DSA-87 seed as well as an Ed25519 key, and the new `sign.AnchorSigningKey` admits Ed25519 alone. `ingest.SignerFunc` receives the content digest beside the content hash, which `sign.RegistryManagedKey.SignStored` satisfies. `version.DeliveryRecordImplemented` is 4.
+
 ## 0.8.1 (unreleased)
 
 ### Stored tenant floors that break a floor rule

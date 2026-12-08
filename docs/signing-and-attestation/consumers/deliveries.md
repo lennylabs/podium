@@ -53,9 +53,11 @@ order. A failed check stops the load before anything is cached, written to disk,
 or returned to the agent.
 
 1. The record version check reads `delivery_record` before any other member. A
-   record whose `delivery_record` names a version above 3, which a registry of a
+   record whose `delivery_record` names a version above 4, which a registry of a
    later release serves, fails with `materialize.record_version_unsupported`,
-   whose message tells the user to update the client.
+   whose message tells the user to update the client. A version 4 record, which
+   a registry whose signing key is ML-DSA-87 serves, passes this check and every
+   later one as a version 3 record does.
    [Later record versions](../../reference/http-api#later-record-versions)
    describes the rule.
 2. The delivery hash check recomputes `delivery_hash` from the bytes the MCP
@@ -63,10 +65,10 @@ or returned to the agent.
    response with no `delivery_hash`, or with a value that differs, fails with
    `materialize.content_hash_mismatch`. Before that comparison, each resource
    body and manifest document fetched from a URL is checked against the SHA-256
-   content hash its link carries and, in a version 3 record, against the SHA-384
-   content digest the link also carries. A body that does not match either
-   value fails the load with the same code. A version 3 record is hashed with
-   SHA-384 and a version 2 record with SHA-256, so a `delivery_hash` whose
+   content hash its link carries and, in a version 3 or version 4 record, against
+   the SHA-384 content digest the link also carries. A body that does not match
+   either value fails the load with the same code. A version 3 or version 4
+   record is hashed with SHA-384 and a version 2 record with SHA-256, so a `delivery_hash` whose
    algorithm does not match the record version fails with the same code too.
    This check runs under every signature policy and for every artifact type.
 3. The signature check applies the MCP server's
@@ -367,8 +369,9 @@ lists the codes.
 
 The registry then builds the delivery record, computes `delivery_hash` over it,
 and, with signing on, signs that hash per response with its registry-managed key
-as `delivery_signature`. The consumer checks that record. For a version 3
-record, the registry computes the SHA-384 content digest of the artifact and of
+as `delivery_signature`: an Ed25519 signature on a version 2 or version 3
+record, and an ML-DSA-87 signature on a version 4 record. The consumer checks
+that record. For a version 3 or version 4 record, the registry computes the SHA-384 content digest of the artifact and of
 each bundled resource from the bytes the first check read, so composing the
 record reads nothing more from object storage, and it stores neither digest.
 
@@ -384,13 +387,20 @@ record reads nothing more from object storage, and it stores neither digest.
   record with its registry-managed key, and `sigstore-keyless` applies to
   `podium sign` and `podium verify` only.
 - **`PODIUM_SIGNATURE_VERIFY_KEY`.** The verification key set: one base64
-  Ed25519 public key, or a comma-separated list of them. A delivery signature
-  that verifies under any key of the set is accepted. Set to the empty string,
-  the variable counts as unset. A non-empty value is authoritative, and the key
-  file is then not read. Under `always`, if any entry is empty, is not valid
-  base64, or does not decode to a 32-byte Ed25519 public key, `podium-mcp`
-  refuses to start with `config.signature_provider_unavailable` and names the
-  variable.
+  public key, Ed25519 or ML-DSA-87, or a comma-separated list of them. A
+  delivery signature of a version 4 record is accepted when an ML-DSA-87 key of
+  the set verifies it, and one of a version 2 or version 3 record when an
+  Ed25519 key of the set verifies it. A set with no Ed25519 key therefore
+  refuses every version 3 record with `materialize.signature_invalid`, which
+  [Rotate the key to ML-DSA-87](../registry/delivery-keys#rotate-the-key-to-ml-dsa-87)
+  relies on once every registry process signs under the ML-DSA-87 key. Set to
+  the empty string, the variable counts as unset. A non-empty value is
+  authoritative, and the key file is then not read. Under `always`, if any entry
+  is empty, is not valid base64, or does not decode to a 32-byte Ed25519 or
+  2592-byte ML-DSA-87 public key, `podium-mcp` refuses to start with
+  `config.signature_provider_unavailable` and names the variable. An ML-DSA-87
+  seed given in place of the public key reads as an Ed25519 key and fails every
+  load with `materialize.signature_invalid`.
 - **`PODIUM_SIGN_KEY_PATH`.** The registry key file, by default
   `~/.podium/standalone/registry-signing.key`. When
   `PODIUM_SIGNATURE_VERIFY_KEY` is unset, the `public:` line and every `verify:`

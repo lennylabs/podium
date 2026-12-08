@@ -384,7 +384,7 @@ and its configuration.
 ### Signing
 
 The registry signs each artifact version at ingest with a registry-managed
-Ed25519 key, and signing is on by default. Each response carries a delivery
+Ed25519 or ML-DSA-87 key, and signing is on by default. Each response carries a delivery
 signature over the served record. The MCP server and server-source
 `podium sync` verify it before they write anything, as step 2 of the
 materialization pipeline.

@@ -386,6 +386,7 @@ rm -rf "$WORK"
 | S176 | Rate limits apply per replica, and the daily audit-volume cap is shared by every replica and survives restarts | standard, three replicas | none | none | Postgres (Docker) |
 | S177 | Background passes across three replicas: one store retention sweep per interval, one purge deferral per sweep, one outbox lag event per entry, and one purge | standard | backend-side (fails) | Qdrant (local) | Postgres (Docker), Qdrant (Docker) |
 | S179 | Change events reach subscribers on every replica, resume after a reconnect to another replica, and expire after the retention | standard | none | none | Postgres, Docker (`haproxy:3.0` image) |
+| S180 | A rotation from an Ed25519 key to ML-DSA-87 serves delivery record version 4 that every 0.9.0 consumer verifies, and a consumer that keeps only the Ed25519 key is refused | standalone | none | none | `jq`; OpenSSL 3.5 or later for step 7 |
 
 ---
 
@@ -28182,5 +28183,159 @@ docker stop ha-F-s179-haproxy > /dev/null 2>&1
 docker exec podium-postgres psql -q -U podium -d podium -c "DROP DATABASE IF EXISTS $DB WITH (FORCE)"
 rm -rf "$WORK"
 ```
+
+---
+
+## S180: A rotation from an Ed25519 key to ML-DSA-87 serves delivery record version 4 that every 0.9.0 consumer verifies, and a consumer that keeps only the Ed25519 key is refused
+
+**Goal.** Validate the rotation of the registry signing key from Ed25519 to
+ML-DSA-87: the startup warning of an Ed25519 key, `podium admin signing-key
+rotate --algorithm ml-dsa-87`, the switch to delivery record version 4 for
+every request, `podium-mcp`, `podium verify`, and `podium sync` verifying it,
+the refusal of a consumer that holds only the Ed25519 key, the lock floor that
+stays 3, `sign-stored-rows` re-signing the stored rows, and an auditor's
+OpenSSL check of the delivery signature.
+
+**Covers.** §4.7.9 key formats and rotation, §4.7.10 record version 4, record
+version negotiation, and the delivery signature envelope, §7.2 delivery record
+version, §7.5.3 record version floor, §13.4 `sign-stored-rows`, and §13.12
+signing (`--algorithm` and the startup warning).
+
+**Why by hand.** The operator reads the startup warning, the rotate output,
+the served `delivery_record` member, and the per-key summary that decides when
+the Ed25519 key goes. The automated suites assert on parsed values rather than
+on that text, and they do not run the documented OpenSSL commands where
+OpenSSL is older than 3.5.
+
+**Prerequisites.** `jq`. Step 7 needs OpenSSL 3.5 or later on `PATH`
+(`openssl version`); record step 7 as skipped when it is older.
+
+**Steps.**
+
+1. Run the isolation block.
+
+2. Generate an Ed25519 key file, serve one skill on it, and load it through the
+   bridge under that key.
+
+   ```bash
+   podium admin signing-key generate --key-file "$PODIUM_SIGN_KEY_PATH"
+   OLD_KEY="$(awk '/^public:/{print $2}' "$PODIUM_SIGN_KEY_PATH")"
+   podium artifact scaffold --type skill --description "Rotation skill" "$WORK/reg/rotated" > /dev/null
+   serve() { podium serve --standalone --no-embeddings --layer-path "$WORK/reg" \
+       --bind 127.0.0.1:8180 > "$WORK/srv$1.log" 2>&1 & SRV=$!
+     curl -s --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:8180/healthz
+     server_alive "$SRV" "$WORK/srv$1.log"; }
+   stop() { kill "$SRV" 2>/dev/null; wait "$SRV" 2>/dev/null; }
+   serve 1
+   export PODIUM_REGISTRY=http://127.0.0.1:8180
+   INIT='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"m","version":"0"}}}'
+   LOAD='{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"load_artifact","arguments":{"id":"rotated"}}}'
+   load_mcp() { printf '%s\n%s\n' "$INIT" "$LOAD" \
+     | PODIUM_SIGNATURE_VERIFY_KEY="$1" PODIUM_CACHE_DIR="$(mktemp -d "$WORK/cache.XXXXXX")" PODIUM_VERIFY_SIGNATURES=always PODIUM_MATERIALIZE_ROOT=none podium-mcp 2>/dev/null | tail -1 \
+     | python3 -c 'import sys,json; r=json.load(sys.stdin)["result"]["structuredContent"]; print(r.get("error") or "loaded")'; }
+   record() { curl -s ${1:+-H "X-Podium-Delivery-Record: $1"} "$PODIUM_REGISTRY/v1/load_artifact?id=rotated" > "$WORK/response.json"
+     jq -c '{delivery_record, hash: (.delivery_hash | split(":")[0]), key_id: (.delivery_signature | fromjson | .key_id)}' "$WORK/response.json"; }
+   grep 'is an Ed25519 key' "$WORK/srv1.log"
+   record 4
+   load_mcp "$OLD_KEY"
+   ```
+
+   **Expect.** `generate` prints one base64 key of 44 characters and a
+   `role=signing` line. The log holds one `WARNING: registry signing key
+   <key_id> is an Ed25519 key; rotate it to ML-DSA-87 ...` line naming the
+   `key_id` that `generate` printed. `record 4` prints
+   `{"delivery_record":3,"hash":"sha384","key_id":"<that key_id>"}`: a
+   registry whose key is Ed25519 answers a request that names 4 with version 3.
+   The load prints `loaded`.
+
+3. Stop the registry, rotate to ML-DSA-87, and restart.
+
+   ```bash
+   stop
+   podium admin signing-key rotate --key-file "$PODIUM_SIGN_KEY_PATH" --algorithm ml-dsa-87 > "$WORK/rotate.out" 2> "$WORK/rotate.err"
+   cat "$WORK/rotate.out" "$WORK/rotate.err"
+   awk '/^private:/{print length($2)} /^public:/{print length($2)} /^verify:/{print length($2)}' "$PODIUM_SIGN_KEY_PATH"
+   KEY_SET="$(head -1 "$WORK/rotate.out")"
+   NEW_KEY="$(awk '/^public:/{print $2}' "$PODIUM_SIGN_KEY_PATH")"
+   serve 2
+   grep -c 'is an Ed25519 key' "$WORK/srv2.log"
+   ```
+
+   **Expect.** The rotate output's first line holds two comma-separated base64
+   keys, an ML-DSA-87 key of 3456 characters first and `$OLD_KEY` second,
+   followed by a `role=signing` line and a `role=verify` line. Standard error is
+   empty: a rotation that writes an ML-DSA-87 key prints no warning. `awk`
+   prints `44`, `3456`, and `44`: the 32-byte seed, the 2592-byte public key,
+   and the Ed25519 key on its `verify:` line. `grep -c` prints `0`.
+
+4. Read the served record under three request forms, and load through the
+   bridge with the printed key set and with the Ed25519 key alone.
+
+   ```bash
+   record 3; record 4; record ""
+   load_mcp "$KEY_SET"
+   load_mcp "$OLD_KEY"
+   ```
+
+   **Expect.** Each `record` line prints `"delivery_record":4`, `"hash":"sha384"`,
+   and the new signing key's `key_id` from step 3, whatever the request names.
+   The key-set load prints `loaded`. The Ed25519-only load prints an error that
+   begins with `materialize.signature_invalid` and names a version 4 record and
+   no `ml-dsa-87` key: the negative control that shows the consumer checks the
+   version 4 signature under the ML-DSA-87 keys alone. A `loaded` on that line
+   is a defect.
+
+5. Verify and sync from the CLI with the printed key set.
+
+   ```bash
+   PODIUM_SIGNATURE_VERIFY_KEY="$KEY_SET" podium verify rotated; echo "exit=$?"
+   PODIUM_SIGNATURE_VERIFY_KEY="$OLD_KEY" podium verify rotated; echo "exit=$?"
+   PODIUM_SIGNATURE_VERIFY_KEY="$KEY_SET" podium sync --target "$WORK/target" --harness none > /dev/null; echo "exit=$?"
+   grep '^delivery_record' "$WORK/target/.podium/sync.lock"
+   ```
+
+   **Expect.** The first `podium verify` writes `verify ok` on standard error
+   and prints `exit=0`. The second fails with `materialize.signature_invalid` and
+   prints `exit=1`. The sync prints `exit=0`, and the lock holds
+   `delivery_record: 3`, which keeps it usable by a 0.8.0 `podium sync`.
+
+6. Re-sign the stored rows, remove the Ed25519 `verify:` line, restart, and load
+   with the ML-DSA-87 key alone.
+
+   ```bash
+   podium admin sign-stored-rows; echo "exit=$?"
+   stop
+   sed -i.bak '/^verify:/d' "$PODIUM_SIGN_KEY_PATH"
+   serve 3
+   load_mcp "$NEW_KEY"
+   ```
+
+   **Expect.** `sign-stored-rows` prints `rehash: 0 unsigned left` and
+   `rehash: verify key <Ed25519 key_id>: 0 row(s) still signed under it`,
+   followed by `exit=0`. The load prints `loaded`. A
+   `materialize.signature_invalid` means a row was still signed under the
+   removed key.
+
+7. Check the delivery signature with OpenSSL, as an auditor does. Skip this step
+   when `openssl version` reports a release older than 3.5.
+
+   ```bash
+   record 3 > /dev/null
+   cd "$WORK"
+   printf '%s' "$NEW_KEY" > public.b64
+   { printf '30820a32300b060960864801650304031303820a2100' | xxd -r -p
+     base64 -d < public.b64; } > public.der
+   openssl pkey -pubin -inform DER -in public.der -out public.pem
+   jq -r .delivery_hash response.json | cut -d: -f2 | xxd -r -p > message.bin
+   jq -r .delivery_signature response.json | jq -r .signature | base64 -d > signature.bin
+   openssl pkeyutl -verify -pubin -inkey public.pem -rawin -in message.bin -sigfile signature.bin -pkeyopt context-string:podium/delivery/v1
+   openssl pkeyutl -verify -pubin -inkey public.pem -rawin -in message.bin -sigfile signature.bin -pkeyopt context-string:podium/artifact/v1
+   ```
+
+   **Expect.** The first `pkeyutl` prints `Signature Verified Successfully`.
+   The second, under another purpose's context, prints `Signature Verification
+   Failure`.
+
+**Cleanup.** `stop` then `rm -rf "$WORK"`.
 
 ---

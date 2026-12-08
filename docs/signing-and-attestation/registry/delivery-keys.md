@@ -1,12 +1,12 @@
 ---
 title: Delivery signing keys
 nav_order: 1
-description: "Describes the Ed25519 key with which the registry signs stored versions and deliveries, and how to generate, distribute, back up, rotate, and recover it and re-sign stored rows."
+description: "Describes the Ed25519 or ML-DSA-87 key with which the registry signs stored versions and deliveries, and how to generate, distribute, back up, rotate, and recover it, move it to ML-DSA-87, and re-sign stored rows."
 ---
 
 # Delivery signing keys
 
-The registry signs every version it stores and every record it serves with one Ed25519 key, and this page covers generating, distributing, backing up, rotating, and recovering that key. [Signing paths and terms](../in-podium#the-delivery-path) describes where the key sits on the delivery path, and [Verify deliveries](../consumers/deliveries) covers the consumer side.
+The registry signs every version it stores and every record it serves with one key, an Ed25519 key or an ML-DSA-87 key, and this page covers generating, distributing, backing up, rotating, and recovering that key, and moving it from Ed25519 to ML-DSA-87. [Signing paths and terms](../in-podium#the-delivery-path) describes where the key sits on the delivery path, and [Verify deliveries](../consumers/deliveries) covers the consumer side.
 
 ---
 
@@ -16,8 +16,8 @@ Signing is on by default. `PODIUM_SIGN=none`, or `podium serve --sign none` for 
 
 The registry uses the signing key at ingest and when it serves an artifact:
 
-- At ingest, the registry signs the content hash of each artifact version it stores. The signature envelope is stored with the row.
-- Before it serves a stored row's content, the registry admits the row: it recomputes the content hash from the stored bytes and verifies the stored signature under its verification key set. It refuses a row with no signature with `materialize.signature_missing`, and a row whose signature does not verify under any key of the set with `materialize.signature_invalid`. It then signs the delivery hash of the response. Consumers verify that delivery signature. [Tamper checks](../../deployment/operations/security-review#tamper-checks) lists what admission checks and which requests skip it.
+- At ingest, the registry signs each artifact version it stores. An Ed25519 key signs the version's SHA-256 content hash, and an ML-DSA-87 key signs its SHA-384 content digest. The signature envelope is stored with the row.
+- Before it serves a stored row's content, the registry admits the row: it recomputes the content hash and the content digest from the stored bytes and verifies the stored signature under its verification key set, each key over the digest its algorithm signs. It refuses a row with no signature with `materialize.signature_missing`, and a row whose signature does not verify under any key of the set with `materialize.signature_invalid`. It then signs the delivery hash of the response. Consumers verify that delivery signature. The algorithm of the signing key decides the delivery record version the registry serves, as [Key algorithms](#key-algorithms) describes. [Tamper checks](../../deployment/operations/security-review#tamper-checks) lists what admission checks and which requests skip it.
 
 Each envelope names its key in a `key_id` field: the lowercase hex of the first 8 bytes of the SHA-256 digest of the public key.
 
@@ -27,12 +27,33 @@ Each envelope names its key in a `key_id` field: the lowercase hex of the first 
 
 A single-node registry needs no setup step: it writes its key on the first run, and its consumers on the same host and account read it. The steps below cover every other deployment.
 
+### Key algorithms
+
+A registry key is an Ed25519 key or an ML-DSA-87 key (FIPS 204). The key file and `PODIUM_SIGNATURE_VERIFY_KEY` carry each key as base64 with no algorithm name, and every reader tells the algorithm from the decoded length:
+
+| Algorithm | Public key | Private value on the `private:` line | Signature |
+|:--|:--|:--|:--|
+| Ed25519 | 32 bytes (44 base64 characters) | the 64-byte private key | 64 bytes |
+| ML-DSA-87 | 2592 bytes (3456 base64 characters) | the 32-byte seed from which the key pair derives | 4627 bytes |
+
+The algorithm of the signing key decides three things:
+
+- **The stored-row message.** An Ed25519 key signs a row's SHA-256 content hash, and an ML-DSA-87 key signs its SHA-384 content digest.
+- **The delivery record version.** A registry whose signing key is ML-DSA-87 serves delivery record version 4 to every request, whatever version the request names. Version 4 carries an ML-DSA-87 delivery signature. A registry whose signing key is Ed25519 keeps serving version 3, or version 2 to a request that names no version. A consumer release that implements only version 3 refuses every version 4 record with `materialize.record_version_unsupported` and a message that tells the user to update the client.
+- **The startup warning.** A registry that signs under an Ed25519 key logs a warning at start that names the key's `key_id` and the rotation to ML-DSA-87. The rotation is optional, and [Rotate the key to ML-DSA-87](#rotate-the-key-to-ml-dsa-87) gives its steps.
+
+An ML-DSA-87 signature carries a context string that names its purpose, so a signature made for one purpose verifies for no other: `podium/artifact/v1` for a stored-row signature and for the envelopes of `podium sign` and `podium verify`, and `podium/delivery/v1` for a delivery signature. An Ed25519 signature carries no context.
+
+An ML-DSA-87 seed has the length of an Ed25519 public key. A seed pasted into `PODIUM_SIGNATURE_VERIFY_KEY` or onto a `verify:` line in place of the public key reads as an Ed25519 key and verifies no signature, so every load fails with `materialize.signature_invalid`. Give consumers the `public:` line, or the first line that `podium admin signing-key generate` or `rotate` prints.
+
+The audit anchor key accepts only an Ed25519 key in this release: an anchor key file whose `private:` line holds an ML-DSA-87 seed refuses the start with `config.audit_anchor_key_unavailable`.
+
 ### The key file
 
 The registry reads its signing material from the file at `PODIUM_SIGN_KEY_PATH`, which defaults to `~/.podium/standalone/registry-signing.key`. The file holds these lines:
 
-- A `private:` line and a `public:` line carry the signing keypair.
-- Zero or more `verify:` lines each carry a base64 Ed25519 public key that is trusted for verification only.
+- A `private:` line and a `public:` line carry the signing keypair. The `private:` line holds an Ed25519 private key or an ML-DSA-87 seed, and its key must derive the `public:` line.
+- Zero or more `verify:` lines each carry a base64 public key, Ed25519 or ML-DSA-87, that is trusted for verification only.
 
 The `public:` key and the `verify:` keys form the registry's verification key set. The registry signs every new envelope under the `private:` key and admits a stored row whose signature verifies under any key of the set. A rotation that keeps the retired public key on a `verify:` line therefore keeps every row the retired key signed loadable.
 
@@ -42,9 +63,9 @@ A consumer accepts a delivery signature under any key of its own set. It reads t
 
 ### Generate a key
 
-A single-node registry writes `~/.podium/standalone/registry-signing.key` on its first run, unless signing is off. A registry start generates a key at `PODIUM_SIGN_KEY_PATH` whenever no file exists there, except in the cases that [Signing failures](#signing-failures) lists, where a generated key would leave stored rows unverifiable.
+A single-node registry writes `~/.podium/standalone/registry-signing.key` on its first run, unless signing is off. A key that a registry generates at start is an Ed25519 key. A registry start generates a key at `PODIUM_SIGN_KEY_PATH` whenever no file exists there, except in the cases that [Signing failures](#signing-failures) lists, where a generated key would leave stored rows unverifiable.
 
-To create a key file ahead of the first start, run `podium admin signing-key generate --key-file <path>`. The command writes only the file `--key-file` names, with mode `0600`, and refuses to replace an existing file. Its first line is the new verification key set.
+To create a key file ahead of the first start, run `podium admin signing-key generate --key-file <path>`. The command writes only the file `--key-file` names, with mode `0600`, and refuses to replace an existing file. Its first line is the new verification key set. `--algorithm ed25519` or `--algorithm ml-dsa-87` selects the key's algorithm, and the default is `ed25519`. Generate an ML-DSA-87 key only for a registry whose every consumer runs a release that implements delivery record version 4, as [Rotate the key to ML-DSA-87](#rotate-the-key-to-ml-dsa-87) step 1 describes.
 
 A Helm chart deployment mounts an operator-supplied key from a Secret, so every replica signs under the same key. [Deploy the registry](../../deployment/modes/clustered#2-deploy-the-registry) gives the commands that generate the key and create the Secret.
 
@@ -85,6 +106,7 @@ A rotation replaces the signing keypair and keeps the previous public key on a `
 1. Generate the new key: run `podium admin signing-key rotate --key-file <path>` against the key file the registry reads.
    - The command reads no environment variable and no default path, so `--key-file` is required.
    - It writes a new signing keypair and moves the previous public key, and every previous `verify:` key, onto `verify:` lines.
+   - The new key has the algorithm of the key it replaces, unless `--algorithm ed25519` or `--algorithm ml-dsa-87` names another. The command writes a warning on standard error when the new key is an Ed25519 key. A rotation to ML-DSA-87 adds the steps of [Rotate the key to ML-DSA-87](#rotate-the-key-to-ml-dsa-87).
    - It prints the new verification key set on its first line as a comma-separated list, signing key first. One `key_id=<hex> role=signing` or `key_id=<hex> role=verify` line per key follows.
    - The running registry keeps signing under the previous key, because it loads the key file only at start.
 2. Set every consumer's `PODIUM_SIGNATURE_VERIFY_KEY` to the printed list, so each consumer holds the new key before the registry signs under it. A consumer that reads the key file itself resolves its set only when it starts. Restart each such consumer after step 1 and before step 3, so it reads the new `public:` line and the retired key's `verify:` line before the registry signs under the new key.
@@ -119,6 +141,26 @@ On a Helm chart deployment, the procedure for several processes changes the char
 7. Remove the previous key only after a run of step 5 that exits 0 reports `0 row(s) still signed under it` for its `key_id`. Delete its `verify:` line from the key file, replace the Secret's content, restart the Deployment with `kubectl rollout restart deployment/podium-podium`, wait with `kubectl rollout status deployment/podium-podium`, and remove the key from every consumer's set.
 
 Back up the rotated file, and delete the scratch copies once the Secret holds it.
+
+### Rotate the key to ML-DSA-87
+
+The rotation from an Ed25519 key to an ML-DSA-87 key follows the procedure above that matches the deployment, single process, several processes, or Helm chart replicas, with `--algorithm ml-dsa-87` on the rotate command. It also changes the delivery record version the registry serves, from version 3 to version 4, which adds these steps:
+
+1. Upgrade every registry process and every consumer to a release that implements delivery record version 4, whatever its verification policy. Include CI jobs and administrators' CLIs, because a consumer that implements only version 3 refuses every version 4 record under every policy, `PODIUM_VERIFY_SIGNATURES=never` included. Run each consumer that verifies deliveries on a runtime that provides ML-DSA-87 verification: Node 24.15.0 or later for the TypeScript SDK, and `cryptography` 48 or later with OpenSSL 3.5 or later for the Python SDK.
+2. Back up the key file and the store.
+3. Run `podium admin signing-key rotate --key-file <path> --algorithm ml-dsa-87`, with `--staged-out <staged>` across several processes. The Ed25519 key moves to a `verify:` line, so stored-row admission keeps admitting the rows it signed. Give every consumer the printed key set.
+4. Restart every registry process with the rotated file, in the rollouts the deployment's procedure states. Each process signs under the ML-DSA-87 key and serves version 4 from its first response after the restart.
+5. Run `sign-stored-rows`. It re-signs every stored row under the ML-DSA-87 key, over the row's content digest.
+6. Remove the Ed25519 key from each consumer's set once step 4 has completed on every process. This step does not wait for step 5, because consumers verify only delivery signatures. A consumer in `offline-only` mode first empties its content cache, or loads every cached artifact once, as step 5 of the single-process procedure states.
+7. When `sign-stored-rows` reports `0 row(s) still signed under it` for the Ed25519 `key_id`, delete the Ed25519 `verify:` line from the key file and restart the registry.
+
+A consumer verifies a version 4 delivery signature only under the ML-DSA-87 keys of its set and a version 3 delivery signature only under its Ed25519 keys. A consumer that holds no Ed25519 key therefore refuses every version 3 record, and removing the Ed25519 key in step 6 is what closes the downgrade: until then, a party that can forge Ed25519 signatures can present a version 3 record that the consumer accepts. Keep the steps between 3 and 7 short.
+
+`PODIUM_CLIENT_MIN_VERSIONS` refuses clients older than a release on every request, including requests that carry no delivery record. To refuse the releases that implement only version 3 once the registry serves version 4, set it in the restart of step 4.
+
+Each ML-DSA-87 signature adds about 6.2 KB to a response, a batch entry, or a stored row, so a batch of 100 entries grows by about 617 KB.
+
+A rotation back to Ed25519 follows the same steps with `--algorithm ed25519`, and the registry serves version 3 again after its restart.
 
 ### Compromised keys
 
@@ -197,6 +239,33 @@ Repair the store as follows:
 
 On a Helm chart deployment, the migrate Job runs both commands, as [Upgrading the chart from v0.4.0](../../deployment/operations/upgrade-notes#upgrading-the-chart-from-v040) shows.
 
+### The registry logs that its signing key is an Ed25519 key
+
+- **Cause.** The registry signs under an Ed25519 key. The line names the key's `key_id` and is a warning: the registry starts and serves delivery record version 3.
+- **Fix.** None is needed to keep serving. To move to ML-DSA-87, follow [Rotate the key to ML-DSA-87](#rotate-the-key-to-ml-dsa-87).
+
+### A process of an earlier release refuses the key file or the key set
+
+An ML-DSA-87 key read by a 0.8.0 process is refused with a message that names byte lengths rather than an algorithm:
+
+| Message | Where it appears |
+|:--|:--|
+| `public key is 2592 bytes, want 32` | an ML-DSA-87 public key on a `public:` or `verify:` line, or in `PODIUM_SIGNATURE_VERIFY_KEY` |
+| `private key is 32 bytes, want 64` | an ML-DSA-87 seed on the `private:` line |
+
+- **Cause.** The process runs a release that reads only Ed25519 keys.
+- **Fix.** Upgrade the process to a release that reads ML-DSA-87 keys. Do not set `PODIUM_VERIFY_SIGNATURES=never` to get past the refusal: the same release also refuses every version 4 record that an ML-DSA-87 registry serves.
+
+### Loads fail with `materialize.record_version_unsupported` after a rotation to ML-DSA-87
+
+- **Cause.** The registry signs under an ML-DSA-87 key and serves delivery record version 4, and the consumer runs a release that implements only version 3. The message says `The registry served delivery record version 4, which this release of the Podium client does not implement; update the client.`
+- **Fix.** Upgrade the consumer. No verification policy changes the refusal.
+
+### Loads fail with `materialize.signature_invalid` after a rotation to ML-DSA-87
+
+- **Cause.** The consumer's key set holds no ML-DSA-87 key, so it cannot verify the version 4 delivery signature, or it holds only the ML-DSA-87 key while a process still serves version 3 under the Ed25519 key. A consumer verifies a version 4 signature only under its ML-DSA-87 keys and a version 3 signature only under its Ed25519 keys. A consumer that holds an ML-DSA-87 seed in place of the public key fails the same way.
+- **Fix.** Give the consumer the key set that `rotate` printed, and remove the Ed25519 key only after every process signs under the ML-DSA-87 key, as [Rotate the key to ML-DSA-87](#rotate-the-key-to-ml-dsa-87) step 6 states.
+
 ### The registry or `sign-stored-rows` refuses with `config.signature_provider_unavailable`, naming the key file
 
 - **Cause.** The key file has no `private:` line or no `public:` line, one of its lines does not decode, or its `public:` line is not the public half of its `private:` line.
@@ -212,7 +281,7 @@ On a Helm chart deployment, the migrate Job runs both commands, as [Upgrading th
 
 The command has these uses:
 
-- It re-signs rows under the current key after a rotation or a key repair.
+- It re-signs rows under the current key after a rotation or a key repair. An Ed25519 key signs each row's content hash, and an ML-DSA-87 key signs the content digest of the row's stored bytes, so the command reads every row's bodies before it signs under an ML-DSA-87 key.
 - It performs a release's rewrite of stored content hashes for every store that a registry start does not rewrite itself, as [Content hash rewrite](#content-hash-rewrite) describes.
 
 #### Content hash rewrite
@@ -266,3 +335,36 @@ After the rewrite's summary line, with signing on, the command prints `rehash: <
 | 1 | A row holds the completion record back, a write fails, or the command is refused. |
 | 2 | A usage error. |
 | 3 | The plan differs from the one `--plan-digest` names. |
+
+### Verify a delivery signature with OpenSSL
+
+An auditor can check a delivery signature outside Podium with OpenSSL 3.5 or later, which implements ML-DSA-87. The signed message is the 48 bytes that the `sha384:` value of `delivery_hash` encodes, and an ML-DSA-87 delivery signature carries the context string `podium/delivery/v1`. The commands below check the delivery signature of one `load_artifact` response saved as `response.json`, against the registry's ML-DSA-87 public key, the base64 text of the key file's `public:` line, saved as `public.b64`:
+
+```bash
+# The SubjectPublicKeyInfo of the raw 2592-byte ML-DSA-87 public key.
+{ printf '30820a32300b060960864801650304031303820a2100' | xxd -r -p
+  base64 -d < public.b64; } > public.der
+openssl pkey -pubin -inform DER -in public.der -out public.pem
+
+# The signed message and the signature.
+jq -r .delivery_hash response.json | cut -d: -f2 | xxd -r -p > message.bin
+jq -r .delivery_signature response.json | jq -r .signature | base64 -d > signature.bin
+
+openssl pkeyutl -verify -pubin -inkey public.pem -rawin \
+  -in message.bin -sigfile signature.bin \
+  -pkeyopt context-string:podium/delivery/v1
+```
+
+The command prints `Signature Verified Successfully` for a valid signature. The same signature fails under any other context string, such as `podium/artifact/v1`. This check covers the signature over the delivery hash; a consumer also recomputes that hash from the record, as [Verify deliveries](../consumers/deliveries) describes.
+
+The `private:` line of an ML-DSA-87 key file holds only the 32-byte seed. OpenSSL reads the seed-only form as a PKCS #8 private key, which an auditor can use to confirm that a key file's `private:` line derives its `public:` line:
+
+```bash
+{ printf '3034020100300b06096086480165030403130422' | xxd -r -p
+  printf '\x80\x20'
+  base64 -d < private.b64; } > private.der
+openssl pkey -inform DER -in private.der -pubout -out derived.pem
+cmp derived.pem public.pem
+```
+
+`private.b64` holds the base64 text of the `private:` line. Keep it, and the files derived from it, with the same care as the key file.

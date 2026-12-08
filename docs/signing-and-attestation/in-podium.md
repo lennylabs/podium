@@ -50,8 +50,8 @@ The consumer's attestation check runs on its own machine with its own trusted si
 
 The delivery path is on by default and requires no setup from authors.
 
-1. At ingest, the registry signs the content hash of each artifact version it stores with its registry-managed Ed25519 key. Before it serves a stored version, it checks that stored signature, so a row changed in the store is refused.
-2. For each record it serves, the registry computes a digest of the served record, called the delivery hash, and signs it with the same key. The response carries the delivery hash and the delivery signature.
+1. At ingest, the registry signs each artifact version it stores with its registry-managed key, an Ed25519 key or an ML-DSA-87 key. An Ed25519 key signs the version's SHA-256 content hash, and an ML-DSA-87 key its SHA-384 content digest. Before it serves a stored version, it checks that stored signature, so a row changed in the store is refused.
+2. For each record it serves, the registry computes a digest of the served record, called the delivery hash, and signs it with the same key. The response carries the delivery hash and the delivery signature. A registry whose key is ML-DSA-87 serves delivery record version 4, which carries an ML-DSA-87 signature, and one whose key is Ed25519 serves version 3.
 3. The MCP server, `podium sync` against a server, and the SDKs recompute the delivery hash from the bytes they received, before they write or return anything. The MCP server and `podium sync` also verify the signature with the registry's public key by default, and an SDK verifies it when it holds a verification key.
 
 The registry's operator generates the key, distributes its public key to every consumer, and rotates it. [Delivery signing keys](registry/delivery-keys) covers those tasks, and [Verify deliveries](consumers/deliveries) covers the consumer side.

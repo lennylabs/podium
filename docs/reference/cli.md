@@ -548,7 +548,7 @@ podium sync [--registry <url-or-path>] [--target <path>] [--harness <name>]
 | `--check` | Validate the merged `sync.yaml` and report warnings: unresolved profiles, malformed globs, target/profile collisions, and invalid `listing_budgets` entries. With `--config`, validate every target in the named file and materialize none. |
 | `--json` | Structured envelope output, for piping to `jq`. |
 
-The lock file is written to `<target>/.podium/sync.lock`, at version 2. Each entry records one materialized file: the artifact's `id`, `version`, `content_hash`, `layer`, and `type`, where `layer` names the layer whose copy the sync wrote, or `overlay` for an artifact the workspace overlay serves, the `materialized_path`, and, for a path shared with the operator, `merge` (`json` for a JSON config merge, `inject` for a marker-based inject). An artifact whose author attestation check accepted a bundle also records `package_digest` and `attestations`, and a version 1 lock is read as before. An artifact whose every output another artifact replaced records one entry with no `materialized_path`, as [Artifacts that write one output](#artifacts-that-write-one-output) describes. The top-level member `delivery_record: 3` is the record version floor, which the lock carries once the target has written an artifact from a version 3 delivery record; see [Record version floor](#record-version-floor). See [Author attestation in `podium sync`](../signing-and-attestation/consumers/podium-sync). An entry for a file sync writes whole also records `file_hash`, the `sha256:<hex>` digest of the file's bytes. The next sync deletes an out-of-scope file only when its bytes still match `file_hash`, and names a file it leaves in place on standard error. A `kind: marketplace` target fails instead of keeping such a file. See [Removal of out-of-scope files](../consuming/selective-materialization#removal-of-out-of-scope-files).
+The lock file is written to `<target>/.podium/sync.lock`, at version 2. Each entry records one materialized file: the artifact's `id`, `version`, `content_hash`, `layer`, and `type`, where `layer` names the layer whose copy the sync wrote, or `overlay` for an artifact the workspace overlay serves, the `materialized_path`, and, for a path shared with the operator, `merge` (`json` for a JSON config merge, `inject` for a marker-based inject). An artifact whose author attestation check accepted a bundle also records `package_digest` and `attestations`, and a version 1 lock is read as before. An artifact whose every output another artifact replaced records one entry with no `materialized_path`, as [Artifacts that write one output](#artifacts-that-write-one-output) describes. The top-level member `delivery_record: 3` is the record version floor, which the lock carries once the target has written an artifact from a version 3 or version 4 delivery record; see [Record version floor](#record-version-floor). See [Author attestation in `podium sync`](../signing-and-attestation/consumers/podium-sync). An entry for a file sync writes whole also records `file_hash`, the `sha256:<hex>` digest of the file's bytes. The next sync deletes an out-of-scope file only when its bytes still match `file_hash`, and names a file it leaves in place on standard error. A `kind: marketplace` target fails instead of keeping such a file. See [Removal of out-of-scope files](../consuming/selective-materialization#removal-of-out-of-scope-files).
 
 #### Exit status
 
@@ -561,7 +561,7 @@ A drop and a listing report under `check: error` each add a cause for exit statu
 
 #### Copies in several layers
 
-An artifact ID can exist in several registry layers. Against a server source, the sync manifest lists one entry per ID, the copy of the caller's serving layer, with the layer it comes from and the overridden layers. `podium sync` loads each entry by naming the entry's layer, so the record it writes is the copy the manifest named, and the request binding checks that a version 3 record frames that layer. Every load asks for a version 3 delivery record, which frames the layer. The entry's layer comes from the registry's sync manifest, so the load names it implicitly. A layer that a qualified include, a qualified `podium sync override --add`, or the `toggles.add` entry that such an `--add` records names is named explicitly.
+An artifact ID can exist in several registry layers. Against a server source, the sync manifest lists one entry per ID, the copy of the caller's serving layer, with the layer it comes from and the overridden layers. `podium sync` loads each entry by naming the entry's layer, so the record it writes is the copy the manifest named, and the request binding checks that a version 3 or version 4 record frames that layer. Every load names delivery record version 4, the highest version this release implements, and receives version 4 from a registry whose signing key is ML-DSA-87 and version 3 from a registry of 0.8.0 or later whose signing key is Ed25519. Both versions frame the layer. The entry's layer comes from the registry's sync manifest, so the load names it implicitly. A layer that a qualified include, a qualified `podium sync override --add`, or the `toggles.add` entry that such an `--add` records names is named explicitly.
 
 When the layer that serves an ID differs from the layer the target's previous lock records for it, the command writes a line on standard error and continues:
 
@@ -580,7 +580,7 @@ A registry before 0.8.0 ignores the request for a version 3 record and serves ve
 
 ##### Record version floor
 
-A target whose lock records the top-level `delivery_record: 3` refuses every version 2 record. The lock gains the member when a run writes an artifact from a version 3 record, and every later run keeps it, a manual sync and a run whose view is empty included. A release before 0.8.0 drops the member when it rewrites the lock, so the target holds no floor until a later run writes an artifact from a version 3 record again. A 0.8.0 registry serves version 3 to every request that asks for it, so on such a target a version 2 record means that a party on the network path removed the request header, that the target now reads another registry, or that the registry was restored to a release before 0.8.0.
+A target whose lock records the top-level `delivery_record: 3` refuses every version 2 record. The lock gains the member when a run writes an artifact from a version 3 or version 4 record, and every later run keeps it. A run that writes from version 4 records also writes `delivery_record: 3`, so a teammate on 0.8.0 can keep syncing the lock. The floor is kept on every later run, a manual sync and a run whose view is empty included. A release before 0.8.0 drops the member when it rewrites the lock, so the target holds no floor until a later run writes an artifact from a version 3 record again. A 0.8.0 registry serves version 3 to every request that asks for it, so on such a target a version 2 record means that a party on the network path removed the request header, that the target now reads another registry, or that the registry was restored to a release before 0.8.0.
 
 Within one materialization, which is a one-shot sync, one target of a `--config` run, one `--watch` cycle, one `podium sync override`, or one marketplace render, a version 2 record is also refused when another load of the same materialization received a version 3 record, whichever arrived first.
 
@@ -588,7 +588,7 @@ Both refusals fail the target before it writes anything, with `materialize.reque
 
 After a deliberate change, such as moving the target to a registry before 0.8.0 or restoring the registry to one, remove the `delivery_record: 3` line from the top level of the target's `.podium/sync.lock`. The artifact entries stay as they are, and the next run accepts version 2 records until it writes an artifact from a version 3 record again. A 0.7.0 `podium sync` that rewrites the lock drops the member. See the [upgrade notes](../deployment/operations/upgrade-notes).
 
-A top-level `delivery_record` that holds an integer above 3 is a floor that a later release of `podium sync` recorded. This release cannot honor it, so a sync of the target from any source, `podium sync override`, a `--watch` cycle, and a marketplace render refuse the target before they send any request, with `materialize.record_version_unsupported`, `served` holding the lock's value, and the upgrade notice. The command exits 1 and leaves the lock and the target as they are. Update `podium` to a release that implements that record version. A later release writes such a floor as a YAML integer in a lock of version 2, which this release reads. A value of 0, 2, or a negative integer records no floor, and the next write of the lock replaces it.
+A top-level `delivery_record` of 4 refuses every version 2 and version 3 record, with `served` holding the record's version and `required: 4`, and the next run keeps it. This release writes no such floor. A top-level `delivery_record` that holds an integer above 4 is a floor that a later release of `podium sync` recorded. This release cannot honor it, so a sync of the target from any source, `podium sync override`, a `--watch` cycle, and a marketplace render refuse the target before they send any request, with `materialize.record_version_unsupported`, `served` holding the lock's value, and the upgrade notice. The command exits 1 and leaves the lock and the target as they are. Update `podium` to a release that implements that record version. A later release writes such a floor as a YAML integer in a lock of version 2, which this release reads. A value of 0, 2, or a negative integer records no floor, and the next write of the lock replaces it.
 
 ##### Layer-qualified includes
 
@@ -1725,21 +1725,22 @@ Notes:
 Writes the registry-managed key file that the registry reads at `PODIUM_SIGN_KEY_PATH`. Like `podium admin runtime register`, this is a local form: it edits a file on the host, calls no registry, and opens no store.
 
 ```
-podium admin signing-key generate --key-file <path>
-podium admin signing-key rotate --key-file <path> [--staged-out <path>]
+podium admin signing-key generate --key-file <path> [--algorithm <name>]
+podium admin signing-key rotate --key-file <path> [--staged-out <path>] [--algorithm <name>]
 ```
 
 | Subcommand | Effect |
 |:--|:--|
 | `generate` | Writes a new signing keypair, with mode `0600`, as a `private:` line and a `public:` line. Refuses to replace an existing file. |
-| `rotate` | Reads the existing file and writes a new signing keypair in its place. Keeps the previous public key and every previous `verify:` key as `verify:` lines, so the registry keeps admitting every row they signed. |
+| `rotate` | Reads the existing file and writes a new signing keypair in its place. Keeps the previous public key and every previous `verify:` key as `verify:` lines, so the registry keeps admitting every row they signed. Writes a warning on standard error when the new key is an Ed25519 key. |
 
 | Flag | Effect |
 |:--|:--|
 | `--key-file <path>` | Path to the registry key file. Required. It takes no environment default, so a bare invocation never resolves `PODIUM_SIGN_KEY_PATH` or `~/.podium/standalone/registry-signing.key`. |
 | `--staged-out <path>` | `rotate` only. Also writes the previous key file plus a `verify:` line for the new key to this path. A multi-replica rotation deploys that file to every replica before the rotated file. It must name a file other than `--key-file`. |
+| `--algorithm <name>` | Algorithm of the new signing key: `ed25519` or `ml-dsa-87`. `generate` defaults to `ed25519`. `rotate` defaults to the algorithm of the key it replaces. Any other value is a usage error, and the command writes no file. |
 
-A key file carries zero or more `verify:` lines, each a base64 Ed25519 public key trusted for verification only. The `public:` key and the `verify:` keys form the registry's verification key set.
+The `private:` line holds a 64-byte Ed25519 private key or a 32-byte ML-DSA-87 seed, and the `public:` line its 32-byte or 2592-byte public key. A key file carries zero or more `verify:` lines, each a base64 Ed25519 or ML-DSA-87 public key trusted for verification only. The `public:` key and the `verify:` keys form the registry's verification key set. A registry whose signing key is ML-DSA-87 serves delivery record version 4, which consumers of a release that implements only version 3 refuse, so [Rotate the key to ML-DSA-87](../signing-and-attestation/registry/delivery-keys#rotate-the-key-to-ml-dsa-87) gives the order in which consumers and registries move.
 
 Both subcommands print the following:
 
@@ -1750,7 +1751,7 @@ Both subcommands print the following:
 |:--|:--|
 | `0` | Success. |
 | `1` | Any other error. |
-| `2` | Usage error, including a missing `--key-file`. |
+| `2` | Usage error, including a missing `--key-file` and an `--algorithm` value other than `ed25519` and `ml-dsa-87`. |
 
 The registry loads the key file once, at start, so a running registry picks a rotated key up at its next start. [Rotating the signing key](../signing-and-attestation/registry/delivery-keys#rotate-the-signing-key) gives the procedure.
 
@@ -1983,14 +1984,14 @@ The command prints the number of audit events dropped.
 
 ### `podium sign`
 
-Signs an artifact's content hash, or a raw content hash, outside the ingest flow.
+Signs an artifact's content hash or content digest, or a raw content hash, outside the ingest flow.
 
 ```
 podium sign <artifact> [--registry <url>] [--provider <name>]
 podium sign --content-hash <sha256:hex or sha384:hex> [--provider <name>]
 ```
 
-The `<artifact>` form resolves the artifact's canonical content hash through the registry and then signs it. The `--content-hash` form signs a raw hash without resolving an artifact. Pass exactly one of the two.
+The `<artifact>` form loads the artifact's record through the registry and signs the value a stored-row signature of the key covers: the record's SHA-256 content hash under an Ed25519 key, and its SHA-384 content digest under an ML-DSA-87 key. Under an ML-DSA-87 key, a record that carries no content digest, which a registry before 0.8.0 serves, fails the command with exit status 1. The `--content-hash` form signs the value it is given without resolving an artifact, under either key. Pass exactly one of the two.
 
 | Flag | Effect |
 |:--|:--|
@@ -2000,13 +2001,13 @@ The `<artifact>` form resolves the artifact's canonical content hash through the
 
 | Provider | Behavior |
 |:--|:--|
-| `registry-managed` | Signs with the deployment's Ed25519 signing keypair at `PODIUM_SIGN_KEY_PATH` (default `~/.podium/standalone/registry-signing.key`). See the notes below. |
+| `registry-managed` | Signs with the deployment's Ed25519 or ML-DSA-87 signing keypair at `PODIUM_SIGN_KEY_PATH` (default `~/.podium/standalone/registry-signing.key`). See the notes below. |
 | `sigstore-keyless` | Signs with a short-lived Sigstore certificate and records the signature in a transparency log. See [Sigstore keyless signing](#sigstore-keyless-signing). |
 | `noop` | Signs a placeholder that `podium verify` always refuses. |
 
-The `registry-managed` provider uses one Ed25519 signing keypair per registry deployment. Every process serving that store, and every tenant it serves, shares the keypair. `podium sign` takes the `private:` line of the key file and does not read `PODIUM_SIGNATURE_VERIFY_KEY`. Its envelope carries the signing key's `key_id`, as every registry-managed envelope does. A `registry-managed` invocation that cannot resolve the key it needs exits non-zero naming `config.signature_provider_unavailable`.
+The `registry-managed` provider uses one signing keypair per registry deployment, Ed25519 or ML-DSA-87. Every process serving that store, and every tenant it serves, shares the keypair. An ML-DSA-87 envelope carries the context string `podium/artifact/v1`, so it verifies as no delivery signature. `podium sign` takes the `private:` line of the key file and does not read `PODIUM_SIGNATURE_VERIFY_KEY`. Its envelope carries the signing key's `key_id`, as every registry-managed envelope does. A `registry-managed` invocation that cannot resolve the key it needs exits non-zero naming `config.signature_provider_unavailable`.
 
-`podium verify <artifact> --signature <envelope>` checks the envelope the `<artifact>` form prints against the artifact's resolved content hash.
+`podium verify <artifact> --signature <envelope>` checks the envelope the `<artifact>` form prints against the value that form signed.
 
 #### Sigstore keyless signing
 
@@ -2037,7 +2038,7 @@ podium verify --content-hash <sha256:hex or sha384:hex> --signature <envelope> [
 | Form | What it verifies |
 |:--|:--|
 | `<artifact>` without `--signature` | Resolves the artifact's delivery record, delivery hash, and delivery signature through the registry, recomputes the delivery hash from the record, and verifies the signature over that hash, which is the check `podium-mcp` makes on a load. It uses the verification key set the resolution order below finds. It refuses a response that carries no delivery hash or no delivery signature, and a record that does not reproduce its delivery hash, with `materialize.content_hash_mismatch`. |
-| `<artifact>` with `--signature` | Makes every check of the form without `--signature`, and also verifies the explicit envelope against the record's content hash, which is what `podium sign <artifact>` signs. `--provider` names the provider of the envelope, such as `sigstore-keyless` for a keyless bundle, and the delivery signature is verified under the registry-managed verification key set whatever `--provider` names. The envelope covers the content hash alone, so the delivery signature is what authenticates the ID, the version, the layer, and the served documents. When the response carries no delivery signature, the command verifies the envelope, runs neither the request binding nor the author attestation check, prints `request binding: not run: the record is not authenticated; the response carries no delivery signature`, and exits 1. |
+| `<artifact>` with `--signature` | Makes every check of the form without `--signature`, and also verifies the explicit envelope against the value `podium sign <artifact>` signs: the record's content hash under an Ed25519 key of the set, and its content digest under an ML-DSA-87 key. `--provider` names the provider of the envelope, such as `sigstore-keyless` for a keyless bundle, and the delivery signature is verified under the registry-managed verification key set whatever `--provider` names. The envelope covers the content hash or the content digest alone, so the delivery signature is what authenticates the ID, the version, the layer, and the served documents. When the response carries no delivery signature, the command verifies the envelope, runs neither the request binding nor the author attestation check, prints `request binding: not run: the record is not authenticated; the response carries no delivery signature`, and exits 1. |
 | `--content-hash` with `--signature` | Verifies an explicit pair. |
 
 | Flag | Effect |
@@ -2213,7 +2214,7 @@ The tables below list the variables that client processes read: the CLI, `podium
 |:--|:--|
 | `PODIUM_REQUIRE_LAYER_VERIFICATION` | `true` or `false`. Read by `podium-mcp`, server-source `podium sync`, `podium verify <artifact>`, and the language SDKs, after their own configuration and before `defaults.require_layer_verification`. The default is `false`. Set to the empty string, it counts as unset. Under `true`, a consumer refuses every version 2 delivery record. Any other value refuses the `podium-mcp` start, makes `podium sync` and `podium verify` exit 2 before any request, and fails SDK client resolution. See [Layer verification setting](configuration#layer-verification-setting). |
 | `PODIUM_VERIFY_SIGNATURES` | `never` or `always`. Read by `podium-mcp`, server-source `podium sync`, and the language SDKs. The default is `always` for `podium-mcp` and server-source `podium sync`. The SDK default is `always` with a verification key configured and `never` otherwise. Set to the empty string, it counts as unset. Under `always`, a load whose artifact carries no signature fails with `materialize.signature_missing`. Under either value above `never`, a signature the response carries is verified. `never` checks nothing. |
-| `PODIUM_SIGNATURE_VERIFY_KEY` | The verification key set the `registry-managed` provider verifies with: one base64 Ed25519 public key or a comma-separated list of them. Read by `podium-mcp`, `podium verify`, server-source `podium sync`, and the language SDKs. Set to the empty string, it counts as unset. A non-empty value is authoritative. An entry that is empty or does not decode is an error naming it in `podium verify`, and in `podium-mcp`, server-source `podium sync`, and the SDKs under a policy above `never`. When unset, the set comes from the `public:` line and every `verify:` line of the key file at `PODIUM_SIGN_KEY_PATH`. |
+| `PODIUM_SIGNATURE_VERIFY_KEY` | The verification key set the `registry-managed` provider verifies with: one base64 Ed25519 or ML-DSA-87 public key or a comma-separated list of them. A delivery record of version 4 verifies only under the ML-DSA-87 keys of the set, and one of version 3 only under its Ed25519 keys. Read by `podium-mcp`, `podium verify`, server-source `podium sync`, and the language SDKs. Set to the empty string, it counts as unset. A non-empty value is authoritative. An entry that is empty or does not decode is an error naming it in `podium verify`, and in `podium-mcp`, server-source `podium sync`, and the SDKs under a policy above `never`. When unset, the set comes from the `public:` line and every `verify:` line of the key file at `PODIUM_SIGN_KEY_PATH`. |
 | `PODIUM_SIGN_KEY_PATH` | Registry signing key file, default `~/.podium/standalone/registry-signing.key`. It carries the signing keypair on `private:` and `public:` lines and zero or more verification-only `verify:` lines. Set to the empty string, it counts as unset. See the readers below. |
 
 `PODIUM_SIGN_KEY_PATH` has several readers:

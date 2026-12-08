@@ -112,7 +112,7 @@ A `freeze_windows:` list under `registry:` in `registry.yaml` rejects ingest wit
 
 ### Signing
 
-The registry signs every artifact at ingest with its registry-managed Ed25519 key by default, and every replica signs under the one key the chart mounts from one Secret, as [Deploy the registry](#2-deploy-the-registry) shows. [Delivery signing keys](../../signing-and-attestation/registry/delivery-keys) covers rotation across replicas and recovery.
+The registry signs every artifact at ingest with its registry-managed key, Ed25519 or ML-DSA-87, by default, and every replica signs under the one key the chart mounts from one Secret, as [Deploy the registry](#2-deploy-the-registry) shows. [Delivery signing keys](../../signing-and-attestation/registry/delivery-keys) covers rotation across replicas and recovery.
 
 ### SCIM 2.0
 

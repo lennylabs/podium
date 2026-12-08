@@ -11,11 +11,15 @@ package e2e
 
 import (
 	"encoding/base64"
+	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/lennylabs/podium/pkg/sign"
 	"github.com/lennylabs/podium/pkg/version"
@@ -181,4 +185,79 @@ func TestSigningKeyTool_UnknownAlgorithm(t *testing.T) {
 		t.Fatalf("generate --algorithm ecdsa-p384 exit=%d stderr=%s, want 2", res.Exit, res.Stderr)
 	}
 	mustNotExist(t, keyPath)
+}
+
+// openSSLWithMLDSA reports whether the openssl on PATH is OpenSSL 3.5 or
+// later, the first release that implements ML-DSA-87, and whether jq and
+// xxd, which the documented commands also run, are installed.
+func openSSLWithMLDSA(t *testing.T) bool {
+	t.Helper()
+	for _, tool := range []string{"jq", "xxd"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			return false
+		}
+	}
+	res, ok := runExternal(t, "", 30*time.Second, "openssl", "version")
+	if !ok || res.Exit != 0 {
+		return false
+	}
+	var major, minor int
+	if _, err := fmt.Sscanf(res.Stdout, "OpenSSL %d.%d", &major, &minor); err != nil {
+		return false
+	}
+	return major > 3 || (major == 3 && minor >= 5)
+}
+
+// Spec: §4.7.10 (Delivery signature envelope), §4.7.9 (Key formats) — the
+// OpenSSL commands that docs/signing-and-attestation/registry/delivery-keys.md
+// gives auditors verify the ML-DSA-87 delivery signature of a response that
+// an ML-DSA-87 registry served, under the context podium/delivery/v1, and
+// fail under another context; the seed-only private key form derives the
+// key file's public: line. The test runs the published blocks and skips when
+// OpenSSL 3.5 or later, jq, or xxd is absent.
+func TestDeliveryKeysDoc_OpenSSLVerifiesAnMLDSA87DeliverySignature(t *testing.T) {
+	t.Parallel()
+	if !openSSLWithMLDSA(t) {
+		t.Skip("OpenSSL 3.5 or later, jq, and xxd are required to run the documented commands")
+	}
+	const page = "docs/signing-and-attestation/registry/delivery-keys.md"
+	home := t.TempDir()
+	keyPath := filepath.Join(home, "registry-signing.key")
+	if res := signingKeyTool(t, nil, "generate", "--key-file", keyPath, "--algorithm", "ml-dsa-87"); res.Exit != 0 {
+		t.Fatalf("generate exit=%d stderr=%s", res.Exit, res.Stderr)
+	}
+	kf := readKeyFile(t, keyPath)
+	srv := startServerArgs(t, rotationEnv(home, keyPath), "serve", "--standalone", "--layer-path", rehashRegistry(t))
+	resp, err := http.Get(srv.BaseURL + "/v1/load_artifact?id=" + rehashSkillID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	work := t.TempDir()
+	files := map[string][]byte{
+		"response.json": body,
+		"public.b64":    []byte(base64.StdEncoding.EncodeToString(kf.Public)),
+		"private.b64":   []byte(base64.StdEncoding.EncodeToString(kf.Private)),
+	}
+	for name, data := range files {
+		if err := os.WriteFile(filepath.Join(work, name), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	verify := docBashBlock(t, page, "openssl pkeyutl -verify")
+	res := runDocBlock(t, nil, "cd "+work+"\n"+verify)
+	if res.Exit != 0 || !strings.Contains(res.Stdout+res.Stderr, "Signature Verified Successfully") {
+		t.Fatalf("documented verification exit=%d\nstdout:\n%s\nstderr:\n%s", res.Exit, res.Stdout, res.Stderr)
+	}
+	wrong := strings.Replace(verify, "context-string:podium/delivery/v1", "context-string:podium/artifact/v1", 1)
+	if res := runDocBlock(t, nil, "cd "+work+"\n"+wrong); res.Exit == 0 {
+		t.Errorf("the delivery signature verified under the artifact context\nstdout:\n%s", res.Stdout)
+	}
+	if res := runDocBlock(t, nil, "cd "+work+"\n"+docBashBlock(t, page, "openssl pkey -inform DER -in private.der")); res.Exit != 0 {
+		t.Errorf("the documented seed check exit=%d\nstdout:\n%s\nstderr:\n%s", res.Exit, res.Stdout, res.Stderr)
+	}
 }

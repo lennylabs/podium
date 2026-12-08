@@ -348,7 +348,7 @@ These settings are environment variables only. [Delivery signing keys](../signin
 | Variable | Type | Default | Description |
 |:--|:--|:--|:--|
 | `PODIUM_SIGN` | string | `registry-key` | Ingest signing mode: `registry-key` or `none`. Any other value refuses startup with `config.invalid_sign_mode`. Flag `--sign`. |
-| `PODIUM_SIGN_KEY_PATH` | string | `~/.podium/standalone/registry-signing.key` | Registry signing key file. The registry generates it on first run. A registry on Postgres, or on a SQLite file outside `~/.podium/standalone/`, refuses to start with signing on and this variable unset. Client processes read the same file, as the [CLI reference](cli#signing-and-verification) lists. |
+| `PODIUM_SIGN_KEY_PATH` | string | `~/.podium/standalone/registry-signing.key` | Registry signing key file. Its `private:` line holds a 64-byte Ed25519 private key or a 32-byte ML-DSA-87 seed, and its `public:` and `verify:` lines hold 32-byte Ed25519 or 2592-byte ML-DSA-87 public keys. The registry generates it, with an Ed25519 key, on first run. A registry whose signing key is Ed25519 logs a startup warning that names the rotation to ML-DSA-87, and one whose signing key is ML-DSA-87 serves delivery record version 4; see [Delivery signing keys](../signing-and-attestation/registry/delivery-keys#key-algorithms). A registry on Postgres, or on a SQLite file outside `~/.podium/standalone/`, refuses to start with signing on and this variable unset. Client processes read the same file, as the [CLI reference](cli#signing-and-verification) lists. |
 
 ## Layer verification setting
 
