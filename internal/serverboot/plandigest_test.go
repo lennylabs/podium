@@ -30,8 +30,8 @@ func goldenPlan() (planHeader, []rehashRow) {
 			class: classMigrated, newHash: "sha256:" + strings.Repeat("4", 64),
 		},
 		{
-			rec:      store.ManifestRecord{TenantID: "acme", Layer: "org", ArtifactID: "alpha", Version: "1.0.0", ContentHash: "sha256:" + strings.Repeat("1", 64), Signature: "envelope"},
-			class:    classUnmigrated,
+			rec:       store.ManifestRecord{TenantID: "acme", Layer: "org", ArtifactID: "alpha", Version: "1.0.0", ContentHash: "sha256:" + strings.Repeat("1", 64), Signature: "envelope"},
+			class:     classUnmigrated,
 			newHash:   "sha256:" + strings.Repeat("2", 64),
 			newDigest: "sha384:" + strings.Repeat("7", 96),
 			sign:      true,
