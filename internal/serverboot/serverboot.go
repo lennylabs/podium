@@ -1496,10 +1496,15 @@ func run(ctx context.Context, stop func()) error {
 	// declared layers.
 	// Spec: §4.7.11 (Tenant trust floor, Trust of bootstrap layers) — the
 	// bootstrap layers resolve their mode under the floor of the tenant
-	// they are seeded into, and a floor the start cannot read aborts it.
-	bootFloor, err := cfg.ingestAttest.Floors.Floor(ctx, tenantID)
-	if err != nil {
-		return fmt.Errorf("read the trust floor of tenant %s: %w", tenantID, err)
+	// they are seeded into, and a floor the start cannot read aborts it. A
+	// start without --layer-path seeds no bootstrap layer, so no check needs
+	// the floor here, and a floor it cannot read is left to the checks that
+	// do need it.
+	var bootFloor store.TrustFloor
+	if cfg.layerPath != "" {
+		if bootFloor, err = cfg.ingestAttest.Floors.Floor(ctx, tenantID); err != nil {
+			return fmt.Errorf("read the trust floor of tenant %s: %w", tenantID, err)
+		}
 	}
 	pathLayers, err := bootstrapLayerPath(st, tenantID, cfg.layerPath, defaultBootstrapVisibility(cfg), len(declared), cfg.allowPerDomain(), resourcePut, publicSensitivityFloor(cfg), ingestSigner, useVectorOutbox, collocatedVec, cfg.enforceSandboxProfile, cfg.hostSandboxes,
 		bootstrapTrust{file: cfg.bootstrapReqs, defaultMode: cfg.layerTrust.mode, floorMode: bootFloor.Mode, att: cfg.ingestAttest, audit: startupAuditEmitter(ctx, auditSink, scrubber, tenantID)})

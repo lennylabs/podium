@@ -214,3 +214,51 @@ func TestCheckTrustFloor_RequireTypesNeedAMode(t *testing.T) {
 		t.Errorf("require_types under warn = %v", err)
 	}
 }
+
+// Spec: §4.7.11 (Tenant trust floor) — a stored floor that breaks a floor
+// rule only the configured instances or the registry's types decide is a
+// floor the registry cannot read: the checked source returns it as an
+// error wrapping ErrTrustFloor that names the tenant and the rule, rather
+// than the floor as stored. A floor that meets every rule, a failed read,
+// and a nil source pass through unchanged.
+func TestTrustFloors_CheckedFailsClosed(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	known := layer.TrustInstances(func(n string) bool { return n == "github" })
+	entry := store.TrustFloorSigner{Issuer: ghIssuer, Instance: "github"}
+	for _, tc := range []struct {
+		name  string
+		floor store.TrustFloor
+		want  string
+	}{
+		{"unknown required type", store.TrustFloor{Mode: "warn", RequireTypes: []string{"hooks"}}, `require_types[0] "hooks"`},
+		{"type listed twice", store.TrustFloor{Mode: "warn", RequireTypes: []string{"hook", "hook"}}, `require_types lists "hook" twice`},
+		{"entry with no issuer", store.TrustFloor{Mode: "warn", Signers: []store.TrustFloorSigner{{Instance: "github"}}}, "signers[0] names no issuer"},
+		{"entry with both owner members", store.TrustFloor{Mode: "warn", Signers: []store.TrustFloorSigner{{Issuer: ghIssuer,
+			SourceRepositoryOwner: "https://github.com/acme", SourceRepositoryOwnerID: "42"}}}, "signers[0] names source_repository_owner and source_repository_owner_id"},
+		{"unconfigured instance", store.TrustFloor{Mode: "require", Signers: []store.TrustFloorSigner{entry, {Issuer: ghIssuer, Instance: "acme-sigstore"}}}, `signers[1] names the Sigstore instance "acme-sigstore"`},
+		{"unreadable mode", store.TrustFloor{Mode: "REQUIRE"}, "REQUIRE"},
+	} {
+		src := layer.TrustFloors(func(context.Context, string) (store.TrustFloor, error) { return tc.floor, nil }).Checked(known)
+		got, err := src.Floor(ctx, "acme")
+		if !errors.Is(err, layer.ErrTrustFloor) || !strings.Contains(err.Error(), "of tenant acme cannot be read") ||
+			!strings.Contains(err.Error(), tc.want) || !got.IsZero() {
+			t.Errorf("%s: floor = %+v, %v; want ErrTrustFloor naming %q", tc.name, got, err, tc.want)
+		}
+	}
+
+	valid := store.TrustFloor{Mode: "require", RequireTypes: []string{"hook"}, Signers: []store.TrustFloorSigner{entry, {Issuer: ghIssuer}}}
+	src := layer.TrustFloors(func(context.Context, string) (store.TrustFloor, error) { return valid, nil }).Checked(known)
+	if got, err := src.Floor(ctx, "acme"); err != nil || got.Mode != "require" || len(got.Signers) != 2 {
+		t.Errorf("valid floor = %+v, %v", got, err)
+	}
+	failed := errors.New("db refused")
+	src = layer.TrustFloors(func(context.Context, string) (store.TrustFloor, error) { return store.TrustFloor{}, failed }).Checked(known)
+	if _, err := src.Floor(ctx, "acme"); !errors.Is(err, failed) {
+		t.Errorf("failed read = %v, want the read error", err)
+	}
+	var none layer.TrustFloors
+	if checked := none.Checked(known); checked != nil {
+		t.Errorf("a nil source checked is not nil")
+	}
+}

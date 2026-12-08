@@ -24,7 +24,8 @@ type TrustFloors func(ctx context.Context, tenantID string) (store.TrustFloor, e
 // floor that breaks a rule the store decides (store.TrustFloor.Validate),
 // such as a mode the registry cannot read, is returned as an error, so
 // every caller fails closed on it as on a floor it could not read rather
-// than read it as no minimum.
+// than read it as no minimum. The registry's source applies the remaining
+// floor rules through Checked.
 //
 // Spec: §4.7.11 (Tenant trust floor)
 func (f TrustFloors) Floor(ctx context.Context, tenantID string) (store.TrustFloor, error) {
@@ -36,9 +37,41 @@ func (f TrustFloors) Floor(ctx context.Context, tenantID string) (store.TrustFlo
 		return store.TrustFloor{}, err
 	}
 	if err := floor.Validate(); err != nil {
-		return store.TrustFloor{}, fmt.Errorf("%w of tenant %s cannot be read: %v", ErrTrustFloor, tenantID, err)
+		return store.TrustFloor{}, unreadableFloor(tenantID, err)
 	}
 	return floor, nil
+}
+
+// Checked returns a source that reads each floor through f and applies
+// every §4.7.11 floor rule to it under instances, the Sigstore instances
+// the registry configures. A floor that CheckTrustFloor refuses, such as a
+// tenant row edited by hand or one that names an instance an operator has
+// since removed, is returned as an error, so every caller fails closed on
+// it as on a floor it could not read. Floor alone applies only the rules
+// the store decides, because the instances are not its to know. A nil f
+// stays nil, which Floor reads as no floor.
+//
+// Spec: §4.7.11 (Tenant trust floor)
+func (f TrustFloors) Checked(instances TrustInstances) TrustFloors {
+	if f == nil {
+		return nil
+	}
+	return func(ctx context.Context, tenantID string) (store.TrustFloor, error) {
+		floor, err := f(ctx, tenantID)
+		if err != nil {
+			return store.TrustFloor{}, err
+		}
+		if err := brokenFloorRule(floor, instances); err != nil {
+			return store.TrustFloor{}, unreadableFloor(tenantID, err)
+		}
+		return floor, nil
+	}
+}
+
+// unreadableFloor is the error of a stored floor of tenantID that breaks
+// the floor rule err names.
+func unreadableFloor(tenantID string, err error) error {
+	return fmt.Errorf("%w of tenant %s cannot be read: %v", ErrTrustFloor, tenantID, err)
 }
 
 // The §4.7.11 constraints of a policy that the tenant floor makes invalid:
@@ -102,27 +135,36 @@ func stricterMode(a, b string) string {
 //
 // Spec: §4.7.11 (Tenant trust floor)
 func CheckTrustFloor(f store.TrustFloor, instances TrustInstances) error {
+	if err := brokenFloorRule(f, instances); err != nil {
+		return fmt.Errorf("%w: %v", ErrTrustFloor, err)
+	}
+	return nil
+}
+
+// brokenFloorRule returns the first §4.7.11 floor rule f breaks under
+// instances, naming the member, and nil when it breaks none.
+func brokenFloorRule(f store.TrustFloor, instances TrustInstances) error {
 	if err := f.Validate(); err != nil {
-		return floorRefusal("%v", err)
+		return err
 	}
 	seen := map[string]bool{}
 	for i, t := range f.RequireTypes {
 		if !KnownArtifactType(t) {
-			return floorRefusal("require_types[%d] %q is not an artifact type this registry knows", i, t)
+			return fmt.Errorf("require_types[%d] %q is not an artifact type this registry knows", i, t)
 		}
 		if seen[t] {
-			return floorRefusal("require_types lists %q twice", t)
+			return fmt.Errorf("require_types lists %q twice", t)
 		}
 		seen[t] = true
 	}
 	for i, e := range f.Signers {
 		switch {
 		case e.Issuer == "":
-			return floorRefusal("signers[%d] names no issuer", i)
+			return fmt.Errorf("signers[%d] names no issuer", i)
 		case e.SourceRepositoryOwner != "" && e.SourceRepositoryOwnerID != "":
-			return floorRefusal("signers[%d] names source_repository_owner and source_repository_owner_id; an entry names one of them", i)
+			return fmt.Errorf("signers[%d] names source_repository_owner and source_repository_owner_id; an entry names one of them", i)
 		case !instances.known(e.Instance):
-			return floorRefusal("signers[%d] names the Sigstore instance %q, which this registry does not configure", i, e.Instance)
+			return fmt.Errorf("signers[%d] names the Sigstore instance %q, which this registry does not configure", i, e.Instance)
 		}
 	}
 	return nil
@@ -404,9 +446,4 @@ func ownerMatches(s store.TrustSigner, owner string) bool {
 	}
 	rest, ok := strings.CutPrefix(s.SourceRepository, owner+"/")
 	return ok && rest != "" && rest != "." && rest != ".." && !strings.Contains(rest, "/")
-}
-
-// floorRefusal builds an error wrapping ErrTrustFloor.
-func floorRefusal(format string, args ...any) error {
-	return fmt.Errorf("%w: %s", ErrTrustFloor, fmt.Sprintf(format, args...))
 }
