@@ -514,21 +514,28 @@ jobs:
         with:
           packages-dir: sdks/podium-py/dist
 
-  # Publish @lennylabs/podium-sdk to npm. Requires repo secret NPM_TOKEN (an
-  # automation token from https://www.npmjs.com/settings/<user>/tokens
-  # with permission to publish the @lennylabs scope).
+  # Publish @lennylabs/podium-sdk to npm through npm trusted publishing: npm
+  # exchanges the job's OIDC token for a publish credential, so no npm token
+  # is stored. The package's trusted publisher on npmjs.com names
+  # lennylabs/podium and this workflow file, release.yml; OPERATIONS.md has
+  # the setup.
   publish-ts:
     needs: [go, python, typescript, postgres, s3]
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      id-token: write   # npm provenance
+      id-token: write   # npm trusted publishing and provenance
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '^22.22.2'
           registry-url: 'https://registry.npmjs.org'
+      - name: Install an npm that supports trusted publishing
+        # Trusted publishing needs npm 11.5.1 or later, and Node.js 22 ships
+        # npm 10. The version is pinned so a new npm release cannot change
+        # the publish step between releases.
+        run: npm install -g npm@11.21.3
       - name: Inject version from tag
         # package.json on main carries a permanent "0.0.0-dev"
         # placeholder; the workflow rewrites it from the git tag
@@ -550,12 +557,29 @@ jobs:
           sed -i "s/^export const EMBEDDED_ROOT_DATE = \"\";/export const EMBEDDED_ROOT_DATE = \"${DATE}\";/" src/attest/root_date.ts
           grep -q "EMBEDDED_ROOT_DATE = \"${DATE}\"" src/attest/root_date.ts
       - name: Publish
+        # npm 11 refuses to publish a pre-release, or a version below the
+        # current latest, without an explicit dist-tag, so the step names
+        # one: `next` for a pre-release tag (vX.Y.Z-rc.N), `latest` for a
+        # version above the published latest, and `release-X.Y` for a patch
+        # to an older series, which leaves `latest` on the newer release.
         working-directory: sdks/podium-ts
         run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          case "${VERSION}" in
+            *-*) DIST_TAG=next ;;
+            *)
+              LATEST="$(npm view @lennylabs/podium-sdk dist-tags.latest)"
+              HIGHEST="$(printf '%s\n%s\n' "${LATEST}" "${VERSION}" | sort -V | tail -n 1)"
+              if [ "${HIGHEST}" = "${VERSION}" ] && [ "${VERSION}" != "${LATEST}" ]; then
+                DIST_TAG=latest
+              else
+                DIST_TAG="release-$(echo "${VERSION}" | cut -d. -f1,2)"
+              fi
+              ;;
+          esac
+          echo "Publishing ${VERSION} with dist-tag ${DIST_TAG}"
           npm install
-          npm publish --provenance --access public
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          npm publish --provenance --access public --tag "${DIST_TAG}"
 
   # Build + push multi-arch container images for podium-server.
   # Requires a Dockerfile at repo root.

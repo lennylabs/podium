@@ -2,7 +2,7 @@
 
 Maintainer-facing notes for cutting a Podium release.
 
-One-time setup steps (PyPI Trusted Publisher, npm token, GHCR access) live in [`OPERATIONS.md`](OPERATIONS.md). The release workflow assumes those are in place.
+One-time setup steps (PyPI and npm trusted publishing, GHCR access) live in [`OPERATIONS.md`](OPERATIONS.md). The release workflow assumes those are in place.
 
 ## Versioning
 
@@ -132,25 +132,21 @@ The publish jobs authenticate as follows:
 | Job | Credential | Expires |
 |:--|:--|:--|
 | `publish-py` | PyPI Trusted Publishing through the job's OIDC token and the `pypi` environment. No secret is stored. | No |
-| `publish-ts` | Repository secret `NPM_TOKEN`, an npm access token with publish rights on the `@lennylabs` scope, passed to `npm publish` as `NODE_AUTH_TOKEN`. | Yes |
+| `publish-ts` | npm trusted publishing through the job's OIDC token. The trusted publisher of `@lennylabs/podium-sdk` names `lennylabs/podium` and `release.yml`. No secret is stored. | No |
 | `container` | The workflow's built-in `GITHUB_TOKEN`. | No |
 | `publish-tap-bucket` | Repository secret `TAP_BUCKET_TOKEN`, a fine-grained personal access token with `contents: write` on `lennylabs/homebrew-tap` and `lennylabs/scoop-bucket`. | When created with an expiration date |
 
-npm access tokens carry an expiration date, so `NPM_TOKEN` stops working on a schedule rather than in response to a change in this repository. An expired or revoked token makes `npm publish` fail with `npm error code E404` on the `PUT https://registry.npmjs.org/@lennylabs%2fpodium-sdk` request. npm reports the authorization failure as a missing package, so the error does not name the credential.
+A `publish-ts` failure with `npm error code E404` on the `PUT https://registry.npmjs.org/@lennylabs%2fpodium-sdk` request means npm did not accept the job's credential: npm reports an authorization failure as a missing package, and it logs the failed OIDC token exchange only at `--loglevel verbose`. The causes are a trusted publisher that expired before its first publish, one whose allowed actions omit `npm publish`, one that names another repository or workflow file, and a job without `id-token: write`. `npm trust list @lennylabs/podium-sdk` shows the configuration. A trusted publisher cannot be edited, so revoke it, create a new one as `OPERATIONS.md` describes, and re-run the job within 2 days.
 
-**Check the token before tagging.** Open the token list at `https://www.npmjs.com/settings/<user>/tokens` and confirm that the token stored as `NPM_TOKEN` expires after the planned release date. `gh secret list` shows when each repository secret was last updated, which identifies the token in use. To confirm that a token authenticates, run `npm whoami` against it:
+**Check the trusted publisher before tagging.** Until the first release has published through trusted publishing, the trusted publisher must be created within the 2 days before the tag is pushed. After that first publish it does not expire.
 
-```bash
-printf '//registry.npmjs.org/:_authToken=%s\n' "$TOKEN" > "$TMPDIR/npmrc-check"
-npm whoami --userconfig "$TMPDIR/npmrc-check"
-rm "$TMPDIR/npmrc-check"
-```
+The publish selects the npm dist-tag from the version: `next` for a pre-release, `latest` for a version above the published `latest`, and `release-X.Y` for a patch to an older series. Move a dist-tag afterwards with `npm dist-tag add @lennylabs/podium-sdk@X.Y.Z <tag>`.
 
-Replace an expiring token with `gh secret set NPM_TOKEN` before pushing the tag. Apply the same check to `TAP_BUCKET_TOKEN` on the GitHub token settings page.
+**Check the tap token before tagging.** `TAP_BUCKET_TOKEN` is the one publish credential that can expire. Confirm on the GitHub token settings page that it expires after the planned release date. `gh secret list` shows when each repository secret was last updated, which identifies the token in use.
 
 **Recover from a partial publish.** `publish-py` and `publish-ts` run independently after the test jobs, so one registry can hold the new version while the other still holds the previous one. Neither registry accepts a second upload of a version it already holds: PyPI rejects a file name it has already received, and npm rejects a version that was ever published, including an unpublished one. A re-run of the whole workflow therefore fails again on the job that already succeeded. The workflow has no `workflow_dispatch` trigger, so the recovery is a re-run of the failed jobs in the original tag run:
 
-1. Fix the cause. For an expired npm token, generate a new token and store it with `gh secret set NPM_TOKEN`. A re-run reads the current secret value.
+1. Fix the cause. For a trusted publisher that expired or does not match, revoke it and create a new one on npmjs.com. For an expired `TAP_BUCKET_TOKEN`, generate a new token and store it with `gh secret set TAP_BUCKET_TOKEN`. A re-run reads the current configuration and secret values.
 2. Re-run only the failed jobs of the release run with `gh run rerun <run-id> --failed`, or a single job with `gh run rerun <run-id> --job <job-id>`. `gh run view <run-id> --json jobs` lists the job IDs. GitHub accepts re-runs for 30 days after the original run.
 3. Confirm that both registries report the version, for example with `npm view @lennylabs/podium-sdk version` and the project page at `https://pypi.org/project/podium-sdk/`.
 
