@@ -35,20 +35,28 @@ recomputes `delivery_hash` under every policy and verifies `delivery_signature`
 with the registry-managed verifier when the policy is `always`. The
 `verify_signatures` argument (`"never"` or `"always"`) sets the policy ahead of
 `PODIUM_VERIFY_SIGNATURES` and `defaults.verify_signatures`, and the
-`verify_keys` argument takes a comma-separated list of base64 Ed25519 public
-keys in place of `PODIUM_SIGNATURE_VERIFY_KEY`. The default is `always` when a
+`verify_keys` argument takes a comma-separated list of base64 public keys in
+place of `PODIUM_SIGNATURE_VERIFY_KEY`, each an Ed25519 key or an ML-DSA-87
+key, told apart by length (§4.7.9). The default is `always` when a
 verification key is configured, through `verify_keys`,
 `PODIUM_SIGNATURE_VERIFY_KEY`, `PODIUM_SIGN_KEY_PATH`, or a key file at
 `~/.podium/standalone/registry-signing.key`, and `never` otherwise. Signature
 verification needs the `podium-sdk[verify]` extra, and a client that resolves
 `always` without it raises `config.signature_provider_unavailable` at
-construction.
+construction. A key set that holds an ML-DSA-87 key also needs `cryptography`
+48 or later built against OpenSSL 3.5 or later (`pip install
+'cryptography>=48'`); on an earlier release the constructor raises
+`config.signature_provider_unavailable` with a message that names the
+requirement. A key set of Ed25519 keys alone works with every release the
+extra admits.
 
 Several layers can hold a copy of one artifact ID. `load_artifact(id,
 layer="team-finance")` loads the named layer's copy, and
 `load_artifacts(ids, layer_pins={"<id>": "<layer-id>"})` names the layer of an
-ID's copy in a bulk load. Every load asks for delivery record version 3, which
-frames the serving layer, and the result reports it in `layer`, the record
+ID's copy in a bulk load. Every load names delivery record version 4, the
+highest version the client implements, and the registry's signing key decides
+between version 3, signed under Ed25519, and version 4, signed under ML-DSA-87.
+Both versions frame the serving layer, and the result reports it in `layer`, the record
 version in `delivery_record`, and the overridden layers that the registry names
 in `overrides`, which the delivery record does not cover. A load that names a layer refuses a version 2
 record, which a registry before 0.8.0 serves, and a record of another layer
