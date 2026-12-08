@@ -121,33 +121,16 @@ func decodePrivateKey(s string) (PrivateKey, error) {
 
 // SigningKey returns the private key the key file read from path signs with,
 // Ed25519 or ML-DSA-87. It refuses a file with no private: line, such as a
-// consumer's public-only copy. The registry start, sign-stored-rows, and
-// podium sign read their key through it; the audit anchor signer reads its
-// key through AnchorSigningKey, which admits Ed25519 alone.
+// consumer's public-only copy. Every caller that signs (the registry start,
+// sign-stored-rows, podium sign, and the audit anchor signer) reads its key
+// through it.
 //
-// Spec: §4.7.9 (Key formats).
+// Spec: §4.7.9 (Key formats), §8.6.
 func SigningKey(kf KeyFile, path string) (PrivateKey, error) {
 	if kf.Private == nil {
 		return nil, fmt.Errorf("sign: key file %s carries no %q line", path, keyLinePrivate)
 	}
 	return kf.Private, nil
-}
-
-// AnchorSigningKey is SigningKey for the §8.6 audit anchor key, which signs
-// only under Ed25519 until the anchor defines what an ML-DSA-87 key signs. It
-// refuses an ML-DSA-87 seed, and the caller reports the refusal as
-// config.audit_anchor_key_unavailable.
-//
-// Spec: §4.7.9 (Key formats), §8.6.
-func AnchorSigningKey(kf KeyFile, path string) (PrivateKey, error) {
-	priv, err := SigningKey(kf, path)
-	if err != nil {
-		return nil, err
-	}
-	if alg := priv.Algorithm(); alg != AlgorithmEd25519 {
-		return nil, fmt.Errorf("sign: key file %s holds an %s key on its %q line, and the audit anchor signs only under an Ed25519 key", path, alg, keyLinePrivate)
-	}
-	return priv, nil
 }
 
 // ReadKeyFile reads and parses the key file at path. Every error names the

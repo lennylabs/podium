@@ -139,7 +139,7 @@ func loadRegistrySigner(env string, generate bool) (sign.RegistryManagedKey, err
 // set, and refuses a file that holds no private: line.
 func readRegistryKeyFile(path string, generate bool) (sign.KeyFile, error) {
 	if generate {
-		return readOrCreateKeyFile(path, sign.SigningKey)
+		return readOrCreateKeyFile(path)
 	}
 	kf, err := sign.ReadKeyFile(path)
 	if err != nil {

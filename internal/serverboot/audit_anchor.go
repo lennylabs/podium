@@ -96,7 +96,7 @@ func sharedAnchorKeyPathError(cfg *Config, fileDest bool) error {
 	if err != nil || !sameFile(anchorPath, signPath) {
 		return nil
 	}
-	return fmt.Errorf("config.audit_anchor_key_shared: PODIUM_AUDIT_SIGNING_KEY_PATH (%s) and PODIUM_SIGN_KEY_PATH (%s) name the same file, so the audit anchor key would be the registry signing key; the anchor signature carries no purpose label, so generate a separate keypair for PODIUM_AUDIT_SIGNING_KEY_PATH", anchorPath, signPath)
+	return fmt.Errorf("config.audit_anchor_key_shared: PODIUM_AUDIT_SIGNING_KEY_PATH (%s) and PODIUM_SIGN_KEY_PATH (%s) name the same file, so the audit anchor key would be the registry signing key; the anchor key and the registry signing keys must be distinct keypairs, so generate a separate keypair for PODIUM_AUDIT_SIGNING_KEY_PATH", anchorPath, signPath)
 }
 
 // sameFile reports whether a and b name one file. When both exist, it
@@ -166,7 +166,7 @@ func auditSinkUnavailable(err error) error {
 // configuration before this call, so the stream it receives opened. A
 // stream with no file destination leaves no chain to anchor and only warns.
 // With registry signing on, an anchor key that the registry key file also
-// carries refuses, because the anchor signature carries no purpose label.
+// carries refuses, whatever its algorithm (refuseSharedAnchorKey).
 // Spec: §8.6, §13.12.
 func loadAnchorSigner(cfg *Config, stream *audit.Stream, registryKey sign.RegistryManagedKey, signingOn bool) (sign.RegistryManagedKey, bool, error) {
 	if cfg.auditAnchorInterval <= 0 {
@@ -207,9 +207,13 @@ func anchorKeyUnavailable(path string, err error) error {
 }
 
 // refuseSharedAnchorKey refuses an anchor key whose public half equals the
-// registry signing key or any of its verify: keys. A verifier that trusts the
-// registry key set would otherwise accept an anchor signature over a chain
-// head as an artifact signature over a content hash of the same bytes. The
+// registry signing key or any of its verify: keys, whatever the algorithm. An
+// Ed25519 anchor signature carries no purpose context, so a verifier that
+// trusts the registry key set would otherwise accept it as an artifact or
+// delivery signature over the same bytes. An ML-DSA-87 anchor signature
+// carries the anchor context and could not be mistaken that way, but §8.6
+// keeps the keys distinct for every algorithm, so the refusal does not look
+// at the algorithm. Keys of different algorithms never compare equal. The
 // message names the key by key_id and carries no key material.
 // Spec: §8.6, §13.12.
 func refuseSharedAnchorKey(anchor sign.RegistryManagedKey, anchorPath string, registryKey sign.RegistryManagedKey, registryPath string) error {
@@ -217,7 +221,7 @@ func refuseSharedAnchorKey(anchor sign.RegistryManagedKey, anchorPath string, re
 	if role == "" {
 		return nil
 	}
-	return fmt.Errorf("config.audit_anchor_key_shared: the audit anchor key at %s (PODIUM_AUDIT_SIGNING_KEY_PATH) has key_id %s, which the registry signing key file at %s (PODIUM_SIGN_KEY_PATH) carries as its %s key; the anchor signature carries no purpose label, so generate a separate keypair for PODIUM_AUDIT_SIGNING_KEY_PATH", anchorPath, anchor.PublicKey.KeyID(), registryPath, role)
+	return fmt.Errorf("config.audit_anchor_key_shared: the audit anchor key at %s (PODIUM_AUDIT_SIGNING_KEY_PATH) has key_id %s, which the registry signing key file at %s (PODIUM_SIGN_KEY_PATH) carries as its %s key; the anchor key and the registry signing keys must be distinct keypairs, so generate a separate keypair for PODIUM_AUDIT_SIGNING_KEY_PATH", anchorPath, anchor.PublicKey.KeyID(), registryPath, role)
 }
 
 // sharedKeyRole names the role in which registryKey carries pub: "signing"
@@ -315,7 +319,7 @@ func loadOrGenerateAuditSigner(path string) (sign.RegistryManagedKey, string, er
 	if err != nil {
 		return sign.RegistryManagedKey{}, "", err
 	}
-	kf, err := readOrCreateKeyFile(path, sign.AnchorSigningKey)
+	kf, err := readOrCreateKeyFile(path)
 	if err != nil {
 		return sign.RegistryManagedKey{}, path, err
 	}
@@ -338,11 +342,10 @@ func auditKeyPath(path string) (string, error) {
 // readOrCreateKeyFile reads the signing key file at path, or generates a
 // keypair and writes it there when the file is absent. It generates only on
 // fs.ErrNotExist, so an unreadable or malformed file is an error and is never
-// overwritten. Both callers sign, so signingKey refuses a file whose private:
-// line they cannot sign with: sign.SigningKey for the registry key, and
-// sign.AnchorSigningKey, which admits Ed25519 alone, for the anchor key. A
+// overwritten. Both callers, the registry key and the §8.6 anchor key, sign
+// under either algorithm, so a file with no private: line is refused. A
 // generated key is Ed25519 for both (§13.12).
-func readOrCreateKeyFile(path string, signingKey func(sign.KeyFile, string) (sign.PrivateKey, error)) (sign.KeyFile, error) {
+func readOrCreateKeyFile(path string) (sign.KeyFile, error) {
 	kf, err := sign.ReadKeyFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return generateKeyFile(path)
@@ -350,7 +353,7 @@ func readOrCreateKeyFile(path string, signingKey func(sign.KeyFile, string) (sig
 	if err != nil {
 		return sign.KeyFile{}, err
 	}
-	if _, err := signingKey(kf, path); err != nil {
+	if _, err := sign.SigningKey(kf, path); err != nil {
 		return sign.KeyFile{}, err
 	}
 	return kf, nil

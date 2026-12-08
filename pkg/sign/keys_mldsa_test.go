@@ -328,8 +328,9 @@ func TestRegistryManagedKey_VerifiedStoredKeyID(t *testing.T) {
 	}
 }
 
-// Spec: §4.7.9 (Key formats) — every signer reads its key through SigningKey,
-// which refuses a public-only file and, in this release, an ML-DSA-87 seed.
+// Spec: §4.7.9 (Key formats), §8.6 — every signer, the audit anchor signer
+// included, reads its key through SigningKey, which refuses a public-only file
+// and admits an Ed25519 key and an ML-DSA-87 seed.
 func TestSigningKey(t *testing.T) {
 	t.Parallel()
 	ed, ml := genEd25519(t), genMLDSA(t)
@@ -339,19 +340,8 @@ func TestSigningKey(t *testing.T) {
 	if _, err := sign.SigningKey(sign.KeyFile{Public: ed.Public()}, "k"); err == nil || !strings.Contains(err.Error(), `carries no "private:" line`) {
 		t.Errorf("public-only key file = %v", err)
 	}
-	// Spec: §4.7.9 (Key formats) — the registry and podium sign sign under
-	// either algorithm, and the audit anchor signer under Ed25519 alone.
 	if k, err := sign.SigningKey(sign.KeyFile{Private: ml, Public: ml.Public()}, "k"); err != nil || !k.Equal(ml) {
 		t.Errorf("ML-DSA-87 key file = %v", err)
-	}
-	if k, err := sign.AnchorSigningKey(sign.KeyFile{Private: ed, Public: ed.Public()}, "k"); err != nil || !k.Equal(ed) {
-		t.Errorf("Ed25519 anchor key file = %v", err)
-	}
-	if _, err := sign.AnchorSigningKey(sign.KeyFile{Private: ml, Public: ml.Public()}, "k"); err == nil || !strings.Contains(err.Error(), "audit anchor signs only under an Ed25519 key") {
-		t.Errorf("ML-DSA-87 anchor key file = %v", err)
-	}
-	if _, err := sign.AnchorSigningKey(sign.KeyFile{Public: ed.Public()}, "k"); err == nil || !strings.Contains(err.Error(), `carries no "private:" line`) {
-		t.Errorf("public-only anchor key file = %v", err)
 	}
 }
 
