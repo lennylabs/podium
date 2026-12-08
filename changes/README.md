@@ -54,7 +54,7 @@ The specification, the code, and the documentation are edited on each step's bra
 | Open decisions | Questions waiting on the owner, each with its options and a recommendation |
 | Decisions | Settled decisions, numbered, each with the owner's answer and its date |
 
-Each open decision is one top-level list item (a bullet or a numbered item at the start of a line) or one row of a table, and its options and recommendation are nested under it, indented. `changes.py` counts open decisions that way, and a section that opens with "None" holds none. When the owner settles an open decision, it moves to Decisions with the answer. A change with no decisions writes "None." under both headings.
+Each open decision is one line that starts in the first column: a bullet (`- `), a numbered item (`1. `), or a table data row. Its options and recommendation are nested under it, indented, and an indented line is never counted as a decision. A section whose text starts with "None" holds none. When the owner settles an open decision, it moves to Decisions with the answer. A change with no decisions writes "None." under both headings.
 
 Only a maintainer settles a decision, sets a change to `Decided`, or rules a step ready, as "Owner decisions" in [`.claude/rules/working-practices.md`](../.claude/rules/working-practices.md#owner-decisions) states.
 
@@ -80,7 +80,7 @@ The read path applies the new rule, ...
 ```
 
 - `status` is `Planned`, `Building`, `Landed`, or `Cancelled`.
-- `lanes` lists the kinds of edit the step makes, in the order they land: `specification`, `code`, and `documentation`. The `code` lane carries the code, its tests, and the manual-validation scenarios the step adds or changes.
+- `lanes` lists the kinds of edit the step makes, in the order they land, which is always `specification`, `code`, then `documentation`. The `code` lane carries the code, its tests, and the manual-validation scenarios the step adds or changes.
 - `depends-on` lists steps of any change that must land first. A reason for an edge, when it is not obvious, goes in the description. Steps that land together share a branch. When only part of the step waits, the entry carries `(part)`, such as `0072.S1 (part)`, and the description names the part: the rest of the step can land first, and the waiting part lands with or after the other step.
 - `closes` lists the GitHub issues the step closes, as `#<number>`. A step that closes part of an issue lists it with `(part)` and names the part in its description, and the issue closes when its last part lands.
 
@@ -93,7 +93,7 @@ A step can be built while its change is `Draft` when none of the change's open d
 | `Draft` | The change is being written, or it has open decisions, and no step has started other than a step ruled ready. |
 | `Decided` | Every decision is settled, and no step has started. |
 | `In progress` | At least one step is `Building` or `Landed`. Open decisions that arise during the build are listed in the change and on the board. |
-| `Implemented` | Every step is `Landed` or `Cancelled`. The folder moves to `archive/`. |
+| `Implemented` | Every step is `Landed` or `Cancelled`, and at least one is `Landed`. The folder moves to `archive/`. |
 | `Cancelled` | The change will not be done. The reason is in `review-history.md`, and the folder moves to `archive/`. |
 
 The change's status follows from its decisions and its steps' statuses.
@@ -127,7 +127,7 @@ An edit that changes no spec requirement, no defined value, and no behavior land
 
 ## Programs
 
-A program is a plan over several changes: its goal, its member changes, milestones with exit criteria, and the current milestone. Members stay in their own folders, and the program lists them by number, so a change can belong to two programs or move between them. A program changes whenever the plan does, including after implementation starts, and git history records each revision. Dependency edges live in the changes' steps. A program may also state how agents read its member changes together while it runs, such as which state counts as the target and how a conflict between members is raised, in a section named "Reading the program".
+A program is a plan over several changes: its goal, its member changes, milestones with exit criteria, and the current milestone. Members stay in their own folders, and the program lists them by number, and each milestone's `steps` lists step identifiers, as a flow list or a block list, so a change can belong to two programs or move between them. A program changes whenever the plan does, including after implementation starts, and git history records each revision. Dependency edges live in the changes' steps. A program may also state how agents read its member changes together while it runs, such as which state counts as the target and how a conflict between members is raised, in a section named "Reading the program".
 
 ```yaml
 ---
@@ -143,6 +143,8 @@ milestones:
 current: M1
 ---
 ```
+
+The front matter uses the keys the example shows and no others, with space indentation and no flow mappings; `changes.py` refuses any other form rather than guess.
 
 `BOARD.md` is generated from the steps and the programs and is never edited by hand. For each milestone it lists the steps ready to start (every dependency landed or cancelled, and no open decision touching them), the steps building, and the blocked steps with what blocks them, and it lists the number of open decisions of each change.
 
@@ -164,10 +166,10 @@ A change moves through these activities. Their order is typical rather than fixe
 | :-- | :-- |
 | `python3 scripts/changes/changes.py new <slug> [title]` | Create the next numbered change folder with `change.md`, `decisions.md`, `steps.md`, and `review-history.md`. |
 | `python3 scripts/changes/changes.py status <number> <status>` | Set a change's status. It refuses a status the steps contradict, such as `Implemented` with a step open. |
-| `python3 scripts/changes/changes.py step <step> <status>` | Set a step's status: `Building` when work starts, `Landed` in the last commit of its pull request, and `Cancelled` when it is dropped. |
+| `python3 scripts/changes/changes.py step <step> <status>` | Set a step's status: `Building` when work starts, `Landed` in the last commit of its pull request, and `Cancelled` when it is dropped. It refuses `Landed` while a step it depends on, other than through `(part)`, has neither landed nor been cancelled. |
 | `python3 scripts/changes/changes.py archive <number>` | Move an `Implemented` or `Cancelled` change to `changes/archive/<date>-<folder>/` and rewrite every link into and out of it. |
-| `python3 scripts/changes/changes.py check` | Check every step entry: format, identifiers, dependencies, cycles, and statuses, and each change's status against its steps and its open decisions. |
-| `python3 scripts/changes/changes.py board` | Regenerate `changes/BOARD.md`. Run it after any status, dependency, or program edit, and commit it with that edit. |
+| `python3 scripts/changes/changes.py check` | Check every step entry (format, identifiers, `closes` entries, lane order, dependencies, cycles, and a landed step with an open dependency), each change's status against its steps, its open decisions, and its place in or out of `archive/`, and each program (its front matter, members, step references, milestone ids, and `current`). |
+| `python3 scripts/changes/changes.py board` | Regenerate `changes/BOARD.md`. Run it after any status, dependency, or program edit, and commit it with that edit. It refuses to run while a program cannot be parsed. |
 | `python3 scripts/changes/changes.py links` | List broken links under `changes/`. |
 
 CI runs `check`, `board --check`, and the script's tests on every pull request.
