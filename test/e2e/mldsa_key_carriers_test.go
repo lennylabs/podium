@@ -1,55 +1,20 @@
 package e2e
 
 // ML-DSA-87 keys in the registry-managed key carriers (§4.7.9 Key formats),
-// driven through the compiled binaries: the anchor signer refuses an
-// ML-DSA-87 seed at start, and podium verify checks an ML-DSA-87 envelope over
-// a content hash under the artifact context with the key given in
-// PODIUM_SIGNATURE_VERIFY_KEY. record_v4_rotation_test.go covers the
-// registry and podium sign signing under an ML-DSA-87 key.
+// driven through the compiled binaries: podium verify checks an ML-DSA-87
+// envelope over a content hash under the artifact context with the key given
+// in PODIUM_SIGNATURE_VERIFY_KEY. record_v4_rotation_test.go covers the
+// registry and podium sign signing under an ML-DSA-87 key, and
+// audit_anchor_mldsa_test.go the audit anchor signer.
 
 import (
 	"context"
 	"encoding/base64"
-	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/lennylabs/podium/pkg/sign"
 )
-
-// mldsaKeyFile writes a key file whose private: line holds a fresh ML-DSA-87
-// seed and returns its path and the key.
-func mldsaKeyFile(t *testing.T, name string) (string, sign.PrivateKey) {
-	t.Helper()
-	seed, err := sign.GenerateKey(sign.AlgorithmMLDSA87)
-	if err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(t.TempDir(), name)
-	if err := sign.WriteKeyFile(path, sign.KeyFile{Private: seed, Public: seed.Public()}); err != nil {
-		t.Fatal(err)
-	}
-	return path, seed
-}
-
-// Spec: §4.7.9 (Key formats), §8.6 — the anchor signer signs only under an
-// Ed25519 key, so an anchor key file that holds an ML-DSA-87
-// seed refuses the start and names the file.
-// Matrix: §6.10 (config.audit_anchor_key_unavailable)
-func TestAuditAnchor_MLDSA87KeyRefusesStart(t *testing.T) {
-	t.Parallel()
-	keyPath, _ := mldsaKeyFile(t, "audit.key")
-	auditPath := filepath.Join(t.TempDir(), "audit.log")
-	out := anchorExpectRefusal(t, "config.audit_anchor_key_unavailable",
-		"PODIUM_AUDIT_SIGNING_KEY_PATH="+keyPath,
-		"PODIUM_AUDIT_LOG_PATH="+auditPath,
-		anchorIntervalOn,
-	)
-	if !strings.Contains(out, keyPath) || !strings.Contains(out, "signs only under an Ed25519 key") {
-		t.Errorf("refusal does not name %s and the Ed25519 requirement:\n%s", keyPath, out)
-	}
-	anchorAssertNoAnchorEvent(t, auditPath)
-}
 
 // Spec: §4.7.9 — podium verify --content-hash reads an ML-DSA-87 key from
 // PODIUM_SIGNATURE_VERIFY_KEY by its length and verifies an envelope made

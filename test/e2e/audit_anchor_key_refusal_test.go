@@ -88,9 +88,10 @@ func anchorStartArgs(t *testing.T) []string {
 
 // Spec: §8.6, §13.12 — with anchoring running and registry signing on, an
 // anchor public key equal to the registry public: key or to any verify: key
-// refuses startup. The anchor signature carries no purpose label, so a
-// verifier trusting the registry key set would accept an anchor signature as
-// an artifact signature. The message names the key by key_id and carries no
+// refuses startup. An Ed25519 anchor signature carries no purpose context, so
+// a verifier trusting the registry key set would accept an anchor signature as
+// an artifact signature; audit_anchor_algorithms_test.go covers ML-DSA-87
+// keys, which the refusal also compares. The message names the key by key_id and carries no
 // private key material. When both variables name one file, the configuration
 // alone decides the refusal, so it reads no key and names that file in place
 // of a key_id.
