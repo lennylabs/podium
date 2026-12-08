@@ -113,7 +113,7 @@ Each step merges through a pull request under `.claude/rules/merging-pull-reques
 - every default the agent applied without asking the owner;
 - a `Closes #<number>` line for each issue the step's `closes` lists, except an issue the step closes only in part.
 
-The last commit of the pull request sets each step it builds to `Landed`, sets the change to `Implemented` and archives it when the step is the change's last, and regenerates the board. That commit reaches `main` only when the pull request merges, so the records on `main` say a step has landed exactly when it has.
+The last commit of the pull request sets each step it builds to `Landed`, sets the change to `Implemented` and archives it when the step is the change's last, and regenerates the board. That commit reaches `main` only when the pull request merges, so the records on `main` say a step has landed exactly when it has. A step is `Building` only on its branch, and `main` shows it `Planned` until its pull request merges.
 
 ## `review-history.md`
 
