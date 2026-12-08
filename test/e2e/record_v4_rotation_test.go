@@ -10,6 +10,7 @@ package e2e
 // digest, and the startup warning of an Ed25519 signing key.
 
 import (
+	"context"
 	"encoding/base64"
 	"fmt"
 	"io"
@@ -169,9 +170,41 @@ func TestStandaloneCLI_SignAndVerifyWithAGeneratedMLDSA87Key(t *testing.T) {
 			t.Fatalf("sign %s exit=%d stderr=%s", hash[:7], signRes.Exit, signRes.Stderr)
 		}
 		verifyRes := runPodium(t, "", env, "verify", "--content-hash", hash, "--signature", strings.TrimSpace(signRes.Stdout))
-		if verifyRes.Exit != 0 || !strings.Contains(verifyRes.Stderr, "verify ok") {
-			t.Fatalf("verify %s exit=%d stderr=%s, want 0 with verify ok", hash[:7], verifyRes.Exit, verifyRes.Stderr)
+		if verifyRes.Exit != 0 || !strings.Contains(verifyRes.Stderr, "verify ok") || strings.Contains(verifyRes.Stderr, "warning:") {
+			t.Fatalf("verify %s exit=%d stderr=%s, want 0 with verify ok and no warning", hash[:7], verifyRes.Exit, verifyRes.Stderr)
 		}
+	}
+}
+
+// Spec: §4.7.9 — through the binary, under an Ed25519 key written with
+// --algorithm ed25519, podium sign --content-hash refuses a sha384: value
+// with exit status 1 and no envelope, signs a sha256: value, and podium
+// verify --content-hash accepts an Ed25519 envelope over a sha384: value
+// that an earlier release made, with a warning on standard error.
+func TestStandaloneCLI_ContentHashSHA384UnderAnEd25519Key(t *testing.T) {
+	t.Parallel()
+	keyPath := filepath.Join(t.TempDir(), "registry-signing.key")
+	if res := signingKeyTool(t, nil, "generate", "--key-file", keyPath, "--algorithm", "ed25519"); res.Exit != 0 {
+		t.Fatalf("generate exit=%d stderr=%s", res.Exit, res.Stderr)
+	}
+	env := []string{"HOME=" + t.TempDir(), "PODIUM_SIGN_KEY_PATH=" + keyPath}
+	long := "sha384:" + strings.Repeat("8", 96)
+	refused := runPodium(t, "", env, "sign", "--content-hash", long)
+	if refused.Exit != 1 || strings.TrimSpace(refused.Stdout) != "" || !strings.Contains(refused.Stderr, "ml-dsa-87") {
+		t.Fatalf("sign sha384: exit=%d stdout=%q stderr=%q, want 1, no envelope, and the remedy", refused.Exit, refused.Stdout, refused.Stderr)
+	}
+	short := "sha256:" + strings.Repeat("7", 64)
+	if res := runPodium(t, "", env, "sign", "--content-hash", short); res.Exit != 0 {
+		t.Fatalf("sign sha256: exit=%d stderr=%s", res.Exit, res.Stderr)
+	}
+	kf := readKeyFile(t, keyPath)
+	earlier, err := sign.RegistryManagedKey{PrivateKey: kf.Private}.Sign(context.Background(), long)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verified := runPodium(t, "", env, "verify", "--content-hash", long, "--signature", earlier)
+	if verified.Exit != 0 || !strings.Contains(verified.Stderr, "verify ok") || !strings.Contains(verified.Stderr, "warning:") {
+		t.Fatalf("verify sha384: exit=%d stderr=%s, want 0 with verify ok and a warning", verified.Exit, verified.Stderr)
 	}
 }
 

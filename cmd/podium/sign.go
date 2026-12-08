@@ -149,23 +149,57 @@ func verifyCmd(args []string) int {
 		fmt.Fprintf(os.Stderr, "verify failed: %v\n", err)
 		return 1
 	}
+	if ed25519OverSHA384(context.Background(), provider, hash, sig) {
+		fmt.Fprintln(os.Stderr, "warning: an Ed25519 key verified this signature over a sha384: value; such a signature cannot be told apart from a version 3 delivery signature over the same bytes")
+	}
 	fmt.Fprintln(os.Stderr, "verify ok")
 	return 0
+}
+
+// errEd25519SHA384 refuses the --content-hash form of podium sign over a
+// sha384: value under an Ed25519 key.
+var errEd25519SHA384 = errors.New("an Ed25519 key does not sign a sha384: value, because the signature cannot be told apart from a version 3 delivery signature over the same bytes; pass a sha256: value, or rotate the registry key to ML-DSA-87 (podium admin signing-key rotate --algorithm ml-dsa-87)")
+
+// isSHA384Value reports whether a --content-hash value carries the sha384:
+// tag; the signer and verifier check the rest of its form.
+func isSHA384Value(value string) bool {
+	return strings.HasPrefix(value, "sha384:")
+}
+
+// ed25519OverSHA384 reports whether an Ed25519 key of a registry-managed
+// verifier verifies signature over a sha384: value, which an earlier release
+// signed and which podium verify still accepts with a warning.
+//
+// Spec: §4.7.9.
+func ed25519OverSHA384(ctx context.Context, provider sign.Provider, value, signature string) bool {
+	key, ok := provider.(sign.RegistryManagedKey)
+	if !ok || !isSHA384Value(value) {
+		return false
+	}
+	return key.OnlyAlgorithm(sign.AlgorithmEd25519).Verify(ctx, value, signature) == nil
 }
 
 // signArtifact signs for podium sign. The <artifact> form under the
 // registry-managed provider signs the message a stored-row signature of the
 // key covers, the content hash under Ed25519 and the served record's content
 // digest under ML-DSA-87, and the --content-hash form, like every other
-// provider, signs the value it is given.
+// provider, signs the value it is given, apart from a sha384: value under an
+// Ed25519 key, which it refuses.
 //
 // Spec: §4.7.9.
 func signArtifact(ctx context.Context, provider sign.Provider, artifactForm bool, hash, digest string) (string, error) {
-	if key, ok := provider.(sign.RegistryManagedKey); ok && artifactForm {
+	key, ok := provider.(sign.RegistryManagedKey)
+	if ok && artifactForm {
 		if key.SigningAlgorithm() == sign.AlgorithmMLDSA87 && digest == "" {
 			return "", errors.New("the registry served no content digest for the artifact, such as for a version 2 delivery record, and an ML-DSA-87 key signs the content digest")
 		}
 		return key.SignStored(ctx, hash, digest)
+	}
+	// An Ed25519 signature over the 48 bytes of a sha384: value would also be
+	// a valid version 3 delivery signature over those bytes. The refusal sits
+	// here rather than in the signer, which keeps signing delivery hashes.
+	if ok && key.SigningAlgorithm() == sign.AlgorithmEd25519 && isSHA384Value(hash) {
+		return "", errEd25519SHA384
 	}
 	return provider.Sign(ctx, hash)
 }
