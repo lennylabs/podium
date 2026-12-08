@@ -2,7 +2,7 @@
 
 | Field | Value |
 |:--|:--|
-| Status | Draft, companion to `designs/pqc-cnsa2-plan.md` revision 27 |
+| Status | Draft, companion to `designs/pqc-cnsa2-plan.md` revision 28 |
 | Date | 2026-12-07 |
 | Branch | `design/pqc-cnsa2-plan` |
 | Releases | 0.8.0 (released) shipped SHA-384 digests in delivery record version 3. Release N is 0.9.0, which also carries issue #345, and ships the plan's Tier 1 and Tier 2. |
@@ -143,8 +143,8 @@ Every outbound webhook and notification delivery carries a second header with `s
 
 | SDK | Declared floor (unchanged) | With an ML-DSA-87 key | Under `cnsa2` |
 |:--|:--|:--|:--|
-| TypeScript | `^22.22.2 || ^24.15.0 || >=26.0.0` | Node 24.15.0 or later, or 26. Node 22 has no WebCrypto ML-DSA. | Construction is refused for a configured TLS surface that is not excepted, and each request is refused whose URL, including a discovered endpoint, a presigned URL, a redirect target, or an `https://` proxy, uses TLS on such a surface. The SDK follows redirects itself, dropping credentials on any change of origin or scheme. A caller-supplied `fetcher` is refused unless every surface it serves is excepted. A plain-HTTP URL needs no exception. |
-| Python | cryptography 42 or later for the `verify` extra | cryptography 48 or later, with OpenSSL 3.5 or later | As TypeScript, with a caller-supplied `opener` in place of the `fetcher` |
+| TypeScript | `^22.22.2 || ^24.15.0 || >=26.0.0` | Node 24.15.0 or later, or 26. Node 22 has no WebCrypto ML-DSA. | Construction is refused for a configured TLS surface that is not excepted, and each request is refused whose URL (a configured, discovered, or presigned URL, or a redirect target) uses TLS on such a surface, or that would go through an `https://` proxy on such a surface. The SDK follows redirects itself: it drops credentials on any change of origin or scheme, refuses an `https` to `http` redirect, and refuses a cross-origin 307 or 308 for a request with a body. A caller-supplied `fetcher`, a non-default global undici dispatcher, or Node's environment-proxy mode with an `https://` proxy is refused unless every surface it serves is excepted. A plain-HTTP URL needs no exception. |
+| Python | cryptography 42 or later for the `verify` extra | cryptography 48 or later, with OpenSSL 3.5 or later | As TypeScript, with a caller-supplied `opener`, or one installed with `urllib.request.install_opener`, in place of the `fetcher` and dispatcher |
 
 When a configured delivery key, or a signer in its attestation policy, is ML-DSA-87, an SDK checks at construction that its runtime provides ML-DSA-87 with context strings, and refuses with `config.signature_provider_unavailable` and a message that names the runtime requirement if it does not. Under `default` both SDKs use their runtime's TLS groups, which offer `X25519MLKEM768` on Node 22.22, 24.15, and 26 and on Python with OpenSSL 3.5 or later. To also offer `SecP384r1MLKEM1024`, point `OPENSSL_CONF` at one file with `nodejs_conf` and `openssl_conf` sections that set `Groups = DEFAULT:SecP384r1MLKEM1024`; the same file serves Node and Python processes. An SDK on the registry's host reads the registry key file by default, so on a new 0.9.0 single-node install it receives the ML-DSA-87 key without any configuration.
 
@@ -256,6 +256,7 @@ An item that starts with **Required:** names a change that refuses a start, a re
 - **Required:** Remove or replace each runtime keys file entry below the key minimum (RSA under 2048 bits, or an ECDSA key whose curve does not match its algorithm), because it refuses the start.
 - **Required:** Check each identity provider's JWKS for keys below the minimum. A JWKS that holds only such keys fails every login.
 - **Required:** Upgrade 0.7.0 `podium` CLIs and SDKs to 0.8.0 or later before the registry moves to 0.9.0, because a 0.9.0 registry refuses them with `registry.client_version_unsupported`. A 0.7.0 SDK that sets its own client name is not identified by the floor and fails its loads with `materialize.content_hash_mismatch`.
+- **Required:** Move scripts that run `podium sign --content-hash sha384:...` under an Ed25519 key to a `sha256:` value before any CLI moves to 0.9.0, because a 0.9.0 CLI refuses that signature. A `sha256:` value works on 0.8.0 and on 0.9.0 under either key type.
 - **Required:** Raise any operator minimum for `cli` or `sdk` below 0.8.0, in `PODIUM_CLIENT_MIN_VERSIONS` or the `client_min_versions` key of `registry.yaml`, because an operator minimum below the built-in minimum refuses the start.
 - On a machine where a new 0.9.0 registry writes `~/.podium/audit.log`, upgrade every Podium binary that writes that file with the registry: a 0.8.0 `podium-mcp` run with `PODIUM_AUDIT_SINK` naming the default file (`default`, an empty value, or the path itself) appends v1 records, which verification reports as a version regression, and a 0.8.0 `podium admin retention` or `podium admin erase`, with `--local` or with `--audit-path` naming any v2 file, rewrites v2 records with SHA-256, after which the file no longer verifies.
 - **Required:** Move scripts and external verifiers that send no record header and read version 2 to version 3 or 4, because a 0.9.0 registry serves no version 2 and such a script fails on the version 3 or 4 record.
@@ -271,7 +272,7 @@ An item that starts with **Required:** names a change that refuses a start, a re
 
 **After the upgrade**
 
-- **Required:** Move scripts that run `podium sign --content-hash sha384:...` under an Ed25519 key to an ML-DSA-87 key or a `sha256:` value, because 0.9.0 refuses that signature; an ML-DSA-87 key is available only after the upgrade. `podium verify` still checks the envelopes 0.8.0 made, with a warning. A 0.8.0 `sha384:` envelope signed by the registry key is also a valid version 3 delivery signature, so an operator whose registry signed `sha384:` values supplied by another party rotates the registry key.
+- Optionally, after rotating the registry key to ML-DSA-87, move scripts back to `podium sign --content-hash sha384:...`, which an ML-DSA-87 key signs. `podium verify` still checks the Ed25519 `sha384:` envelopes 0.8.0 made, with a warning. A 0.8.0 `sha384:` envelope signed by the registry key is also a valid version 3 delivery signature, so an operator whose registry signed `sha384:` values supplied by another party rotates the registry key.
 - Read the posture log. It warns about an Ed25519 signing or anchor key, a P-256 key-based signer in a trust policy, `ES256` or `EdDSA` runtime keys, P-256 or Ed25519 client certificate keys, and a v1 audit chain. The log also records `ES256` or `EdDSA` JWKS keys when fetched, and each signer whose bundles rely on a signed entry timestamp.
 - Decide on the rotation to ML-DSA-87 ([Rotate the registry key](#optional-rotate-the-registry-key-to-ml-dsa-87)).
 - Decide when to switch the audit chain to v2 with `PODIUM_AUDIT_SCHEMA=2`, and tell external audit receivers before doing so ([Audit records](#audit-records)). A later release switches every deployment.
@@ -356,6 +357,7 @@ OpenSSL writes ML-DSA private keys with the seed and the expanded key by default
 | 0.9.0 (either key) | TypeScript SDK run from a source tree (`0.0.0-dev`), or Python SDK from a tree without version metadata (no version sent) | Admitted by the floor |
 | 0.9.0 (either key) | Script or external verifier that sends no record header and reads version 2 | Receives version 3 or 4 |
 | New 0.9.0 registry writing `~/.podium/audit.log` | 0.8.0 `podium-mcp` with `PODIUM_AUDIT_SINK` naming the default file (`default`, an empty value, or the path itself), or a 0.8.0 `podium admin retention` or `erase` with `--local` or `--audit-path` | `podium-mcp`'s v1 records are reported as version regressions; a 0.8.0 rewrite leaves the file unverifiable. Upgrade every Podium binary that writes the file. |
+| 0.8.0 registry writing an audit file | 0.9.0 `podium admin retention` or `erase` run with `PODIUM_AUDIT_SCHEMA=2` or `cnsa2` against that file | The file becomes v2 and the 0.8.0 registry reports a false gap; run the command with the registry's own settings |
 | 0.9.0 with an ML-DSA-87 signer in a trust policy | 0.9.0 SDK on Node 22 or cryptography earlier than 48 | Refuses construction with `config.signature_provider_unavailable`; authors register such a signer only after SDK consumers move |
 | 0.9.0 (Ed25519) | 0.8.0 | Works, with version 3 |
 | 0.9.0 (ML-DSA-87) | 0.8.0, under any verification policy | Every load fails with `materialize.record_version_unsupported`; every request is refused with `registry.client_version_unsupported` only if the operator raised `PODIUM_CLIENT_MIN_VERSIONS` |
