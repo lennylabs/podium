@@ -118,7 +118,7 @@ func TestRecordVersion_LaterRegistry_E2E(t *testing.T) {
 // record, so a client of a later release reads a record it verifies.
 func TestRecordVersion_RegistryAnswersALaterVersionWithVersion3_E2E(t *testing.T) {
 	t.Parallel()
-	base, _, bob := lcE2EServer(t)
+	base, _, bob := lcE2EEd25519Server(t)
 	for header, want := range map[string]bool{"4": true, "2147483647": true, "2147483648": false, "+4": false} {
 		req, err := http.NewRequest(http.MethodGet, base+"/v1/load_artifact?id=finance%2Fap%2Fpay-invoice", nil)
 		if err != nil {

@@ -41,7 +41,11 @@ func ddServer(t *testing.T) (*serverProc, string) {
 		ddID + "/data/small.txt": "tiny\n",
 		ddID + "/data/empty.txt": "",
 	})
-	srv := startServerArgs(t, []string{"HOME=" + t.TempDir(), "PODIUM_LINT_MANIFEST_ERROR_TOKENS=10000000"},
+	// The cases read record versions 3 and 2, which an Ed25519 key serves, and
+	// drive the SDKs on runtimes that may not verify ML-DSA-87.
+	home := t.TempDir()
+	writeEd25519StandaloneKey(t, home)
+	srv := startServerArgs(t, []string{"HOME=" + home, "PODIUM_LINT_MANIFEST_ERROR_TOKENS=10000000"},
 		"serve", "--standalone", "--layer-path", reg)
 	kf, err := sign.ReadKeyFile(homeKeyFile(srv.Home))
 	if err != nil {

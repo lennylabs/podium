@@ -28,10 +28,25 @@ import (
 
 // lcE2EServer starts the registry binary with the two layers of
 // lwE2EServer and returns its URL, its home directory, which holds the
-// registry signing key, and bob's token.
+// registry signing key, and bob's token. The registry generates its key, an
+// ML-DSA-87 key, and serves record version 4.
 func lcE2EServer(t *testing.T) (base, home, bob string) {
 	t.Helper()
+	return lcE2EServerIn(t, t.TempDir())
+}
+
+// lcE2EEd25519Server is lcE2EServer on an Ed25519 registry key, for a case
+// about record version 3 or 2 or about an envelope over the content hash.
+func lcE2EEd25519Server(t *testing.T) (base, home, bob string) {
+	t.Helper()
 	home = t.TempDir()
+	writeEd25519StandaloneKey(t, home)
+	return lcE2EServerIn(t, home)
+}
+
+// lcE2EServerIn is lcE2EServer on the given home directory.
+func lcE2EServerIn(t *testing.T, home string) (string, string, string) {
+	t.Helper()
 	priv, pemPath := injKeyPair(t)
 	shared := writeRegistry(t, map[string]string{
 		"finance/ap/pay-invoice/ARTIFACT.md": "---\ntype: agent\nversion: 1.0.0\ndescription: Pay an invoice.\n---\n\nbody\n",
@@ -302,11 +317,12 @@ func TestLayerConsumers_AgainstPre080Registry_E2E(t *testing.T) {
 }
 
 // Spec: §4.7.10 (Record version negotiation) — a client of a release before
-// 0.8.0 sends no X-Podium-Delivery-Record header, and this registry answers it
-// with a version 2 record that the version 2 serialization verifies.
+// 0.8.0 sends no X-Podium-Delivery-Record header, and a registry whose signing
+// key is Ed25519 answers it with a version 2 record that the version 2
+// serialization verifies.
 func TestLayerConsumers_Pre080ClientAgainstRegistry_E2E(t *testing.T) {
 	t.Parallel()
-	base, _, bob := lcE2EServer(t)
+	base, _, bob := lcE2EEd25519Server(t)
 	resp := lwE2EDo(t, http.MethodGet, lwE2ELoad(base, "id", "finance/ap/pay-invoice"), bob, nil)
 	served, err := version.ParseLoadResponse(resp.body)
 	if err != nil || resp.status != http.StatusOK {

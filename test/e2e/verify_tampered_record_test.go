@@ -185,11 +185,13 @@ func resealE2E(t *testing.T, m map[string]any) {
 // materialize.signature_invalid before the binding runs, with and without an
 // explicit envelope that validly signs the real content hash. A --signature
 // run whose response carries no delivery signature verifies the envelope,
-// reports the record as unauthenticated, runs no binding, and exits 1.
+// reports the record as unauthenticated, runs no binding, and exits 1. The
+// registry key is Ed25519, whose envelope covers the content hash that
+// podium sign --content-hash signs here.
 // Matrix: §6.10 (materialize.signature_invalid)
 func TestVerify_ForgedRecordWithRecomputedHash_E2E(t *testing.T) {
 	t.Parallel()
-	base, home, bob := lcE2EServer(t)
+	base, home, bob := lcE2EEd25519Server(t)
 	env := lcClientEnv(t, home, bob, "PODIUM_VERIFY_SIGNATURES=always")
 	resp := lwE2EDo(t, http.MethodGet, lwE2ELoad(base, "id", "finance/ap/pay-invoice"), bob, nil)
 	var real struct {

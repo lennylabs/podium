@@ -112,7 +112,9 @@ func setupKind(t *testing.T) *liveEnv {
 	env.podium = filepath.Join(work, "podium")
 	mustRun(t, root, 10*time.Minute, "go", "build", "-o", env.podium, "./cmd/podium")
 	env.keyFile = filepath.Join(work, "registry-signing.key")
-	mustRun(t, work, time.Minute, env.podium, "admin", "signing-key", "generate", "--key-file", env.keyFile)
+	// The v0.4.0 image reads only Ed25519 key files, and generate now defaults
+	// to ML-DSA-87 (§13.12), so the key the old release starts on is Ed25519.
+	mustRun(t, work, time.Minute, env.podium, "admin", "signing-key", "generate", "--key-file", env.keyFile, "--algorithm", "ed25519")
 	raw, err := os.ReadFile(env.keyFile)
 	if err != nil {
 		t.Fatal(err)

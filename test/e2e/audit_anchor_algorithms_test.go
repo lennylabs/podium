@@ -7,7 +7,8 @@ package e2e
 // replacement writes an ML-DSA-87 key file at a new path with `podium admin
 // signing-key generate`, the registry anchors the chain head under it with the
 // podium/audit-anchor/v1 context, the documented OpenSSL commands verify the
-// anchor, a generated anchor key is Ed25519, and the shared-key refusal
+// anchor, a generated anchor key is ML-DSA-87, an Ed25519 anchor key written
+// with --algorithm ed25519 anchors with no context, and the shared-key refusal
 // compares ML-DSA-87 keys.
 
 import (
@@ -133,19 +134,44 @@ func anchorDocWorkDir(t *testing.T, auditPath string, pub sign.PublicKey) string
 }
 
 // Spec: §13.12 (PODIUM_AUDIT_SIGNING_KEY_PATH), §8.6 — when anchoring runs and
-// the anchor key file is absent, the registry generates an Ed25519 key file,
-// and its anchors verify under that key with no context. The documented
-// OpenSSL commands for an Ed25519 anchor key verify the same anchor.
-func TestAuditAnchor_GeneratedKeyIsEd25519(t *testing.T) {
+// the anchor key file is absent, the registry generates an ML-DSA-87 key file,
+// and its anchors verify under that key with the podium/audit-anchor/v1
+// context and under no other context.
+func TestAuditAnchor_GeneratedKeyIsMLDSA87(t *testing.T) {
 	t.Parallel()
 	keyPath := filepath.Join(t.TempDir(), "audit.key")
+	_, anchored := anchorJourney(t, keyPath)
+	kf := readKeyFile(t, keyPath)
+	if kf.Private.Algorithm() != sign.AlgorithmMLDSA87 {
+		t.Fatalf("generated anchor key is %s, want ml-dsa-87", kf.Private.Algorithm())
+	}
+	value := "sha256:" + anchored.Target
+	if err := (sign.RegistryManagedKey{PublicKey: kf.Public, Context: sign.ContextAuditAnchor}).Verify(context.Background(), value, anchored.Envelope); err != nil {
+		t.Errorf("anchor does not verify under the generated ML-DSA-87 key: %v", err)
+	}
+	if err := (sign.RegistryManagedKey{PublicKey: kf.Public, Context: sign.ContextArtifact}).Verify(context.Background(), value, anchored.Envelope); err == nil {
+		t.Error("anchor verified under the artifact context")
+	}
+}
+
+// Spec: §13.12 (PODIUM_AUDIT_SIGNING_KEY_PATH), §8.6 — an anchor key written
+// with `podium admin signing-key generate --algorithm ed25519` before anchoring
+// first runs is used as it is, and its anchors verify under that key with no
+// context. The documented OpenSSL commands for an Ed25519 anchor key verify
+// the same anchor.
+func TestAuditAnchor_Ed25519KeyAnchorsTheChain(t *testing.T) {
+	t.Parallel()
+	keyPath := filepath.Join(t.TempDir(), "audit.key")
+	if res := signingKeyTool(t, nil, "generate", "--algorithm", "ed25519", "--key-file", keyPath); res.Exit != 0 {
+		t.Fatalf("generate --algorithm ed25519 exit=%d stderr=%s", res.Exit, res.Stderr)
+	}
 	auditPath, anchored := anchorJourney(t, keyPath)
 	kf := readKeyFile(t, keyPath)
 	if kf.Private.Algorithm() != sign.AlgorithmEd25519 {
-		t.Fatalf("generated anchor key is %s, want ed25519", kf.Private.Algorithm())
+		t.Fatalf("anchor key is %s, want ed25519", kf.Private.Algorithm())
 	}
 	if err := (sign.RegistryManagedKey{PublicKey: kf.Public}).Verify(context.Background(), "sha256:"+anchored.Target, anchored.Envelope); err != nil {
-		t.Errorf("anchor does not verify under the generated Ed25519 key: %v", err)
+		t.Errorf("anchor does not verify under the Ed25519 key: %v", err)
 	}
 
 	t.Run("documented OpenSSL commands", func(t *testing.T) {

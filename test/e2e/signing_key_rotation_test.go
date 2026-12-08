@@ -46,11 +46,12 @@ func signingKeyTool(t *testing.T, env []string, args ...string) cliResult {
 	return runPodium(t, "", env, append([]string{"admin", "signing-key"}, args...)...)
 }
 
-// generateKeyFile runs `signing-key generate` for path and fails the test
-// unless it exits 0.
-func generateKeyFile(t *testing.T, path string) cliResult {
+// generateKeyFile runs `signing-key generate` for path with any extra flags,
+// such as --algorithm, and fails the test unless it exits 0. Without
+// --algorithm the key is an ML-DSA-87 key (§13.12).
+func generateKeyFile(t *testing.T, path string, extra ...string) cliResult {
 	t.Helper()
-	res := signingKeyTool(t, nil, "generate", "--key-file", path)
+	res := signingKeyTool(t, nil, append([]string{"generate", "--key-file", path}, extra...)...)
 	if res.Exit != 0 {
 		t.Fatalf("signing-key generate exited %d\nstdout:\n%s\nstderr:\n%s", res.Exit, res.Stdout, res.Stderr)
 	}

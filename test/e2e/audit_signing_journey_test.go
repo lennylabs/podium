@@ -28,12 +28,11 @@ package e2e
 // Spec: §8.2 (free-text query redaction before audit, default-on), §8.6
 // (local chain-head anchoring with the dedicated anchor key at
 // PODIUM_AUDIT_SIGNING_KEY_PATH; periodic chain verification with automated
-// gap detection), §4.7.9 (the Ed25519 key-file format).
+// gap detection), §4.7.9 (the key-file format), §13.12 (a generated anchor key
+// is an ML-DSA-87 key).
 
 import (
 	"context"
-	"crypto/ed25519"
-	"encoding/base64"
 	"encoding/json"
 	"net/url"
 	"os"
@@ -90,8 +89,9 @@ func TestAuditSigningJourney_SignAnchorVerifyRedact(t *testing.T) {
 		t.Errorf("audit log leaked the PII email %q despite redaction\nlog:\n%s", piiEmail, body)
 	}
 
-	// ---- An Ed25519-signed audit.anchored event covers the chain head (§8.6) -
-	// The anchor scheduler signs sha256:<chain head> with the persisted key.
+	// ---- A signed audit.anchored event covers the chain head (§8.6) ---------
+	// The anchor scheduler signs sha256:<chain head> with the persisted key,
+	// an ML-DSA-87 key the registry generated, under the anchor context.
 	// Poll until an anchored event lands after the search (the boot-time anchor
 	// was a no-op on the empty log).
 	if !brPollContains(auditPath, "audit.anchored", 8*time.Second) {
@@ -101,8 +101,11 @@ func TestAuditSigningJourney_SignAnchorVerifyRedact(t *testing.T) {
 	// Read the persisted public key back from the key file and verify the
 	// anchored envelope against it. This proves the chain head is signed by the
 	// registry-managed key the operator configured, not merely "anchored."
-	pub := auditReadSigningPublicKey(t, keyPath)
-	verifier := sign.RegistryManagedKey{PublicKey: sign.PublicKey(pub)}
+	kf := readKeyFile(t, keyPath)
+	if kf.Public.Algorithm() != sign.AlgorithmMLDSA87 {
+		t.Errorf("the generated anchor key is %s, want ml-dsa-87", kf.Public.Algorithm())
+	}
+	verifier := sign.RegistryManagedKey{PublicKey: kf.Public, Context: sign.ContextAuditAnchor}
 	anchored := auditLastAnchored(t, auditPath)
 	if anchored.Target == "" {
 		t.Fatal("audit.anchored event has no chain-head target")
@@ -145,33 +148,6 @@ func TestAuditSigningJourney_SignAnchorVerifyRedact(t *testing.T) {
 	if !brPollContains(auditPath, "audit.gap_detected", 8*time.Second) {
 		t.Errorf("runtime verify scheduler did not record audit.gap_detected after the tamper\nlog:\n%s", brReadOrEmpty(auditPath))
 	}
-}
-
-// auditReadSigningPublicKey parses the public key out of the two-line audit key
-// file serverboot writes (a "public: <base64>" line), so the test can verify
-// the anchored signature with the exact key the server signed with.
-func auditReadSigningPublicKey(t *testing.T, keyPath string) ed25519.PublicKey {
-	t.Helper()
-	data, err := os.ReadFile(keyPath)
-	if err != nil {
-		t.Fatalf("read audit signing key file: %v", err)
-	}
-	for _, line := range strings.Split(string(data), "\n") {
-		line = strings.TrimSpace(line)
-		if !strings.HasPrefix(line, "public:") {
-			continue
-		}
-		b, err := base64.StdEncoding.DecodeString(strings.TrimSpace(strings.TrimPrefix(line, "public:")))
-		if err != nil {
-			t.Fatalf("decode public key: %v", err)
-		}
-		if len(b) != ed25519.PublicKeySize {
-			t.Fatalf("public key is %d bytes, want %d", len(b), ed25519.PublicKeySize)
-		}
-		return ed25519.PublicKey(b)
-	}
-	t.Fatalf("audit signing key file has no public key line:\n%s", data)
-	return nil
 }
 
 // anchoredEvent is the parsed shape of an audit.anchored event's fields the test

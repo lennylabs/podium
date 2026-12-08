@@ -71,7 +71,7 @@ func TestSigningKeyRotation_ToMLDSA87Journey(t *testing.T) {
 	env := rotationEnv(home, keyPath)
 	reg := rehashRegistry(t)
 
-	gen := generateKeyFile(t, keyPath)
+	gen := generateKeyFile(t, keyPath, "--algorithm", "ed25519")
 	oldKey := firstLine(gen.Stdout)
 	original := readKeyFile(t, keyPath)
 	first := startServerArgs(t, env, "serve", "--standalone", "--layer-path", reg)

@@ -71,6 +71,8 @@ func lwE2EServer(t *testing.T) (base string, bob, carol string) {
 	if err := os.WriteFile(cfgPath, []byte(cfg), 0o644); err != nil {
 		t.Fatalf("write registry.yaml: %v", err)
 	}
+	// The case reads record versions 3 and 2, which an Ed25519 key serves.
+	writeEd25519StandaloneKey(t, home)
 	srv := startServerArgs(t, []string{
 		"HOME=" + home,
 		"PODIUM_CONFIG_FILE=" + cfgPath,
