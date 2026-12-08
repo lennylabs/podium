@@ -80,7 +80,7 @@ func servedDeliveryHashOf(resp loadArtifactResponse) string {
 		SkillRaw:         resp.SkillRaw,
 		Resources:        map[string]string{},
 	}
-	v3 := resp.RecordVersion == version.DeliveryRecordV3
+	v3 := version.FramesLayer(resp.RecordVersion)
 	if v3 {
 		rec.Layer, rec.ContentDigest = resp.Layer, resp.ContentDigest
 		rec.ResourceDigests = map[string]string{}
