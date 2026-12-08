@@ -236,8 +236,8 @@ export interface Request {
 }
 
 // ServedIdentity is what the binding reads from a served record. recordVersion
-// is the §4.7.10 record version, 3 or 2, absent read as 2; layer is the layer
-// a version 3 record frames.
+// is the §4.7.10 record version, 4, 3, or 2, absent read as 2; layer is the
+// layer a version 3 or version 4 record frames.
 export interface ServedIdentity {
   id: string;
   version: string;
@@ -246,9 +246,12 @@ export interface ServedIdentity {
   layer?: string;
 }
 
-// The §4.7.10 delivery record versions.
+// The §4.7.10 delivery record versions. Version 3 and version 4 frame the
+// serving layer, and every rule that names a version 3 record applies to
+// version 4.
 export const RECORD_V2 = 2;
 export const RECORD_V3 = 3;
+export const RECORD_V4 = 4;
 
 // requiresRecordV3 reports whether the binding refuses a version 2 record for
 // req: the request names a layer, or the client requires layer verification.
@@ -266,7 +269,7 @@ export function requiresRecordV3(req: Request): boolean {
 // Spec: §4.7.10 (Record version negotiation, Layer verification setting),
 // §4.7.11 (Request binding)
 function bindLayer(req: Request, served: ServedIdentity): void {
-  if (requiresRecordV3(req) && served.recordVersion !== RECORD_V3) {
+  if (requiresRecordV3(req) && served.recordVersion !== RECORD_V3 && served.recordVersion !== RECORD_V4) {
     throw fail(
       CODE_REQUEST_MISMATCH,
       C.deliveryRecord,

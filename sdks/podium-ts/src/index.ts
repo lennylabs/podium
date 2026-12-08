@@ -7,7 +7,7 @@
 import { resolveRegistry, resolveVerification } from "./config.js";
 import {
   POLICIES,
-  RECORD_V3,
+  framesLayer,
   checkDelivery,
   checkLinked,
   decodeBase64,
@@ -885,8 +885,9 @@ export class LoadedArtifact {
   delivery_hash?: string;
   delivery_signature?: string;
   // spec: §4.6 (Same-ID copies), §4.7.10, §7.2 — the copy the registry
-  // served. deliveryRecord is the delivery record version, 3 or 2. layer is
-  // the serving layer: for a version 3 record the layer the record frames,
+  // served. deliveryRecord is the delivery record version, 4, 3, or 2. layer
+  // is the serving layer: for a version 3 or 4 record the layer the record
+  // frames,
   // which the delivery hash covers, and for a version 2 record the
   // unattested layer member, absent when the response omits it. overrides
   // lists the visible layers below the serving layer that hold the ID,
@@ -981,8 +982,9 @@ export class BatchResult {
   delivery_hash?: string;
   delivery_signature?: string;
   // spec: §4.6 (Same-ID copies), §4.7.10, §7.2 — the copy the registry
-  // served. deliveryRecord is the delivery record version, 3 or 2. layer is
-  // the serving layer: for a version 3 record the layer the record frames,
+  // served. deliveryRecord is the delivery record version, 4, 3, or 2. layer
+  // is the serving layer: for a version 3 or 4 record the layer the record
+  // frames,
   // which the delivery hash covers, and for a version 2 record the
   // unattested layer member, absent when the response omits it. overrides
   // lists the visible layers below the serving layer that hold the ID,
@@ -1082,8 +1084,8 @@ function recordText(value: string | Uint8Array): string {
 // Object.fromEntries, so a "__proto__" path stays an own property.
 // servedCopyOf returns the members that name the copy a verified response or
 // ok batch entry served: the record version, the serving layer, which a
-// version 3 record attests and a version 2 response asserts in its layer
-// member, and overrides. A member outside the record is copied only when it
+// version 3 or version 4 record attests and a version 2 response asserts in
+// its layer member, and overrides. A member outside the record is copied only when it
 // has its §7.2 JSON type, and otherwise is absent without a refusal.
 //
 // Spec: §4.6 (Same-ID copies), §4.7.10, §7.2 (Other response members)
@@ -1091,9 +1093,10 @@ function servedCopyOf(
   served: ParsedLoad["served"],
   members: Map<string, unknown>,
 ): { layer?: string; deliveryRecord: number; overrides?: string[] } {
-  const deliveryRecord = served.record.record_version === RECORD_V3 ? RECORD_V3 : 2;
+  const attested = framesLayer(served.record.record_version);
+  const deliveryRecord = attested ? (served.record.record_version as number) : 2;
   const member = members.get("layer");
-  const layer = deliveryRecord === RECORD_V3 ? (served.record.layer ?? "") : typeof member === "string" ? member : undefined;
+  const layer = attested ? (served.record.layer ?? "") : typeof member === "string" ? member : undefined;
   const raw = members.get("overrides");
   const overrides = Array.isArray(raw) && raw.every((v) => typeof v === "string") ? (raw as string[]) : undefined;
   return { layer, deliveryRecord, overrides };

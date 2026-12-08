@@ -10,9 +10,13 @@
 // SDK stays safe in edge bundles that never call fromEnv.
 
 import {
+  ALGORITHM_MLDSA87,
   CODE_UNAVAILABLE,
+  keyAlgorithm,
+  MldsaRuntimeUnavailable,
   POLICIES,
   parseKeyFile,
+  requireMldsa,
   parseVerifyKeyList,
   type Verification,
   type VerifyPolicy,
@@ -231,7 +235,12 @@ async function resolvePolicy(
 
 // resolveKeys resolves the §4.7.9 key set: the verifyKeys option, then
 // PODIUM_SIGNATURE_VERIFY_KEY, then the key file at PODIUM_SIGN_KEY_PATH or
-// the default path. Every failure names the source it tried.
+// the default path. Every failure names the source it tried. A set that holds
+// an ML-DSA-87 key on a runtime whose Web Crypto does not verify ML-DSA-87
+// under a context string is refused with the runtime requirement and without
+// the suggestion to turn verification off that a key failure carries.
+//
+// Spec: §4.7.9, §7.6.3
 async function resolveKeys(
   opts: VerificationOptions,
   env: Env,
@@ -263,9 +272,14 @@ async function resolveKeys(
     };
   }
   try {
-    return await load();
+    const keys = await load();
+    // Spec: §7.6.3 — a key set that holds an ML-DSA-87 key needs a runtime
+    // that verifies ML-DSA-87 under a context string.
+    if (keys.some((k) => keyAlgorithm(k) === ALGORITHM_MLDSA87)) await requireMldsa();
+    return keys;
   } catch (e) {
     const detail = e instanceof RegistryError ? e.message.replace(`${e.code}: `, "") : String(e);
+    if (e instanceof MldsaRuntimeUnavailable) throw new RegistryError(CODE_UNAVAILABLE, `${source}: ${detail}`);
     throw new RegistryError(
       CODE_UNAVAILABLE,
       `${source}: ${detail}; supply the verification material or set PODIUM_VERIFY_SIGNATURES=never`,

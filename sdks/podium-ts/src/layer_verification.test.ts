@@ -136,21 +136,21 @@ async function refusal(p: Promise<unknown>): Promise<RegistryError> {
 
 describe("layer-qualified loadArtifact", () => {
   // Spec: §7.2 (Load request, Delivery record version), §7.6
-  it("sends the layer and asks for a version 3 record", async () => {
+  it("sends the layer and asks for version 4, the highest version it implements", async () => {
     const reg = registry(() => record("finance/pay", "acme.legal_2"));
     const c = new Client({ registry: "http://reg", fetcher: reg.fetcher });
     await c.loadArtifact("finance/pay", undefined, { layer: "acme.legal_2" });
     expect(reg.sent[0].url.searchParams.get("layer")).toBe("acme.legal_2");
-    expect(reg.sent[0].recordHeader).toBe("3");
+    expect(reg.sent[0].recordHeader).toBe("4");
   });
 
   // Spec: §7.2 (Load request), §4.7.10 (Record version negotiation)
-  it("sends no layer for a bare load and still asks for version 3", async () => {
+  it("sends no layer for a bare load and still asks for version 4", async () => {
     const reg = registry(() => record("finance/pay", "org-defaults"));
     const c = new Client({ registry: "http://reg", fetcher: reg.fetcher });
     await c.loadArtifact("finance/pay", "1.0.0", { layer: "" });
     expect(reg.sent[0].url.searchParams.has("layer")).toBe(false);
-    expect(reg.sent[0].recordHeader).toBe("3");
+    expect(reg.sent[0].recordHeader).toBe("4");
   });
 
   // Spec: §4.7.10 (Record version negotiation), §4.7.11 (Request binding)
@@ -222,7 +222,7 @@ describe("layer-qualified loadArtifact", () => {
     const c = new Client({ registry: "http://reg", fetcher: reg.fetcher });
     const art = await c.loadArtifact("finance/pay");
     expect(art.id).toBe("finance/pay");
-    expect(reg.sent[0].recordHeader).toBe("3");
+    expect(reg.sent[0].recordHeader).toBe("4");
     expect(c.requireLayerVerification).toBe(false);
   });
 });
@@ -352,12 +352,12 @@ describe("readLayerVerification", () => {
 
 describe("layer-qualified loadArtifacts", () => {
   // Spec: §7.6.2 (Wire format), §7.2 (Delivery record version)
-  it("sends layer_pins of the chunk and delivery_record 3", async () => {
+  it("sends layer_pins of the chunk and delivery_record 4", async () => {
     const replies = [await entry("a", "org-defaults"), await entry("b", "team-finance")];
     const reg = registry(() => replies);
     const c = new Client({ registry: "http://reg", fetcher: reg.fetcher });
     const out = await c.loadArtifacts(["a", "b"], { layerPins: { b: "team-finance", a: "" } });
-    expect(JSON.parse(reg.sent[0].body)).toEqual({ ids: ["a", "b"], delivery_record: 3, layer_pins: { b: "team-finance" } });
+    expect(JSON.parse(reg.sent[0].body)).toEqual({ ids: ["a", "b"], delivery_record: 4, layer_pins: { b: "team-finance" } });
     expect(out.map((r) => r.status)).toEqual(["ok", "ok"]);
   });
 

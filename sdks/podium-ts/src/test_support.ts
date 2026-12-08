@@ -15,7 +15,16 @@ import { join } from "node:path";
 
 import { afterEach, beforeEach, vi } from "vitest";
 
-import { deliveryHash, keyIdOf, manifestBodyOf, RECORD_FIELDS, type DeliveryRecord } from "./delivery.js";
+import {
+  CONTEXT_DELIVERY,
+  deliveryHash,
+  framesLayer,
+  keyIdOf,
+  manifestBodyOf,
+  mldsaAvailable,
+  RECORD_FIELDS,
+  type DeliveryRecord,
+} from "./delivery.js";
 
 // The Go-generated cross-language vectors (TEST-1).
 export const VECTORS = JSON.parse(
@@ -75,6 +84,38 @@ export async function signEnvelope(key: SigningKey, hash: string): Promise<strin
   return JSON.stringify({ key_id: keyId, signature: sig });
 }
 
+// MLDSA_VECTOR_SEED is the ML-DSA-87 seed of the version 4 vectors, and
+// MLDSA_VECTOR_PUBLIC_KEY its public key in the key-list syntax.
+export const MLDSA_VECTOR_SEED = new Uint8Array(Buffer.from(VECTORS.mldsa_signing_seed_hex, "hex"));
+export const MLDSA_VECTOR_PUBLIC_KEY: string = VECTORS.mldsa_public_key;
+
+// MLDSA_RUNTIME reports whether this runtime verifies ML-DSA-87 under a
+// context string (Node 24.15.0 or later, or Node 26); MLDSA_SKIP names the
+// requirement and the running Node for a test that needs it, so a lane that
+// skips such tests says why.
+export const MLDSA_RUNTIME = await mldsaAvailable();
+export const MLDSA_SKIP = `ML-DSA-87 needs Node 24.15.0 or later, or Node 26; this runtime is Node ${process.versions.node}`;
+
+// mldsaPublicKeyOf returns the base64 ML-DSA-87 public key of seed.
+export async function mldsaPublicKeyOf(seed: Uint8Array): Promise<string> {
+  const subtle = globalThis.crypto.subtle;
+  const key = await subtle.importKey("raw-seed" as "raw", seed as BufferSource, { name: "ML-DSA-87" }, true, ["sign"]);
+  const jwk = (await subtle.exportKey("jwk", key)) as JsonWebKey & { pub?: string };
+  return Buffer.from(jwk.pub as string, "base64url").toString("base64");
+}
+
+// mldsaSignEnvelope returns the registry-managed envelope an ML-DSA-87 seed
+// makes over a hash under context.
+export async function mldsaSignEnvelope(seed: Uint8Array, hash: string, context = CONTEXT_DELIVERY): Promise<string> {
+  const subtle = globalThis.crypto.subtle;
+  const key = await subtle.importKey("raw-seed" as "raw", seed as BufferSource, { name: "ML-DSA-87" }, false, ["sign"]);
+  const digest = Buffer.from(hash.split(":", 2)[1], "hex");
+  const params = { name: "ML-DSA-87", context: new TextEncoder().encode(context) } as Algorithm;
+  const sig = Buffer.from(await subtle.sign(params, key, digest)).toString("base64");
+  const keyId = await keyIdOf(unb64(await mldsaPublicKeyOf(seed)));
+  return JSON.stringify({ key_id: keyId, signature: sig });
+}
+
 async function digest(body: Uint8Array): Promise<string> {
   const { createHash } = await import("node:crypto");
   return "sha256:" + createHash("sha256").update(body).digest("hex");
@@ -94,11 +135,11 @@ function recordOf(body: Body): DeliveryRecord {
   ) as unknown as DeliveryRecord;
   rec.resources = new Map();
   rec.resource_digests = new Map();
-  // A body that carries delivery_record 3 is a version 3 record, which frames
-  // its layer member after the identity and its content_digest after the
-  // content hash.
-  if (body.delivery_record === 3) {
-    rec.record_version = 3;
+  // A body that carries delivery_record 3 or 4 is a record of that version,
+  // which frames its layer member after the identity and its content_digest
+  // after the content hash.
+  if (body.delivery_record === 3 || body.delivery_record === 4) {
+    rec.record_version = body.delivery_record;
     rec.layer = typeof body.layer === "string" ? body.layer : "";
     rec.content_digest = typeof body.content_digest === "string" ? body.content_digest : "";
   }
@@ -115,7 +156,7 @@ async function fillLink(link: Body, fetched: Record<string, Uint8Array>, v3 = fa
 
 async function loadRecord(out: Body, fetched: Record<string, Uint8Array>): Promise<DeliveryRecord> {
   const rec = recordOf(out);
-  const v3 = rec.record_version === 3;
+  const v3 = framesLayer(rec.record_version);
   const digests = rec.resource_digests as Map<string, string>;
   for (const [path, value] of Object.entries((out.resources ?? {}) as Record<string, string>)) {
     const body = out.resources_base64 ? unb64(value) : new TextEncoder().encode(value);
@@ -138,7 +179,7 @@ async function loadRecord(out: Body, fetched: Record<string, Uint8Array>): Promi
 
 async function entryRecord(out: Body, fetched: Record<string, Uint8Array>): Promise<DeliveryRecord> {
   const rec = recordOf(out);
-  const v3 = rec.record_version === 3;
+  const v3 = framesLayer(rec.record_version);
   const digests = rec.resource_digests as Map<string, string>;
   for (const ref of (out.resources ?? []) as Body[]) {
     const body = (): Uint8Array => {
@@ -161,16 +202,20 @@ async function entryRecord(out: Body, fetched: Record<string, Uint8Array>): Prom
 // one without a content_digest gets the SHA-384 digest of the same bytes. A
 // manifest_body_url
 // document is taken from fetched and framed as §4.7.10 frames it. signWith
-// signs the delivery hash with that key.
+// signs the delivery hash with that Ed25519 key, and signWithMldsa with that
+// ML-DSA-87 seed under the delivery context.
 export async function served(
   body: Body,
-  opts: { fetched?: Record<string, Uint8Array>; signWith?: SigningKey } = {},
+  opts: { fetched?: Record<string, Uint8Array>; signWith?: SigningKey; signWithMldsa?: Uint8Array } = {},
 ): Promise<Body> {
   const out = structuredClone(body);
   const fetched = opts.fetched ?? {};
   const rec = "status" in out ? await entryRecord(out, fetched) : await loadRecord(out, fetched);
   out.delivery_hash = await deliveryHash(rec);
   if (opts.signWith) out.delivery_signature = await signEnvelope(opts.signWith, out.delivery_hash as string);
+  if (opts.signWithMldsa) {
+    out.delivery_signature = await mldsaSignEnvelope(opts.signWithMldsa, out.delivery_hash as string);
+  }
   return out;
 }
 

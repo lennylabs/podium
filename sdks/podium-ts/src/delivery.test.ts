@@ -94,7 +94,7 @@ function checkRefusal(c: Case, err: RegistryError | undefined): void {
   const served = c.served as number | undefined;
   expect(err instanceof RecordVersionUnsupported).toBe(served !== undefined);
   if (served !== undefined) {
-    expect(err?.details).toEqual({ served, implemented: 3 });
+    expect(err?.details).toEqual({ served, implemented: 4 });
     expect(err?.retryable).toBe(false);
     expect(err?.message).toBe(
       `The registry served delivery record version ${served}, which this release of the Podium client does not implement; update the client.`,
@@ -235,7 +235,7 @@ describe("delivery vectors", () => {
           await expectCode(() => parseKeyFile(c.input as string), c.outcome);
           return;
         }
-        expect(parseKeyFile(c.input as string).map((k) => b64(k))).toEqual(c.keys);
+        expect((await parseKeyFile(c.input as string)).map((k) => b64(k))).toEqual(c.keys);
       });
     });
   }
