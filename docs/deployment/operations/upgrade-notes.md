@@ -26,7 +26,17 @@ A `podium sync` run that writes an artifact from a version 4 record records `del
 
 **Rolling back to 0.8.0 after a rotation.** 0.8.0 refuses an ML-DSA-87 key file at start, and a row re-signed under the ML-DSA-87 key fails its stored-row admission. Rotate back before reverting the binaries: run `podium admin signing-key rotate --key-file <path> --algorithm ed25519`, give every consumer the printed key set, restart every registry process, run `sign-stored-rows` until it reports no row under the ML-DSA-87 `key_id`, delete that `verify:` line, restart, and remove the ML-DSA-87 key from every consumer's set. The alternative is to restore the key file and the store from the backup taken before the rotation, together. A 0.8.0 `podium-mcp` treats a cached version 4 record as a cache miss, so empty the cache of each `offline-only` consumer before reverting it.
 
-**Programs that import Podium's Go packages.** `sign.SigningKey` returns an ML-DSA-87 seed as well as an Ed25519 key, and the new `sign.AnchorSigningKey` admits Ed25519 alone. `ingest.SignerFunc` receives the content digest beside the content hash, which `sign.RegistryManagedKey.SignStored` satisfies. `version.DeliveryRecordImplemented` is 4.
+**Programs that import Podium's Go packages.** `sign.SigningKey` returns an ML-DSA-87 seed as well as an Ed25519 key. `ingest.SignerFunc` receives the content digest beside the content hash, which `sign.RegistryManagedKey.SignStored` satisfies. `version.DeliveryRecordImplemented` is 4.
+
+### ML-DSA-87 audit anchor keys
+
+The audit anchor key at `PODIUM_AUDIT_SIGNING_KEY_PATH` can be an ML-DSA-87 key. 0.8.0 accepted only an Ed25519 anchor key. An existing anchor key keeps working, and a registry that generates its anchor key at start generates an Ed25519 key. An ML-DSA-87 anchor signature carries the context string `podium/audit-anchor/v1`.
+
+To move the anchor key to ML-DSA-87, write a new key file with `podium admin signing-key generate --algorithm ml-dsa-87` at a new path, point `PODIUM_AUDIT_SIGNING_KEY_PATH` at it, restart the registry, and give auditors the new public key, as [Replace the anchor key](observability#replace-the-anchor-key) describes. Keep the previous public key for the anchors it signed. Auditors verify ML-DSA-87 anchors with OpenSSL 3.5 or later, as [Verify an anchor with OpenSSL](observability#verify-an-anchor-with-openssl) describes.
+
+The registry still refuses an anchor key that the registry signing key file carries, with `config.audit_anchor_key_shared`, for keys of either algorithm.
+
+**Rolling back to 0.8.0 with an ML-DSA-87 anchor key.** 0.8.0 refuses to start with `config.audit_anchor_key_unavailable`. Point `PODIUM_AUDIT_SIGNING_KEY_PATH` at an Ed25519 key file before reverting, by restoring the previous anchor key file or by generating a new one with `--algorithm ed25519`, and keep the ML-DSA-87 public key for auditors.
 
 ## 0.8.1 (unreleased)
 

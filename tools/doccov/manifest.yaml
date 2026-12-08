@@ -72,6 +72,8 @@ pages:
     slug: D-attest-ingest
   - path: docs/signing-and-attestation/registry/delivery-keys.md
     slug: D-attest-sync
+  - path: docs/deployment/operations/observability.md
+    slug: D-audit-anchor
   - path: docs/signing-and-attestation/consumers/deliveries.md
     slug: D-attest-sync
   - path: docs/signing-and-attestation/consumers/attestation-policy.md

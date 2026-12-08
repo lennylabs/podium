@@ -46,7 +46,7 @@ An ML-DSA-87 signature carries a context string that names its purpose, so a sig
 
 An ML-DSA-87 seed has the length of an Ed25519 public key. A seed pasted into `PODIUM_SIGNATURE_VERIFY_KEY` or onto a `verify:` line in place of the public key reads as an Ed25519 key and verifies no signature, so every load fails with `materialize.signature_invalid`. Give consumers the `public:` line, or the first line that `podium admin signing-key generate` or `rotate` prints.
 
-The audit anchor key accepts only an Ed25519 key in this release: an anchor key file whose `private:` line holds an ML-DSA-87 seed refuses the start with `config.audit_anchor_key_unavailable`.
+The audit anchor key is a separate key file that also holds an Ed25519 key or an ML-DSA-87 key. An ML-DSA-87 anchor signature carries the context string `podium/audit-anchor/v1`. [Replace the anchor key](../../deployment/operations/observability#replace-the-anchor-key) and [Verify an anchor with OpenSSL](../../deployment/operations/observability#verify-an-anchor-with-openssl) cover it.
 
 ### The key file
 

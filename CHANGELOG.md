@@ -9,11 +9,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 
 - **ML-DSA-87 registry signing keys and delivery record version 4**: the registry signing key can be an ML-DSA-87 key. `podium admin signing-key generate` and `rotate` take `--algorithm ed25519|ml-dsa-87`; `generate` defaults to `ed25519`, and `rotate` keeps the algorithm of the key it replaces and warns when it writes an Ed25519 key. An ML-DSA-87 key signs stored rows over their SHA-384 content digest, and `podium sign <artifact>` signs that digest. A registry whose signing key is ML-DSA-87 serves delivery record version 4 to every request, whatever version it names: version 4 frames the version 3 fields under `podium/delivery-record/4` and carries an ML-DSA-87 signature under the context `podium/delivery/v1`. `podium-mcp`, `podium sync`, and `podium verify` name version 4, verify a version 4 signature only under the ML-DSA-87 keys of their set and a version 3 signature only under its Ed25519 keys, and refuse a record above version 4. The entity tag covers the served record version. A `podium sync` lock still records `delivery_record: 3`, and a lock floor of 4 is applied rather than refused. This is a backward-incompatible change for external verifiers and for 0.8.0 consumers of a registry that rotates to ML-DSA-87, which refuse version 4 with `materialize.record_version_unsupported`. See [Delivery signing keys](docs/signing-and-attestation/registry/delivery-keys.md#key-algorithms) and the [upgrade notes](docs/deployment/operations/upgrade-notes.md#ml-dsa-87-registry-keys-and-delivery-record-version-4).
+- **ML-DSA-87 audit anchor keys**: the audit anchor key at `PODIUM_AUDIT_SIGNING_KEY_PATH` can be an ML-DSA-87 key, which signs each anchor under the context `podium/audit-anchor/v1`. A generated anchor key is still Ed25519. The documentation gives the anchor key replacement procedure and the OpenSSL 3.5 commands that verify an anchor. See [Audit and observability](docs/deployment/operations/observability.md#replace-the-anchor-key).
 - **Startup warning for an Ed25519 signing key**: a registry that signs under an Ed25519 key logs a warning that names the key's `key_id` and the rotation to ML-DSA-87.
 
 ### Changed
 
-- **Go packages**: `sign.SigningKey` returns an ML-DSA-87 seed as well as an Ed25519 key, and `sign.AnchorSigningKey` admits Ed25519 alone; `ingest.SignerFunc` receives the content digest beside the content hash; `version.DeliveryRecordImplemented` is 4.
+- **Go packages**: `sign.SigningKey` returns an ML-DSA-87 seed as well as an Ed25519 key; `ingest.SignerFunc` receives the content digest beside the content hash; `version.DeliveryRecordImplemented` is 4.
 
 ### Fixed
 

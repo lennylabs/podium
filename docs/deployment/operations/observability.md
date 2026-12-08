@@ -38,10 +38,65 @@ Each process chains its own records. Registry replicas do not share a chain, and
 The registry checks the chain on a schedule when its stream lists a file destination:
 
 - **Verification.** The registry verifies the file every `PODIUM_AUDIT_VERIFY_INTERVAL_SECONDS` seconds, 3600 by default. `0` disables it. A gap logs the line `audit integrity ALERT` and records an `audit.gap_detected` event.
-- **Local chain-head anchoring.** When `PODIUM_AUDIT_ANCHOR_INTERVAL_SECONDS` is above `0`, the registry signs the chain head at that interval with a dedicated Ed25519 anchor key and appends an `audit.anchored` event. A failed periodic attempt records `audit.anchor_failed`. The default is `0`, which disables anchoring.
-- **Anchor key.** `PODIUM_AUDIT_SIGNING_KEY_PATH` names the anchor key file, `~/.podium/standalone/audit.key` by default. The registry generates the file when anchoring runs and the file is absent. The anchor key must be a separate keypair from the registry signing key. Keep its public half, because an auditor needs it to check the anchors.
+- **Local chain-head anchoring.** When `PODIUM_AUDIT_ANCHOR_INTERVAL_SECONDS` is above `0`, the registry signs the chain head at that interval with a dedicated anchor key and appends an `audit.anchored` event. A failed periodic attempt records `audit.anchor_failed`. The default is `0`, which disables anchoring.
+- **Anchor key.** `PODIUM_AUDIT_SIGNING_KEY_PATH` names the anchor key file, `~/.podium/standalone/audit.key` by default. The file uses the format of the registry signing key file and holds an Ed25519 key or an ML-DSA-87 key. When anchoring runs and the file is absent, the registry generates an Ed25519 key file. The anchor key must be a separate keypair from the registry signing key and from each of its `verify:` keys, whatever the algorithm of each. Keep its public half, because an auditor needs it to check the anchors.
 
 Local anchoring submits nothing to a public transparency log. When the stream lists no file destination, the registry runs neither verification nor anchoring, and the receiving system applies the [gap check](../../reference/audit-events#receiver-checks) to the records it collects.
+
+#### What an anchor signs
+
+Each `audit.anchored` record names the anchored chain head in `target` and carries the signature envelope, a JSON text with `key_id` and `signature` members, in `context.envelope`. The signed message is the bytes that the head's hexadecimal digits encode: 32 bytes for a 64-digit head and 48 bytes for a 96-digit head. The timestamp and the other members of the record are not signed.
+
+An ML-DSA-87 anchor signature carries the context string `podium/audit-anchor/v1`, which no other Podium signature uses, so it cannot be taken for an artifact or delivery signature. An Ed25519 anchor signature carries no context, so a verifier that trusted one Ed25519 key for both anchors and artifacts would accept an anchor signature as an artifact signature over the same bytes. The registry refuses to start with a shared key for that reason.
+
+#### Replace the anchor key
+
+The anchor key is not part of the registry's verification key set and is not rotated with `podium admin signing-key rotate`. Replace it with a new key file at a path that holds no file, because `podium admin signing-key generate` refuses to overwrite one:
+
+```bash
+podium admin signing-key generate --algorithm ml-dsa-87 --key-file /var/lib/podium/audit-mldsa.key
+```
+
+1. Run the command above. `--algorithm ed25519` writes an Ed25519 key instead. The first line it prints is the new public key.
+2. Set `PODIUM_AUDIT_SIGNING_KEY_PATH` to the new path and restart the registry.
+3. Give auditors the new public key. The first anchor under the new key covers the whole chain before it.
+4. Keep the previous public key, because the anchors written before the change were signed with it.
+
+A release before 0.9.0 refuses an ML-DSA-87 anchor key at start with `config.audit_anchor_key_unavailable`. Before rolling a registry back to such a release, point `PODIUM_AUDIT_SIGNING_KEY_PATH` at an Ed25519 key file.
+
+#### Verify an anchor with OpenSSL
+
+An auditor checks an anchor outside Podium with OpenSSL 3.5 or later, which implements ML-DSA-87. The commands below check the last anchor of a copy of the audit file, `audit.log`, against the anchor key's ML-DSA-87 public key, the base64 text of the key file's `public:` line, saved as `public.b64`:
+
+```bash
+# The last anchor record of the audit file.
+grep '"type":"audit.anchored"' audit.log | tail -n 1 > anchored.json
+
+# The SubjectPublicKeyInfo of the raw 2592-byte ML-DSA-87 public key.
+{ printf '30820a32300b060960864801650304031303820a2100' | xxd -r -p
+  base64 -d < public.b64; } > public.der
+openssl pkey -pubin -inform DER -in public.der -out public.pem
+
+# The signed message and the signature.
+jq -r .target anchored.json | xxd -r -p > message.bin
+jq -r .context.envelope anchored.json | jq -r .signature | base64 -d > signature.bin
+
+openssl pkeyutl -verify -pubin -inkey public.pem -rawin \
+  -in message.bin -sigfile signature.bin \
+  -pkeyopt context-string:podium/audit-anchor/v1
+```
+
+The command prints `Signature Verified Successfully` for a valid signature. The same signature fails under any other context string, such as `podium/artifact/v1`. For an Ed25519 anchor key, build the public key from its 32 raw bytes and verify with no context string, reusing `message.bin` and `signature.bin`:
+
+```bash
+{ printf '302a300506032b6570032100' | xxd -r -p
+  base64 -d < public.b64; } > public.der
+openssl pkey -pubin -inform DER -in public.der -out public.pem
+openssl pkeyutl -verify -pubin -inkey public.pem -rawin \
+  -in message.bin -sigfile signature.bin
+```
+
+The `private:` line of an ML-DSA-87 key file holds only the 32-byte seed. [Verify a delivery signature with OpenSSL](../../signing-and-attestation/registry/delivery-keys#verify-a-delivery-signature-with-openssl) gives the commands that read the seed-only form and confirm that it derives the `public:` line. An anchor signature covers the chain head only. Check the chain itself as [Receiver checks](../../reference/audit-events#receiver-checks) describes.
 
 ### Redaction and sampling
 
@@ -505,13 +560,13 @@ The registry, `sign-stored-rows`, or `podium-mcp` cannot use its audit configura
 
 This refusal applies only when `PODIUM_AUDIT_ANCHOR_INTERVAL_SECONDS` is above `0` and the registry stream lists a file destination.
 
-- **Cause.** The key file at `PODIUM_AUDIT_SIGNING_KEY_PATH` exists and cannot be read, lacks a `private:` line, or does not decode, or the registry cannot generate it.
+- **Cause.** The key file at `PODIUM_AUDIT_SIGNING_KEY_PATH` exists and cannot be read, lacks a `private:` line, or does not decode, or the registry cannot generate it. A release before 0.9.0 also refuses an anchor key file that holds an ML-DSA-87 key.
 - **Fix.** Restore the file, or move it aside so the registry generates a new keypair. Keep the old public key, because anchors written before the change were signed with it and anyone who checks them needs it.
 
 ### The registry refuses to start with `config.audit_anchor_key_shared`
 
-- **Cause.** The anchor key is also the registry signing key or one of its `verify:` keys, or `PODIUM_AUDIT_SIGNING_KEY_PATH` names the `PODIUM_SIGN_KEY_PATH` file itself. The anchor signature carries no purpose label, so an external verifier must not trust one key for both purposes.
-- **Fix.** Generate a separate keypair for `PODIUM_AUDIT_SIGNING_KEY_PATH`.
+- **Cause.** The anchor key is also the registry signing key or one of its `verify:` keys, or `PODIUM_AUDIT_SIGNING_KEY_PATH` names the `PODIUM_SIGN_KEY_PATH` file itself. The registry refuses a shared key of either algorithm. An Ed25519 anchor signature carries no context string, so an external verifier that trusts one key for both purposes would accept an anchor signature as an artifact signature.
+- **Fix.** Generate a separate keypair for `PODIUM_AUDIT_SIGNING_KEY_PATH`, as [Replace the anchor key](#replace-the-anchor-key) describes.
 
 ### The audit queue keeps growing
 
