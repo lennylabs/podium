@@ -1,7 +1,6 @@
 package vectors_test
 
 import (
-	"crypto/ed25519"
 	"reflect"
 	"testing"
 
@@ -53,7 +52,7 @@ func manifestVectors(t *testing.T) []manifestVector {
 // keySetCase is one key-set input and the set it declares, nil when refused.
 type keySetCase struct {
 	name, input string
-	want        []ed25519.PublicKey
+	want        []sign.PublicKey
 }
 
 // verifyKeyListVectors builds the verify_key_list section from
@@ -61,8 +60,8 @@ type keySetCase struct {
 func verifyKeyListVectors(t *testing.T) []keySetVector {
 	a, b := publicKey(seedAHex), publicKey(seedBHex)
 	cases := []keySetCase{
-		{"one key", keyB64(a), []ed25519.PublicKey{a}},
-		{"several keys", keyB64(a) + ", " + keyB64(b), []ed25519.PublicKey{a, b}},
+		{"one key", keyB64(a), []sign.PublicKey{sign.PublicKey(a)}},
+		{"several keys", keyB64(a) + ", " + keyB64(b), []sign.PublicKey{sign.PublicKey(a), sign.PublicKey(b)}},
 		{"empty entry", keyB64(a) + ",," + keyB64(b), nil},
 		{"undecodable entry", keyB64(a) + ",not-base64", nil},
 	}
@@ -77,18 +76,18 @@ func keyFileVectors(t *testing.T) []keySetVector {
 	cases := []keySetCase{
 		{"public line with two verify lines",
 			"public: " + keyB64(a) + "\nverify: " + keyB64(b) + "\nverify: " + keyB64(c) + "\n",
-			[]ed25519.PublicKey{a, b, c}},
+			[]sign.PublicKey{sign.PublicKey(a), sign.PublicKey(b), sign.PublicKey(c)}},
 		{"missing public line", "verify: " + keyB64(b) + "\n", nil},
 		{"duplicate public line", "public: " + keyB64(a) + "\npublic: " + keyB64(b) + "\n", nil},
 		{"private line inconsistent with public line", private + "public: " + keyB64(a) + "\n", nil},
-		{"unknown prefix is ignored", "comment: anything\npublic: " + keyB64(a) + "\n", []ed25519.PublicKey{a}},
+		{"unknown prefix is ignored", "comment: anything\npublic: " + keyB64(a) + "\n", []sign.PublicKey{sign.PublicKey(a)}},
 	}
-	parse := func(s string) ([]ed25519.PublicKey, error) {
+	parse := func(s string) ([]sign.PublicKey, error) {
 		kf, err := sign.ParseKeyFile([]byte(s))
 		if err != nil {
 			return nil, err
 		}
-		return append([]ed25519.PublicKey{kf.Public}, kf.Verify...), nil
+		return append([]sign.PublicKey{kf.Public}, kf.Verify...), nil
 	}
 	return keySetVectors(t, "key_file", cases, parse)
 }
@@ -96,7 +95,7 @@ func keyFileVectors(t *testing.T) []keySetVector {
 // keySetVectors runs parse on each case and asserts the declared set. A
 // refusal carries config.signature_provider_unavailable, the code a consumer
 // whose policy is above never starts with.
-func keySetVectors(t *testing.T, section string, cases []keySetCase, parse func(string) ([]ed25519.PublicKey, error)) []keySetVector {
+func keySetVectors(t *testing.T, section string, cases []keySetCase, parse func(string) ([]sign.PublicKey, error)) []keySetVector {
 	out := make([]keySetVector, 0, len(cases))
 	for _, c := range cases {
 		v := keySetVector{Name: c.name, Input: c.input, Outcome: codeUnavailable}

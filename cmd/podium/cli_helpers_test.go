@@ -164,11 +164,21 @@ func TestLoadSignatureProvider(t *testing.T) {
 	t.Setenv("PODIUM_SIGNATURE_VERIFY_KEY", "")
 	priv, pub := writeRegistryKeyFile(t)
 	verifier, err := loadSignatureProvider("registry-managed", keyForVerify)
-	if err != nil || !reflect.DeepEqual(verifier.(sign.RegistryManagedKey).Trusted, []ed25519.PublicKey{pub}) {
+	if err != nil || !reflect.DeepEqual(verifier.(sign.RegistryManagedKey).Trusted, []sign.PublicKey{sign.PublicKey(pub)}) {
 		t.Errorf("verify half with a key file = %v, %v; want the file's public key as the whole set", verifier, err)
 	}
+	// Spec: §4.7.9 — each purpose verifies under its own ML-DSA-87 context:
+	// an envelope over a content hash under the artifact context, and a
+	// delivery signature under the delivery context.
+	if got := verifier.(sign.RegistryManagedKey).Context; got != sign.ContextArtifact {
+		t.Errorf("verify half context = %q, want %q", got, sign.ContextArtifact)
+	}
+	delivery, err := loadSignatureProvider("registry-managed", keyForDelivery)
+	if err != nil || delivery.(sign.RegistryManagedKey).Context != sign.ContextDelivery {
+		t.Errorf("delivery half = %v, %v; want the delivery context", delivery, err)
+	}
 	signer, err := loadSignatureProvider("registry-managed", keyForSign)
-	if err != nil || !signer.(sign.RegistryManagedKey).PrivateKey.Equal(priv) {
+	if err != nil || !signer.(sign.RegistryManagedKey).PrivateKey.Equal(sign.PrivateKey(priv)) {
 		t.Errorf("sign half with a key file = %v, %v; want the file's private key", signer, err)
 	}
 	assertKeylessEndpoints(t)

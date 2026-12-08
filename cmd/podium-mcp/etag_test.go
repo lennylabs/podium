@@ -212,7 +212,7 @@ func newRotationFixture(t *testing.T, registry, mode string) *rotationFixture {
 		if err != nil {
 			t.Fatalf("generate key: %v", err)
 		}
-		return sign.RegistryManagedKey{PrivateKey: priv, PublicKey: pub}
+		return sign.RegistryManagedKey{PrivateKey: sign.PrivateKey(priv), PublicKey: sign.PublicKey(pub)}
 	}
 	f := &rotationFixture{keyA: gen(), keyB: gen(), keyC: gen()}
 	rec := cachedRecord("team/x", "---\ntype: agent\nversion: 1.0.0\n---\nbody\n", "cached-body", nil)
@@ -223,7 +223,7 @@ func newRotationFixture(t *testing.T, registry, mode string) *rotationFixture {
 	f.srv = cacheServer(t, t.TempDir(), registry, mode)
 	f.srv.cfg.verifyPolicy = sign.PolicyAlways
 	f.srv.cfg.signatureProvider = "registry-managed"
-	f.srv.cfg.verifier = sign.RegistryManagedKey{Trusted: []ed25519.PublicKey{f.keyB.PublicKey}}
+	f.srv.cfg.verifier = sign.RegistryManagedKey{Trusted: []sign.PublicKey{f.keyB.PublicKey}}
 	// The pair a bridge that still trusted A cached before the rotation.
 	if err := f.srv.cacheVerifiedRecord(f.cached); err != nil {
 		t.Fatalf("cacheVerifiedRecord: %v", err)

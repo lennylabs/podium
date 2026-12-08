@@ -109,7 +109,7 @@ func newDDFixture(t *testing.T) *ddFixture {
 		WithAdmission(nil, objects, objectstore.DefaultReadTimeout)
 	srv := server.New(reg,
 		server.WithObjectStore(objects, "placeholder", time.Hour),
-		server.WithDeliverySigner(sign.RegistryManagedKey{PrivateKey: priv, PublicKey: pub}))
+		server.WithDeliverySigner(sign.RegistryManagedKey{PrivateKey: sign.PrivateKey(priv), PublicKey: sign.PublicKey(pub)}))
 	f.ts = httptest.NewServer(srv.Handler())
 	t.Cleanup(f.ts.Close)
 	objects.BaseURL = f.ts.URL
@@ -185,7 +185,7 @@ func (f *ddFixture) verifyLoad(t *testing.T, raw []byte) (version.Served, map[st
 func TestDeliveryDigest_Version3SingleLoadBatchAndConsumerAgree(t *testing.T) {
 	t.Parallel()
 	f := newDDFixture(t)
-	verifier := sign.RegistryManagedKey{PublicKey: f.pub}
+	verifier := sign.RegistryManagedKey{PublicKey: sign.PublicKey(f.pub)}
 	for id, rec := range f.stored {
 		bodies := f.bodies[id]
 		_, wantDigest := version.CanonicalDigests(rec.Frontmatter, rec.SkillRaw, bodies)

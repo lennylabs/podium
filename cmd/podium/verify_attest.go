@@ -77,7 +77,14 @@ func verifyArtifact(stdout, stderr io.Writer, att *sync.Attestation, registry st
 		_, _ = fmt.Fprintf(stderr, "verify failed: artifact %s has no delivery signature; the registry runs without a signing key\n", request.ID)
 		return 1
 	}
-	provider, err := loadSignatureProvider(providerName, keyForVerify)
+	// Spec: §4.7.9 — without --signature the provider checks the delivery
+	// signature, and with it the envelope; each purpose has its own
+	// ML-DSA-87 context.
+	use := keyForDelivery
+	if explicitSig != "" {
+		use = keyForVerify
+	}
+	provider, err := loadSignatureProvider(providerName, use)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
 		return 1
@@ -89,7 +96,7 @@ func verifyArtifact(stdout, stderr io.Writer, att *sync.Attestation, registry st
 	// verification key set, so a Sigstore bundle can accompany it.
 	delivery := provider
 	if explicitSig != "" && served.Signature != "" {
-		if delivery, err = registryManagedVerifier(); err != nil {
+		if delivery, err = registryManagedVerifier(sign.ContextDelivery); err != nil {
 			_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
 			return 1
 		}
@@ -100,7 +107,7 @@ func verifyArtifact(stdout, stderr io.Writer, att *sync.Attestation, registry st
 		}
 	}
 	if explicitSig != "" {
-		if err := provider.Verify(ctx, served.Record.ContentHash, explicitSig); err != nil {
+		if err := verifyEnvelope(ctx, provider, served.Record, explicitSig); err != nil {
 			return notRun(signatureFailure("the envelope", err))
 		}
 	}
@@ -201,4 +208,26 @@ func reportAttestationResult(w io.Writer, mode attest.Mode, res attest.Result) {
 		_, _ = fmt.Fprintf(w, "requirement %d: bundle %s signer instance=%q issuer=%q identity=%q attested_time=%s\n",
 			a.Requirement, a.Digest, a.Instance, a.Issuer, a.Identity, at)
 	}
+}
+
+// storedRowVerifier is the registry-managed verifier's stored-row check, whose
+// message follows the key: the content hash under an Ed25519 key and the
+// content digest under an ML-DSA-87 key. sign.RegistryManagedKey satisfies it.
+type storedRowVerifier interface {
+	VerifiedStoredKeyID(ctx context.Context, contentHash, contentDigest, signature string) (string, error)
+}
+
+// verifyEnvelope checks the --signature envelope of the <artifact> form over
+// the message a stored-row signature of each trusted key covers, taken from
+// the record the delivery check has already authenticated. A provider without
+// the stored-row check, such as sigstore-keyless, verifies over the content
+// hash.
+//
+// Spec: §4.7.9 — podium verify <artifact> --signature.
+func verifyEnvelope(ctx context.Context, provider sign.Provider, rec version.DeliveryRecord, envelope string) error {
+	if v, ok := provider.(storedRowVerifier); ok {
+		_, err := v.VerifiedStoredKeyID(ctx, rec.ContentHash, rec.ContentDigest, envelope)
+		return err
+	}
+	return provider.Verify(ctx, rec.ContentHash, envelope)
 }

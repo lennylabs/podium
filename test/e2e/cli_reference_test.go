@@ -2273,7 +2273,7 @@ func TestCLI_VerifyKeyOrder(t *testing.T) {
 
 	res = runPodium(t, "", bad, "sign", "--content-hash", hash)
 	cliWantExit(t, res, 0, "sign ignores the verify variable")
-	if err := (sign.RegistryManagedKey{PublicKey: pubA}).Verify(context.Background(), hash, strings.TrimSpace(res.Stdout)); err != nil {
+	if err := (sign.RegistryManagedKey{PublicKey: sign.PublicKey(pubA)}).Verify(context.Background(), hash, strings.TrimSpace(res.Stdout)); err != nil {
 		t.Errorf("the key file's public half does not verify the envelope sign produced: %v", err)
 	}
 }

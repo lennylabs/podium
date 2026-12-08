@@ -50,7 +50,7 @@ func writeRegistryKeyFile(t *testing.T) (ed25519.PrivateKey, ed25519.PublicKey) 
 // signWith returns a registry-managed envelope over hash under priv.
 func signWith(t *testing.T, priv ed25519.PrivateKey, hash string) string {
 	t.Helper()
-	env, err := sign.RegistryManagedKey{PrivateKey: priv}.Sign(context.Background(), hash)
+	env, err := sign.RegistryManagedKey{PrivateKey: sign.PrivateKey(priv)}.Sign(context.Background(), hash)
 	if err != nil {
 		t.Fatalf("sign: %v", err)
 	}
@@ -369,7 +369,7 @@ func TestSignVerifyCmd_MalformedVerifyKey(t *testing.T) {
 		}
 	}
 	sig := signContentHash(t, hash)
-	if err := (sign.RegistryManagedKey{PublicKey: pub}).Verify(context.Background(), hash, sig); err != nil {
+	if err := (sign.RegistryManagedKey{PublicKey: sign.PublicKey(pub)}).Verify(context.Background(), hash, sig); err != nil {
 		t.Errorf("the key file's public half does not verify the envelope sign produced: %v", err)
 	}
 }
@@ -473,7 +473,7 @@ func TestSignVerifyCmd_PublicOnlyKeyFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(t.TempDir(), "registry-signing.key")
-	if err := sign.WriteKeyFile(path, sign.KeyFile{Public: pub, Verify: []ed25519.PublicKey{retiredPub}}); err != nil {
+	if err := sign.WriteKeyFile(path, sign.KeyFile{Public: sign.PublicKey(pub), Verify: []sign.PublicKey{sign.PublicKey(retiredPub)}}); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PODIUM_SIGN_KEY_PATH", path)
@@ -504,7 +504,7 @@ func TestSignCmd_EnvelopeCarriesKeyID(t *testing.T) {
 	if err := json.Unmarshal([]byte(sig), &env); err != nil {
 		t.Fatalf("parse envelope: %v", err)
 	}
-	if want := sign.KeyIDFor(pub); env.KeyID != want {
+	if want := sign.PublicKey(pub).KeyID(); env.KeyID != want {
 		t.Errorf("envelope key_id = %q, want %q", env.KeyID, want)
 	}
 }

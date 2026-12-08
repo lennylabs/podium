@@ -86,7 +86,7 @@ func TestRecordStream_MatchesDeliveryHash(t *testing.T) {
 // the body's delivery_hash.
 func underHash(hash string) func(object) object {
 	return func(o object) object {
-		env, err := sign.RegistryManagedKey{PrivateKey: privateKey(seedAHex)}.Sign(context.Background(), hash)
+		env, err := sign.RegistryManagedKey{PrivateKey: sign.PrivateKey(privateKey(seedAHex))}.Sign(context.Background(), hash)
 		if err != nil {
 			panic("vectors: sign " + hash + ": " + err.Error())
 		}
@@ -245,14 +245,14 @@ type taggedEnvelope struct {
 // the bytes its digits decode to, so only the value rule refuses it.
 func taggedEnvelopes(t *testing.T, hash string) []taggedEnvelope {
 	priv, pub := privateKey(seedAHex), publicKey(seedAHex)
-	a := []ed25519.PublicKey{pub}
+	a := []sign.PublicKey{sign.PublicKey(pub)}
 	digits := strings.TrimPrefix(hash, "sha256:")
 	over := func(hexDigits string) string {
 		msg, err := hex.DecodeString(hexDigits)
 		if err != nil {
 			t.Fatalf("decode %s: %v", hexDigits, err)
 		}
-		return env(m("key_id", str(sign.KeyIDFor(pub))), m("signature", str(b64(ed25519.Sign(priv, msg)))))
+		return env(m("key_id", str(sign.PublicKey(pub).KeyID())), m("signature", str(b64(ed25519.Sign(priv, msg)))))
 	}
 	sum384 := sha512.Sum384([]byte("envelope vector sha384"))
 	h384 := hex.EncodeToString(sum384[:])

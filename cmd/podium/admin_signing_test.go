@@ -40,16 +40,16 @@ func b64(k ed25519.PublicKey) string { return base64.StdEncoding.EncodeToString(
 
 // wantKeySetOutput is the stdout the key tool prints for a key file.
 func wantKeySetOutput(kf sign.KeyFile) string {
-	keys := append([]ed25519.PublicKey{kf.Public}, kf.Verify...)
+	keys := append([]sign.PublicKey{kf.Public}, kf.Verify...)
 	enc := make([]string, len(keys))
 	var lines []string
 	for i, k := range keys {
-		enc[i] = b64(k)
+		enc[i] = b64(ed25519.PublicKey(k))
 		role := "verify"
 		if i == 0 {
 			role = "signing"
 		}
-		lines = append(lines, "key_id="+sign.KeyIDFor(k)+" role="+role)
+		lines = append(lines, "key_id="+sign.PublicKey(k).KeyID()+" role="+role)
 	}
 	return strings.Join(append([]string{strings.Join(enc, ",")}, lines...), "\n") + "\n"
 }
@@ -100,7 +100,7 @@ func TestSigningKeyRotate_CarriesThePreviousKeys(t *testing.T) {
 	if first.Public.Equal(original.Public) || len(first.Verify) != 1 || !first.Verify[0].Equal(original.Public) {
 		t.Fatalf("after one rotation: verify %d lines, want the original key", len(first.Verify))
 	}
-	wantFirstLine := b64(first.Public) + "," + b64(original.Public)
+	wantFirstLine := b64(ed25519.PublicKey(first.Public)) + "," + b64(ed25519.PublicKey(original.Public))
 	if !strings.HasPrefix(out, wantFirstLine+"\n") || out != wantKeySetOutput(first) {
 		t.Errorf("stdout = %q, want %q", out, wantKeySetOutput(first))
 	}

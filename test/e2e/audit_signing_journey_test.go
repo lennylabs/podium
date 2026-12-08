@@ -102,7 +102,7 @@ func TestAuditSigningJourney_SignAnchorVerifyRedact(t *testing.T) {
 	// anchored envelope against it. This proves the chain head is signed by the
 	// registry-managed key the operator configured, not merely "anchored."
 	pub := auditReadSigningPublicKey(t, keyPath)
-	verifier := sign.RegistryManagedKey{PublicKey: pub}
+	verifier := sign.RegistryManagedKey{PublicKey: sign.PublicKey(pub)}
 	anchored := auditLastAnchored(t, auditPath)
 	if anchored.Target == "" {
 		t.Fatal("audit.anchored event has no chain-head target")

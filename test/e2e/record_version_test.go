@@ -51,7 +51,7 @@ func rvLaterRegistry(t *testing.T) (string, string) {
 				"content_hash": hash, "content_digest": digest,
 				"frontmatter": fm, "manifest_body": "glossary body\n",
 			}, "team"))
-			if sig, err := (sign.RegistryManagedKey{PrivateKey: priv}).Sign(r.Context(), resp["delivery_hash"].(string)); err == nil {
+			if sig, err := (sign.RegistryManagedKey{PrivateKey: sign.PrivateKey(priv)}).Sign(r.Context(), resp["delivery_hash"].(string)); err == nil {
 				resp["delivery_signature"] = sig
 			}
 			_ = json.NewEncoder(w).Encode(testharness.LaterReleaseRecord(resp))

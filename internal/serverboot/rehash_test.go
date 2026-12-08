@@ -32,7 +32,7 @@ func testSigner(t *testing.T) sign.RegistryManagedKey {
 	if err != nil {
 		t.Fatalf("generate key: %v", err)
 	}
-	return sign.RegistryManagedKey{PrivateKey: priv, PublicKey: pub}
+	return sign.RegistryManagedKey{PrivateKey: sign.PrivateKey(priv), PublicKey: sign.PublicKey(pub)}
 }
 
 // rowSeed describes one stored row the test seeds at the digest the previous
@@ -49,6 +49,10 @@ type rowSeed struct {
 	// signWith mints the row's envelope over its seeded hash. Nil leaves
 	// the row unsigned.
 	signWith sign.Provider
+	// signDigest makes signWith sign the framed content digest of the
+	// row's bytes instead, the message of an ML-DSA-87 stored-row
+	// signature.
+	signDigest bool
 	// framed seeds the row at the framed digest instead of the
 	// pre-framing one.
 	framed bool
@@ -129,7 +133,11 @@ func seedRow(t *testing.T, st store.Store, objs objectstore.Provider, s rowSeed)
 		IngestedAt:  time.Now().UTC(),
 	}
 	if s.signWith != nil {
-		env, err := s.signWith.Sign(ctx, hash)
+		value := hash
+		if s.signDigest {
+			_, value = version.CanonicalDigests(s.fm, s.skill, bodies)
+		}
+		env, err := s.signWith.Sign(ctx, value)
 		if err != nil {
 			t.Fatalf("sign seed row: %v", err)
 		}
@@ -766,9 +774,11 @@ func (f failingSigner) Verify(ctx context.Context, contentHash, signature string
 	return f.inner.Verify(ctx, contentHash, signature)
 }
 
-func (f failingSigner) VerifiedKeyID(ctx context.Context, contentHash, signature string) (string, error) {
-	return f.inner.VerifiedKeyID(ctx, contentHash, signature)
+func (f failingSigner) VerifiedStoredKeyID(ctx context.Context, contentHash, contentDigest, signature string) (string, error) {
+	return f.inner.VerifiedStoredKeyID(ctx, contentHash, contentDigest, signature)
 }
+
+func (f failingSigner) HasAlgorithm(alg sign.Algorithm) bool { return f.inner.HasAlgorithm(alg) }
 
 func (f failingSigner) CurrentKeyID() string { return f.inner.CurrentKeyID() }
 
@@ -1439,7 +1449,7 @@ func rotatedSigner(t *testing.T) (current, retired sign.RegistryManagedKey) {
 	t.Helper()
 	retired = testSigner(t)
 	current = testSigner(t)
-	current.Trusted = []ed25519.PublicKey{retired.PublicKey}
+	current.Trusted = []sign.PublicKey{retired.PublicKey}
 	return current, retired
 }
 

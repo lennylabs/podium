@@ -372,7 +372,7 @@ func TestRun_AnchorKeyRefusalPrecedesTheRewrite(t *testing.T) {
 				t.Fatalf("GenerateKey: %v", err)
 			}
 			path := filepath.Join(f.home, "public-only.key")
-			if err := sign.WriteKeyFile(path, sign.KeyFile{Public: pub}); err != nil {
+			if err := sign.WriteKeyFile(path, sign.KeyFile{Public: sign.PublicKey(pub)}); err != nil {
 				t.Fatalf("WriteKeyFile: %v", err)
 			}
 			return path
@@ -1019,7 +1019,7 @@ func TestRun_RotationAdmitsRetiredKeyRowsUntilTheVerifyLineGoes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("generate key: %v", err)
 	}
-	rotated := sign.KeyFile{Private: priv, Public: pub, Verify: []ed25519.PublicKey{retired.Public}}
+	rotated := sign.KeyFile{Private: sign.PrivateKey(priv), Public: sign.PublicKey(pub), Verify: []sign.PublicKey{retired.Public}}
 	if err := sign.WriteKeyFile(f.keyPath, rotated); err != nil {
 		t.Fatalf("write rotated key file: %v", err)
 	}

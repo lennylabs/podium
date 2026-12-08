@@ -2,12 +2,12 @@ package serverboot
 
 import (
 	"bytes"
-	"crypto/ed25519"
 	"errors"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/lennylabs/podium/pkg/sign"
 	"github.com/lennylabs/podium/pkg/store"
 )
 
@@ -215,8 +215,8 @@ func TestPlanHeader_WithoutASigner(t *testing.T) {
 func TestNewPlanHeader_SortsTheVerifyKeys(t *testing.T) {
 	current, a, b := testSigner(t), testSigner(t), testSigner(t)
 	ab, ba := current, current
-	ab.Trusted = []ed25519.PublicKey{a.PublicKey, b.PublicKey}
-	ba.Trusted = []ed25519.PublicKey{b.PublicKey, a.PublicKey}
+	ab.Trusted = []sign.PublicKey{a.PublicKey, b.PublicKey}
+	ba.Trusted = []sign.PublicKey{b.PublicKey, a.PublicKey}
 	if slices.Equal(ab.VerifyKeyIDs(), ba.VerifyKeyIDs()) {
 		t.Fatal("VerifyKeyIDs ignores key-file order; the case would not pin the sort")
 	}

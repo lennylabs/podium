@@ -50,7 +50,7 @@ func TestLoadArtifact_ServesASignedDeliveryHash(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GenerateKey: %v", err)
 	}
-	ts := deliveryServer(t, sign.RegistryManagedKey{PrivateKey: priv, PublicKey: pub})
+	ts := deliveryServer(t, sign.RegistryManagedKey{PrivateKey: sign.PrivateKey(priv), PublicKey: sign.PublicKey(pub)})
 	status, body := getBody(t, ts.URL+"/v1/load_artifact?id=team/plain")
 	if status != http.StatusOK {
 		t.Fatalf("status %d: %s", status, body)
@@ -62,7 +62,7 @@ func TestLoadArtifact_ServesASignedDeliveryHash(t *testing.T) {
 	if !strings.HasPrefix(resp.DeliveryHash, "sha256:") || len(resp.DeliveryHash) != len("sha256:")+64 {
 		t.Errorf("delivery_hash = %q, want sha256:<64 hex>", resp.DeliveryHash)
 	}
-	if err := (sign.RegistryManagedKey{PublicKey: pub}).Verify(context.Background(), resp.DeliveryHash, resp.DeliverySignature); err != nil {
+	if err := (sign.RegistryManagedKey{PublicKey: sign.PublicKey(pub)}).Verify(context.Background(), resp.DeliveryHash, resp.DeliverySignature); err != nil {
 		t.Errorf("delivery signature does not verify: %v", err)
 	}
 }

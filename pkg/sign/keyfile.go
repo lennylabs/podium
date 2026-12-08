@@ -2,7 +2,6 @@ package sign
 
 import (
 	"bytes"
-	"crypto/ed25519"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -11,9 +10,10 @@ import (
 	"strings"
 )
 
-// Key-file line prefixes. A private: line carries the 64-byte signing key, a
-// public: line its 32-byte public half, and each verify: line a public key
-// trusted for verification only.
+// Key-file line prefixes. A private: line carries the signing key's private
+// value, a public: line its public half, and each verify: line a public key
+// trusted for verification only. Each value's length names its algorithm
+// (§4.7.9 Key formats).
 const (
 	keyLinePrivate = "private:"
 	keyLinePublic  = "public:"
@@ -26,9 +26,9 @@ const (
 //
 // Spec: §4.7.9, §13.12.
 type KeyFile struct {
-	Private ed25519.PrivateKey
-	Public  ed25519.PublicKey
-	Verify  []ed25519.PublicKey
+	Private PrivateKey
+	Public  PublicKey
+	Verify  []PublicKey
 }
 
 // KeyFilePath resolves the registry-managed signing key file's location. It
@@ -51,12 +51,13 @@ func KeyFilePath(env string) (string, error) {
 }
 
 // ParseKeyFile parses the key-file format. A line that does not decode, or
-// that decodes to a key of the wrong size, is an error naming its kind. A
-// public: line is required, so the verification key set it heads is never
-// empty. A private: line is optional so a consumer's public-only copy parses,
-// and one whose public half differs from the public: line is an error, because
-// the registry would then sign under a key its own set does not name. Lines
-// with any other prefix are ignored.
+// that decodes to a length no admitted algorithm has, is an error naming its
+// kind. A public: line is required, so the verification key set it heads is
+// never empty. A private: line is optional so a consumer's public-only copy
+// parses, and one whose public half differs from the public: line is an
+// error, because the registry would then sign under a key its own set does
+// not name. For an ML-DSA-87 seed the public half is the key FIPS 204 key
+// generation derives from it. Lines with any other prefix are ignored.
 //
 // Spec: §4.7.9, §13.12.
 func ParseKeyFile(data []byte) (KeyFile, error) {
@@ -108,16 +109,32 @@ func (kf *KeyFile) parseLine(line string) error {
 	return nil
 }
 
-// decodePrivateKey decodes a standard-base64 Ed25519 private key.
-func decodePrivateKey(s string) (ed25519.PrivateKey, error) {
+// decodePrivateKey decodes a standard-base64 private value and admits it by
+// length through ParsePrivateKey.
+func decodePrivateKey(s string) (PrivateKey, error) {
 	raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(s))
 	if err != nil {
 		return nil, fmt.Errorf("decode private key: %w", err)
 	}
-	if len(raw) != ed25519.PrivateKeySize {
-		return nil, fmt.Errorf("private key is %d bytes, want %d", len(raw), ed25519.PrivateKeySize)
+	return ParsePrivateKey(raw)
+}
+
+// SigningKey returns the private key the key file read from path signs with.
+// It refuses a file with no private: line, such as a consumer's public-only
+// copy, and a file whose private: line holds an ML-DSA-87 seed, because no
+// Podium signer yet defines what an ML-DSA-87 key signs. Every caller that
+// signs (the registry start, sign-stored-rows, the audit anchor signer, and
+// podium sign) reads its key through it.
+//
+// Spec: §4.7.9 (Key formats).
+func SigningKey(kf KeyFile, path string) (PrivateKey, error) {
+	if kf.Private == nil {
+		return nil, fmt.Errorf("sign: key file %s carries no %q line", path, keyLinePrivate)
 	}
-	return ed25519.PrivateKey(raw), nil
+	if alg := kf.Private.Algorithm(); alg != AlgorithmEd25519 {
+		return nil, fmt.Errorf("sign: key file %s holds an %s key on its %q line, and this release signs only under an Ed25519 key", path, alg, keyLinePrivate)
+	}
+	return kf.Private, nil
 }
 
 // ReadKeyFile reads and parses the key file at path. Every error names the
@@ -199,24 +216,24 @@ func encodeKeyFile(kf KeyFile) []byte {
 // returns an empty set with a nil error.
 //
 // Spec: §4.7.9.
-func VerificationKeysFromKeyFile(path string) ([]ed25519.PublicKey, error) {
+func VerificationKeysFromKeyFile(path string) ([]PublicKey, error) {
 	kf, err := ReadKeyFile(path)
 	if err != nil {
 		return nil, err
 	}
-	return append([]ed25519.PublicKey{kf.Public}, kf.Verify...), nil
+	return append([]PublicKey{kf.Public}, kf.Verify...), nil
 }
 
-// PublicKeysFromList decodes a comma-separated list of standard-base64 Ed25519
-// public keys, the value of PODIUM_SIGNATURE_VERIFY_KEY. Space around an entry
+// PublicKeysFromList decodes a comma-separated list of standard-base64 public
+// keys in the §4.7.9 key formats, the value of PODIUM_SIGNATURE_VERIFY_KEY. Space around an entry
 // is trimmed. An empty list, an empty entry (a trailing comma included), and an
 // entry that does not decode are errors, so a malformed value never yields a
 // partial set.
 //
 // Spec: §4.7.9, §6.2.
-func PublicKeysFromList(s string) ([]ed25519.PublicKey, error) {
+func PublicKeysFromList(s string) ([]PublicKey, error) {
 	entries := strings.Split(s, ",")
-	keys := make([]ed25519.PublicKey, 0, len(entries))
+	keys := make([]PublicKey, 0, len(entries))
 	for i, entry := range entries {
 		if strings.TrimSpace(entry) == "" {
 			return nil, fmt.Errorf("entry %d is empty", i+1)
@@ -239,7 +256,7 @@ func PublicKeysFromList(s string) ([]ed25519.PublicKey, error) {
 // both resolve through it, so the two consumers cannot resolve different sets.
 //
 // Spec: §4.7.9, §6.2.
-func VerificationKeys(verifyEnv, keyPathEnv string) ([]ed25519.PublicKey, error) {
+func VerificationKeys(verifyEnv, keyPathEnv string) ([]PublicKey, error) {
 	if verifyEnv != "" {
 		keys, err := PublicKeysFromList(verifyEnv)
 		if err != nil {
@@ -249,7 +266,7 @@ func VerificationKeys(verifyEnv, keyPathEnv string) ([]ed25519.PublicKey, error)
 	}
 	path, err := KeyFilePath(keyPathEnv)
 	if err == nil {
-		var keys []ed25519.PublicKey
+		var keys []PublicKey
 		if keys, err = VerificationKeysFromKeyFile(path); err == nil {
 			return keys, nil
 		}

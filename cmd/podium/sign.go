@@ -246,8 +246,13 @@ type keyUse int
 const (
 	// keyForSign resolves the private half, for podium sign.
 	keyForSign keyUse = iota
-	// keyForVerify resolves the verification key set, for podium verify.
+	// keyForVerify resolves the verification key set to check an envelope
+	// over a content hash, for podium verify.
 	keyForVerify
+	// keyForDelivery resolves the verification key set to check a §4.7.10
+	// delivery signature, for podium verify <artifact>. It differs from
+	// keyForVerify only in the ML-DSA-87 context the verifier applies.
+	keyForDelivery
 )
 
 // loadSignatureProvider builds the named provider. The noop arm ignores use.
@@ -272,10 +277,13 @@ func loadSignatureProvider(name string, use keyUse) (sign.Provider, error) {
 	case "sigstore-keyless":
 		return sigstoreKeylessProvider(use)
 	case "registry-managed":
-		if use == keyForSign {
+		switch use {
+		case keyForSign:
 			return registryManagedSigner()
+		case keyForDelivery:
+			return registryManagedVerifier(sign.ContextDelivery)
 		}
-		return registryManagedVerifier()
+		return registryManagedVerifier(sign.ContextArtifact)
 	}
 	return nil, fmt.Errorf("unknown signature provider: %s", name)
 }
@@ -360,23 +368,24 @@ func registryManagedSigner() (sign.Provider, error) {
 	if err == nil {
 		var kf sign.KeyFile
 		if kf, err = sign.ReadKeyFile(path); err == nil {
-			if kf.Private != nil {
-				return sign.RegistryManagedKey{PrivateKey: kf.Private}, nil
+			var priv sign.PrivateKey
+			if priv, err = sign.SigningKey(kf, path); err == nil {
+				return sign.RegistryManagedKey{PrivateKey: priv, Context: sign.ContextArtifact}, nil
 			}
-			err = fmt.Errorf("key file %s carries no \"private:\" line", path)
 		}
 	}
 	return nil, fmt.Errorf("config.signature_provider_unavailable: the registry key file (PODIUM_SIGN_KEY_PATH) yields no private key to sign with: %w", err)
 }
 
 // registryManagedVerifier resolves the verification key set in the §4.7.9
-// order through sign.VerificationKeys, the resolver podium-mcp also uses.
+// order through sign.VerificationKeys, the resolver podium-mcp also uses, and
+// verifies under purpose, the ML-DSA-87 context of the signature it checks.
 //
 // Spec: §4.7.9, §6.2.
-func registryManagedVerifier() (sign.Provider, error) {
+func registryManagedVerifier(purpose string) (sign.Provider, error) {
 	keys, err := sign.VerificationKeys(os.Getenv("PODIUM_SIGNATURE_VERIFY_KEY"), os.Getenv("PODIUM_SIGN_KEY_PATH"))
 	if err != nil {
 		return nil, fmt.Errorf("config.signature_provider_unavailable: %w", err)
 	}
-	return sign.RegistryManagedKey{Trusted: keys}, nil
+	return sign.RegistryManagedKey{Trusted: keys, Context: purpose}, nil
 }

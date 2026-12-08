@@ -21,7 +21,7 @@ func deliveryFixture(t *testing.T) (version.DeliveryRecord, string, sign.Registr
 	}
 	hash := version.DeliveryHash(rec)
 	_, privs := genKeys(t, 1)
-	key := sign.RegistryManagedKey{PrivateKey: privs[0]}
+	key := sign.RegistryManagedKey{PrivateKey: sign.PrivateKey(privs[0])}
 	sig, err := key.Sign(context.Background(), hash)
 	if err != nil {
 		t.Fatalf("Sign: %v", err)
@@ -37,7 +37,7 @@ func TestDeliveryCheck_Verify(t *testing.T) {
 	t.Parallel()
 	rec, hash, key, sig := deliveryFixture(t)
 	_, other := genKeys(t, 1)
-	wrongSig, err := sign.RegistryManagedKey{PrivateKey: other[0]}.Sign(context.Background(), hash)
+	wrongSig, err := sign.RegistryManagedKey{PrivateKey: sign.PrivateKey(other[0])}.Sign(context.Background(), hash)
 	if err != nil {
 		t.Fatalf("Sign: %v", err)
 	}
@@ -123,7 +123,7 @@ func TestDeliveryCheck_VerifyHashBeforeSignatureUnderAlways(t *testing.T) {
 	t.Parallel()
 	rec, hash, key, _ := deliveryFixture(t)
 	_, other := genKeys(t, 1)
-	wrongSig, err := sign.RegistryManagedKey{PrivateKey: other[0]}.Sign(context.Background(), hash)
+	wrongSig, err := sign.RegistryManagedKey{PrivateKey: sign.PrivateKey(other[0])}.Sign(context.Background(), hash)
 	if err != nil {
 		t.Fatalf("Sign: %v", err)
 	}

@@ -163,7 +163,7 @@ func newDFFixture(t *testing.T) *dfFixture {
 	reg := core.New(st, "default", []layer.Layer{
 		{ID: "l", Precedence: 1, Visibility: layer.Visibility{Public: true}},
 	})
-	srv := server.New(reg, server.WithDeliverySigner(sign.RegistryManagedKey{PrivateKey: priv, PublicKey: pub}))
+	srv := server.New(reg, server.WithDeliverySigner(sign.RegistryManagedKey{PrivateKey: sign.PrivateKey(priv), PublicKey: sign.PublicKey(pub)}))
 	proxy := &replayProxy{next: srv.Handler()}
 	ts := httptest.NewServer(proxy)
 	t.Cleanup(ts.Close)

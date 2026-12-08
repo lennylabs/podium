@@ -39,7 +39,8 @@ func (r *Registry) WithAdmission(signer sign.Provider, objects objectstore.Provi
 // admitted bytes. The checks run in the §13.4 order: the bundled-resource
 // paths are distinct, each body is assembled and bound to its ref's content
 // hash and size, the §4.7.6 content hash is recomputed and compared, and,
-// under a signer, the stored signature is verified over the stored hash. Each
+// under a signer, the stored signature is verified over the message its key
+// covers. Each
 // refusal is logged with the row's coordinates and the underlying error, and
 // the returned error is built from the refusal's sentinel and the artifact ID
 // alone, so no stored detail reaches a caller. Manifests do not inherit
@@ -49,7 +50,7 @@ func (r *Registry) WithAdmission(signer sign.Provider, objects objectstore.Provi
 func (r *Registry) admit(ctx context.Context, rec store.ManifestRecord) (store.ManifestRecord, admittedDigests, error) {
 	a, digests, err := r.admitBytes(ctx, rec)
 	if err == nil {
-		err = r.admitSignature(ctx, rec)
+		err = r.admitSignature(ctx, rec, digests.content)
 	}
 	if err != nil {
 		// Spec: §6.10 (Internal failures) — the error is quoted so a newline in
@@ -236,16 +237,36 @@ func (r *Registry) readObjectBody(ctx context.Context, ref store.ResourceRef) ([
 	}
 }
 
+// storedRowVerifier is the §4.7.9 registry-managed verifier's stored-row
+// check, whose message follows the key: the content hash under an Ed25519 key
+// and the content digest under an ML-DSA-87 key. The §9.1 SignatureProvider
+// takes one attested value and stays unchanged, so the interface lives here
+// at its consumer; sign.RegistryManagedKey satisfies it.
+type storedRowVerifier interface {
+	VerifiedStoredKeyID(ctx context.Context, contentHash, contentDigest, signature string) (string, error)
+}
+
 // admitSignature is check (2): under a configured signer, the stored signature
-// must be present and verify over the stored content hash.
-func (r *Registry) admitSignature(ctx context.Context, rec store.ManifestRecord) error {
+// must be present and verify under a trusted key over the message that key
+// covers. contentDigest is the content digest of the bytes check (1) read and
+// compared, so an ML-DSA-87 signature is checked against admitted bytes. A
+// signer without the stored-row check verifies over the stored content hash.
+//
+// Spec: §13.4 — stored-row admission, check (2); §4.7.9.
+func (r *Registry) admitSignature(ctx context.Context, rec store.ManifestRecord, contentDigest string) error {
 	if r.admitSigner == nil {
 		return nil
 	}
 	if rec.Signature == "" {
 		return fmt.Errorf("%w: the row carries no signature", ErrStoredSignatureMissing)
 	}
-	if err := r.admitSigner.Verify(ctx, rec.ContentHash, rec.Signature); err != nil {
+	var err error
+	if v, ok := r.admitSigner.(storedRowVerifier); ok {
+		_, err = v.VerifiedStoredKeyID(ctx, rec.ContentHash, contentDigest, rec.Signature)
+	} else {
+		err = r.admitSigner.Verify(ctx, rec.ContentHash, rec.Signature)
+	}
+	if err != nil {
 		return fmt.Errorf("%w: %v", ErrStoredSignatureInvalid, err)
 	}
 	return nil

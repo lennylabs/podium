@@ -136,8 +136,8 @@ func TestSigningKeyRotation_Journey(t *testing.T) {
 	gen := generateKeyFile(t, keyPath)
 	oldKey := firstLine(gen.Stdout)
 	original := readKeyFile(t, keyPath)
-	if oldKey != b64(original.Public) {
-		t.Fatalf("generate printed %q, want the file's public key %q", oldKey, b64(original.Public))
+	if oldKey != b64(ed25519.PublicKey(original.Public)) {
+		t.Fatalf("generate printed %q, want the file's public key %q", oldKey, b64(ed25519.PublicKey(original.Public)))
 	}
 	first := startServerArgs(t, env, "serve", "--standalone", "--layer-path", reg)
 	stopProc(first.cmd)
@@ -147,14 +147,14 @@ func TestSigningKeyRotation_Journey(t *testing.T) {
 		t.Fatalf("signing-key rotate exited %d\nstderr:\n%s", rot.Exit, rot.Stderr)
 	}
 	rotated := readKeyFile(t, keyPath)
-	newKey := b64(rotated.Public)
+	newKey := b64(ed25519.PublicKey(rotated.Public))
 	if got, want := firstLine(rot.Stdout), newKey+","+oldKey; got != want {
 		t.Fatalf("rotate first line = %q, want %q", got, want)
 	}
 	if n := strings.Count(readFile(t, keyPath), "verify:"); n != 1 {
 		t.Fatalf("rotated key file carries %d verify: line(s), want 1", n)
 	}
-	newID, oldID := sign.KeyIDFor(rotated.Public), sign.KeyIDFor(original.Public)
+	newID, oldID := sign.PublicKey(rotated.Public).KeyID(), sign.PublicKey(original.Public).KeyID()
 
 	// The restart ingests nothing, so the served row is the one the
 	// pre-rotation start stored and signed under the old key.
@@ -297,14 +297,14 @@ func TestSigningKeyTool_RotateRefusesAnAbsentFile(t *testing.T) {
 }
 
 // assertKeys fails unless got holds want in order.
-func assertKeys(t *testing.T, label string, got []ed25519.PublicKey, want ...ed25519.PublicKey) {
+func assertKeys(t *testing.T, label string, got []sign.PublicKey, want ...sign.PublicKey) {
 	t.Helper()
 	if len(got) != len(want) {
 		t.Fatalf("%s holds %d key(s), want %d", label, len(got), len(want))
 	}
 	for i := range want {
 		if !got[i].Equal(want[i]) {
-			t.Errorf("%s key %d = %s, want %s", label, i, b64(got[i]), b64(want[i]))
+			t.Errorf("%s key %d = %s, want %s", label, i, b64(ed25519.PublicKey(got[i])), b64(ed25519.PublicKey(want[i])))
 		}
 	}
 }

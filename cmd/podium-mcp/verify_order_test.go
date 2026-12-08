@@ -88,11 +88,11 @@ func TestDeliverLoadArtifact_ManifestGatesRunAfterVerification(t *testing.T) {
 		t.Fatalf("generate key: %v", err)
 	}
 	resp := fixtureResp("team/x", sandboxedFM)
-	resp.DeliverySignature, err = sign.RegistryManagedKey{PrivateKey: otherPriv}.Sign(context.Background(), resp.DeliveryHash)
+	resp.DeliverySignature, err = sign.RegistryManagedKey{PrivateKey: sign.PrivateKey(otherPriv)}.Sign(context.Background(), resp.DeliveryHash)
 	if err != nil {
 		t.Fatalf("sign: %v", err)
 	}
-	s = newTestServer(t, &config{harness: "none", verifyPolicy: sign.PolicyAlways, signatureProvider: "registry-managed", verifier: sign.RegistryManagedKey{PublicKey: pub}})
+	s = newTestServer(t, &config{harness: "none", verifyPolicy: sign.PolicyAlways, signatureProvider: "registry-managed", verifier: sign.RegistryManagedKey{PublicKey: sign.PublicKey(pub)}})
 	if got := errorMessageText(s.deliverLoadArtifact(resp)); !strings.HasPrefix(got, "materialize.signature_invalid") {
 		t.Errorf("signature arm: error = %q, want materialize.signature_invalid ahead of the sandbox gate", got)
 	}
@@ -121,7 +121,7 @@ func TestDeliverLoadArtifact_FreshnessCheckRunsAfterVerification(t *testing.T) {
 	stripped := stale
 	stripped.ArtifactRevision = ""
 	badSig := stale
-	badSig.DeliverySignature, err = sign.RegistryManagedKey{PrivateKey: otherPriv}.Sign(context.Background(), stale.DeliveryHash)
+	badSig.DeliverySignature, err = sign.RegistryManagedKey{PrivateKey: sign.PrivateKey(otherPriv)}.Sign(context.Background(), stale.DeliveryHash)
 	if err != nil {
 		t.Fatalf("sign: %v", err)
 	}
@@ -132,7 +132,7 @@ func TestDeliverLoadArtifact_FreshnessCheckRunsAfterVerification(t *testing.T) {
 	}{
 		{"delivery hash mismatch", "materialize.content_hash_mismatch", mismatched, &config{harness: "none", verifyPolicy: sign.PolicyNever}},
 		{"revision removed after sealing", "materialize.content_hash_mismatch", stripped, &config{harness: "none", verifyPolicy: sign.PolicyNever}},
-		{"invalid signature", "materialize.signature_invalid", badSig, &config{harness: "none", verifyPolicy: sign.PolicyAlways, signatureProvider: "registry-managed", verifier: sign.RegistryManagedKey{PublicKey: pub}}},
+		{"invalid signature", "materialize.signature_invalid", badSig, &config{harness: "none", verifyPolicy: sign.PolicyAlways, signatureProvider: "registry-managed", verifier: sign.RegistryManagedKey{PublicKey: sign.PublicKey(pub)}}},
 	} {
 		tc.cfg.registry = "http://registry.example"
 		s := newTestServer(t, tc.cfg)

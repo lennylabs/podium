@@ -192,9 +192,9 @@ func signedServer(t *testing.T) (*mcpServer, sign.RegistryManagedKey, string) {
 	}
 	s, path := orderServer(t, &config{
 		harness: "none", verifyPolicy: sign.PolicyAlways,
-		signatureProvider: "registry-managed", verifier: sign.RegistryManagedKey{PublicKey: pub},
+		signatureProvider: "registry-managed", verifier: sign.RegistryManagedKey{PublicKey: sign.PublicKey(pub)},
 	})
-	return s, sign.RegistryManagedKey{PrivateKey: priv, PublicKey: pub}, path
+	return s, sign.RegistryManagedKey{PrivateKey: sign.PrivateKey(priv), PublicKey: sign.PublicKey(pub)}, path
 }
 
 // signDelivery signs rec's delivery hash with key.
@@ -298,7 +298,7 @@ func TestDeliverLoadArtifact_InvalidDeliverySignatureInvalid(t *testing.T) {
 	if err != nil {
 		t.Fatalf("generate key: %v", err)
 	}
-	rec := signDelivery(t, sign.RegistryManagedKey{PrivateKey: otherPriv}, liveRecord("---\ntype: agent\nversion: 1.0.0\n---\nbody\n"))
+	rec := signDelivery(t, sign.RegistryManagedKey{PrivateKey: sign.PrivateKey(otherPriv)}, liveRecord("---\ntype: agent\nversion: 1.0.0\n---\nbody\n"))
 	wantRefused(t, s.deliverLoadArtifact(rec), "materialize.signature_invalid")
 	if n := loadedEventCount(t, path); n != 0 {
 		t.Errorf("artifact.loaded events = %d, want 0", n)
@@ -320,7 +320,7 @@ func TestLoadArtifact_DeliveryComparisonRunsBeforeTheSignaturePolicy(t *testing.
 		t.Fatalf("generate key: %v", err)
 	}
 	base := liveRecord("---\ntype: agent\nversion: 1.0.0\n---\nbody\n")
-	invalid := signDelivery(t, sign.RegistryManagedKey{PrivateKey: otherPriv}, base)
+	invalid := signDelivery(t, sign.RegistryManagedKey{PrivateKey: sign.PrivateKey(otherPriv)}, base)
 	for name, rec := range map[string]loadArtifactResponse{"invalid signature": invalid, "empty signature": base} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -330,7 +330,7 @@ func TestLoadArtifact_DeliveryComparisonRunsBeforeTheSignaturePolicy(t *testing.
 			s := cacheServer(t, dir, serveRaw(t, fields), "always-revalidate")
 			s.cfg.verifyPolicy = sign.PolicyAlways
 			s.cfg.signatureProvider = "registry-managed"
-			s.cfg.verifier = sign.RegistryManagedKey{PublicKey: pub}
+			s.cfg.verifier = sign.RegistryManagedKey{PublicKey: sign.PublicKey(pub)}
 			path := attachAuditFile(t, s)
 			wantRefused(t, s.loadArtifact(map[string]any{"id": "team/x", "version": "1.0.0"}), "materialize.content_hash_mismatch")
 			wantNothingRecorded(t, s, rec.ContentHash, "1.0.0")

@@ -2,8 +2,6 @@ package serverboot
 
 import (
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -219,13 +217,13 @@ func refuseSharedAnchorKey(anchor sign.RegistryManagedKey, anchorPath string, re
 	if role == "" {
 		return nil
 	}
-	return fmt.Errorf("config.audit_anchor_key_shared: the audit anchor key at %s (PODIUM_AUDIT_SIGNING_KEY_PATH) has key_id %s, which the registry signing key file at %s (PODIUM_SIGN_KEY_PATH) carries as its %s key; the anchor signature carries no purpose label, so generate a separate keypair for PODIUM_AUDIT_SIGNING_KEY_PATH", anchorPath, sign.KeyIDFor(anchor.PublicKey), registryPath, role)
+	return fmt.Errorf("config.audit_anchor_key_shared: the audit anchor key at %s (PODIUM_AUDIT_SIGNING_KEY_PATH) has key_id %s, which the registry signing key file at %s (PODIUM_SIGN_KEY_PATH) carries as its %s key; the anchor signature carries no purpose label, so generate a separate keypair for PODIUM_AUDIT_SIGNING_KEY_PATH", anchorPath, anchor.PublicKey.KeyID(), registryPath, role)
 }
 
 // sharedKeyRole names the role in which registryKey carries pub: "signing"
 // for its public key, "verify:" for one of its verification-only keys, and ""
 // when it carries pub in neither.
-func sharedKeyRole(pub ed25519.PublicKey, registryKey sign.RegistryManagedKey) string {
+func sharedKeyRole(pub sign.PublicKey, registryKey sign.RegistryManagedKey) string {
 	if pub.Equal(registryKey.PublicKey) {
 		return "signing"
 	}
@@ -321,7 +319,7 @@ func loadOrGenerateAuditSigner(path string) (sign.RegistryManagedKey, string, er
 	if err != nil {
 		return sign.RegistryManagedKey{}, path, err
 	}
-	return sign.RegistryManagedKey{PrivateKey: kf.Private, PublicKey: kf.Public}, path, nil
+	return sign.RegistryManagedKey{PrivateKey: kf.Private, PublicKey: kf.Public, Context: sign.ContextAuditAnchor}, path, nil
 }
 
 // auditKeyPath resolves the anchor key file: path when it is set, and
@@ -349,19 +347,21 @@ func readOrCreateKeyFile(path string) (sign.KeyFile, error) {
 	if err != nil {
 		return sign.KeyFile{}, err
 	}
-	if kf.Private == nil {
-		return sign.KeyFile{}, fmt.Errorf("sign: key file %s carries no \"private:\" line", path)
+	if _, err := sign.SigningKey(kf, path); err != nil {
+		return sign.KeyFile{}, err
 	}
 	return kf, nil
 }
 
 // generateKeyFile writes a fresh keypair to path and returns it.
 func generateKeyFile(path string) (sign.KeyFile, error) {
-	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	// GenerateKey reads crypto/rand, which does not return an error on the
+	// supported platforms, so the error branch has no test.
+	priv, err := sign.GenerateKey(sign.AlgorithmEd25519)
 	if err != nil {
 		return sign.KeyFile{}, err
 	}
-	kf := sign.KeyFile{Private: priv, Public: pub}
+	kf := sign.KeyFile{Private: priv, Public: priv.Public()}
 	if err := sign.WriteKeyFile(path, kf); err != nil {
 		return sign.KeyFile{}, err
 	}

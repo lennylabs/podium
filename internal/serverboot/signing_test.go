@@ -135,7 +135,12 @@ func TestLoadRegistrySigner_RefusesUnusableKeyFile(t *testing.T) {
 	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
 	otherPub, _, _ := ed25519.GenerateKey(rand.Reader)
 	b64 := base64.StdEncoding.EncodeToString
+	seed, err := sign.GenerateKey(sign.AlgorithmMLDSA87)
+	if err != nil {
+		t.Fatal(err)
+	}
 	cases := map[string]string{
+		"ML-DSA-87 seed on the private line": "private: " + b64(seed) + "\npublic: " + b64(seed.Public()) + "\n",
 		"public line does not match private": "private: " + b64(priv) + "\npublic: " + b64(otherPub) + "\n",
 		"undecodable verify line":            "private: " + b64(priv) + "\npublic: " + b64(pub) + "\nverify: !!!\n",
 		"no private line":                    "public: " + b64(pub) + "\n",
@@ -169,18 +174,18 @@ func TestLoadRegistrySigner_LoadsVerificationKeySet(t *testing.T) {
 	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
 	retiredPub, retiredPriv, _ := ed25519.GenerateKey(rand.Reader)
 	path := filepath.Join(t.TempDir(), "registry-signing.key")
-	if err := sign.WriteKeyFile(path, sign.KeyFile{Private: priv, Public: pub, Verify: []ed25519.PublicKey{retiredPub}}); err != nil {
+	if err := sign.WriteKeyFile(path, sign.KeyFile{Private: sign.PrivateKey(priv), Public: sign.PublicKey(pub), Verify: []sign.PublicKey{sign.PublicKey(retiredPub)}}); err != nil {
 		t.Fatal(err)
 	}
 	key, err := loadRegistrySigner(path, false)
 	if err != nil {
 		t.Fatalf("loadRegistrySigner: %v", err)
 	}
-	if !key.PublicKey.Equal(pub) || len(key.Trusted) != 1 || !key.Trusted[0].Equal(retiredPub) {
+	if !key.PublicKey.Equal(sign.PublicKey(pub)) || len(key.Trusted) != 1 || !key.Trusted[0].Equal(sign.PublicKey(retiredPub)) {
 		t.Fatalf("loaded key = public %x, trusted %x; want public %x and trusted [%x]", key.PublicKey, key.Trusted, pub, retiredPub)
 	}
 	hash := "sha256:" + strings.Repeat("cd", 32)
-	envelope, err := (sign.RegistryManagedKey{PrivateKey: retiredPriv}).Sign(context.Background(), hash)
+	envelope, err := (sign.RegistryManagedKey{PrivateKey: sign.PrivateKey(retiredPriv)}).Sign(context.Background(), hash)
 	if err != nil {
 		t.Fatal(err)
 	}

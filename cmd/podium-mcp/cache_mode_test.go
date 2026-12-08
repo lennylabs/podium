@@ -333,7 +333,7 @@ func TestEnforceSignaturePolicy_CacheServedSignedSkill(t *testing.T) {
 	s := cacheServer(t, dir, "", "")
 	s.cfg.verifyPolicy = sign.PolicyAlways
 	s.cfg.signatureProvider = "registry-managed"
-	s.cfg.verifier = sign.RegistryManagedKey{PublicKey: pub}
+	s.cfg.verifier = sign.RegistryManagedKey{PublicKey: sign.PublicKey(pub)}
 
 	frontmatter := "---\ntype: skill\nversion: 0.1.0\nsensitivity: high\n---\n\nbody\n"
 	skillRaw := "---\nname: signed\ndescription: signed\n---\n\n# signed\n"
@@ -342,7 +342,7 @@ func TestEnforceSignaturePolicy_CacheServedSignedSkill(t *testing.T) {
 		Frontmatter: frontmatter, ManifestBody: "\n# signed\n", SkillRaw: skillRaw,
 		ContentHash: "sha256:" + version.CanonicalContentHash([]byte(frontmatter), []byte(skillRaw), nil),
 	})
-	rec.DeliverySignature, err = sign.RegistryManagedKey{PrivateKey: priv, PublicKey: pub}.Sign(context.Background(), rec.DeliveryHash)
+	rec.DeliverySignature, err = sign.RegistryManagedKey{PrivateKey: sign.PrivateKey(priv), PublicKey: sign.PublicKey(pub)}.Sign(context.Background(), rec.DeliveryHash)
 	if err != nil {
 		t.Fatalf("sign: %v", err)
 	}

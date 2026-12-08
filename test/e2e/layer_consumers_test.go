@@ -92,7 +92,7 @@ func lcLegacyRegistry(t *testing.T) (string, string) {
 				"content_hash": "sha256:" + version.CanonicalContentHash([]byte(fm), nil, nil),
 				"frontmatter":  fm, "manifest_body": "glossary body\n",
 			})
-			if sig, err := (sign.RegistryManagedKey{PrivateKey: priv}).Sign(r.Context(), resp["delivery_hash"].(string)); err == nil {
+			if sig, err := (sign.RegistryManagedKey{PrivateKey: sign.PrivateKey(priv)}).Sign(r.Context(), resp["delivery_hash"].(string)); err == nil {
 				resp["delivery_signature"] = sig
 			}
 			_ = json.NewEncoder(w).Encode(resp)

@@ -1277,10 +1277,15 @@ func run(ctx context.Context, stop func()) error {
 	if err != nil {
 		return err
 	}
-	var signProvider sign.Provider
+	var signProvider, deliveryProvider sign.Provider
 	var ingestSigner ingest.SignerFunc
 	if signingOn {
 		signProvider = signKey
+		// Spec: §4.7.9 — one key, one provider per purpose: the delivery
+		// provider differs only in the ML-DSA-87 context it applies.
+		deliveryKey := signKey
+		deliveryKey.Context = sign.ContextDelivery
+		deliveryProvider = deliveryKey
 		ingestSigner = signKey.Sign
 		log.Printf("ingest signing: registry-managed key")
 	}
@@ -1718,7 +1723,7 @@ func run(ctx context.Context, stop func()) error {
 	// registry-managed key ingest, the §13.4 rewrite, and admission already
 	// hold, so every envelope the registry mints carries one key_id. A nil
 	// provider (signing mode none) serves an empty delivery signature.
-	bootOpts = append(bootOpts, server.WithDeliverySigner(signProvider))
+	bootOpts = append(bootOpts, server.WithDeliverySigner(deliveryProvider))
 
 	// §13.9 /readyz probes, run concurrently at request time, each under
 	// its own deadline. A metadata-store failure reports not_ready (503)

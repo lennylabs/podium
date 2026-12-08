@@ -494,13 +494,13 @@ func TestFreshness_SignatureRefetchCompared(t *testing.T) {
 		if err != nil {
 			t.Fatalf("generate key: %v", err)
 		}
-		return sign.RegistryManagedKey{PrivateKey: priv, PublicKey: pub}
+		return sign.RegistryManagedKey{PrivateKey: sign.PrivateKey(priv), PublicKey: sign.PublicKey(pub)}
 	}
 	retired, current := gen(), gen()
 	s := freshBridge(t, t.TempDir(), ts.URL, "offline-first")
 	s.cfg.verifyPolicy = sign.PolicyAlways
 	s.cfg.signatureProvider = "registry-managed"
-	s.cfg.verifier = sign.RegistryManagedKey{Trusted: []ed25519.PublicKey{current.PublicKey}}
+	s.cfg.verifier = sign.RegistryManagedKey{Trusted: []sign.PublicKey{current.PublicKey}}
 
 	cached := signDelivery(t, retired, revRecord("team/x", "1.0.0", 100))
 	if err := s.cacheVerifiedRecord(cached); err != nil {

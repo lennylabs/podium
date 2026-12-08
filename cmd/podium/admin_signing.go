@@ -1,8 +1,6 @@
 package main
 
 import (
-	"crypto/ed25519"
-	"crypto/rand"
 	"encoding/base64"
 	"errors"
 	"flag"
@@ -126,14 +124,14 @@ func signingKeyRotate(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
 		return 1
 	}
-	next, err := newSigningKeyFile(append([]ed25519.PublicKey{prev.Public}, prev.Verify...))
+	next, err := newSigningKeyFile(append([]sign.PublicKey{prev.Public}, prev.Verify...))
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
 		return 1
 	}
 	if staged != "" {
 		stagedFile := prev
-		stagedFile.Verify = append(append([]ed25519.PublicKey(nil), prev.Verify...), next.Public)
+		stagedFile.Verify = append(append([]sign.PublicKey(nil), prev.Verify...), next.Public)
 		if err := sign.WriteKeyFile(staged, stagedFile); err != nil {
 			_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
 			return 1
@@ -149,14 +147,14 @@ func signingKeyRotate(args []string, stdout, stderr io.Writer) int {
 
 // newSigningKeyFile generates a keypair and returns a key file that signs
 // under it and lists verify as its verification-only keys.
-func newSigningKeyFile(verify []ed25519.PublicKey) (sign.KeyFile, error) {
+func newSigningKeyFile(verify []sign.PublicKey) (sign.KeyFile, error) {
 	// crypto/rand.Reader does not return an error on the supported
 	// platforms, so the error branch has no test.
-	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	priv, err := sign.GenerateKey(sign.AlgorithmEd25519)
 	if err != nil {
 		return sign.KeyFile{}, fmt.Errorf("generate signing key: %w", err)
 	}
-	return sign.KeyFile{Private: priv, Public: pub, Verify: verify}, nil
+	return sign.KeyFile{Private: priv, Public: priv.Public(), Verify: verify}, nil
 }
 
 // printKeySet writes the key file's verification key set as one
@@ -164,7 +162,7 @@ func newSigningKeyFile(verify []ed25519.PublicKey) (sign.KeyFile, error) {
 // a consumer's PODIUM_SIGNATURE_VERIFY_KEY takes, and then one line per key
 // naming its key_id and role.
 func printKeySet(w io.Writer, kf sign.KeyFile) {
-	keys := append([]ed25519.PublicKey{kf.Public}, kf.Verify...)
+	keys := append([]sign.PublicKey{kf.Public}, kf.Verify...)
 	encoded := make([]string, len(keys))
 	for i, k := range keys {
 		encoded[i] = base64.StdEncoding.EncodeToString(k)
@@ -175,6 +173,6 @@ func printKeySet(w io.Writer, kf sign.KeyFile) {
 		if i == 0 {
 			role = "signing"
 		}
-		_, _ = fmt.Fprintf(w, "key_id=%s role=%s\n", sign.KeyIDFor(k), role)
+		_, _ = fmt.Fprintf(w, "key_id=%s role=%s\n", k.KeyID(), role)
 	}
 }

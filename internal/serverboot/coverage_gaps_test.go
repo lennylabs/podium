@@ -348,7 +348,7 @@ func TestLoadOrGenerateAuditSigner_StableKeyIDFingerprint(t *testing.T) {
 	if id2 := envelopeKeyID(t, rk2); id1 != id2 {
 		t.Errorf("envelope key_id changed across reloads: %s vs %s", id1, id2)
 	}
-	if want := sign.KeyIDFor(rk1.PublicKey); id1 != want {
+	if want := sign.PublicKey(rk1.PublicKey).KeyID(); id1 != want {
 		t.Errorf("envelope key_id = %s, want sha256 fingerprint %s of the public key", id1, want)
 	}
 }

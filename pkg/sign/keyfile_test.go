@@ -67,7 +67,7 @@ func TestKeyFile_ReadsBothHalves(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadKeyFile: %v", err)
 	}
-	if !kf.Private.Equal(priv) || !kf.Public.Equal(pub) || len(kf.Verify) != 0 {
+	if !kf.Private.Equal(PrivateKey(priv)) || !kf.Public.Equal(PublicKey(pub)) || len(kf.Verify) != 0 {
 		t.Errorf("ReadKeyFile = %+v; want the written keypair and no verify keys", kf)
 	}
 }
@@ -83,11 +83,12 @@ func genKey(t *testing.T) (ed25519.PublicKey, ed25519.PrivateKey) {
 }
 
 // genPublicKeys returns n fresh Ed25519 public keys.
-func genPublicKeys(t *testing.T, n int) []ed25519.PublicKey {
+func genPublicKeys(t *testing.T, n int) []PublicKey {
 	t.Helper()
-	out := make([]ed25519.PublicKey, n)
+	out := make([]PublicKey, n)
 	for i := range out {
-		out[i], _ = genKey(t)
+		pub, _ := genKey(t)
+		out[i] = PublicKey(pub)
 	}
 	return out
 }
@@ -98,7 +99,7 @@ func TestKeyFile_RoundTripVerifyLines(t *testing.T) {
 	t.Parallel()
 	for n := 0; n <= 2; n++ {
 		pub, priv := genKey(t)
-		want := KeyFile{Private: priv, Public: pub, Verify: genPublicKeys(t, n)}
+		want := KeyFile{Private: PrivateKey(priv), Public: PublicKey(pub), Verify: genPublicKeys(t, n)}
 		path := filepath.Join(t.TempDir(), "nested", "registry-signing.key")
 		if err := WriteKeyFile(path, want); err != nil {
 			t.Fatalf("WriteKeyFile(%d verify): %v", n, err)
@@ -107,7 +108,7 @@ func TestKeyFile_RoundTripVerifyLines(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ReadKeyFile(%d verify): %v", n, err)
 		}
-		if !got.Private.Equal(priv) || !got.Public.Equal(pub) || !keysEqual(got.Verify, want.Verify) {
+		if !got.Private.Equal(PrivateKey(priv)) || !got.Public.Equal(PublicKey(pub)) || !keysEqual(got.Verify, want.Verify) {
 			t.Errorf("round trip with %d verify lines = %+v, want %+v", n, got, want)
 		}
 		info, err := os.Stat(path)
@@ -128,7 +129,7 @@ func TestKeyFile_RoundTripVerifyLines(t *testing.T) {
 }
 
 // keysEqual reports whether a and b hold the same keys in the same order.
-func keysEqual(a, b []ed25519.PublicKey) bool {
+func keysEqual(a, b []PublicKey) bool {
 	if len(a) != len(b) {
 		return false
 	}
@@ -148,14 +149,14 @@ func TestKeyFile_WriteReplacesAndLeavesNoTemp(t *testing.T) {
 	path := filepath.Join(dir, "registry-signing.key")
 	pub1, priv1 := genKey(t)
 	pub2, priv2 := genKey(t)
-	if err := WriteKeyFile(path, KeyFile{Private: priv1, Public: pub1}); err != nil {
+	if err := WriteKeyFile(path, KeyFile{Private: PrivateKey(priv1), Public: PublicKey(pub1)}); err != nil {
 		t.Fatalf("first write: %v", err)
 	}
-	if err := WriteKeyFile(path, KeyFile{Private: priv2, Public: pub2, Verify: []ed25519.PublicKey{pub1}}); err != nil {
+	if err := WriteKeyFile(path, KeyFile{Private: PrivateKey(priv2), Public: PublicKey(pub2), Verify: []PublicKey{PublicKey(pub1)}}); err != nil {
 		t.Fatalf("second write: %v", err)
 	}
 	got, err := ReadKeyFile(path)
-	if err != nil || !got.Public.Equal(pub2) || !keysEqual(got.Verify, []ed25519.PublicKey{pub1}) {
+	if err != nil || !got.Public.Equal(PublicKey(pub2)) || !keysEqual(got.Verify, []PublicKey{PublicKey(pub1)}) {
 		t.Errorf("ReadKeyFile after replace = %+v, %v; want the second keypair with the first on a verify line", got, err)
 	}
 	entries, err := os.ReadDir(dir)
@@ -189,7 +190,7 @@ func TestKeyFile_WriteUncreatableDir(t *testing.T) {
 	}
 	pub, _ := genKey(t)
 	path := filepath.Join(blocker, "sub", "k")
-	if err := WriteKeyFile(path, KeyFile{Public: pub}); err == nil || !strings.Contains(err.Error(), path) {
+	if err := WriteKeyFile(path, KeyFile{Public: PublicKey(pub)}); err == nil || !strings.Contains(err.Error(), path) {
 		t.Errorf("WriteKeyFile under a file = %v, want an error naming %s", err, path)
 	}
 }
@@ -326,7 +327,7 @@ func TestKeyFile_WriteFailures(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(target, "child"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := WriteKeyFile(target, KeyFile{Public: pub}); err == nil || !strings.Contains(err.Error(), target) {
+	if err := WriteKeyFile(target, KeyFile{Public: PublicKey(pub)}); err == nil || !strings.Contains(err.Error(), target) {
 		t.Errorf("WriteKeyFile over a directory = %v, want an error naming %s", err, target)
 	}
 	if entries, _ := os.ReadDir(dir); len(entries) != 1 {
@@ -340,7 +341,7 @@ func TestKeyFile_WriteFailures(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(locked, "k")
-	if err := WriteKeyFile(path, KeyFile{Public: pub}); err == nil || !strings.Contains(err.Error(), path) {
+	if err := WriteKeyFile(path, KeyFile{Public: PublicKey(pub)}); err == nil || !strings.Contains(err.Error(), path) {
 		t.Errorf("WriteKeyFile into a read-only directory = %v, want an error naming %s", err, path)
 	}
 }
@@ -352,10 +353,10 @@ func TestKeyFile_WritesALongName(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), strings.Repeat("k", 255))
 	pub, priv := genKey(t)
-	if err := WriteKeyFile(path, KeyFile{Private: priv, Public: pub}); err != nil {
+	if err := WriteKeyFile(path, KeyFile{Private: PrivateKey(priv), Public: PublicKey(pub)}); err != nil {
 		t.Fatalf("WriteKeyFile: %v", err)
 	}
-	if got, err := ReadKeyFile(path); err != nil || !got.Public.Equal(pub) {
+	if got, err := ReadKeyFile(path); err != nil || !got.Public.Equal(PublicKey(pub)) {
 		t.Errorf("ReadKeyFile = %+v, %v; want the written keypair", got, err)
 	}
 }

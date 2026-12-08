@@ -3,8 +3,6 @@ package sign
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
-	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -16,13 +14,19 @@ import (
 )
 
 // RegistryManagedKey implements §4.7.9's registry-managed key model. A
-// registry deployment holds one Ed25519 signing keypair, loaded from the key
-// file at PODIUM_SIGN_KEY_PATH, and every process serving one store signs
-// under it across every tenant. Sign produces a detached signature under
-// PrivateKey alone. Verify accepts a signature any key of the verification key
-// set verifies: PublicKey (or the key derived from PrivateKey) followed by
-// Trusted. A rotation moves the retired public key into Trusted, so envelopes
-// it made keep verifying while new ones are made under the new key.
+// registry deployment holds one signing keypair, Ed25519 or ML-DSA-87, loaded
+// from the key file at PODIUM_SIGN_KEY_PATH, and every process serving one
+// store signs under it across every tenant. Sign produces a detached signature
+// under PrivateKey alone. Verify accepts a signature any key of the
+// verification key set verifies under that key's own algorithm: PublicKey (or
+// the key derived from PrivateKey) followed by Trusted. A rotation moves the
+// retired public key into Trusted, so envelopes it made keep verifying while
+// new ones are made under the new key.
+//
+// Context is the FIPS 204 context of the provider's purpose (ContextArtifact,
+// ContextDelivery, or ContextAuditAnchor). An ML-DSA-87 key signs and verifies
+// only under a non-empty Context, so a provider built without a purpose never
+// accepts an ML-DSA-87 signature. Ed25519 ignores it.
 //
 // Signature envelope: JSON { "key_id", "signature" }. The key_id names the
 // signing key so a verifier tries that key first; it is not covered by the
@@ -30,36 +34,22 @@ import (
 //
 // Spec: §4.7.9.
 type RegistryManagedKey struct {
-	// PrivateKey is the Ed25519 signing key (64 bytes). Required for Sign.
-	PrivateKey ed25519.PrivateKey
-	// PublicKey is the signing key's Ed25519 public half (32 bytes). Verify
-	// derives it from PrivateKey when this is unset.
-	PublicKey ed25519.PublicKey
+	// PrivateKey is the signing key: a 64-byte Ed25519 private key or a
+	// 32-byte ML-DSA-87 seed. Required for Sign.
+	PrivateKey PrivateKey
+	// PublicKey is the signing key's public half. Verify derives it from
+	// PrivateKey when this is unset.
+	PublicKey PublicKey
 	// Trusted holds the verification-only keys: the key file's verify:
 	// lines on the registry, and the whole resolved set on a consumer, which
 	// holds no signing key.
-	Trusted []ed25519.PublicKey
+	Trusted []PublicKey
+	// Context is the purpose context ML-DSA-87 signatures carry.
+	Context string
 }
 
 // ID returns "registry-managed".
 func (RegistryManagedKey) ID() string { return "registry-managed" }
-
-// PublicKeyFromBase64 decodes a standard-base64-encoded Ed25519 public
-// key (the 32-byte form the key file and PODIUM_SIGNATURE_VERIFY_KEY carry)
-// into an ed25519.PublicKey. PublicKeysFromList and ParseKeyFile decode each
-// key of a §4.7.9 verification key set through it.
-//
-// Spec: §4.7.9.
-func PublicKeyFromBase64(s string) (ed25519.PublicKey, error) {
-	raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(s))
-	if err != nil {
-		return nil, fmt.Errorf("decode public key: %w", err)
-	}
-	if len(raw) != ed25519.PublicKeySize {
-		return nil, fmt.Errorf("public key is %d bytes, want %d", len(raw), ed25519.PublicKeySize)
-	}
-	return ed25519.PublicKey(raw), nil
-}
 
 // ErrRegistryManagedUnavailable signals the provider holds no key for the
 // operation. Structured per §9.3. Sign returns it when PrivateKey is unset;
@@ -78,21 +68,12 @@ type registryManagedEnvelope struct {
 	Signature string `json:"signature"`
 }
 
-// KeyIDFor returns the §4.7.9 key_id of pub: the lowercase hex encoding of the
-// first 8 bytes of the SHA-256 digest of the 32-byte public key.
-//
-// Spec: §4.7.9.
-func KeyIDFor(pub ed25519.PublicKey) string {
-	sum := sha256.Sum256(pub)
-	return hex.EncodeToString(sum[:8])
-}
-
-// Sign signs contentHash with the configured Ed25519 private key. The
-// returned envelope carries the base64-encoded signature and the key_id of
-// the signing key's public half, derived from PrivateKey whatever PublicKey
-// holds, so the id always names the key that signed. A contentHash that is not
-// a sha256: or sha384: value in the registryManagedMessage form is refused and
-// nothing is signed.
+// Sign signs contentHash with the configured private key under its own
+// algorithm and the provider's Context. The returned envelope carries the
+// base64-encoded signature and the key_id of the signing key's public half,
+// derived from PrivateKey whatever PublicKey holds, so the id always names the
+// key that signed. A contentHash that is not a sha256: or sha384: value in the
+// registryManagedMessage form is refused and nothing is signed.
 //
 // Spec: §4.7.9.
 func (k RegistryManagedKey) Sign(_ context.Context, contentHash string) (string, error) {
@@ -103,9 +84,12 @@ func (k RegistryManagedKey) Sign(_ context.Context, contentHash string) (string,
 	if err != nil {
 		return "", err
 	}
-	sig := ed25519.Sign(k.PrivateKey, hashBytes)
+	sig, err := k.PrivateKey.sign(k.Context, hashBytes)
+	if err != nil {
+		return "", err
+	}
 	body, err := json.Marshal(registryManagedEnvelope{
-		KeyID:     KeyIDFor(k.PrivateKey.Public().(ed25519.PublicKey)),
+		KeyID:     k.PrivateKey.Public().KeyID(),
 		Signature: base64.StdEncoding.EncodeToString(sig),
 	})
 	if err != nil {
@@ -114,8 +98,8 @@ func (k RegistryManagedKey) Sign(_ context.Context, contentHash string) (string,
 	return string(body), nil
 }
 
-// Verify checks that signature is a valid Ed25519 signature for contentHash
-// under a key of the verification key set. It is VerifiedKeyID without the
+// Verify checks that signature is a valid signature for contentHash under a
+// key of the verification key set, each key under its own algorithm. It is VerifiedKeyID without the
 // key_id of the verifying key. A contentHash that is not a sha256: or sha384:
 // value in the registryManagedMessage form is refused with ErrSignatureInvalid
 // before any signature is checked.
@@ -135,6 +119,54 @@ func (k RegistryManagedKey) Verify(ctx context.Context, contentHash, signature s
 //
 // Spec: §4.7.9.
 func (k RegistryManagedKey) VerifiedKeyID(_ context.Context, contentHash, signature string) (string, error) {
+	return k.verifiedKeyID(signature, []attestedValue{
+		{AlgorithmEd25519, contentHash},
+		{AlgorithmMLDSA87, contentHash},
+	})
+}
+
+// VerifiedStoredKeyID verifies a stored-row envelope, whose message follows
+// the key that made it: an Ed25519 key is tried over contentHash and an
+// ML-DSA-87 key over contentDigest, so no signature is accepted over a weaker
+// digest than its key implies. An empty contentDigest tries no ML-DSA-87 key,
+// which is how a caller that has not read the row's bytes checks the Ed25519
+// keys alone. It otherwise behaves as VerifiedKeyID.
+//
+// Spec: §4.7.9, §13.4 — stored-row admission, check (2).
+func (k RegistryManagedKey) VerifiedStoredKeyID(_ context.Context, contentHash, contentDigest, signature string) (string, error) {
+	values := []attestedValue{{AlgorithmEd25519, contentHash}}
+	if contentDigest != "" {
+		values = append(values, attestedValue{AlgorithmMLDSA87, contentDigest})
+	}
+	return k.verifiedKeyID(signature, values)
+}
+
+// HasAlgorithm reports whether the verification key set holds a key of alg.
+//
+// Spec: §4.7.9.
+func (k RegistryManagedKey) HasAlgorithm(alg Algorithm) bool {
+	for _, pub := range k.candidates() {
+		if pub.Algorithm() == alg {
+			return true
+		}
+	}
+	return false
+}
+
+// attestedValue is the value the keys of one algorithm verify a signature
+// over.
+type attestedValue struct {
+	alg   Algorithm
+	value string
+}
+
+// verifiedKeyID runs the shared verification. It decodes the envelope, refuses
+// a value that is not in the registryManagedMessage form before any signature
+// is checked, and then tries each key of the set, named key first, over the
+// value of its algorithm. A key whose algorithm has no value is not tried. A
+// signature no key verifies is refused with ErrSignatureInvalid, and an empty
+// set returns ErrRegistryManagedUnavailable.
+func (k RegistryManagedKey) verifiedKeyID(signature string, values []attestedValue) (string, error) {
 	candidates := k.candidates()
 	if len(candidates) == 0 {
 		return "", ErrRegistryManagedUnavailable
@@ -143,13 +175,17 @@ func (k RegistryManagedKey) VerifiedKeyID(_ context.Context, contentHash, signat
 	if err != nil {
 		return "", err
 	}
-	hashBytes, err := registryManagedMessage(contentHash)
-	if err != nil {
-		return "", fmt.Errorf("%w: %v", ErrSignatureInvalid, err)
+	msgs := make(map[Algorithm][]byte, len(values))
+	for _, v := range values {
+		msg, err := registryManagedMessage(v.value)
+		if err != nil {
+			return "", fmt.Errorf("%w: %v", ErrSignatureInvalid, err)
+		}
+		msgs[v.alg] = msg
 	}
 	for _, pub := range namedKeyFirst(candidates, keyID) {
-		if ed25519.Verify(pub, hashBytes, sig) {
-			return KeyIDFor(pub), nil
+		if msg, ok := msgs[pub.Algorithm()]; ok && pub.verify(k.Context, msg, sig) {
+			return pub.KeyID(), nil
 		}
 	}
 	return "", fmt.Errorf("%w: signature does not verify under any trusted key", ErrSignatureInvalid)
@@ -162,9 +198,9 @@ func (k RegistryManagedKey) VerifiedKeyID(_ context.Context, contentHash, signat
 // and the canonical base64 rule come from pkg/version because encoding/json
 // struct decoding matches names case-insensitively and base64.StdEncoding
 // skips CR and LF and accepts a non-zero pad bit. No length check runs here:
-// ed25519.Verify returns false for a signature that is not 64 bytes, so such a
-// value reaches the "does not verify" refusal. Every refusal wraps
-// ErrSignatureInvalid.
+// each algorithm's verification fails for a signature that is not its length
+// (64 bytes for Ed25519, 4627 for ML-DSA-87), so such a value reaches the
+// "does not verify" refusal. Every refusal wraps ErrSignatureInvalid.
 //
 // Spec: §4.7.9
 func decodeRegistryManagedEnvelope(signature string) (keyID string, sig []byte, err error) {
@@ -217,7 +253,7 @@ func (k RegistryManagedKey) CurrentKeyID() string {
 	if len(k.PrivateKey) == 0 {
 		return ""
 	}
-	return KeyIDFor(k.PrivateKey.Public().(ed25519.PublicKey))
+	return k.PrivateKey.Public().KeyID()
 }
 
 // VerifyKeyIDs returns the key_id of every verification-only key: each key of
@@ -230,7 +266,7 @@ func (k RegistryManagedKey) VerifyKeyIDs() []string {
 	current := k.CurrentKeyID()
 	var ids []string
 	for _, pub := range k.candidates() {
-		if id := KeyIDFor(pub); id != current {
+		if id := pub.KeyID(); id != current {
 			ids = append(ids, id)
 		}
 	}
@@ -239,24 +275,24 @@ func (k RegistryManagedKey) VerifyKeyIDs() []string {
 
 // signingPublicKey returns PublicKey, or the public half of PrivateKey when
 // PublicKey is unset, or nil when the provider holds neither.
-func (k RegistryManagedKey) signingPublicKey() ed25519.PublicKey {
+func (k RegistryManagedKey) signingPublicKey() PublicKey {
 	if len(k.PublicKey) > 0 {
 		return k.PublicKey
 	}
 	if len(k.PrivateKey) > 0 {
-		return k.PrivateKey.Public().(ed25519.PublicKey)
+		return k.PrivateKey.Public()
 	}
 	return nil
 }
 
 // candidates returns the verification key set: the signing public key when
 // the provider holds one, then Trusted, with repeated keys dropped.
-func (k RegistryManagedKey) candidates() []ed25519.PublicKey {
+func (k RegistryManagedKey) candidates() []PublicKey {
 	all := k.Trusted
 	if pub := k.signingPublicKey(); pub != nil {
-		all = append([]ed25519.PublicKey{pub}, k.Trusted...)
+		all = append([]PublicKey{pub}, k.Trusted...)
 	}
-	out := make([]ed25519.PublicKey, 0, len(all))
+	out := make([]PublicKey, 0, len(all))
 	for _, pub := range all {
 		if !containsKey(out, pub) {
 			out = append(out, pub)
@@ -267,10 +303,10 @@ func (k RegistryManagedKey) candidates() []ed25519.PublicKey {
 
 // namedKeyFirst returns keys with the key whose key_id equals id moved to the
 // front, or keys unchanged when none matches.
-func namedKeyFirst(keys []ed25519.PublicKey, id string) []ed25519.PublicKey {
+func namedKeyFirst(keys []PublicKey, id string) []PublicKey {
 	for i, pub := range keys {
-		if id != "" && KeyIDFor(pub) == id {
-			ordered := append([]ed25519.PublicKey{pub}, keys[:i]...)
+		if id != "" && pub.KeyID() == id {
+			ordered := append([]PublicKey{pub}, keys[:i]...)
 			return append(ordered, keys[i+1:]...)
 		}
 	}
@@ -278,7 +314,7 @@ func namedKeyFirst(keys []ed25519.PublicKey, id string) []ed25519.PublicKey {
 }
 
 // containsKey reports whether keys holds pub.
-func containsKey(keys []ed25519.PublicKey, pub ed25519.PublicKey) bool {
+func containsKey(keys []PublicKey, pub PublicKey) bool {
 	for _, k := range keys {
 		if k.Equal(pub) {
 			return true

@@ -669,7 +669,7 @@ func TestSigstoreKeyless_VerifyRefusesADeliveryEnvelope(t *testing.T) {
 		t.Fatalf("genkey: %v", err)
 	}
 	hash := hashOf([]byte("acme delivery record"))
-	env, err := sign.RegistryManagedKey{PrivateKey: priv}.Sign(context.Background(), hash)
+	env, err := sign.RegistryManagedKey{PrivateKey: sign.PrivateKey(priv)}.Sign(context.Background(), hash)
 	if err != nil {
 		t.Fatalf("Sign: %v", err)
 	}
@@ -700,8 +700,8 @@ func TestRegistryManagedKey_RoundTrip(t *testing.T) {
 		t.Fatalf("genkey: %v", err)
 	}
 	provider := sign.RegistryManagedKey{
-		PrivateKey: priv,
-		PublicKey:  pub,
+		PrivateKey: sign.PrivateKey(priv),
+		PublicKey:  sign.PublicKey(pub),
 	}
 	contentHash := hashOf([]byte("body"))
 	envelopeStr, err := provider.Sign(context.Background(), contentHash)
@@ -722,11 +722,11 @@ func TestRegistryManagedKey_RefusesKeyOutsideSet(t *testing.T) {
 	otherPub, _, _ := ed25519.GenerateKey(rand.Reader)
 	_, outsidePriv, _ := ed25519.GenerateKey(rand.Reader)
 	hash := hashOf([]byte("body"))
-	envelope, err := sign.RegistryManagedKey{PrivateKey: outsidePriv}.Sign(context.Background(), hash)
+	envelope, err := sign.RegistryManagedKey{PrivateKey: sign.PrivateKey(outsidePriv)}.Sign(context.Background(), hash)
 	if err != nil {
 		t.Fatalf("Sign: %v", err)
 	}
-	verifier := sign.RegistryManagedKey{Trusted: []ed25519.PublicKey{insidePub, otherPub}}
+	verifier := sign.RegistryManagedKey{Trusted: []sign.PublicKey{sign.PublicKey(insidePub), sign.PublicKey(otherPub)}}
 	if err := verifier.Verify(context.Background(), hash, envelope); !errors.Is(err, sign.ErrSignatureInvalid) {
 		t.Errorf("outside key naming itself: got %v, want ErrSignatureInvalid", err)
 	}
@@ -734,7 +734,7 @@ func TestRegistryManagedKey_RefusesKeyOutsideSet(t *testing.T) {
 	if err := json.Unmarshal([]byte(envelope), &env); err != nil {
 		t.Fatalf("parse envelope: %v", err)
 	}
-	env["key_id"] = sign.KeyIDFor(insidePub)
+	env["key_id"] = sign.PublicKey(insidePub).KeyID()
 	forged, _ := json.Marshal(env)
 	if err := verifier.Verify(context.Background(), hash, string(forged)); !errors.Is(err, sign.ErrSignatureInvalid) {
 		t.Errorf("outside key naming an inside key: got %v, want ErrSignatureInvalid", err)
