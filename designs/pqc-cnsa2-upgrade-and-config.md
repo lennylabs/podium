@@ -2,7 +2,7 @@
 
 | Field | Value |
 |:--|:--|
-| Status | Draft, companion to `designs/pqc-cnsa2-plan.md` revision 28 |
+| Status | Draft, companion to `designs/pqc-cnsa2-plan.md` revision 29 |
 | Date | 2026-12-07 |
 | Branch | `design/pqc-cnsa2-plan` |
 | Releases | 0.8.0 (released) shipped SHA-384 digests in delivery record version 3. Release N is 0.9.0, which also carries issue #345, and ships the plan's Tier 1 and Tier 2. |
@@ -43,7 +43,7 @@ Rules for both settings:
 | Surface | Covers | Decided | Levels |
 |:--|:--|:--|:--|
 | `signing` | Registry, delivery, and anchor keys that are not ML-DSA-87 | startup | bare |
-| `content-pin` | `sha256:` content pins in requests and artifact references | per request | bare |
+| `content-pin` | `sha256:` content pins in requests and artifact references, and `sha256:` values given to `podium sign` and `podium verify --content-hash` | per request | bare |
 | `identity` | Token signatures from OIDC providers and runtime issuers, and the TLS of discovery, JWKS, the device flow, and the web UI code exchange | startup (runtime keys file) and per connection | bare or `:cnsa1` |
 | `objectstore` | The TLS of the registry's object store, its IAM credentials client, and consumers' presigned fetches | per connection | bare or `:cnsa1` |
 | `postgres` | The TLS of the metadata store and pgvector, the client certificate, and the fallback modes `prefer` and `allow` | startup (`sslmode`, client certificate) and per connection (server TLS) | bare or `:cnsa1`; bare only for `prefer` and `allow` |
@@ -143,8 +143,8 @@ Every outbound webhook and notification delivery carries a second header with `s
 
 | SDK | Declared floor (unchanged) | With an ML-DSA-87 key | Under `cnsa2` |
 |:--|:--|:--|:--|
-| TypeScript | `^22.22.2 || ^24.15.0 || >=26.0.0` | Node 24.15.0 or later, or 26. Node 22 has no WebCrypto ML-DSA. | Construction is refused for a configured TLS surface that is not excepted, and each request is refused whose URL (a configured, discovered, or presigned URL, or a redirect target) uses TLS on such a surface, or that would go through an `https://` proxy on such a surface. The SDK follows redirects itself: it drops credentials on any change of origin or scheme, refuses an `https` to `http` redirect, and refuses a cross-origin 307 or 308 for a request with a body. A caller-supplied `fetcher`, a non-default global undici dispatcher, or Node's environment-proxy mode with an `https://` proxy is refused unless every surface it serves is excepted. A plain-HTTP URL needs no exception. |
-| Python | cryptography 42 or later for the `verify` extra | cryptography 48 or later, with OpenSSL 3.5 or later | As TypeScript, with a caller-supplied `opener`, or one installed with `urllib.request.install_opener`, in place of the `fetcher` and dispatcher |
+| TypeScript | `^22.22.2 || ^24.15.0 || >=26.0.0` | Node 24.15.0 or later, or 26. Node 22 has no WebCrypto ML-DSA. | Construction is refused for a configured TLS surface that is not excepted, and each request is refused whose URL (a configured, discovered, or presigned URL, or a redirect target) uses TLS on such a surface, or that would go through an `https://` proxy on such a surface. The SDK follows redirects itself: it drops credentials on any change of origin or scheme, refuses an `https` to `http` redirect, and refuses a cross-origin 307 or 308 for a request with a body. A caller-supplied `fetcher` is refused unless every surface it serves is excepted, and Node's environment-proxy mode with an `https://` proxy is refused. A `cnsa2` process installs no global undici dispatcher that changes TLS or proxies, which the SDK cannot detect. A plain-HTTP URL needs no exception. |
+| Python | cryptography 42 or later for the `verify` extra | cryptography 48 or later, with OpenSSL 3.5 or later | As TypeScript, with a caller-supplied `opener` in place of the `fetcher`; an opener installed with `urllib.request.install_opener` does not apply, because the SDK uses its own |
 
 When a configured delivery key, or a signer in its attestation policy, is ML-DSA-87, an SDK checks at construction that its runtime provides ML-DSA-87 with context strings, and refuses with `config.signature_provider_unavailable` and a message that names the runtime requirement if it does not. Under `default` both SDKs use their runtime's TLS groups, which offer `X25519MLKEM768` on Node 22.22, 24.15, and 26 and on Python with OpenSSL 3.5 or later. To also offer `SecP384r1MLKEM1024`, point `OPENSSL_CONF` at one file with `nodejs_conf` and `openssl_conf` sections that set `Groups = DEFAULT:SecP384r1MLKEM1024`; the same file serves Node and Python processes. An SDK on the registry's host reads the registry key file by default, so on a new 0.9.0 single-node install it receives the ML-DSA-87 key without any configuration.
 
@@ -161,7 +161,7 @@ The chart gains values for `PODIUM_CRYPTO_PROFILE` and `PODIUM_CRYPTO_EXCEPTIONS
 These rules apply to every deployment on 0.9.0:
 
 - A verifier takes the signature algorithm from the trusted key, and a delivery record's version selects its envelope.
-- Stored-row and registry-managed `podium sign` signatures cover `content_digest` under an ML-DSA-87 key and `content_hash` under an Ed25519 key.
+- Stored-row and `podium sign <artifact>` signatures cover `content_digest` under an ML-DSA-87 key and `content_hash` under an Ed25519 key. The `--content-hash` forms sign and verify the value they are given under either key type, except that an Ed25519 key refuses a `sha384:` value.
 - Identity-provider and runtime keys need RSA of at least 2048 bits, and ECDSA keys need the curve that matches their algorithm. A JWKS key below the minimum is skipped and logged.
 - Podium's own outbound clients go through the policy package, which returns today's client under `default`. Third-party libraries keep their own clients under `default`.
 - A new deployment's registry writes `audit-event.v2` records; `podium-mcp` and an existing deployment write v1 until `PODIUM_AUDIT_SCHEMA=2` or `cnsa2`. Erasure tombstones are SHA-384.
@@ -272,7 +272,8 @@ An item that starts with **Required:** names a change that refuses a start, a re
 
 **After the upgrade**
 
-- Optionally, after rotating the registry key to ML-DSA-87, move scripts back to `podium sign --content-hash sha384:...`, which an ML-DSA-87 key signs. `podium verify` still checks the Ed25519 `sha384:` envelopes 0.8.0 made, with a warning. A 0.8.0 `sha384:` envelope signed by the registry key is also a valid version 3 delivery signature, so an operator whose registry signed `sha384:` values supplied by another party rotates the registry key.
+- Optionally, after rotating the registry key to ML-DSA-87, move scripts back to `podium sign --content-hash sha384:...`, which an ML-DSA-87 key signs. `podium verify` still checks the Ed25519 `sha384:` envelopes 0.8.0 made, with a warning. 
+- **Required:** If a 0.8.0 registry key signed `sha384:` values supplied by another party, rotate the registry key, because such an envelope is also a valid version 3 delivery signature over the same bytes.
 - Read the posture log. It warns about an Ed25519 signing or anchor key, a P-256 key-based signer in a trust policy, `ES256` or `EdDSA` runtime keys, P-256 or Ed25519 client certificate keys, and a v1 audit chain. The log also records `ES256` or `EdDSA` JWKS keys when fetched, and each signer whose bundles rely on a signed entry timestamp.
 - Decide on the rotation to ML-DSA-87 ([Rotate the registry key](#optional-rotate-the-registry-key-to-ml-dsa-87)).
 - Decide when to switch the audit chain to v2 with `PODIUM_AUDIT_SCHEMA=2`, and tell external audit receivers before doing so ([Audit records](#audit-records)). A later release switches every deployment.
@@ -357,7 +358,7 @@ OpenSSL writes ML-DSA private keys with the seed and the expanded key by default
 | 0.9.0 (either key) | TypeScript SDK run from a source tree (`0.0.0-dev`), or Python SDK from a tree without version metadata (no version sent) | Admitted by the floor |
 | 0.9.0 (either key) | Script or external verifier that sends no record header and reads version 2 | Receives version 3 or 4 |
 | New 0.9.0 registry writing `~/.podium/audit.log` | 0.8.0 `podium-mcp` with `PODIUM_AUDIT_SINK` naming the default file (`default`, an empty value, or the path itself), or a 0.8.0 `podium admin retention` or `erase` with `--local` or `--audit-path` | `podium-mcp`'s v1 records are reported as version regressions; a 0.8.0 rewrite leaves the file unverifiable. Upgrade every Podium binary that writes the file. |
-| 0.8.0 registry writing an audit file | 0.9.0 `podium admin retention` or `erase` run with `PODIUM_AUDIT_SCHEMA=2` or `cnsa2` against that file | The file becomes v2 and the 0.8.0 registry reports a false gap; run the command with the registry's own settings |
+| 0.8.0 registry writing an audit file | 0.9.0 `podium admin retention`, or `erase` with `--local` or `--audit-path`, run with `PODIUM_AUDIT_SCHEMA=2` or `cnsa2` against that file | The file becomes v2 and the 0.8.0 registry reports a false gap; run the command with the registry's own settings |
 | 0.9.0 with an ML-DSA-87 signer in a trust policy | 0.9.0 SDK on Node 22 or cryptography earlier than 48 | Refuses construction with `config.signature_provider_unavailable`; authors register such a signer only after SDK consumers move |
 | 0.9.0 (Ed25519) | 0.8.0 | Works, with version 3 |
 | 0.9.0 (ML-DSA-87) | 0.8.0, under any verification policy | Every load fails with `materialize.record_version_unsupported`; every request is refused with `registry.client_version_unsupported` only if the operator raised `PODIUM_CLIENT_MIN_VERSIONS` |
