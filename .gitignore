@@ -24,6 +24,8 @@ __pycache__/
 build/
 # The site generator's build stage is source, not output.
 !site/src/build/
+# The build skill's folder is source as well.
+!.claude/skills/build/
 dist/
 # The web UI's build output is committed, because go:embed resolves at
 # compile time and a clean clone builds with only a Go toolchain. It is
