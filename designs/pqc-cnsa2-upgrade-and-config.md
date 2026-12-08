@@ -2,7 +2,7 @@
 
 | Field | Value |
 |:--|:--|
-| Status | Draft, companion to `designs/pqc-cnsa2-plan.md` revision 29 |
+| Status | Draft, companion to `designs/pqc-cnsa2-plan.md` revision 30 |
 | Date | 2026-12-07 |
 | Branch | `design/pqc-cnsa2-plan` |
 | Releases | 0.8.0 (released) shipped SHA-384 digests in delivery record version 3. Release N is 0.9.0, which also carries issue #345, and ships the plan's Tier 1 and Tier 2. |
@@ -143,7 +143,7 @@ Every outbound webhook and notification delivery carries a second header with `s
 
 | SDK | Declared floor (unchanged) | With an ML-DSA-87 key | Under `cnsa2` |
 |:--|:--|:--|:--|
-| TypeScript | `^22.22.2 || ^24.15.0 || >=26.0.0` | Node 24.15.0 or later, or 26. Node 22 has no WebCrypto ML-DSA. | Construction is refused for a configured TLS surface that is not excepted, and each request is refused whose URL (a configured, discovered, or presigned URL, or a redirect target) uses TLS on such a surface, or that would go through an `https://` proxy on such a surface. The SDK follows redirects itself: it drops credentials on any change of origin or scheme, refuses an `https` to `http` redirect, and refuses a cross-origin 307 or 308 for a request with a body. A caller-supplied `fetcher` is refused unless every surface it serves is excepted, and Node's environment-proxy mode with an `https://` proxy is refused. A `cnsa2` process installs no global undici dispatcher that changes TLS or proxies, which the SDK cannot detect. A plain-HTTP URL needs no exception. |
+| TypeScript | `^22.22.2 || ^24.15.0 || >=26.0.0` | Node 24.15.0 or later, or 26. Node 22 has no WebCrypto ML-DSA. | Construction is refused for a configured TLS surface that is not excepted, and each request is refused whose URL (a configured, discovered, or presigned URL, or a redirect target) uses TLS on such a surface, or that would go through an `https://` proxy on such a surface. The SDK follows redirects itself: it drops credentials on any change of origin or scheme, refuses an `https` to `http` redirect, and refuses a cross-origin 307 or 308 for a request with a body. A caller-supplied `fetcher` is refused unless every surface it serves is excepted, and a request that Node's environment-proxy mode would send through an `https://` proxy is refused on a TLS surface that is not excepted. A `cnsa2` process installs no global undici dispatcher that changes TLS or proxies, which the SDK cannot detect. A plain-HTTP URL needs no exception. |
 | Python | cryptography 42 or later for the `verify` extra | cryptography 48 or later, with OpenSSL 3.5 or later | As TypeScript, with a caller-supplied `opener` in place of the `fetcher`; an opener installed with `urllib.request.install_opener` does not apply, because the SDK uses its own |
 
 When a configured delivery key, or a signer in its attestation policy, is ML-DSA-87, an SDK checks at construction that its runtime provides ML-DSA-87 with context strings, and refuses with `config.signature_provider_unavailable` and a message that names the runtime requirement if it does not. Under `default` both SDKs use their runtime's TLS groups, which offer `X25519MLKEM768` on Node 22.22, 24.15, and 26 and on Python with OpenSSL 3.5 or later. To also offer `SecP384r1MLKEM1024`, point `OPENSSL_CONF` at one file with `nodejs_conf` and `openssl_conf` sections that set `Groups = DEFAULT:SecP384r1MLKEM1024`; the same file serves Node and Python processes. An SDK on the registry's host reads the registry key file by default, so on a new 0.9.0 single-node install it receives the ML-DSA-87 key without any configuration.
@@ -161,7 +161,7 @@ The chart gains values for `PODIUM_CRYPTO_PROFILE` and `PODIUM_CRYPTO_EXCEPTIONS
 These rules apply to every deployment on 0.9.0:
 
 - A verifier takes the signature algorithm from the trusted key, and a delivery record's version selects its envelope.
-- Stored-row and `podium sign <artifact>` signatures cover `content_digest` under an ML-DSA-87 key and `content_hash` under an Ed25519 key. The `--content-hash` forms sign and verify the value they are given under either key type, except that an Ed25519 key refuses a `sha384:` value.
+- Stored-row and `podium sign <artifact>` signatures cover `content_digest` under an ML-DSA-87 key and `content_hash` under an Ed25519 key. The `--content-hash` forms sign and verify the value they are given under either key type, except that `podium sign` refuses a `sha384:` value under an Ed25519 key; `podium verify` checks such an envelope made by 0.8.0, with a warning.
 - Identity-provider and runtime keys need RSA of at least 2048 bits, and ECDSA keys need the curve that matches their algorithm. A JWKS key below the minimum is skipped and logged.
 - Podium's own outbound clients go through the policy package, which returns today's client under `default`. Third-party libraries keep their own clients under `default`.
 - A new deployment's registry writes `audit-event.v2` records; `podium-mcp` and an existing deployment write v1 until `PODIUM_AUDIT_SCHEMA=2` or `cnsa2`. Erasure tombstones are SHA-384.
@@ -198,7 +198,7 @@ Adjust the list:
 
 - Drop `postgres` when the bundled Postgres is used, because it runs without TLS.
 - Add `signing` while the registry still holds an Ed25519 key, and remove it after the rotation.
-- Add `content-pin` when requests or artifact references use `sha256:` content pins.
+- Add `content-pin` when requests or artifact references use `sha256:` content pins, or when scripts run `podium sign` or `podium verify --content-hash` with `sha256:` values.
 - Add `webhooks`, `smtp`, `audit-export`, `tracing`, `embedding`, or `vector` for each of those surfaces it configures against a peer without CNSA key exchange.
 - Set `PODIUM_INGEST_OFFLINE=true` in place of `url-probes`.
 
@@ -212,7 +212,7 @@ A deployment reaches the shortest exception list when all of these hold:
 - Its registry and anchor keys are ML-DSA-87.
 - Its authors sign attestations with ML-DSA-87 keys.
 
-Such a deployment still needs `url-probes`, or `PODIUM_INGEST_OFFLINE=true`, whenever artifacts link public URLs, and `content-pin` if it uses `sha256:` content pins. SigV4, Git SHA-1 object IDs, and inbound webhook HMAC are reported *by protocol*.
+Such a deployment still needs `url-probes`, or `PODIUM_INGEST_OFFLINE=true`, whenever artifacts link public URLs, and `content-pin` if it uses `sha256:` content pins or signs `sha256:` values with `podium sign --content-hash`. SigV4, Git SHA-1 object IDs, and inbound webhook HMAC are reported *by protocol*.
 
 A dependency that runs a Go TLS server (MinIO, the OpenTelemetry Collector, Caddy, or Traefik) selects AES-128-GCM, so it needs an OpenSSL front end or an exception. The inbound path is outside the profile. The plan's T1.11 describes an OpenSSL front end for it.
 
@@ -221,7 +221,7 @@ A dependency that runs a Go TLS server (MinIO, the OpenTelemetry Collector, Cadd
 A workstation registry started on 0.9.0 generates ML-DSA-87 keys under either profile. Under `cnsa2` it names these exceptions as they apply:
 
 - `url-probes`, or it sets `PODIUM_INGEST_OFFLINE=true`;
-- `content-pin` if it uses `sha256:` content pins;
+- `content-pin` if it uses `sha256:` content pins or runs `podium sign` or `podium verify --content-hash` with `sha256:` values;
 - `objectstore` if it uses an S3-compatible store without CNSA TLS;
 - `git-transport` for a Git host without CNSA TLS.
 
@@ -272,8 +272,8 @@ An item that starts with **Required:** names a change that refuses a start, a re
 
 **After the upgrade**
 
-- Optionally, after rotating the registry key to ML-DSA-87, move scripts back to `podium sign --content-hash sha384:...`, which an ML-DSA-87 key signs. `podium verify` still checks the Ed25519 `sha384:` envelopes 0.8.0 made, with a warning. 
-- **Required:** If a 0.8.0 registry key signed `sha384:` values supplied by another party, rotate the registry key, because such an envelope is also a valid version 3 delivery signature over the same bytes.
+- Optionally, after rotating the registry key to ML-DSA-87, move scripts back to `podium sign --content-hash sha384:...`, which an ML-DSA-87 key signs. `podium verify` still checks the Ed25519 `sha384:` envelopes 0.8.0 made, with a warning.
+- If a 0.8.0 registry key signed `sha384:` values supplied by another party, rotate the registry key, because such an envelope is also a valid version 3 delivery signature over the same bytes. A rotation to a new Ed25519 key works while 0.8.0 consumers remain; the hazard ends when every consumer has removed the old key from its key set.
 - Read the posture log. It warns about an Ed25519 signing or anchor key, a P-256 key-based signer in a trust policy, `ES256` or `EdDSA` runtime keys, P-256 or Ed25519 client certificate keys, and a v1 audit chain. The log also records `ES256` or `EdDSA` JWKS keys when fetched, and each signer whose bundles rely on a signed entry timestamp.
 - Decide on the rotation to ML-DSA-87 ([Rotate the registry key](#optional-rotate-the-registry-key-to-ml-dsa-87)).
 - Decide when to switch the audit chain to v2 with `PODIUM_AUDIT_SCHEMA=2`, and tell external audit receivers before doing so ([Audit records](#audit-records)). A later release switches every deployment.
