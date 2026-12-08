@@ -14,7 +14,7 @@ A pull request lands with a merge commit, so the branch's commits stay in the hi
 
 ## Adversarial review before the merge
 
-Every pull request gets an adversarial review before `gh pr merge` runs.
+Every pull request gets an adversarial review before `gh pr merge` runs. Run it with the `review` skill (`.claude/skills/review/SKILL.md`), with the pull request as its target. The skill's reviewers meet the requirements below, and the skill records the outcome in the pull request.
 
 - The reviewer is independent of the change: a person or an agent that did not write it.
 - The reviewer reads the PR's diff against the spec and the `.claude/rules/` files, tries to break the change, and reproduces each finding it reports.

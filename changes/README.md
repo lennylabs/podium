@@ -149,6 +149,19 @@ A change moves through these activities. Their order is typical rather than fixe
 4. **Review.** Check the result, confirm or refute each finding, fix what needs no decision, and raise the rest as open decisions or issues.
 5. **Land.** Merge the step's pull request, close the issues it lists, and update the status. Archive the change after its last step, or when it is cancelled.
 
+## Helpers
+
+The helpers are skills under `.claude/skills/` that any of these activities can use, in any order. A generic helper takes its target and its conventions as arguments, so it also works on documents and code outside this folder. A bound helper reads the layout of this folder. The logic of the bound helpers that needs no model is in `scripts/changes/changes.py`.
+
+| Helper | What it does | Generic or bound |
+| :-- | :-- | :-- |
+| `review` | Reviews a target (a change, documents, a diff, a branch, or a pull request) with two subagents in parallel: a general reviewer, who reviews the target itself and cross-references it against the tree, the documentation, and the other changes of the same program, and a security reviewer. The session checks each finding's evidence and reproduction before it fixes or reports it. `--since <revision>` limits it to what changed, `--fix` applies the findings that need no decision, and `--record <file>` appends a summary entry. It runs one round. It is the adversarial review that `.claude/rules/merging-pull-requests.md` requires before every merge, and it records its outcome in the pull request. | Generic |
+| `tidy` | Brings a document into a template given as an argument: section order, terms first, each statement made once, history moved out, and the documentation style applied. A verifier refuses the edit if any decision, requirement, value, or dependency changes meaning. | Generic |
+| `fact-check` | Checks each factual claim in a document against the tree, and optionally against live external sources, and reports the claims it cannot confirm. | Generic |
+| `ask` | Turns the open questions in a document into multiple-choice questions with the recommendation first, and records each answer with its date in the section the caller names. In a change folder it records the answers in `decisions.md` and appends an entry to `review-history.md`. | Generic |
+| `build` | Carries out a change's steps on a branch cut from `main`: the specification first, then the code and the tests, iterating with `go test` and the cross-package coverage profile, then the documentation and the manual-validation scenarios the step needs. It runs `make coverage-gate`, opens the step's pull request with the digest as its description, and stops on a choice the change does not settle, recording it as an open decision. | Bound |
+| `change` | Creates a change folder from the template, sets a change's or a step's status, archives a change and rewrites the links into it, checks every step entry, regenerates `BOARD.md`, and lists broken links, with the records commands below. | Bound |
+
 ## Records commands
 
 `scripts/changes/changes.py` creates and checks the records. Run it from the repository root:
