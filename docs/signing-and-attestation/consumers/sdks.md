@@ -154,6 +154,8 @@ The TypeScript SDK computes SHA-256 and SHA-384 and verifies Ed25519 and ML-DSA-
 
 When the resolved key set holds an ML-DSA-87 key, the client checks that its runtime verifies ML-DSA-87 signatures under a context string. It exercises the algorithm rather than reading a version number. A runtime that fails the check makes the client fail with `config.signature_provider_unavailable`, and the message names the runtime requirement. A key set of Ed25519 keys alone needs no ML-DSA-87 support, so an Ed25519 deployment keeps working on Node 22 and on `cryptography` releases before 48.
 
+A registry generates an ML-DSA-87 key when no key file exists at its first start, and a client on the registry's machine reads that key file by default. A default single-node install therefore needs the ML-DSA-87 runtime above: Node 24.15.0 or later, or `cryptography` 48 or later. To run the client on Node 22 or on an earlier `cryptography`, create an Ed25519 key file with `podium admin signing-key generate --algorithm ed25519` before the registry's first start, as [Generate a key](../registry/delivery-keys#generate-a-key) describes.
+
 ### Policy resolution
 
 The SDK resolves the policy and the key set once, before its first registry request:

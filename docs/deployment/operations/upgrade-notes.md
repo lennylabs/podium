@@ -12,11 +12,11 @@ This page lists the upgrade steps that belong to one release, newest release fir
 
 ### ML-DSA-87 registry keys and delivery record version 4
 
-The registry signing key can be an ML-DSA-87 key (FIPS 204) as well as an Ed25519 key. `podium admin signing-key generate` and `rotate` take `--algorithm ed25519` or `--algorithm ml-dsa-87`. `generate` defaults to `ed25519`, `rotate` defaults to the algorithm of the key it replaces and warns on standard error when it writes an Ed25519 key, and a registry that generates its key at start generates an Ed25519 key. An existing registry keeps its key and its behavior: it serves delivery record version 3, as 0.8.0 does.
+The registry signing key can be an ML-DSA-87 key (FIPS 204) as well as an Ed25519 key. `podium admin signing-key generate` and `rotate` take `--algorithm ed25519` or `--algorithm ml-dsa-87`. `generate` defaults to `ml-dsa-87`, and a registry that generates its key at start generates an ML-DSA-87 key, as [New keys default to ML-DSA-87](#new-keys-default-to-ml-dsa-87) describes. `rotate` defaults to the algorithm of the key it replaces and warns on standard error when it writes an Ed25519 key. An existing registry keeps its key and its behavior: it serves delivery record version 3, as 0.8.0 does.
 
 A registry that signs under an Ed25519 key logs a startup warning that names the key's `key_id` and the rotation to ML-DSA-87. The warning needs no action to keep serving.
 
-A registry whose signing key is ML-DSA-87 serves delivery record version 4 to every request, whatever version the request names. Version 4 carries an ML-DSA-87 delivery signature, and an ML-DSA-87 key signs stored rows over their SHA-384 content digest. Before a registry signs under an ML-DSA-87 key, through `generate --algorithm ml-dsa-87` or a rotation, take these steps:
+A registry whose signing key is ML-DSA-87 serves delivery record version 4 to every request, whatever version the request names. Version 4 carries an ML-DSA-87 delivery signature, and an ML-DSA-87 key signs stored rows over their SHA-384 content digest. Before a registry signs under an ML-DSA-87 key, through `generate`, a first start that generates the key, or a rotation, take these steps:
 
 - **Required:** Upgrade every consumer of the registry to 0.9.0, whatever its verification policy, including CI jobs and administrators' CLIs. A 0.8.0 consumer refuses every version 4 record with `materialize.record_version_unsupported` and a message that tells the user to update the client, under every policy, `PODIUM_VERIFY_SIGNATURES=never` included.
 - **Required:** Give an ML-DSA-87 verification key only to consumers that run 0.9.0. A 0.8.0 process refuses an ML-DSA-87 key at start with `public key is 2592 bytes, want 32`, and an ML-DSA-87 key file with `private key is 32 bytes, want 64`. The remedy is to upgrade that process.
@@ -31,13 +31,24 @@ A `podium sync` run that writes an artifact from a version 4 record records `del
 
 ### ML-DSA-87 audit anchor keys
 
-The audit anchor key at `PODIUM_AUDIT_SIGNING_KEY_PATH` can be an ML-DSA-87 key. 0.8.0 accepted only an Ed25519 anchor key. An existing anchor key keeps working, and a registry that generates its anchor key at start generates an Ed25519 key. An ML-DSA-87 anchor signature carries the context string `podium/audit-anchor/v1`.
+The audit anchor key at `PODIUM_AUDIT_SIGNING_KEY_PATH` can be an ML-DSA-87 key. 0.8.0 accepted only an Ed25519 anchor key. An existing anchor key keeps working, and a registry that generates its anchor key at start generates an ML-DSA-87 key. An ML-DSA-87 anchor signature carries the context string `podium/audit-anchor/v1`.
 
 To move the anchor key to ML-DSA-87, write a new key file with `podium admin signing-key generate --algorithm ml-dsa-87` at a new path, point `PODIUM_AUDIT_SIGNING_KEY_PATH` at it, restart the registry, and give auditors the new public key, as [Replace the anchor key](observability#replace-the-anchor-key) describes. Keep the previous public key for the anchors it signed. Auditors verify ML-DSA-87 anchors with OpenSSL 3.5 or later, as [Verify an anchor with OpenSSL](observability#verify-an-anchor-with-openssl) describes.
 
 The registry still refuses an anchor key that the registry signing key file carries, with `config.audit_anchor_key_shared`, for keys of either algorithm.
 
 **Rolling back to 0.8.0 with an ML-DSA-87 anchor key.** 0.8.0 refuses to start with `config.audit_anchor_key_unavailable`. Point `PODIUM_AUDIT_SIGNING_KEY_PATH` at an Ed25519 key file before reverting, by restoring the previous anchor key file or by generating a new one with `--algorithm ed25519`, and keep the ML-DSA-87 public key for auditors.
+
+### New keys default to ML-DSA-87
+
+`podium admin signing-key generate` without `--algorithm` writes an ML-DSA-87 key. A registry that finds no key file at `PODIUM_SIGN_KEY_PATH` on its first start generates an ML-DSA-87 signing key and serves delivery record version 4 from that start. When anchoring runs and no file exists at `PODIUM_AUDIT_SIGNING_KEY_PATH`, the registry generates an ML-DSA-87 anchor key. An existing key file keeps its algorithm, and `rotate` keeps the algorithm of the key it replaces.
+
+- **Required:** On a new registry whose consumers stay on 0.8.0 for a while, or whose SDK consumers run Node 22 or `cryptography` earlier than 48, write Ed25519 key files before the first start: `podium admin signing-key generate --key-file <registry key path> --algorithm ed25519` for the registry key, and the same command at `PODIUM_AUDIT_SIGNING_KEY_PATH` for the anchor key when anchoring is on. An SDK on the registry's machine reads the registry key file by default, so a default single-node install falls under this item.
+- A registry that loses its key file and regenerates it on a 0.9.0 start gets an ML-DSA-87 key, whatever the algorithm of the lost key, and serves version 4. The repair of a lost key in [Lost signing key](../../signing-and-attestation/registry/delivery-keys#lost-signing-key) is unchanged.
+- **Helm chart and GitOps:** a key file that a 0.9.0 `podium admin signing-key generate` writes holds an ML-DSA-87 key, which a 0.8.x registry refuses. Pass `--algorithm ed25519` when generating a key for a chart pinned to 0.8.x.
+- Scripts that call `podium admin signing-key generate` and hand the key to a 0.8.0 process, or to a consumer that cannot verify ML-DSA-87, add `--algorithm ed25519`.
+
+**Rolling back to 0.8.0 after a first start that generated ML-DSA-87 keys.** A binary revert does not undo the generated keys: 0.8.0 refuses the registry key file with `private key is 32 bytes, want 64`, and an ML-DSA-87 anchor key with `config.audit_anchor_key_unavailable`. Before reverting, rotate the registry key to Ed25519 with `podium admin signing-key rotate --key-file <path> --algorithm ed25519` and finish the reverse rotation described under [ML-DSA-87 registry keys and delivery record version 4](#ml-dsa-87-registry-keys-and-delivery-record-version-4), and point `PODIUM_AUDIT_SIGNING_KEY_PATH` at an Ed25519 key file generated with `--algorithm ed25519`, keeping the ML-DSA-87 public key for auditors.
 
 ## 0.8.1 (unreleased)
 

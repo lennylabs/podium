@@ -101,7 +101,7 @@ Under `always`, loading an unsigned artifact through the MCP server fails with `
 - A filesystem-source sync runs no delivery check.
 - An SDK client with no verification key configured defaults to `never`.
 
-The registry signs at ingest with its registry-managed key. That key is one Ed25519 keypair per registry deployment at `PODIUM_SIGN_KEY_PATH`, shared by every process serving the store and across every tenant it serves.
+The registry signs at ingest with its registry-managed key. That key is one keypair per registry deployment at `PODIUM_SIGN_KEY_PATH`, an ML-DSA-87 key when the registry generates it, shared by every process serving the store and across every tenant it serves.
 
 ### Rows stored unsigned
 

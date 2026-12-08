@@ -195,7 +195,7 @@ Notes:
 
 - Zero-flag `podium serve` enters the standalone configuration automatically when no config is found at `~/.podium/registry.yaml`. Disable the fallback with `PODIUM_NO_AUTOSTANDALONE=1` or `--strict`.
 - `--layer-path` is polymorphic. When `<path>/.registry-config` exists with `multi_layer: true` and no top-level manifest files are present, each subdirectory becomes a `local`-source layer per the filesystem-registry layout. Otherwise the path is registered as a single `local`-source layer.
-- `--sign registry-key` signs each accepted manifest with the registry-managed key at `PODIUM_SIGN_KEY_PATH` (default `~/.podium/standalone/registry-signing.key`). The registry generates the keypair on first run.
+- `--sign registry-key` signs each accepted manifest with the registry-managed key at `PODIUM_SIGN_KEY_PATH` (default `~/.podium/standalone/registry-signing.key`). The registry generates the keypair, an ML-DSA-87 key, on first run.
 - `--sign none` turns ingest signing off and generates no key file. A `podium-mcp` consumer or a server-source `podium sync` on that machine then sets `PODIUM_VERIFY_SIGNATURES=never`. Without that setting, on a home that carries no key file, the bridge refuses to start and the sync exits with status 2, both with `config.signature_provider_unavailable`.
 - `--web-ui-auth` requires `--web-ui`, `PODIUM_IDENTITY_PROVIDER=oidc-jwt`, public mode off, and the browser-flow acquisition values that [Configuration](configuration#web-ui) lists. `PODIUM_WEB_UI_REDIRECT_URI` must be an `https` URL or an `http` URL whose host is a loopback address. A configuration that fails one of these conditions aborts startup with `config.web_ui_auth_unconfigured`. The [error-code catalog](error-codes) states the whole guard.
 
@@ -1738,7 +1738,7 @@ podium admin signing-key rotate --key-file <path> [--staged-out <path>] [--algor
 |:--|:--|
 | `--key-file <path>` | Path to the registry key file. Required. It takes no environment default, so a bare invocation never resolves `PODIUM_SIGN_KEY_PATH` or `~/.podium/standalone/registry-signing.key`. |
 | `--staged-out <path>` | `rotate` only. Also writes the previous key file plus a `verify:` line for the new key to this path. A multi-replica rotation deploys that file to every replica before the rotated file. It must name a file other than `--key-file`. |
-| `--algorithm <name>` | Algorithm of the new signing key: `ed25519` or `ml-dsa-87`. `generate` defaults to `ed25519`. `rotate` defaults to the algorithm of the key it replaces. Any other value is a usage error, and the command writes no file. |
+| `--algorithm <name>` | Algorithm of the new signing key: `ed25519` or `ml-dsa-87`. `generate` defaults to `ml-dsa-87`. `rotate` defaults to the algorithm of the key it replaces. Any other value is a usage error, and the command writes no file. |
 
 The `private:` line holds a 64-byte Ed25519 private key or a 32-byte ML-DSA-87 seed, and the `public:` line its 32-byte or 2592-byte public key. A key file carries zero or more `verify:` lines, each a base64 Ed25519 or ML-DSA-87 public key trusted for verification only. The `public:` key and the `verify:` keys form the registry's verification key set. A registry whose signing key is ML-DSA-87 serves delivery record version 4, which consumers of a release that implements only version 3 refuse, so [Rotate the key to ML-DSA-87](../signing-and-attestation/registry/delivery-keys#rotate-the-key-to-ml-dsa-87) gives the order in which consumers and registries move.
 

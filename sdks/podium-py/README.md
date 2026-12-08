@@ -48,7 +48,11 @@ construction. A key set that holds an ML-DSA-87 key also needs `cryptography`
 'cryptography>=48'`); on an earlier release the constructor raises
 `config.signature_provider_unavailable` with a message that names the
 requirement. A key set of Ed25519 keys alone works with every release the
-extra admits.
+extra admits. A registry generates an ML-DSA-87 key on its first run, so a
+client on the registry's machine that reads the default key file needs
+`cryptography` 48 or later; to run it on an earlier release, write an Ed25519
+key file with `podium admin signing-key generate --algorithm ed25519` before
+the registry's first start (§13.12).
 
 Several layers can hold a copy of one artifact ID. `load_artifact(id,
 layer="team-finance")` loads the named layer's copy, and

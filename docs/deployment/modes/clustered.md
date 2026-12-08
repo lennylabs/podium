@@ -196,7 +196,7 @@ KEY_DIR="$(mktemp -d)"
 podium admin signing-key generate --key-file "$KEY_DIR/registry-signing.key"
 ```
 
-`podium admin signing-key generate` writes only the file `--key-file` names, with mode `0600`, and refuses to replace an existing file. Its first line is the registry's verification key set. Copy the key file into the deployment's backup, and delete `$KEY_DIR` after the Secret below is created. [Delivery signing keys](../../signing-and-attestation/registry/delivery-keys) covers why the key is shared, rotation across replicas, and recovery from a lost key.
+`podium admin signing-key generate` writes only the file `--key-file` names, with mode `0600`, and refuses to replace an existing file. Its first line is the registry's verification key set. The key is an ML-DSA-87 key, so the registry serves delivery record version 4, which consumers before 0.9.0 refuse. Add `--algorithm ed25519` when a consumer runs an earlier release, when an SDK consumer runs on Node 22 or on `cryptography` earlier than 48, or when the chart's image is 0.8.x, which refuses an ML-DSA-87 key file. Copy the key file into the deployment's backup, and delete `$KEY_DIR` after the Secret below is created. [Delivery signing keys](../../signing-and-attestation/registry/delivery-keys) covers why the key is shared, rotation across replicas, and recovery from a lost key.
 
 **Extract the public key.** Every consumer of the deployment verifies under the public half:
 

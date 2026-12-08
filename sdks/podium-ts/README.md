@@ -35,7 +35,11 @@ ML-DSA-87 in Web Crypto. On another runtime the client fails its resolution
 with `config.signature_provider_unavailable` and a message that names the
 requirement. Node 24 prints an `ExperimentalWarning` for ML-DSA-87 once per
 process. A key set of Ed25519 keys alone runs on every release that `engines`
-names.
+names. A registry generates an ML-DSA-87 key on its first run, so a client on
+the registry's machine that reads the default key file needs Node 24.15.0 or
+later; to run it on Node 22, write an Ed25519 key file with
+`podium admin signing-key generate --algorithm ed25519` before the registry's
+first start (§13.12).
 
 Every load names delivery record version 4, the highest version the client
 implements, and the registry's signing key decides between version 3, which

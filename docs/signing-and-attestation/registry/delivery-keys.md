@@ -63,9 +63,15 @@ A consumer accepts a delivery signature under any key of its own set. It reads t
 
 ### Generate a key
 
-A single-node registry writes `~/.podium/standalone/registry-signing.key` on its first run, unless signing is off. A key that a registry generates at start is an Ed25519 key. A registry start generates a key at `PODIUM_SIGN_KEY_PATH` whenever no file exists there, except in the cases that [Signing failures](#signing-failures) lists, where a generated key would leave stored rows unverifiable.
+A single-node registry writes `~/.podium/standalone/registry-signing.key` on its first run, unless signing is off. A key that a registry generates at start is an ML-DSA-87 key, so a new registry serves delivery record version 4 from its first start. A registry start generates a key at `PODIUM_SIGN_KEY_PATH` whenever no file exists there, except in the cases that [Signing failures](#signing-failures) lists, where a generated key would leave stored rows unverifiable.
 
-To create a key file ahead of the first start, run `podium admin signing-key generate --key-file <path>`. The command writes only the file `--key-file` names, with mode `0600`, and refuses to replace an existing file. Its first line is the new verification key set. `--algorithm ed25519` or `--algorithm ml-dsa-87` selects the key's algorithm, and the default is `ed25519`. Generate an ML-DSA-87 key only for a registry whose every consumer runs a release that implements delivery record version 4, as [Rotate the key to ML-DSA-87](#rotate-the-key-to-ml-dsa-87) step 1 describes.
+To create a key file ahead of the first start, run `podium admin signing-key generate --key-file <path>`. The command writes only the file `--key-file` names, with mode `0600`, and refuses to replace an existing file. Its first line is the new verification key set. `--algorithm ed25519` or `--algorithm ml-dsa-87` selects the key's algorithm, and the default is `ml-dsa-87`.
+
+An ML-DSA-87 key suits a registry whose every consumer runs a release that implements delivery record version 4, and whose SDK consumers run on a runtime that verifies ML-DSA-87, as [Rotate the key to ML-DSA-87](#rotate-the-key-to-ml-dsa-87) step 1 describes. A consumer of an earlier release refuses every version 4 record with `materialize.record_version_unsupported`, and an SDK on Node 22 or on `cryptography` earlier than 48 refuses the key with `config.signature_provider_unavailable`. An SDK on the registry's host reads the key file by default, so the requirement applies to a default single-node install as well. For a registry with such consumers, create an Ed25519 key file before the first start and rotate to ML-DSA-87 once the consumers move:
+
+```bash
+podium admin signing-key generate --key-file ~/.podium/standalone/registry-signing.key --algorithm ed25519
+```
 
 A Helm chart deployment mounts an operator-supplied key from a Secret, so every replica signs under the same key. [Deploy the registry](../../deployment/modes/clustered#2-deploy-the-registry) gives the commands that generate the key and create the Secret.
 
@@ -173,7 +179,7 @@ A `verify:` line trusts every envelope its key made, including an envelope made 
 The effect of a lost key file depends on whether the store records that the rewrite of stored content hashes for the current release has completed:
 
 - Before the rewrite has completed, a start with the key file missing is refused when the store holds signed rows. The error says that `PODIUM_SIGN_KEY_PATH` names no file and asks for the key that signed the stored rows.
-- After the rewrite has completed, a start with the key file missing generates a fresh keypair, signs new ingests under it, and logs nothing about the retired key. The registry then refuses every row the retired key signed with `materialize.signature_invalid`, to every reader and under any consumer policy. Setting `PODIUM_VERIFY_SIGNATURES=never` on a consumer does not make those rows load.
+- After the rewrite has completed, a start with the key file missing generates a fresh keypair, an ML-DSA-87 key whatever the algorithm of the lost key, signs new ingests under it, serves delivery record version 4, and logs nothing about the retired key. A consumer that cannot read version 4 or verify ML-DSA-87 then fails every load, as [Generate a key](#generate-a-key) describes. The registry then refuses every row the retired key signed with `materialize.signature_invalid`, to every reader and under any consumer policy. Setting `PODIUM_VERIFY_SIGNATURES=never` on a consumer does not make those rows load.
 
 To repair from a backup, stop the registry, restore the key file, and start the registry again. The restored file leaves every row that the fresh key signed in the meantime refused. To admit those rows too, list the fresh key's public half on a `verify:` line of the restored file and restart the registry.
 
