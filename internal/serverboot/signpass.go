@@ -145,8 +145,10 @@ func checkSignStoredRowsFlags(opts signStoredRowsOptions) error {
 	switch {
 	case opts.planDigest != "" && opts.dryRun:
 		return fmt.Errorf("%w: --plan-digest cannot be combined with --dry-run", ErrSignStoredRowsUsage)
+	case opts.planDigest != "" && earlierPlanDigestPattern.MatchString(opts.planDigest):
+		return fmt.Errorf("%w: --plan-digest %s is the sha256: form that a dry run of an earlier release reports; run sign-stored-rows --dry-run with this release, review it, and pass the sha384: digest on its last line", ErrSignStoredRowsUsage, opts.planDigest)
 	case opts.planDigest != "" && !planDigestPattern.MatchString(opts.planDigest):
-		return fmt.Errorf("%w: --plan-digest must be sha256: followed by 64 lowercase hex digits", ErrSignStoredRowsUsage)
+		return fmt.Errorf("%w: --plan-digest must be sha384: followed by 96 lowercase hex digits", ErrSignStoredRowsUsage)
 	case opts.includeUnsigned && !opts.dryRun && opts.planDigest == "":
 		return fmt.Errorf("%w: --include-unsigned requires --plan-digest from a reviewed --dry-run", ErrSignStoredRowsUsage)
 	}

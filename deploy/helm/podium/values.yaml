@@ -378,8 +378,9 @@ migration:
   # leave unsigned rows unsigned. signing.mode none requires false, because the
   # command signs no row with signing off.
   includeUnsigned: true
-  # The sha256: value on the `dry-run: plan digest` line that ends the
-  # reviewed dry run's log. run requires it and passes it as --plan-digest,
+  # The sha384: value on the `dry-run: plan digest` line that ends the
+  # reviewed dry run's log. A sha256: value is the form an earlier release's
+  # dry run prints, and a run render refuses it. run requires it and passes it as --plan-digest,
   # and the command refuses, writing nothing and exiting with status 3, when
   # its own plan has a different digest.
   planDigest: ""

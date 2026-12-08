@@ -238,13 +238,15 @@ func TestRunSignStoredRows_RefusesAnUnpersistedKey(t *testing.T) {
 // error to 1, and success to 0.
 func TestRunSignStoredRows_UsageErrors(t *testing.T) {
 	f := newBootFixture(t)
-	zeros := "sha256:" + strings.Repeat("0", 64)
+	zeros := "sha384:" + strings.Repeat("0", 96)
 	for _, args := range [][]string{
 		{"--bogus"}, {"extra-arg"}, {"--dry-run", "extra-arg"},
 		{"--include-unsigned"},
 		{"--dry-run", "--plan-digest=" + zeros},
-		{"--plan-digest=sha256:XYZ"},
-		{"--plan-digest=sha256:" + strings.Repeat("A", 64)},
+		{"--plan-digest=sha384:XYZ"},
+		{"--plan-digest=sha384:" + strings.Repeat("A", 96)},
+		{"--plan-digest=sha384:" + strings.Repeat("0", 64)},
+		{"--plan-digest=sha256:" + strings.Repeat("0", 64)},
 	} {
 		_, err := runCommand(t, args...)
 		if !errors.Is(err, ErrSignStoredRowsUsage) {
@@ -947,7 +949,7 @@ func TestRunSignStoredRows_RotationRunWithADigest(t *testing.T) {
 	f.seed(t, true, byRetired)
 	before := f.row(t, byRetired)
 
-	_, err := runCommand(t, "--plan-digest=sha256:"+strings.Repeat("0", 64))
+	_, err := runCommand(t, "--plan-digest=sha384:"+strings.Repeat("0", 96))
 	if !errors.Is(err, ErrSignStoredRowsPlanChanged) || SignStoredRowsExitCode(&bytes.Buffer{}, err) != 3 {
 		t.Fatalf("err = %v, want ErrSignStoredRowsPlanChanged and exit 3", err)
 	}

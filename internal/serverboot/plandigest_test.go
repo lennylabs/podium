@@ -32,28 +32,59 @@ func goldenPlan() (planHeader, []rehashRow) {
 		{
 			rec:      store.ManifestRecord{TenantID: "acme", Layer: "org", ArtifactID: "alpha", Version: "1.0.0", ContentHash: "sha256:" + strings.Repeat("1", 64), Signature: "envelope"},
 			class:    classUnmigrated,
-			newHash:  "sha256:" + strings.Repeat("2", 64),
-			sign:     true,
-			signedBy: "0123456789abcdef",
+			newHash:   "sha256:" + strings.Repeat("2", 64),
+			newDigest: "sha384:" + strings.Repeat("7", 96),
+			sign:      true,
+			signedBy:  "0123456789abcdef",
 		},
 	}
 	return h, rows
 }
 
 // Spec: §13.4 — the golden digest was computed outside Go from the framing
-// rules: the tag, the header values, then each covered row's nine values in
-// canonical order, the layer after the tenant, each as a big-endian uint64
-// length and the bytes. It pins the tag, every literal encoding, the order by
-// layer before artifact ID, and the migrated-row exclusion.
+// rules: the tag podium/sign-stored-rows-plan/3, the header values, then each
+// covered row's ten values in canonical order, the layer after the tenant,
+// each as a big-endian uint64 length and the bytes, hashed with SHA-384. It
+// pins the tag, every literal encoding, the order by layer before artifact
+// ID, the migrated-row exclusion, and the empty content digest a row frames
+// under a signing key that is not ML-DSA-87.
 func TestPlanDigest_Golden(t *testing.T) {
 	h, rows := goldenPlan()
 	got, covered := planDigest(h, canonicalPlan(rows))
-	const want = "sha256:46db87945260bdba74dc01f2466a54a503309fc36ba00fe8ad3cf2de739b62b5"
+	const want = "sha384:86dfebef4df06743fbe6a91e7afa0dd3e92b4f145eab8beef0955719268530ecfb3610c9e054eed0c6dd4c477d3ddad3"
 	if got != want || covered != 2 {
 		t.Errorf("planDigest = %s over %d, want %s over 2", got, covered, want)
 	}
 	if !planDigestPattern.MatchString(got) {
 		t.Errorf("digest %s does not match the --plan-digest form", got)
+	}
+}
+
+// Spec: §13.4 — under an ML-DSA-87 signing key each covered row frames the
+// content digest of its stored bytes, the message that key signs, and a row
+// whose bytes were not read frames an empty value. The golden was computed
+// outside Go as for TestPlanDigest_Golden.
+func TestPlanDigest_GoldenUnderAnMLDSA87Key(t *testing.T) {
+	h, rows := goldenPlan()
+	h.mldsa = true
+	got, covered := planDigest(h, canonicalPlan(rows))
+	const want = "sha384:832b33daffc15deaec34efb5f77ec83edaf6809a6ced276279b0807851c4b50811cd949eb6cb2681174c38774512486c"
+	if got != want || covered != 2 {
+		t.Errorf("planDigest = %s over %d, want %s over 2", got, covered, want)
+	}
+	for i := range rows {
+		if rows[i].rec.ArtifactID == "alpha" {
+			rows[i].newDigest = "sha384:" + strings.Repeat("8", 96)
+		}
+	}
+	if changed, _ := planDigest(h, canonicalPlan(rows)); changed == want {
+		t.Error("the digest did not change with a row's content digest under an ML-DSA-87 key")
+	}
+	h.mldsa = false
+	ed, _ := planDigest(h, canonicalPlan(rows))
+	bh, brows := goldenPlan()
+	if base, _ := planDigest(bh, canonicalPlan(brows)); ed != base {
+		t.Errorf("under an Ed25519 key the digest %s depends on the content digest, want %s", ed, base)
 	}
 }
 
@@ -252,7 +283,7 @@ func TestCheckReviewedPlan(t *testing.T) {
 	if !errors.Is(err, ErrSignStoredRowsPlanChanged) || !strings.Contains(err.Error(), d.ReviewedPlan) {
 		t.Fatalf("err = %v, want the sentinel naming the reviewed digest", err)
 	}
-	for _, want := range []string{"plan: acme/alpha@1.0.0 class=unmigrated", "plan: plan mode=record-present", "plan: plan digest sha256:", " over 2 row(s)"} {
+	for _, want := range []string{"plan: acme/alpha@1.0.0 class=unmigrated", "plan: plan mode=record-present", "plan: plan digest sha384:", " over 2 row(s)"} {
 		if !strings.Contains(logs.String(), want) {
 			t.Errorf("log lacks %q:\n%s", want, logs.String())
 		}
@@ -270,7 +301,7 @@ func TestPlanDigest_GoldenOrdersByLayer(t *testing.T) {
 		class: classBodyUnavailable,
 	}}, rows[2])
 	got, covered := planDigest(h, canonicalPlan(rows))
-	const want = "sha256:b6e62653e326a6da1e49bbfc11c544c5d84c8397d4c4a689a31c66d8e55285cf"
+	const want = "sha384:40448734fe46fb523bc5d6712cf6486e3cfed30693cc058c8cfaf7760212eb50d14e692016cc2fe09b046edb598f9988"
 	if got != want || covered != 2 {
 		t.Errorf("planDigest = %s over %d, want %s over 2", got, covered, want)
 	}

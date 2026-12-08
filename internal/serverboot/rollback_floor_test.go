@@ -181,7 +181,7 @@ func TestSignStoredRows_RecordsTheFloorBeforeItsFirstWrite(t *testing.T) {
 	f.dropRecords(t, store.DataMigrationContentHashFraming)
 	_, dry := runCommand(t, "--dry-run")
 	afterDry := f.floorRecorded(t)
-	_, changed := runCommand(t, "--plan-digest", "sha256:"+strings.Repeat("0", 64))
+	_, changed := runCommand(t, "--plan-digest", "sha384:"+strings.Repeat("0", 96))
 	afterChanged := f.floorRecorded(t)
 	_, run := runCommand(t)
 	got := fmt.Sprintf("nothing=%v floor=%v dry=%v floor=%v changed=%v floor=%v run=%v floor=%v",

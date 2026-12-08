@@ -787,6 +787,8 @@ func (f failingSigner) VerifiedStoredKeyID(ctx context.Context, contentHash, con
 
 func (f failingSigner) HasAlgorithm(alg sign.Algorithm) bool { return f.inner.HasAlgorithm(alg) }
 
+func (f failingSigner) SigningAlgorithm() sign.Algorithm { return f.inner.SigningAlgorithm() }
+
 func (f failingSigner) CurrentKeyID() string { return f.inner.CurrentKeyID() }
 
 func (f failingSigner) VerifyKeyIDs() []string { return f.inner.VerifyKeyIDs() }
@@ -1719,7 +1721,7 @@ func TestRehashStoredHashes_ComparesTheReviewedPlan(t *testing.T) {
 	}
 
 	d, st := newDeps()
-	d.ReviewedPlan = "sha256:" + strings.Repeat("0", 64)
+	d.ReviewedPlan = "sha384:" + strings.Repeat("0", 96)
 	if _, _, err := rehashStoredHashes(context.Background(), d, false); !errors.Is(err, ErrSignStoredRowsPlanChanged) {
 		t.Fatalf("mismatched digest: err = %v, want ErrSignStoredRowsPlanChanged", err)
 	}

@@ -43,7 +43,7 @@ Then print the plan digest the reviewed dry run ended with:
 
   grep -E '^dry-run: plan digest ' dry-run.log
 
-and run the reviewed plan with the same values file, passing the `sha256:`
+and run the reviewed plan with the same values file, passing the `sha384:`
 value from that line:
 
   helm upgrade {{ .Release.Name }} <chart> -f <values> --set replicaCount=0 \

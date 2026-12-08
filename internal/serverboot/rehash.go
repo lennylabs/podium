@@ -33,6 +33,7 @@ type keyedSigner interface {
 	VerifiedStoredKeyID(ctx context.Context, contentHash, contentDigest, signature string) (string, error)
 	SignStored(ctx context.Context, contentHash, contentDigest string) (string, error)
 	HasAlgorithm(alg sign.Algorithm) bool
+	SigningAlgorithm() sign.Algorithm
 	CurrentKeyID() string
 	VerifyKeyIDs() []string
 }
@@ -315,9 +316,11 @@ func (p *rehashPlanner) classify(ctx context.Context, rec store.ManifestRecord) 
 		row.class, row.note, row.unread = fail.class, fail.note, fail.unread
 		return row
 	}
+	// The plan digest frames the content digest of every row whose bytes
+	// were read, a row whose envelope fails included (§13.4).
+	_, row.newDigest = version.CanonicalDigests(rec.Frontmatter, rec.SkillRaw, resources)
 	if verifyErr != nil && p.deps.Signer.HasAlgorithm(sign.AlgorithmMLDSA87) {
-		_, digest := version.CanonicalDigests(rec.Frontmatter, rec.SkillRaw, resources)
-		row.signedBy, verifyErr = p.deps.Signer.VerifiedStoredKeyID(ctx, rec.ContentHash, digest, rec.Signature)
+		row.signedBy, verifyErr = p.deps.Signer.VerifiedStoredKeyID(ctx, rec.ContentHash, row.newDigest, rec.Signature)
 	}
 
 	// The envelope is the only evidence that the stored bytes are the bytes

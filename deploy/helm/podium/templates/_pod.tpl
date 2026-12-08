@@ -54,8 +54,11 @@ Spec: §13.4
 {{- if and $migrating (eq (toString .Values.migration.previousImage) (include "podium.image" .)) }}
 {{- fail (printf "migration.mode=%s renders the migrate Job on %s, the image migration.previousImage names as the one the store's previous registry ran; set image.repository and image.tag to this release's image" $mode (include "podium.image" .)) }}
 {{- end }}
-{{- if and (eq $mode "run") (not (regexMatch "^sha256:[0-9a-f]{64}$" (toString .Values.migration.planDigest))) }}
-{{- fail "migration.mode=run requires migration.planDigest, the `sha256:` value on the `dry-run: plan digest` line that ends the reviewed dry run's log; run the migration.mode=dry-run step first and review its log" }}
+{{- if and (eq $mode "run") (regexMatch "^sha256:[0-9a-f]{64}$" (toString .Values.migration.planDigest)) }}
+{{- fail "migration.planDigest holds the `sha256:` form that a dry run of an earlier release prints; run the migration.mode=dry-run step with this release's image, review its log, and set migration.planDigest to the `sha384:` value on its `dry-run: plan digest` line" }}
+{{- end }}
+{{- if and (eq $mode "run") (not (regexMatch "^sha384:[0-9a-f]{96}$" (toString .Values.migration.planDigest))) }}
+{{- fail "migration.mode=run requires migration.planDigest, the `sha384:` value on the `dry-run: plan digest` line that ends the reviewed dry run's log; run the migration.mode=dry-run step first and review its log" }}
 {{- end }}
 {{- if not (include "podium.isWholeBetween" (list .Values.shutdown.drainDelaySeconds 0 3600)) }}
 {{- fail (printf "shutdown.drainDelaySeconds is %v; it takes a whole number of seconds from 0 to 3600" .Values.shutdown.drainDelaySeconds) }}

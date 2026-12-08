@@ -30,7 +30,7 @@ func TestSignStoredRows_RefusesAChangedPlan(t *testing.T) {
 	if dry.Exit != 0 {
 		t.Fatalf("dry run exit=%d\nstdout:\n%s\nstderr:\n%s", dry.Exit, dry.Stdout, dry.Stderr)
 	}
-	for _, want := range []string{" stored=sha256:", "dry-run: plan mode=", "dry-run: plan digest sha256:"} {
+	for _, want := range []string{" stored=sha256:", "dry-run: plan mode=", "dry-run: plan digest sha384:"} {
 		if !strings.Contains(dry.Stdout, want) {
 			t.Errorf("dry run lacks %q:\n%s", want, dry.Stdout)
 		}

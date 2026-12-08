@@ -1,7 +1,7 @@
 package serverboot
 
 import (
-	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/hex"
 	"fmt"
 	"io"
@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/lennylabs/podium/pkg/sign"
 	"github.com/lennylabs/podium/pkg/version"
 )
 
@@ -18,11 +19,19 @@ import (
 // version lets a later change to the covered values change every digest.
 //
 // Version 2 frames the layer of each row after its tenant, because a row is
-// keyed by its layer as well (§13.4 Key migrations).
-const planDigestTag = "podium/sign-stored-rows-plan/2"
+// keyed by its layer as well (§13.4 Key migrations). Version 3 is a SHA-384
+// digest and frames each row's content digest where the signing key is an
+// ML-DSA-87 key, which signs that digest (§4.7.9).
+const planDigestTag = "podium/sign-stored-rows-plan/3"
 
 // planDigestPattern is the only form --plan-digest accepts.
-var planDigestPattern = regexp.MustCompile("^sha256:[0-9a-f]{64}$")
+var planDigestPattern = regexp.MustCompile("^sha384:[0-9a-f]{96}$")
+
+// earlierPlanDigestPattern is the sha256: form that a dry run of an earlier
+// release reports. A run refuses it with its own message, because the value
+// is well formed for that release and the remedy is a new dry run rather
+// than a corrected value. Spec: §13.4.
+var earlierPlanDigestPattern = regexp.MustCompile("^sha256:[0-9a-f]{64}$")
 
 // planHeader is the plan-wide state a sign-stored-rows plan depends on beyond
 // its rows: whether the completion record is present, the --include-unsigned
@@ -38,6 +47,9 @@ type planHeader struct {
 	signingKey string
 	// verifyKeys are the verification-only key_ids in ascending byte order.
 	verifyKeys []string
+	// mldsa reports that the signing key is an ML-DSA-87 key, under which
+	// every covered row frames the content digest of its stored bytes.
+	mldsa bool
 }
 
 // newPlanHeader builds the header of a plan read under the completion-record
@@ -50,6 +62,7 @@ func newPlanHeader(applied bool, d rehashDeps) planHeader {
 		return h
 	}
 	h.signingKey = d.Signer.CurrentKeyID()
+	h.mldsa = d.Signer.SigningAlgorithm() == sign.AlgorithmMLDSA87
 	h.verifyKeys = slices.Clone(d.Signer.VerifyKeyIDs())
 	slices.Sort(h.verifyKeys)
 	return h
@@ -87,16 +100,19 @@ func canonicalPlan(plan []rehashRow) []rehashRow {
 
 // planDigest is the §13.4 plan digest over h and rows, which the caller passes
 // in canonical order, and the number of rows it covers. Each value is framed
-// with version.WriteFramed into one SHA-256 stream:
+// with version.WriteFramed into one SHA-384 stream:
 //
-//   - the tag podium/sign-stored-rows-plan/2;
+//   - the tag podium/sign-stored-rows-plan/3;
 //   - the mode, record-present or record-absent;
 //   - include-unsigned as strconv.FormatBool;
 //   - the signing key_id, empty with no signer;
 //   - the decimal count of verification-only key_ids, then each of them;
 //   - for each row not of class migrated: tenant ID, layer, artifact ID,
 //     version, stored content hash, class name, target hash (empty when
-//     none), sign as strconv.FormatBool, and the signature state.
+//     none), sign as strconv.FormatBool, the signature state, and the
+//     content digest of the stored bytes under an ML-DSA-87 signing key
+//     (empty under an Ed25519 key, with no signer, and for a row whose
+//     bytes were not read).
 //
 // Each row frames a fixed number of values, so the stream needs no row count.
 // A migrated row is excluded, because the run neither writes nor signs it and
@@ -104,7 +120,7 @@ func canonicalPlan(plan []rehashRow) []rehashRow {
 // Notes, signature bytes, and resource bodies are excluded. The golden test
 // TestPlanDigest_Golden pins these encodings. Spec: §13.4.
 func planDigest(h planHeader, rows []rehashRow) (string, int) {
-	sum := sha256.New()
+	sum := sha512.New384()
 	frame := func(v string) { version.WriteFramed(sum, []byte(v)) }
 	frame(planDigestTag)
 	frame(h.mode())
@@ -130,8 +146,20 @@ func planDigest(h planHeader, rows []rehashRow) (string, int) {
 		frame(row.newHash)
 		frame(strconv.FormatBool(row.writesSigned()))
 		frame(signatureState(row, signing))
+		frame(rowDigest(h, row))
 	}
-	return "sha256:" + hex.EncodeToString(sum.Sum(nil)), covered
+	return "sha384:" + hex.EncodeToString(sum.Sum(nil)), covered
+}
+
+// rowDigest is the content digest a row frames: the digest of its stored
+// bytes under an ML-DSA-87 signing key, so the reviewed plan pins the message
+// that key signs, and an empty value otherwise, so every row frames the same
+// number of values. Spec: §13.4.
+func rowDigest(h planHeader, row rehashRow) string {
+	if !h.mldsa {
+		return ""
+	}
+	return row.newDigest
 }
 
 // writesSigned reports whether the run signs the row: only an unmigrated row

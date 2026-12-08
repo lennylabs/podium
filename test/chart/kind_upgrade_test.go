@@ -718,7 +718,7 @@ func (k *cluster) dryRun(t *testing.T, values string) (log, notes, digest string
 }
 
 // planDigestLine matches the dry run's digest line.
-var planDigestLine = regexp.MustCompile(`(?m)^dry-run: plan digest (sha256:[0-9a-f]{64}) over (\d+) row\(s\)$`)
+var planDigestLine = regexp.MustCompile(`(?m)^dry-run: plan digest (sha384:[0-9a-f]{96}) over (\d+) row\(s\)$`)
 
 // dryRunRowClass matches a dry-run row line and captures its class token, so
 // a comparison reads the whole token wherever it sits on the line.
