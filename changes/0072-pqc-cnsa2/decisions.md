@@ -52,6 +52,9 @@ The first seven entries are design choices the agent applied while fixing review
 16. Whether to ship the T1.6 P-384 acceptance, T1.18, and the refusal of Ed25519 signatures over `sha384:` values in a 0.8.x patch release if the curve report is confirmed.
     - Options: (a) yes, if confirmed; (b) no, 0.9.0 only.
     - Recommendation: (a).
+17. How a release that implements record version 4 reads a lock whose `delivery_record` holds 4, which no release writes (raised while building 0072.S2).
+    - Options: (a) a floor N from 3 to the highest implemented version refuses every record below N, and a value above it is refused as unsupported; (b) a value from 3 to the implemented version reads as the version 3 floor; (c) keep the 0.8.0 rule that refuses every value above 3, which contradicts the 0.8.0 text naming the implemented version once a client implements 4.
+    - Recommendation: (a), applied on the branch.
 
 ## Decisions
 

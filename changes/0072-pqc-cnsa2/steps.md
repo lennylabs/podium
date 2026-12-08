@@ -17,7 +17,7 @@
 The verifier half of T1.4 in Go, which is additive: key carriers read ML-DSA-87 public keys by their length (D1), a verifier tries each trusted key under its own algorithm with the D1 context strings, stored-row admission and `sign-stored-rows` verify an ML-DSA-87 envelope over the row's `content_digest` and an Ed25519 envelope over `content_hash` (D4), and `podium verify <artifact> --signature` applies the same rule. No Podium binary signs with ML-DSA-87 in this step: a registry signing key or anchor key that is ML-DSA-87 is refused at start until 0072.S2 and 0072.S4 define what it signs. Specification: §4.7.9 (key carriers, the algorithm from the key, the context strings) and §13.4 (the stored-row digest by key).
 
 ### 0072.S2 ML-DSA-87 signing and delivery record version 4
-- status: Planned
+- status: Building
 - lanes: [specification, code, documentation]
 - depends-on: [0072.S1]
 - closes: []
