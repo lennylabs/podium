@@ -20,7 +20,7 @@ changes/
     2026-12-20-0072-example-change/
 ```
 
-A change folder is named `<number>-<slug>`. Numbers continue from the last proposal under `proposals/`, so the first change is 0072, and numbers are never reused. A change moves to `archive/` with a date prefix when its status becomes `Implemented` or `Cancelled`.
+A change folder is named `<number>-<slug>`. A new change takes the next number after the highest number under `changes/`, its archive included, and `proposals/`, so the first change is 0072, and numbers are never reused. A change moves to `archive/` with a date prefix when its status becomes `Implemented` or `Cancelled`.
 
 `proposals/` holds the proposals written before this folder existed. They stay as written, and a later change that revisits one cites it as "proposal NNNN".
 
@@ -32,7 +32,7 @@ The template fixes the order of the sections of `change.md`, and a change keeps 
 
 | Section | Holds | Small change |
 | :-- | :-- | :-- |
-| Status line | Status, revision, date, and the programs the change belongs to, and nothing else. What a revision changed goes in `review-history.md`. | Yes |
+| Status line | Status, revision, date, and the programs the change belongs to, and nothing else, in the form ``Status: `Draft`, revision 1, 2026-12-08. Programs: 1.0.`` What a revision changed goes in `review-history.md`. | Yes |
 | Problem | What is wrong or missing, with evidence from the tree | Yes |
 | Scope | What the change covers and what it leaves out | When it is not obvious |
 | Terms | Every term the change uses, defined or glossed with a link | When it adds terms |
@@ -78,7 +78,7 @@ The read path applies the new rule, ...
 ```
 
 - `status` is `Planned`, `Building`, `Landed`, or `Cancelled`.
-- `lanes` lists the kinds of edit the step makes, in the order they land: `specification`, `code`, and `documentation`.
+- `lanes` lists the kinds of edit the step makes, in the order they land: `specification`, `code`, and `documentation`. The `code` lane carries the code, its tests, and the manual-validation scenarios the step adds or changes.
 - `depends-on` lists steps of any change that must land first. A reason for an edge, when it is not obvious, goes in the description. Steps that land together share a branch. When only part of the step waits, the entry carries `(part)`, such as `0072.S1 (part)`, and the description names the part: the rest of the step can land first, and the waiting part lands with or after the other step.
 - `closes` lists the GitHub issues the step closes, as `#<number>`. A step that closes part of an issue lists it with `(part)` and names the part in its description, and the issue closes when its last part lands.
 
@@ -105,10 +105,15 @@ Each step merges through a pull request under `.claude/rules/merging-pull-reques
 - the step or steps it builds;
 - each spec section the step added, modified, or retired;
 - the code and the tests of each, by package and test name, and the spec section each test cites;
+- for a fix, the output of each new test failing on `main`, as `.claude/rules/test-coverage.md` requires;
 - the documentation pages edited, with their readers, or the reason none needed an edit;
+- the manual-validation scenarios added or changed, or the reason none was needed, as `.claude/rules/manual-validation.md` requires;
 - the checks run on the head with their results;
 - the review outcome: the fixes made, the open decisions raised, and the issues filed;
-- every default the agent applied without asking the owner.
+- every default the agent applied without asking the owner;
+- a `Closes #<number>` line for each issue the step's `closes` lists, except an issue the step closes only in part.
+
+The last commit of the pull request sets each step it builds to `Landed`, sets the change to `Implemented` and archives it when the step is the change's last, and regenerates the board. That commit reaches `main` only when the pull request merges, so the records on `main` say a step has landed exactly when it has.
 
 ## `review-history.md`
 
@@ -137,7 +142,7 @@ current: M1
 ---
 ```
 
-`BOARD.md` is generated from the steps and the programs and is never edited by hand. For each milestone it lists the steps ready to start (every dependency landed and no open decision touching them), the steps building, and the blocked steps with what blocks them, and it lists the open decisions by change.
+`BOARD.md` is generated from the steps and the programs and is never edited by hand. For each milestone it lists the steps ready to start (every dependency landed or cancelled, and no open decision touching them), the steps building, and the blocked steps with what blocks them, and it lists the number of open decisions of each change.
 
 ## Workflow
 
@@ -147,7 +152,7 @@ A change moves through these activities. Their order is typical rather than fixe
 2. **Decide.** The owner settles the open decisions, steering the design through as many rounds as it takes.
 3. **Build.** On one branch, edit the specification, then the code and the tests, then the documentation each reader needs, until the checks and the tests pass. A choice that neither the specification nor the Decisions section settles becomes an open decision, and the work on other items continues.
 4. **Review.** Check the result, confirm or refute each finding, fix what needs no decision, and raise the rest as open decisions or issues.
-5. **Land.** Merge the step's pull request, close the issues it lists, and update the status. Archive the change after its last step, or when it is cancelled.
+5. **Land.** Merge the step's pull request, whose last commit records the step as landed, and confirm that the issues it lists are closed. A cancelled change is archived in a pull request of its own.
 
 ## Helpers
 
@@ -172,7 +177,7 @@ The helpers are skills under `.claude/skills/` that any of these activities can 
 | `python3 scripts/changes/changes.py status <number> <status>` | Set a change's status. It refuses a status the steps contradict, such as `Implemented` with a step open. |
 | `python3 scripts/changes/changes.py step <step> <status>` | Set a step's status: `Building` when work starts, `Landed` when its pull request merges, `Cancelled` when it is dropped. |
 | `python3 scripts/changes/changes.py archive <number>` | Move an `Implemented` or `Cancelled` change to `changes/archive/<date>-<folder>/` and rewrite every link into and out of it. |
-| `python3 scripts/changes/changes.py check` | Check every step entry: format, identifiers, dependencies, cycles, and statuses. |
+| `python3 scripts/changes/changes.py check` | Check every step entry: format, identifiers, dependencies, cycles, and statuses, and each change's status against its steps and its open decisions. |
 | `python3 scripts/changes/changes.py board` | Regenerate `changes/BOARD.md`. Run it after any status, dependency, or program edit, and commit it with that edit. |
 | `python3 scripts/changes/changes.py links` | List broken links under `changes/`. |
 

@@ -10,6 +10,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - **Stored tenant trust floors that break a floor rule fail closed**: a multi-tenant registry applied the trust floor of a tenant row as stored when the floor named an unknown or repeated required type, a signer entry with no issuer or with both owner members, or a Sigstore instance that `sigstore.instances` does not configure, such as an instance an operator removed after setting the floor. The registry now treats such a floor as a floor it cannot read, as it already treated a floor whose mode it cannot read. The ingest cycles of the tenant's layers fail before they write anything, and loads of their verified versions, layer registrations, trust updates, and `GET /v1/layers/trust_floor` answer `500 registry.unavailable`. A start stops with an error that names the tenant and the rule when any tenant that holds such a floor has a stored layer, because the start re-evaluates every stored layer of every tenant. To remove an instance that a tenant floor names, add the instance back, start the registry, repair the floor with `PATCH /v1/admin/tenants/{id}`, and then remove the instance. A start without `--layer-path` no longer reads the floor of the `default` tenant for bootstrap layers it does not have. See the [upgrade notes](docs/deployment/operations/upgrade-notes.md#stored-tenant-floors-that-break-a-floor-rule).
 
+### Documentation
+
+- **Change process for spec changes**: spec changes are recorded as change folders under `changes/` in place of proposals under `proposals/`, which stay as an archive. Each folder records a change's problem, decisions, steps, and reviews, and each step lands its spec edits, code, tests, and documentation through one pull request. See the [governance page](docs/about/governance.md#decision-making) and [`changes/README.md`](changes/README.md).
+
 ## [0.8.0] - 2026-12-07
 
 ### Added

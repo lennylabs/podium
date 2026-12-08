@@ -9,28 +9,28 @@ During the design and early build phases, a single maintainer has final decision
 The BDfN model transitions to a multi-maintainer steering committee when the project reaches **three or more regular contributors**, where "regular" means someone who has:
 
 - Landed substantive changes (not just typos or docs) in `main`,
-- Participated in architectural discussions or proposal reviews, and
+- Participated in architectural discussions or change reviews, and
 - Sustained that activity for at least three months.
 
 When the criteria are met, the maintainer will propose an initial committee, the committee will draft a charter (decision rules, voting, membership, rotation), and this file will be updated to reflect the new model.
 
 ## Decision-making
 
-Spec changes follow a proposal process. A proposal is a markdown file in [`proposals/`](proposals/) named `NNNN-<slug>.md`, where `NNNN` is the next free four-digit number. A proposal states the problem, the decisions that constrain the design and their rationale, and the changes it stages. Those changes are spec edits, code, tests, and documentation, or any combination of them. A proposal does not edit `spec/` itself.
+Spec changes follow a change process. A change is a folder under [`changes/`](changes/) named `NNNN-<slug>`, where `NNNN` is the next free four-digit number. The folder records the problem, the scope, the design, the open and settled decisions, the steps that build the change, and the history of its reviews. [`changes/README.md`](changes/README.md) defines the records.
 
-The proposal's `Status` bullet records its state, which normally moves through these stages:
+A change moves through these activities, repeating any of them as often as it needs:
 
-1. **Draft.** The proposal is written.
-2. **Verified.** Adversarial review rounds check the proposal against the spec and the code until a complete review pass finds no confirmed defect.
-3. **Approved.** A maintainer records sign-off by setting the status to `Approved`.
-4. **Applied to spec.** The staged spec edits land in `spec/`, are verified against the proposal, and are committed on their own before any code that depends on them. A proposal that stages no spec edit skips this stage.
-5. **Implemented.** The code, tests, and documentation are implemented against the updated spec.
+1. **Frame.** The change states the problem, the scope, and the open decisions, with evidence from the code and the spec.
+2. **Decide.** A maintainer settles each open decision, and the change records the answer and its date.
+3. **Build.** Each step lands on its own branch and pull request: the spec edits first, then the code and the tests, then the documentation.
+4. **Review.** A reviewer independent of the step checks the result before the pull request merges.
+5. **Land.** The step's pull request merges, and the change is archived under `changes/archive/` after its last step.
 
-A proposal that is not adopted is set to `Withdrawn`, with the reason in its status, and stays in `proposals/`. A proposal file normally lands on the same branch as its spec and implementation commits and merges to `main` through a pull request.
+An edit that changes no spec requirement, no defined value, and no behavior, such as a typo or a documentation page brought in line with the spec, lands as a plain pull request. The proposals under [`proposals/`](proposals/) record the process the project used before changes, and they stay as written.
 
-- **Proposals** are written as numbered files in [`proposals/`](proposals/). A problem can be raised first as an issue or a GitHub Discussion, and a proposal's `Issue` bullet links the issue when one exists.
+- **Changes** are written as numbered folders under [`changes/`](changes/). A problem can be raised first as an issue or a GitHub Discussion, and a change step lists the issues it closes.
 - **Discussion** happens in the open, and anyone can participate.
-- **Decisions** are recorded with their rationale in the proposal's Decisions section. The `Status` bullet records whether the proposal was approved, implemented, or withdrawn, and gives the reason for a withdrawal.
+- **Decisions** are recorded with the maintainer's answer and its date in the change's `decisions.md`, and the reasons for a cancelled change are recorded in its `review-history.md`.
 - After the steering committee is formed, consensus is the preferred mode, and simple-majority voting is the fallback.
 
 ## License and DCO
