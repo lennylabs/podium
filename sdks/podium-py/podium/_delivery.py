@@ -729,6 +729,9 @@ def _mldsa_runtime() -> tuple[Any, Any] | None:
         public.verify(signature, b"podium runtime check", CONTEXT_ARTIFACT)
     except InvalidSignature:
         return mldsa.MLDSA87PublicKey, InvalidSignature
+    # A signature that verifies under another context means the runtime
+    # ignores the context string, so it cannot keep the purposes apart. No
+    # released cryptography does this, so no test reaches this line.
     return None
 
 
