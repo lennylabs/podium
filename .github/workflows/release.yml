@@ -95,9 +95,18 @@ jobs:
       - working-directory: sdks/podium-py
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -e '.[verify]'
+          python -m pip install -e '.[verify]' 'cryptography>=48'
           python -m pip install pytest
           pytest
+      # cryptography 47 has no ML-DSA-87, so on it the ML-DSA-87 tests skip
+      # with their reason and the construction refusal runs against a real
+      # incapable runtime (§7.6.3). The steps above run them on cryptography
+      # 48 or later.
+      - name: delivery check on cryptography 47 (no ML-DSA-87)
+        working-directory: sdks/podium-py
+        run: |
+          python -m pip install 'cryptography==47.*'
+          pytest tests/test_mldsa.py tests/test_delivery_vectors.py tests/test_delivery_verification.py
 
   typescript:
     name: podium-ts
@@ -108,6 +117,26 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: '^22.22.2'
+          cache: npm
+          cache-dependency-path: sdks/podium-ts/package.json
+      - working-directory: sdks/podium-ts
+        run: |
+          npm install
+          npm test
+
+  # Node 22 has no Web Crypto ML-DSA-87, so the podium-ts job skips the
+  # ML-DSA-87 tests and exercises the construction refusal on a real
+  # incapable runtime. This job runs the same suite on a runtime that
+  # verifies ML-DSA-87 under a context string (§7.6.3).
+  typescript-mldsa:
+    name: podium-ts (Node 24, ML-DSA-87)
+    needs: validate-tag
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '^24.15.0'
           cache: npm
           cache-dependency-path: sdks/podium-ts/package.json
       - working-directory: sdks/podium-ts
@@ -207,7 +236,7 @@ jobs:
   # the resulting binary doesn't depend on a particular system libc
   # at runtime.
   build:
-    needs: [go, python, typescript, postgres, s3]
+    needs: [go, python, typescript, typescript-mldsa, postgres, s3]
     runs-on: ${{ matrix.os }}
     # The attestation step below is the step of this job that needs
     # id-token and attestations. No other job holds attestations: write;
@@ -438,7 +467,7 @@ jobs:
 
   # Collect every per-platform artifact and create the GitHub Release.
   release:
-    needs: [build, go, python, typescript, postgres, s3]
+    needs: [build, go, python, typescript, typescript-mldsa, postgres, s3]
     runs-on: ubuntu-latest
     permissions:
       contents: write   # create the GitHub Release
@@ -490,7 +519,7 @@ jobs:
   # repository + this workflow file + the publish-py job. No API token
   # is stored as a secret.
   publish-py:
-    needs: [go, python, typescript, postgres, s3]
+    needs: [go, python, typescript, typescript-mldsa, postgres, s3]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -520,7 +549,7 @@ jobs:
   # lennylabs/podium and this workflow file, release.yml; OPERATIONS.md has
   # the setup.
   publish-ts:
-    needs: [go, python, typescript, postgres, s3]
+    needs: [go, python, typescript, typescript-mldsa, postgres, s3]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -584,7 +613,7 @@ jobs:
   # Build + push multi-arch container images for podium-server.
   # Requires a Dockerfile at repo root.
   container:
-    needs: [go, python, typescript, postgres, s3]
+    needs: [go, python, typescript, typescript-mldsa, postgres, s3]
     runs-on: ubuntu-latest
     permissions:
       contents: read

@@ -103,13 +103,14 @@ The patch branch carries the embedded Sigstore trusted root of the old tag, and 
 
 A push of `vX.Y.Z` triggers the release workflow. A `validate-tag` job runs first and rejects tags whose commit is not reachable from `main` or any `release/*` branch — a safety net that prevents publishing from a feature branch or stale fork.
 
-Once that gate passes, five test jobs run in parallel and every publish job lists all five in `needs:`, so a single failure blocks every artifact:
+Once that gate passes, the test jobs run in parallel and every publish job lists all of them in `needs:`, so a single failure blocks every artifact:
 
 | Job | Covers |
 |:--|:--|
 | `go` | Full Go suite: `make lint`, `make speccov-drift`, `make matrix-audit`, `make test`, `make coverage-budget`. It first runs `go run ./tools/sigstoreroot -check`, which fails when the embedded public-good Sigstore trusted root differs from the current target of the Sigstore TUF repository. |
-| `python` | `pytest` against `sdks/podium-py`. |
-| `typescript` | `vitest` against `sdks/podium-ts`. |
+| `python` | `pytest` against `sdks/podium-py` on `cryptography` 48 or later, which runs the ML-DSA-87 tests, then the delivery-check tests again on `cryptography` 47, which has no ML-DSA-87 and exercises the runtime refusal. |
+| `typescript` | `vitest` against `sdks/podium-ts` on Node 22, which has no ML-DSA-87: the ML-DSA-87 tests skip and the runtime refusal runs. |
+| `typescript-mldsa` | `vitest` against `sdks/podium-ts` on Node 24.15.0 or later, which runs the ML-DSA-87 tests. |
 | `postgres` | Live `pkg/store` and `pkg/vector` against a `pgvector/pgvector:pg16` service container. |
 | `s3` | Live `pkg/objectstore` against a MinIO service container. |
 
@@ -121,7 +122,7 @@ Once every test job passes, the workflow:
 4. Publishes `@lennylabs/podium-sdk` to npm with provenance.
 5. Builds and pushes multi-arch container images to `ghcr.io/lennylabs/podium-server`.
 
-The same five test jobs (minus the coverage budget and matrix audit, which are advisory) also run on `nightly.yml` against `main` at 03:00 UTC. A green nightly is the strongest signal that a release-from-`main` will succeed.
+The same test jobs (minus the coverage budget and matrix audit, which are advisory) also run on `nightly.yml` against `main` at 03:00 UTC. A green nightly is the strongest signal that a release-from-`main` will succeed.
 
 The workflow lives in `.github/workflows/release.yml`.
 
