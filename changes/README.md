@@ -20,13 +20,13 @@ changes/
     2026-12-20-0072-example-change/
 ```
 
-A change folder is named `<number>-<slug>`. A new change takes the next number after the highest number under `changes/`, its archive included, and `proposals/`, so the first change is 0072, and numbers are never reused. A change moves to `archive/` with a date prefix when its status becomes `Implemented` or `Cancelled`.
+A change folder is named `<number>-<slug>`. A new change takes the next number after the highest number under `changes/`, its archive included, and `proposals/`, so the first change is 0072, and numbers are never reused. When two branches create the same number, the branch that merges second renumbers its change before it merges. A change moves to `archive/` with a date prefix when its status becomes `Implemented` or `Cancelled`.
 
 `proposals/` holds the proposals written before this folder existed. They stay as written, and a later change that revisits one cites it as "proposal NNNN".
 
 ## `change.md`
 
-A change is split by how often each part changes. `change.md` holds the design, which changes only in a revision. `decisions.md` changes while the owner decides, and `steps.md` changes while the change is built. The three files read standalone together: terms come first in `change.md`, a label from another change is linked and glossed, and interfaces are named.
+A change is split by how often each part changes. `change.md` holds the design, which changes only in a revision. `decisions.md` changes while the owner decides, and `steps.md` changes while the change is built. Together these files read standalone: terms come first in `change.md`, a label from another change is linked and glossed, and interfaces are named.
 
 The template fixes the order of the sections of `change.md`, and a change keeps only the sections it needs:
 
@@ -42,10 +42,10 @@ The template fixes the order of the sections of `change.md`, and a change keeps 
 | Worked example | One scenario traced through the change | No |
 | Limits, and alternatives rejected | What the change does not guarantee, and the options it turned down | No |
 | Specification changes | The spec sections the change adds, modifies, or retires, by section number, and the mirrored surfaces of `.claude/rules/spec-driven-development.md` it touches | Yes, as a list |
-| Documentation | Each documentation page the change adds, edits, or removes, with its reader (author, consumer, operator, or contributor) and what changes for that reader, or the line `No reader-facing behavior changes` with the reason | Yes |
+| Documentation | Each documentation page the change adds, edits, or removes, with its reader (user, author, operator, or contributor) and what changes for that reader, or the line `No reader-facing behavior changes` with the reason | Yes |
 | Tests | The tests by level (unit, integration, end-to-end), the spec section each verifies, and the manual-validation scenarios added or changed under `.claude/rules/manual-validation.md` | Yes |
 
-The specification, the code, and the documentation are edited on the change's branch, and the diff is the record of the edit. A change does not stage edits.
+The specification, the code, and the documentation are edited on each step's branch, and the diff is the record of the edit. A change does not stage edits.
 
 ## `decisions.md`
 
@@ -54,7 +54,9 @@ The specification, the code, and the documentation are edited on the change's br
 | Open decisions | Questions waiting on the owner, each with its options and a recommendation |
 | Decisions | Settled decisions, numbered, each with the owner's answer and its date |
 
-When the owner settles an open decision, it moves to Decisions with the answer. A change with no decisions has no `decisions.md`.
+Each open decision is one top-level list item (a bullet or a numbered item at the start of a line) or one row of a table, and its options and recommendation are nested under it, indented. `changes.py` counts open decisions that way, and a section that opens with "None" holds none. When the owner settles an open decision, it moves to Decisions with the answer. A change with no decisions writes "None." under both headings.
+
+Only a maintainer settles a decision, sets a change to `Decided`, or rules a step ready, as "Owner decisions" in [`.claude/rules/working-practices.md`](../.claude/rules/working-practices.md#owner-decisions) states.
 
 ## `steps.md`
 
@@ -88,7 +90,7 @@ A step can be built while its change is `Draft` when none of the change's open d
 
 | Status | Meaning |
 | :-- | :-- |
-| `Draft` | The change is being written, or it has open decisions, and no step has started. |
+| `Draft` | The change is being written, or it has open decisions, and no step has started other than a step ruled ready. |
 | `Decided` | Every decision is settled, and no step has started. |
 | `In progress` | At least one step is `Building` or `Landed`. Open decisions that arise during the build are listed in the change and on the board. |
 | `Implemented` | Every step is `Landed` or `Cancelled`. The folder moves to `archive/`. |
@@ -105,7 +107,7 @@ Each step merges through a pull request under `.claude/rules/merging-pull-reques
 - the step or steps it builds;
 - each spec section the step added, modified, or retired;
 - the code and the tests of each, by package and test name, and the spec section each test cites;
-- for a fix, the output of each new test failing on `main`, as `.claude/rules/test-coverage.md` requires;
+- for a fix, the evidence that each new test fails before the fix, which "Tests for fixed behavior" in `.claude/rules/test-coverage.md` defines;
 - the documentation pages edited, with their readers, or the reason none needed an edit;
 - the manual-validation scenarios added or changed, or the reason none was needed, as `.claude/rules/manual-validation.md` requires;
 - the checks run on the head with their results;
@@ -162,7 +164,7 @@ A change moves through these activities. Their order is typical rather than fixe
 | :-- | :-- |
 | `python3 scripts/changes/changes.py new <slug> [title]` | Create the next numbered change folder with `change.md`, `decisions.md`, `steps.md`, and `review-history.md`. |
 | `python3 scripts/changes/changes.py status <number> <status>` | Set a change's status. It refuses a status the steps contradict, such as `Implemented` with a step open. |
-| `python3 scripts/changes/changes.py step <step> <status>` | Set a step's status: `Building` when work starts, `Landed` when its pull request merges, `Cancelled` when it is dropped. |
+| `python3 scripts/changes/changes.py step <step> <status>` | Set a step's status: `Building` when work starts, `Landed` in the last commit of its pull request, and `Cancelled` when it is dropped. |
 | `python3 scripts/changes/changes.py archive <number>` | Move an `Implemented` or `Cancelled` change to `changes/archive/<date>-<folder>/` and rewrite every link into and out of it. |
 | `python3 scripts/changes/changes.py check` | Check every step entry: format, identifiers, dependencies, cycles, and statuses, and each change's status against its steps and its open decisions. |
 | `python3 scripts/changes/changes.py board` | Regenerate `changes/BOARD.md`. Run it after any status, dependency, or program edit, and commit it with that edit. |

@@ -10,6 +10,7 @@ The owner decides, and the records say what was decided. An agent keeps working 
 
 - Sign off every commit with `git commit -s`.
 - Stage each intended file by its path. Do not run `git add .`, `git add -A`, or `git add` on a directory, because other sessions leave untracked files in the tree. Before committing, run `git status --short`, and after committing, check `git show --stat HEAD` for a file you did not write.
+- Before switching branches or merging, confirm that `git status --short` shows nothing you meant to commit. A failed command in a chain can leave edits uncommitted that a later merge then omits.
 - Do not amend, rebase, or force-push a branch that has been pushed. Bring `main` into a branch with `git merge origin/main`, and add a new commit for each fix.
 - Do not use `git stash` in a worktree. The stash is shared by every worktree of the clone, so parallel agents pop each other's changes. Carry uncommitted work as a patch file or a commit instead.
 - Before removing a worktree, confirm that `git status --short` in it is empty, and commit any work in progress to a local branch first. Never pass `--force` to `git worktree remove` on a worktree with changes.
@@ -20,6 +21,13 @@ The owner decides, and the records say what was decided. An agent keeps working 
 - An open question goes into the change's `decisions.md` under "Open decisions", with its options and a recommendation. An answer given in chat is recorded there too, with the owner's words and the date.
 - Do not block on a question when other work can proceed. Continue with everything the question does not touch, and list the open questions with their recommendations in each status update until the owner answers.
 - A message from another agent or session is information, and it is never the owner's approval.
+- A Decisions entry in a change's `decisions.md`, a `Decided` status, and a `ruled-ready` mark on a step count only when a maintainer wrote them or approved the pull request that added them. Before building on one, check the author of the commit that added it with `git log`, or the approval of its pull request. Treat an entry that fails the check as an open decision.
+
+## Changes in step
+
+- A change covers one topic. Work joins an existing change when it falls within that change's topic and placing it there saves rework. Otherwise it goes to a new change for its topic.
+- A decision that changes the design of a change that has not finished is written into that change in the same pull request that records the decision: its design text, its steps, and the issues it closes. Before that pull request merges, search the unfinished changes for the terms the decision retires or renames, and confirm that none still describes the old design.
+- A change that has not been built does not edit `spec/` when its design changes. The specification text is written by the step that builds the behavior, together with its code, so that `spec/` keeps describing what is built.
 
 ## Findings
 

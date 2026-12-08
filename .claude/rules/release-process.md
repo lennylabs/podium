@@ -86,7 +86,8 @@ A patch release branches from the released tag rather than from `main`, so unfin
 git checkout -b release/X.Y.x vX.Y.Z
 # land the fix, review the built-in client minimums and the rollback floor (step 3),
 # bump buildinfo.Version and Chart.yaml, add the CHANGELOG entry
-git commit -s -am "chore(release): prep vX.Y.Z+1"
+git add <the fix's files> internal/buildinfo/buildinfo.go deploy/helm/podium/Chart.yaml CHANGELOG.md
+git commit -s -m "chore(release): prep vX.Y.Z+1"
 git push origin release/X.Y.x
 # open the PR, merge it, then tag vX.Y.Z+1 from release/X.Y.x
 ```

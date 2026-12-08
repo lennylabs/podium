@@ -18,11 +18,11 @@ Change the spec first, through a change folder under `changes/`, then write the 
 
 1. **Frame.** The change states the problem, the scope, and the open decisions, with evidence from the tree.
 2. **Decide.** The owner settles the open decisions in the change's `decisions.md`.
-3. **Build.** Each step lands on its own branch and pull request: the specification edits first, then the code and the tests against the specification as edited, then the documentation.
+3. **Build.** Each step lands through a pull request, and small steps may share one: the specification edits first, then the code and the tests against the specification as edited, then the documentation.
 
 Never let code lead the spec. On a step's branch, the specification edit is committed before the code that depends on it, and `make coverage-gate` passes on the pull request's head after the code and the tests land.
 
-An edit that changes no spec requirement, no defined value, and no behavior, such as a typo, a gloss, a link, or a documentation page brought in line with the current specification, needs no change folder and lands as a plain pull request with the checks green.
+An edit that changes no spec requirement, no defined value, and no behavior needs no change folder, as "Edits that need no change" in [`changes/README.md`](../../changes/README.md#edits-that-need-no-change) states.
 
 When the change belongs to a program under `changes/programs/`, read the program's "Reading the program" section before working on it. It states how the program's changes are read together and how a conflict between them is raised.
 

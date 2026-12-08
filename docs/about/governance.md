@@ -28,13 +28,13 @@ When the criteria are met, the transition follows these steps:
 
 ## Decision-making
 
-Spec changes follow a change process. A change is a folder under [`changes/`](https://github.com/lennylabs/podium/tree/main/changes) named `NNNN-<slug>`, where `NNNN` is the next free four-digit number. The folder records the problem, the scope, the design, the open and settled decisions, the steps that build the change, and the history of its reviews. [`changes/README.md`](https://github.com/lennylabs/podium/blob/main/changes/README.md) defines the records.
+Spec changes follow a change process. A change is a folder under [`changes/`](https://github.com/lennylabs/podium/tree/main/changes) named `NNNN-<slug>`, where `NNNN` is the next four-digit number after the highest change or proposal number. The folder records the problem, the scope, the design, the open and settled decisions, the steps that build the change, and the history of its reviews. [`changes/README.md`](https://github.com/lennylabs/podium/blob/main/changes/README.md) defines the records.
 
 A change moves through these activities, repeating any of them as often as it needs:
 
 1. **Frame.** The change states the problem, the scope, and the open decisions, with evidence from the code and the spec.
 2. **Decide.** A maintainer settles each open decision, and the change records the answer and its date.
-3. **Build.** Each step lands on its own branch and pull request: the spec edits first, then the code and the tests, then the documentation.
+3. **Build.** Each step lands through a pull request, and small steps may share one: the spec edits first, then the code and the tests, then the documentation.
 4. **Review.** A reviewer independent of the step checks the result before the pull request merges.
 5. **Land.** The step's pull request merges, and the change is archived under `changes/archive/` after its last step.
 

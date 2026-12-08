@@ -74,7 +74,8 @@ func TestGovernanceDocs_DescribeChangeProcess(t *testing.T) {
 
 // Spec: §1.6 Project Model — GOVERNANCE.md directs contributors to the
 // changes/ directory and its README. The README must exist, and every
-// numbered entry directly under changes/ must be a NNNN-<slug> folder.
+// folder directly under changes/ other than archive/ and programs/ must be a
+// NNNN-<slug> change folder.
 func TestGovernanceDocs_ChangesDirectoryExists(t *testing.T) {
 	t.Parallel()
 
