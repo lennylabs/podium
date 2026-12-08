@@ -252,9 +252,12 @@ def _bind_numbers(served: str, want: tuple[int, ...]) -> None:
         raise refuse("the served version does not meet the pin")
 
 
-# The record versions of §4.7.10, as ``_delivery`` reads them.
+# The record versions of §4.7.10, as ``_delivery`` reads them. Version 3 and
+# version 4 frame the serving layer, and every rule that names a version 3
+# record applies to version 4.
 _RECORD_V2 = 2
 _RECORD_V3 = 3
+_RECORDS_WITH_LAYER = (3, 4)
 
 
 def bind_request(
@@ -268,8 +271,8 @@ def bind_request(
 
     The served ID equals the requested ID byte for byte, the served version or
     content hash meets the pin as the registry's own pin rule reads it, the
-    record is of version 3 where the request names a ``layer`` or the client
-    requires layer verification, and the layer a version 3 record frames
+    record is of version 3 or 4 where the request names a ``layer`` or the
+    client requires layer verification, and the layer such a record frames
     equals a ``layer`` the request names. A failure raises
     ``materialize.request_mismatch`` with the constraint ``id``, ``version``,
     ``content_hash``, ``delivery_record``, or ``layer``.
@@ -311,7 +314,7 @@ def _bind_layer(record: Mapping[str, Any], layer: str, require_layer_verificatio
 
     Spec: §4.7.10 (Record version negotiation), §4.7.11 (Request binding)
     """
-    if (layer or require_layer_verification) and record.get("record_version") != _RECORD_V3:
+    if (layer or require_layer_verification) and record.get("record_version") not in _RECORDS_WITH_LAYER:
         failure = fail(
             CODE_REQUEST_MISMATCH,
             C_DELIVERY_RECORD,

@@ -27,10 +27,13 @@ classifiers = [
 # 6.0.3.
 dependencies = ["PyYAML>=6.0.1,<7"]
 
-# The client verifies delivery signatures (§4.7.9, §7.6.3) with an Ed25519
-# primitive the standard library lacks. A client that resolves the always
-# policy imports it and refuses construction without it; a client under
-# never needs only hashlib.
+# The client verifies delivery signatures (§4.7.9, §7.6.3) with the Ed25519
+# and ML-DSA-87 primitives the standard library lacks. A client that resolves
+# the always policy imports them and refuses construction without them; a
+# client under never needs only hashlib. The floor stays at 42 so that an
+# Ed25519 key set keeps working on older releases; ML-DSA-87 needs
+# cryptography 48 or later built against OpenSSL 3.5 or later, which the
+# client checks at construction when its key set holds an ML-DSA-87 key.
 #
 # The author attestation check (§4.7.11, §7.6.3) verifies certificate bundles
 # with the Sigstore project's Python library, which verifies the chain, the
@@ -78,4 +81,6 @@ fallback_version = "0.0.0"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-q"
+# -rs lists each skipped test with its reason, so a lane whose cryptography
+# lacks ML-DSA-87 names the tests it skipped and why (§7.6.3).
+addopts = "-q -rs"

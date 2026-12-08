@@ -95,7 +95,7 @@ class ClientVersionUnsupported(RegistryError):
 # the highest version this release implements, that version, and the highest
 # version a consumer reports as one it does not implement.
 CODE_RECORD_VERSION_UNSUPPORTED = "materialize.record_version_unsupported"
-RECORD_VERSION_IMPLEMENTED = 3
+RECORD_VERSION_IMPLEMENTED = 4
 RECORD_VERSION_MAX = 2147483647
 
 

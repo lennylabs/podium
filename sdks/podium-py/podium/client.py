@@ -351,8 +351,8 @@ class LoadedArtifact:
     # requirement lists, set when the attestation check ran and met one.
     package_digest: str = ""
     # spec: §4.6 (Same-ID copies), §4.7.10, §7.2 — the serving layer and the
-    # delivery record version of the response. A version 3 record frames the
-    # layer, so the delivery check attests it; a version 2 record attests no
+    # delivery record version of the response. A version 3 or version 4 record
+    # frames the layer, so the delivery check attests it; a version 2 record attests no
     # layer, and the layer is then the unattested §7.2 member. A §6.4
     # workspace-overlay load carries the layer ``overlay`` (§6.4 Overlay layer
     # label), whatever the overlay directory is called, and the version 0.
@@ -690,13 +690,13 @@ def _batch_result_from(
 def served_layer(served: _delivery.Served) -> str:
     """Return the serving layer of a verified response or entry.
 
-    A version 3 record frames the layer. A version 2 record attests none, so
+    A version 3 or version 4 record frames the layer. A version 2 record attests none, so
     the layer is the §7.2 ``layer`` member, returned unattested, and empty
     when the member is absent or not a string.
 
     Spec: §4.7.10, §7.2 (Other response members)
     """
-    if served.record.get("record_version") == _delivery.RECORD_V3:
+    if _delivery.frames_layer(served.record.get("record_version")):
         return served.record.get("layer") or ""
     member = served.members.get("layer")
     return member if isinstance(member, str) else ""
@@ -954,9 +954,12 @@ class Client:
     ``PODIUM_SIGNATURE_VERIFY_KEY`` key list) configure the delivery check.
     The constructor resolves the policy and key set once, before any registry
     request, and exposes the policy as ``verify_signatures``. An invalid policy
-    value raises ``ValueError``; ``always`` with no usable key, or without the
-    ``podium-sdk[verify]`` extra, raises ``RegistryError`` with
-    ``config.signature_provider_unavailable``.
+    value raises ``ValueError``; ``always`` with no usable key, without the
+    ``podium-sdk[verify]`` extra, or with an ML-DSA-87 key on a runtime whose
+    ``cryptography`` does not verify ML-DSA-87 under a context string
+    (``cryptography`` 48 or later with OpenSSL 3.5 or later), raises
+    ``RegistryError`` with ``config.signature_provider_unavailable``. A key is
+    an Ed25519 key or an ML-DSA-87 key, told apart by its length.
 
     ``require_layer_verification`` (a ``bool``) is the §4.7.10 layer
     verification setting. It resolves before the delivery policy from the
@@ -1811,8 +1814,8 @@ class Client:
 
         ``layer`` names the layer of the copy to load (§4.6 Same-ID copies);
         an empty value loads the copy of the caller's serving layer. A load
-        that names a layer requires a version 3 delivery record that frames
-        that layer, and refuses any other record with
+        that names a layer requires a version 3 or version 4 delivery record
+        that frames that layer, and refuses any other record with
         ``materialize.request_mismatch``.
 
         Spec: §4.7.10, §4.7.11 (Request binding), §7.2, §7.6

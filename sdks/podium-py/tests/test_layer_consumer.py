@@ -59,12 +59,13 @@ def _header(stub, name: str) -> str | None:
 
 # Spec: §7.2 (Load request, Delivery record version), §7.6 — a load that
 # names a layer sends it in the layer parameter, every load asks for version
-# 3, and the result reports the attested serving layer.
-def test_load_names_the_layer_and_asks_for_version_3(stub_server):
+# 4, the highest version the client implements, and the result reports the
+# attested serving layer.
+def test_load_names_the_layer_and_asks_for_version_4(stub_server):
     stub_server.next_response = _v3("acme.legal_2")
     art = _client(stub_server).load_artifact("finance/ap/pay-invoice", layer="acme.legal_2")
     assert _query(stub_server)["layer"] == ["acme.legal_2"]
-    assert _header(stub_server, "X-Podium-Delivery-Record") == "3"
+    assert _header(stub_server, "X-Podium-Delivery-Record") == "4"
     assert art.layer == "acme.legal_2"
     assert art.delivery_record == 3
 
@@ -74,7 +75,7 @@ def test_load_without_a_layer_sends_none(stub_server):
     stub_server.next_response = _v3("org-defaults")
     art = _client(stub_server).load_artifact("finance/ap/pay-invoice")
     assert "layer" not in _query(stub_server)
-    assert _header(stub_server, "X-Podium-Delivery-Record") == "3"
+    assert _header(stub_server, "X-Podium-Delivery-Record") == "4"
     assert art.layer == "org-defaults"
 
 
@@ -175,7 +176,7 @@ def test_false_setting_accepts_version_2(stub_server):
 
 
 # Spec: §7.6.2, §4.7.11 (Batch entries) — the batch body carries layer_pins
-# and delivery_record 3, and each entry is bound to the layer of its ID.
+# and delivery_record 4, and each entry is bound to the layer of its ID.
 # Matrix: §6.10 (materialize.request_mismatch)
 def test_batch_binds_each_entry_to_its_layer_pin(stub_server):
     stub_server.next_response = [
@@ -191,7 +192,7 @@ def test_batch_binds_each_entry_to_its_layer_pin(stub_server):
     out = _client(stub_server).load_artifacts(["a", "b", "c", "d"], layer_pins=pins)
     body = json.loads(stub_server.last_body)
     assert body["layer_pins"] == {"b": "team-finance", "c": "team-finance", "d": "team-finance"}
-    assert body["delivery_record"] == 3
+    assert body["delivery_record"] == 4
     assert [r.status for r in out] == ["ok", "ok", "error", "error"]
     assert out[1].layer == "team-finance" and out[1].delivery_record == 3
     assert out[2].error.details["constraint"] == "delivery_record"
