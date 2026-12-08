@@ -134,3 +134,88 @@ func TestDeliveryCheck_VerifyHashBeforeSignatureUnderAlways(t *testing.T) {
 		t.Fatalf("Verify = %v, want materialize.content_hash_mismatch", err)
 	}
 }
+
+// v34Fixture returns a version 3 record signed by an Ed25519 key and the same
+// record as version 4 signed by an ML-DSA-87 key under the delivery context,
+// with both keys.
+func v34Fixture(t *testing.T) (v3, v4 version.DeliveryRecord, sig3, sig4 string, ed, ml sign.PrivateKey) {
+	t.Helper()
+	ed, ml = genEd25519(t), genMLDSA(t)
+	v3 = version.DeliveryRecord{
+		RecordVersion: version.DeliveryRecordV3, ID: "team/a", Layer: "team", Version: "1.0.0", Type: "skill",
+		ContentHash: "sha256:00", ContentDigest: "sha384:00", ArtifactRevision: "2025-01-01T00:00:00.000000Z",
+		SkillRaw: "---\nname: a\n---\nbody\n", ManifestBody: "body\n",
+	}
+	v4 = v3
+	v4.RecordVersion = version.DeliveryRecordV4
+	var err error
+	if sig3, err = (sign.RegistryManagedKey{PrivateKey: ed, Context: sign.ContextDelivery}).Sign(context.Background(), version.DeliveryHash(v3)); err != nil {
+		t.Fatal(err)
+	}
+	if sig4, err = (sign.RegistryManagedKey{PrivateKey: ml, Context: sign.ContextDelivery}).Sign(context.Background(), version.DeliveryHash(v4)); err != nil {
+		t.Fatal(err)
+	}
+	return v3, v4, sig3, sig4, ed, ml
+}
+
+// Spec: §4.7.10 (Delivery signature envelope, Record version changes) — a
+// version 4 delivery signature verifies only under the ML-DSA-87 keys of the
+// set and a version 3 signature only under its Ed25519 keys, and a consumer
+// whose set holds no key of the record's algorithm refuses it with
+// materialize.signature_invalid; a version 3 record whose envelope carries an
+// ML-DSA-87 signature over the same hash is refused as well.
+func TestDeliveryCheck_VerifyByRecordVersion(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	v3, v4, sig3, sig4, ed, ml := v34Fixture(t)
+	both := sign.RegistryManagedKey{Trusted: []sign.PublicKey{ed.Public(), ml.Public()}, Context: sign.ContextDelivery}
+	edOnly := sign.RegistryManagedKey{Trusted: []sign.PublicKey{ed.Public()}, Context: sign.ContextDelivery}
+	mlOnly := sign.RegistryManagedKey{Trusted: []sign.PublicKey{ml.Public()}, Context: sign.ContextDelivery}
+	// An ML-DSA-87 signature over the version 3 hash, which the ML-DSA-87 key
+	// of the set would verify were the version 3 envelope not Ed25519-only.
+	mlOverV3, err := (sign.RegistryManagedKey{PrivateKey: ml, Context: sign.ContextDelivery}).Sign(ctx, version.DeliveryHash(v3))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name     string
+		verifier sign.Provider
+		rec      version.DeliveryRecord
+		sig      string
+		wantErr  string
+	}{
+		{"version 3 under both keys", both, v3, sig3, ""},
+		{"version 4 under both keys", both, v4, sig4, ""},
+		{"version 4 through a pointer", &both, v4, sig4, ""},
+		{"version 4 under the Ed25519 key alone", edOnly, v4, sig4, "holds no ml-dsa-87 key"},
+		{"version 3 under the ML-DSA-87 key alone", mlOnly, v3, sig3, "holds no ed25519 key"},
+		{"version 3 with an ML-DSA-87 envelope", both, v3, mlOverV3, "does not verify"},
+	}
+	for _, tc := range cases {
+		err := sign.DeliveryCheck{Policy: sign.PolicyAlways, Verifier: tc.verifier}.Verify(ctx, tc.rec, version.DeliveryHash(tc.rec), tc.sig)
+		if tc.wantErr == "" {
+			if err != nil {
+				t.Errorf("%s: %v", tc.name, err)
+			}
+			continue
+		}
+		if err == nil || !strings.HasPrefix(err.Error(), "materialize.signature_invalid: ") || !strings.Contains(err.Error(), tc.wantErr) || !errors.Is(err, sign.ErrSignatureInvalid) {
+			t.Errorf("%s: err = %v, want materialize.signature_invalid naming %q", tc.name, err, tc.wantErr)
+		}
+	}
+	// Spec: §4.7.9 — a missing signature under always stays signature_missing,
+	// and never verifies nothing, whatever key the set holds.
+	if err := (sign.DeliveryCheck{Policy: sign.PolicyAlways, Verifier: edOnly}).Verify(ctx, v4, version.DeliveryHash(v4), ""); err == nil || !strings.HasPrefix(err.Error(), "materialize.signature_missing: ") {
+		t.Errorf("missing version 4 signature = %v", err)
+	}
+	if err := (sign.DeliveryCheck{Policy: sign.PolicyNever, Verifier: edOnly}).Verify(ctx, v4, version.DeliveryHash(v4), sig4); err != nil {
+		t.Errorf("never = %v", err)
+	}
+	if got := sign.DeliveryAlgorithm(version.DeliveryRecordV2); got != sign.AlgorithmEd25519 {
+		t.Errorf("DeliveryAlgorithm(2) = %q", got)
+	}
+	// A provider other than the registry-managed key keeps its own answer.
+	if err := (sign.DeliveryCheck{Policy: sign.PolicyAlways, Verifier: sign.Noop{}}).Verify(ctx, v4, version.DeliveryHash(v4), sig4); err == nil || !strings.Contains(err.Error(), "noop provider does not verify") {
+		t.Errorf("noop verifier = %v", err)
+	}
+}

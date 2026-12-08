@@ -176,12 +176,13 @@ func BindRequest(req Request, rec version.DeliveryRecord) error {
 // Spec: §4.7.10 (Record version negotiation, Layer verification setting),
 // §4.7.11 (Request binding)
 func bindLayer(req Request, rec version.DeliveryRecord) error {
-	if req.RequiresRecordV3() && rec.RecordVersion != version.DeliveryRecordV3 {
+	if req.RequiresRecordV3() && !version.FramesLayer(rec.RecordVersion) {
 		return NewVersion2Failure("the registry served a version 2 delivery record, which attests no layer; a registry serves no version 3 record when it runs a release before 0.8.0 or when a party on the network path removed the request header")
 	}
-	// Only a version 3 record frames a layer. A version 2 record reaches
-	// here only for a request that names no layer or names it implicitly.
-	if rec.RecordVersion == version.DeliveryRecordV3 && req.Layer != "" && rec.Layer != req.Layer {
+	// Only a version 3 or version 4 record frames a layer. A version 2
+	// record reaches here only for a request that names no layer or names
+	// it implicitly.
+	if version.FramesLayer(rec.RecordVersion) && req.Layer != "" && rec.Layer != req.Layer {
 		return fail(CodeRequestMismatch, ConstraintLayer, "the served layer differs from the requested layer", nil)
 	}
 	return nil

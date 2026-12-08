@@ -12,6 +12,7 @@ import (
 
 	"github.com/lennylabs/podium/internal/testharness"
 	"github.com/lennylabs/podium/pkg/sync"
+	"github.com/lennylabs/podium/pkg/version"
 )
 
 // Spec: §7.6.1 — podium artifact show forwards --layer as the layer
@@ -140,8 +141,8 @@ func TestVerifyCmd_LayerVerification(t *testing.T) {
 			if code != c.want || !strings.Contains(stdout, c.stdout) {
 				t.Errorf("verify = %d, stdout %q; want %d and %q", code, stdout, c.want, c.stdout)
 			}
-			if hits.Load() != 1 || header.Load() != "3" {
-				t.Errorf("hits = %d, header = %v; want one request asking for version 3", hits.Load(), header.Load())
+			if hits.Load() != 1 || header.Load() != version.DeliveryRecordHeaderValue() {
+				t.Errorf("hits = %d, header = %v; want one request naming the highest implemented version", hits.Load(), header.Load())
 			}
 		})
 	}

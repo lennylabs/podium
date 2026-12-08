@@ -1841,7 +1841,7 @@ func layerRefOf(layerID string) string {
 //
 // Spec: §6.5 (Resolution cache, Content cache, Revision marks)
 func copyRefOf(resp loadArtifactResponse) string {
-	if resp.RecordVersion == version.DeliveryRecordV3 {
+	if version.FramesLayer(resp.RecordVersion) {
 		return version.EncodeLayerRef(resp.Layer)
 	}
 	return revmark.ReservedLayer
@@ -1901,7 +1901,7 @@ func applyServed(served version.Served) (loadArtifactResponse, error) {
 	// Spec: §4.7.10 — a version 3 record frames the layer, so its layer is
 	// the attested one; the layer member of a version 2 body lies outside
 	// the record and is read by exact name like the other members below.
-	if rec.RecordVersion == version.DeliveryRecordV3 {
+	if version.FramesLayer(rec.RecordVersion) {
 		resp.Layer = rec.Layer
 	} else if err := memberValue(served.Members, "layer", &resp.Layer); err != nil {
 		return loadArtifactResponse{}, err
@@ -2230,7 +2230,7 @@ func (s *mcpServer) refreshResolution(w *resolutionWrite, resp loadArtifactRespo
 //
 // Spec: §6.5 (Revision marks), §4.6 (Same-ID copies)
 func (s *mcpServer) logLayerChange(w *resolutionWrite, resp loadArtifactResponse, mark revmark.Key) {
-	if w.Layer != "" || resp.RecordVersion != version.DeliveryRecordV3 {
+	if w.Layer != "" || !version.FramesLayer(resp.RecordVersion) {
 		return
 	}
 	if previous, changed := s.resolutions.noteServingLayer(mark, resp.Layer); changed {
@@ -2275,7 +2275,7 @@ func (s *mcpServer) checkFreshness(resp loadArtifactResponse, scope, session str
 	// greatest value of every layer, the reserved key included.
 	var ref uint64
 	var hasRef bool
-	if resp.RecordVersion == version.DeliveryRecordV3 {
+	if version.FramesLayer(resp.RecordVersion) {
 		ref, hasRef = s.resolutions.Reference(s.markKey(scope, copyRefOf(resp), resp.ID), session)
 	} else {
 		ref, hasRef = s.resolutions.ReferenceAnyLayer(s.markKey(scope, revmark.ReservedLayer, resp.ID), session)
@@ -2648,7 +2648,7 @@ func deliveryRecordOf(resp loadArtifactResponse) version.DeliveryRecord {
 	}
 	// Spec: §4.7.10 — only a version 3 record frames the layer and the
 	// digests.
-	if resp.RecordVersion == version.DeliveryRecordV3 {
+	if version.FramesLayer(resp.RecordVersion) {
 		rec.Layer = resp.Layer
 		rec.ContentDigest = resp.ContentDigest
 		rec.ResourceDigests = version.ResourceDigests(resourcesAsBytes(resp.Resources), linkDigests)
@@ -3696,11 +3696,11 @@ var recordFileNames = []string{
 // by the names in recordFileNames.
 func recordFiles(id string, d deliveryFiles) map[string]string {
 	// A record that names no version is a version 2 record, and only a
-	// version 3 record frames a layer and a content digest the directory may
-	// keep.
+	// version 3 or version 4 record frames a layer and a content digest the
+	// directory may keep.
 	recordVersion, layer, contentDigest := version.DeliveryRecordV2, "", ""
-	if d.RecordVersion == version.DeliveryRecordV3 {
-		recordVersion, layer, contentDigest = version.DeliveryRecordV3, d.Layer, d.ContentDigest
+	if version.FramesLayer(d.RecordVersion) {
+		recordVersion, layer, contentDigest = d.RecordVersion, d.Layer, d.ContentDigest
 	}
 	return map[string]string{
 		"record_version":     strconv.Itoa(recordVersion),

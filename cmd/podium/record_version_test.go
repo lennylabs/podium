@@ -32,7 +32,7 @@ func laterReleaseVerifyStub(t *testing.T, signer func(string) string) *httptest.
 }
 
 // Spec: §4.7.9, §4.7.10 (Verification procedure step 2), §6.10 — podium
-// verify <artifact> refuses a record of version 4 with status 1: standard
+// verify <artifact> refuses a record of version 5 with status 1: standard
 // output states that the binding did not run because this client does not
 // implement the served version, and standard error carries
 // materialize.record_version_unsupported and the upgrade notice, for a bare
@@ -53,10 +53,10 @@ func TestVerifyCmd_LaterRecordVersion(t *testing.T) {
 				if code != 1 {
 					t.Errorf("exit = %d, want 1", code)
 				}
-				if !strings.Contains(stdout, "request binding: not run: the registry served delivery record version 4, which this client does not implement") {
+				if !strings.Contains(stdout, "request binding: not run: the registry served delivery record version 5, which this client does not implement") {
 					t.Errorf("stdout = %q", stdout)
 				}
-				if !strings.Contains(stderr, "verify failed: "+version.CodeRecordVersionUnsupported+": The registry served delivery record version 4") ||
+				if !strings.Contains(stderr, "verify failed: "+version.CodeRecordVersionUnsupported+": The registry served delivery record version 5") ||
 					strings.Contains(stderr, "content_hash_mismatch") {
 					t.Errorf("stderr = %q", stderr)
 				}
@@ -78,14 +78,14 @@ func verifyStub(t *testing.T, body string) *httptest.Server {
 
 // Spec: §4.7.9, §4.7.10 (Verification procedure step 2), §6.10 — podium
 // verify <artifact> reads delivery_record before any other member, so a
-// record of version 4 that omits content_hash, or carries it as a number,
+// record of version 5 that omits content_hash, or carries it as a number,
 // gets the upgrade notice rather than a decoding failure of the member.
 // Matrix: §6.10 (materialize.record_version_unsupported)
 func TestVerifyCmd_LaterRecordVersionReadsNoOtherMember(t *testing.T) {
 	writeRegistryKeyFile(t)
 	for name, body := range map[string]string{
-		"no content_hash":      `{"delivery_record":4,"id":"finance/pay","content_digest":"sha384:x","delivery_hash":"sha512:x"}`,
-		"numeric content_hash": `{"delivery_record":4,"id":"finance/pay","content_hash":5,"delivery_hash":"sha512:x"}`,
+		"no content_hash":      `{"delivery_record":5,"id":"finance/pay","content_digest":"sha384:x","delivery_hash":"sha512:x"}`,
+		"numeric content_hash": `{"delivery_record":5,"id":"finance/pay","content_hash":5,"delivery_hash":"sha512:x"}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			srv := verifyStub(t, body)
@@ -94,8 +94,8 @@ func TestVerifyCmd_LaterRecordVersionReadsNoOtherMember(t *testing.T) {
 			stderr := captureStderr(t, func() {
 				stdout = captureStdout(t, func() { code = verifyCmd([]string{"--registry", srv.URL, "finance/pay"}) })
 			})
-			if code != 1 || !strings.Contains(stdout, "request binding: not run: the registry served delivery record version 4") ||
-				!strings.Contains(stderr, "verify failed: "+version.CodeRecordVersionUnsupported+": The registry served delivery record version 4") {
+			if code != 1 || !strings.Contains(stdout, "request binding: not run: the registry served delivery record version 5") ||
+				!strings.Contains(stderr, "verify failed: "+version.CodeRecordVersionUnsupported+": The registry served delivery record version 5") {
 				t.Errorf("exit %d stdout %q stderr %q, want the record version refusal", code, stdout, stderr)
 			}
 		})

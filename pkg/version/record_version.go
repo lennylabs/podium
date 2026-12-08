@@ -10,7 +10,7 @@ import (
 // implements. A client names it when it selects a record version (§7.2), and
 // a served record of a higher version is refused with
 // CodeRecordVersionUnsupported.
-const DeliveryRecordImplemented = DeliveryRecordV3
+const DeliveryRecordImplemented = DeliveryRecordV4
 
 // DeliveryRecordHeaderValue is the X-Podium-Delivery-Record value every
 // load of this build sends: DeliveryRecordImplemented in decimal, so raising
@@ -120,6 +120,24 @@ func RequestedRecordVersionNumber(n float64) int {
 		return DeliveryRecordV2
 	}
 	return DeliveryRecordV3
+}
+
+// ServedRecordVersion returns the record version a registry serves to a
+// request whose X-Podium-Delivery-Record header or delivery_record member
+// selects requested (RequestedRecordVersion or RequestedRecordVersionNumber).
+// A registry that signs under an ML-DSA-87 key serves version 4 whatever the
+// request selects, because a version 3 record's delivery signature is an
+// Ed25519 signature that such a registry cannot make; every other registry,
+// one that holds no signing key included, serves what the request selects.
+// The registry's own key decides, so a party on the network path that
+// rewrites the request selects no other version from an ML-DSA-87 registry.
+//
+// Spec: §4.7.10 (Record version negotiation), §7.2 (Delivery record version)
+func ServedRecordVersion(requested int, signsWithMLDSA87 bool) int {
+	if signsWithMLDSA87 {
+		return DeliveryRecordV4
+	}
+	return requested
 }
 
 // canonicalDecimal reports whether s is a non-empty run of ASCII digits with

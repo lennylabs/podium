@@ -1019,7 +1019,7 @@ func membersOf(resp loadArtifactResponse) *entryMembers {
 	if len(resp.Attestations) > 0 {
 		m.Attestations = append(json.RawMessage(nil), resp.Attestations...)
 	}
-	if resp.RecordVersion != version.DeliveryRecordV3 {
+	if !version.FramesLayer(resp.RecordVersion) {
 		m.ServedLayer = resp.Layer
 	}
 	return m
@@ -1046,7 +1046,7 @@ func (s *mcpServer) cachedCopy(c cachedRef, id string) (*loadArtifactResponse, e
 	rec.ETag = m.ETag
 	rec.Overrides = m.Overrides
 	rec.Deprecated, rec.ReplacedBy, rec.DeprecationWarning = m.Deprecated, m.ReplacedBy, m.DeprecationWarning
-	if rec.RecordVersion != version.DeliveryRecordV3 {
+	if !version.FramesLayer(rec.RecordVersion) {
 		rec.Layer = m.ServedLayer
 	}
 	return rec, nil
@@ -1160,14 +1160,14 @@ func readDeliveryFiles(dir, id string) (deliveryFiles, error) {
 		return deliveryFiles{}, errors.New("delivery record carries no delivery hash")
 	}
 	recordVersion, err := strconv.Atoi(required["record_version"])
-	if err != nil || (recordVersion != version.DeliveryRecordV2 && recordVersion != version.DeliveryRecordV3) {
-		return deliveryFiles{}, fmt.Errorf("delivery record_version %q is not 2 or 3", required["record_version"])
+	if err != nil || (recordVersion != version.DeliveryRecordV2 && !version.FramesLayer(recordVersion)) {
+		return deliveryFiles{}, fmt.Errorf("delivery record_version %q is not 2, 3, or 4", required["record_version"])
 	}
 	// Spec: §6.5 — the layer file holds the layer a version 3 record
 	// frames; the layer member of a version 2 answer depends on the caller
 	// and is never read from the directory.
 	layer, contentDigest := "", ""
-	if recordVersion == version.DeliveryRecordV3 {
+	if version.FramesLayer(recordVersion) {
 		layer, contentDigest = required["layer"], required["content_digest"]
 		// Spec: §4.7.10, §6.5 — every version 3 record the registry serves
 		// carries a content digest. A record without one was cached by a
@@ -1175,7 +1175,7 @@ func readDeliveryFiles(dir, id string) (deliveryFiles, error) {
 		// would refuse it with materialize.content_hash_mismatch; a miss
 		// fetches the record again instead.
 		if contentDigest == "" {
-			return deliveryFiles{}, errors.New("version 3 delivery record carries no content digest")
+			return deliveryFiles{}, fmt.Errorf("version %d delivery record carries no content digest", recordVersion)
 		}
 	}
 	return deliveryFiles{

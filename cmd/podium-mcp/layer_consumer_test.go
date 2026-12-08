@@ -63,7 +63,7 @@ func (c *copyStub) answer(t *testing.T, r *http.Request) (loadArtifactResponse, 
 	if r.URL.Query().Get("layer") == "" && len(c.overrides) > 0 {
 		members["overrides"] = c.overrides
 	}
-	if !c.legacy && r.Header.Get(deliveryRecordHeader) == "3" {
+	if !c.legacy && version.RequestedRecordVersion(r.Header.Get(deliveryRecordHeader)) == version.DeliveryRecordV3 {
 		rec.RecordVersion, rec.Layer = version.DeliveryRecordV3, layer
 		rec.ContentDigest = stubContentDigest(rec)
 		if c.forceLayer != "" {
@@ -169,8 +169,8 @@ func TestLoadArtifact_LayerArgument(t *testing.T) {
 		t.Errorf("layer parameter = %q, want team-finance", got)
 	}
 	for _, r := range reqs {
-		if r.Header.Get(deliveryRecordHeader) != "3" {
-			t.Errorf("%s %s did not ask for a version 3 record", r.Method, r.URL)
+		if r.Header.Get(deliveryRecordHeader) != version.DeliveryRecordHeaderValue() {
+			t.Errorf("%s %s did not name the highest record version this build implements", r.Method, r.URL)
 		}
 		if r.URL.Query().Get("layer") == "" && r.URL.Query().Has("layer") {
 			t.Errorf("%s sent an empty layer parameter", r.URL)

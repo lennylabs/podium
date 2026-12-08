@@ -441,19 +441,37 @@ func WriteFramed(w io.Writer, v []byte) {
 
 // The §4.7.10 delivery record versions. A record of version 3 frames the
 // serving layer and the SHA-384 digests and is hashed with SHA-384, and a
-// record of version 2 frames neither and is hashed with SHA-256. A client
-// selects the version per request (§7.2 Delivery record version).
+// record of version 2 frames neither and is hashed with SHA-256. Version 4
+// holds the fields of version 3 and differs only in its tag and in the
+// envelope of its delivery signature, an ML-DSA-87 signature where version 3
+// carries an Ed25519 one. A client names the highest version it implements,
+// and the registry's signing key decides between 3 and 4 (§7.2 Delivery
+// record version).
 const (
 	DeliveryRecordV2 = 2
 	DeliveryRecordV3 = 3
+	DeliveryRecordV4 = 4
 )
 
-// deliveryRecordTagV2 and deliveryRecordTagV3 are the framed leading values of
-// the §4.7.10 delivery streams of each record version.
+// deliveryRecordTagV2, deliveryRecordTagV3, and deliveryRecordTagV4 are the
+// framed leading values of the §4.7.10 delivery streams of each record
+// version.
 const (
 	deliveryRecordTagV2 = "podium/delivery-record/2"
 	deliveryRecordTagV3 = "podium/delivery-record/3"
+	deliveryRecordTagV4 = "podium/delivery-record/4"
 )
+
+// FramesLayer reports whether a record of recordVersion frames the serving
+// layer, the content digest, and the resource content digests: version 3 and
+// version 4 do, and version 2 does not. Every rule that §4.7.10 states for a
+// version 3 record applies to version 4, so code that branches on the record
+// version tests this rather than equality with version 3.
+//
+// Spec: §4.7.10
+func FramesLayer(recordVersion int) bool {
+	return recordVersion == DeliveryRecordV3 || recordVersion == DeliveryRecordV4
+}
 
 // DeliveryRecord is the §4.7.10 delivery record: the values one load response
 // serves, as the registry composes them and as the consumer receives them.
@@ -462,9 +480,9 @@ const (
 // zero-length ARTIFACT.md.
 type DeliveryRecord struct {
 	// RecordVersion is the record version the response carries:
-	// DeliveryRecordV3 frames Layer, ContentDigest, and ResourceDigests, and
-	// every other value, the zero value included, is a version 2 record,
-	// which frames none of them.
+	// DeliveryRecordV3 and DeliveryRecordV4 frame Layer, ContentDigest, and
+	// ResourceDigests, and every other value, the zero value included, is a
+	// version 2 record, which frames none of them.
 	RecordVersion int
 	// ID is the canonical artifact ID the response carries.
 	ID string
@@ -551,7 +569,7 @@ type DeliveryRecord struct {
 //
 // Spec: §4.7.10
 func DeliveryHash(rec DeliveryRecord) string {
-	if rec.RecordVersion == DeliveryRecordV3 {
+	if FramesLayer(rec.RecordVersion) {
 		return deliveryHashV3(rec)
 	}
 	h := sha256.New()
@@ -570,13 +588,18 @@ func DeliveryHash(rec DeliveryRecord) string {
 	return "sha256:" + hex.EncodeToString(h.Sum(nil))
 }
 
-// deliveryHashV3 is DeliveryHash for a version 3 record. A path that only one
-// of the two resource maps names frames a zero-length value for the other, so
-// a consumer that dropped a digest cannot reproduce the registry's hash.
+// deliveryHashV3 is DeliveryHash for a version 3 or version 4 record, which
+// share one serialization under different tags. A path that only one of the
+// two resource maps names frames a zero-length value for the other, so a
+// consumer that dropped a digest cannot reproduce the registry's hash.
 func deliveryHashV3(rec DeliveryRecord) string {
+	tag := deliveryRecordTagV3
+	if rec.RecordVersion == DeliveryRecordV4 {
+		tag = deliveryRecordTagV4
+	}
 	h := sha512.New384()
 	for _, v := range []string{
-		deliveryRecordTagV3, rec.ID, rec.Layer,
+		tag, rec.ID, rec.Layer,
 		rec.Version, rec.Type, rec.ContentHash, rec.ContentDigest, rec.Sensitivity,
 		rec.ArtifactRevision,
 		rec.Frontmatter, rec.ManifestBody, rec.SkillRaw,

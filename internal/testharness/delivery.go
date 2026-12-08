@@ -27,7 +27,8 @@ import (
 // A stub that names no artifact_revision is served the epoch, the value the
 // registry serves for a version with no recorded ingest time, so every sealed
 // stub frames the revision it serves. A response whose delivery_record is the
-// number 3 is sealed as a version 3 record, which frames its layer member.
+// number 3 or 4 is sealed as a record of that version, which frames its
+// layer member.
 func SealDelivery(fields map[string]any) map[string]any {
 	if _, ok := fields["artifact_revision"]; !ok {
 		fields["artifact_revision"] = version.FormatArtifactRevision(time.Time{})
@@ -86,9 +87,9 @@ func deliveryRecordOf(fields map[string]any) version.DeliveryRecord {
 		Frontmatter: resp.Frontmatter, ManifestBody: resp.ManifestBody, SkillRaw: resp.SkillRaw,
 		Resources: map[string]string{},
 	}
-	v3 := resp.RecordVersion == version.DeliveryRecordV3
+	v3 := version.FramesLayer(resp.RecordVersion)
 	if v3 {
-		rec.RecordVersion, rec.Layer = version.DeliveryRecordV3, resp.Layer
+		rec.RecordVersion, rec.Layer = resp.RecordVersion, resp.Layer
 		rec.ContentDigest, rec.ResourceDigests = resp.ContentDigest, map[string]string{}
 	}
 	for path, body := range resp.Resources {

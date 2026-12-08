@@ -229,7 +229,7 @@ func (s *Server) handleBatchLoad(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := s.identity(r)
-	recordVersion := bodyRecordVersion(req.DeliveryRecord)
+	recordVersion := s.servedRecordVersion(bodyRecordVersion(req.DeliveryRecord))
 	admitted := admitPrefix(len(req.IDs), func() bool { return s.allowMaterialize(r.Context()) })
 	out := make([]BatchLoadEnvelope, 0, len(req.IDs))
 	for i, artifactID := range req.IDs {
@@ -349,7 +349,7 @@ func (s *Server) loadOneForBatch(ctx context.Context, id layer.Identity, artifac
 		Attestations:       res.Attestations,
 		AttestationOutcome: res.AttestationOutcome,
 	}
-	if item.recordVersion == version.DeliveryRecordV3 {
+	if version.FramesLayer(item.recordVersion) {
 		env.DeliveryRecord = item.recordVersion
 	}
 	// Spec: §7.6.2 (Delivery record) — only a version 3 entry serves the

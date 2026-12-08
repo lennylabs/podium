@@ -152,7 +152,17 @@ func NewFailure(code, constraint, detail string) *Failure {
 //
 // Spec: §4.7.11 (Request binding), §6.10, §7.5 (Record version floor)
 func NewVersion2Failure(detail string) *Failure {
+	return NewRecordFloorFailure(version.DeliveryRecordV2, version.DeliveryRecordV3, detail)
+}
+
+// NewRecordFloorFailure returns the materialize.request_mismatch Failure of a
+// record refused under a record version floor: the constraint
+// delivery_record with details.served holding the record's version and
+// details.required holding the floor, and detail as the message (§6.10).
+//
+// Spec: §6.10, §7.5 (Record version floor)
+func NewRecordFloorFailure(served, required int, detail string) *Failure {
 	f := fail(CodeRequestMismatch, ConstraintDeliveryRecord, detail, nil)
-	f.details = map[string]any{"served": version.DeliveryRecordV2, "required": version.DeliveryRecordV3}
+	f.details = map[string]any{"served": served, "required": required}
 	return f
 }

@@ -50,6 +50,16 @@ type vectorFile struct {
 	ManifestBody  []manifestVector `json:"manifest_body"`
 	VerifyKeyList []keySetVector   `json:"verify_key_list"`
 	KeyFile       []keySetVector   `json:"key_file"`
+	// The sections below hold the ML-DSA-87 and record version 4 cases
+	// (§4.7.9, §4.7.10). They are separate sections so a consumer that
+	// implements record version 3 alone keeps running the sections above.
+	MLDSASigningSeed   string                  `json:"mldsa_signing_seed_hex"`
+	MLDSAPublicKey     string                  `json:"mldsa_public_key"`
+	ResponsesV4        []responseVector        `json:"responses_v4"`
+	BatchV4            []batchVector           `json:"batch_v4"`
+	EnvelopeMLDSA      []contextEnvelopeVector `json:"envelope_mldsa"`
+	VerifyKeyListMLDSA []keySetVector          `json:"verify_key_list_mldsa"`
+	KeyFileMLDSA       []keySetVector          `json:"key_file_mldsa"`
 }
 
 // fileDescription is the description member of the generated file.
@@ -68,7 +78,7 @@ const fileDescription = "Cross-language vectors for the §4.7.10 delivery-record
 func TestDeliveryVectors_MatchGo(t *testing.T) {
 	t.Parallel()
 	file := vectorFile{
-		Description:   fileDescription,
+		Description:   fileDescription + mldsaDescription,
 		SigningSeed:   seedAHex,
 		PublicKey:     keyB64(publicKey(seedAHex)),
 		Responses:     responseVectors(t),
@@ -78,6 +88,14 @@ func TestDeliveryVectors_MatchGo(t *testing.T) {
 		ManifestBody:  manifestVectors(t),
 		VerifyKeyList: verifyKeyListVectors(t),
 		KeyFile:       keyFileVectors(t),
+
+		MLDSASigningSeed:   mldsaSeedHex,
+		MLDSAPublicKey:     b64(mldsaPublic(mldsaSeedHex)),
+		ResponsesV4:        responseVectorsV4(t),
+		BatchV4:            batchVectorsV4(t),
+		EnvelopeMLDSA:      mldsaEnvelopeVectors(t),
+		VerifyKeyListMLDSA: mldsaVerifyKeyListVectors(t),
+		KeyFileMLDSA:       mldsaKeyFileVectors(t),
 	}
 	if t.Failed() {
 		return

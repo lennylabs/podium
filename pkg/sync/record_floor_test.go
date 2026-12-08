@@ -358,16 +358,26 @@ func TestCheckRecordVersions(t *testing.T) {
 	t.Parallel()
 	v2 := materialRecord{ID: "a", recordVersion: 2}
 	v3 := materialRecord{ID: "b", recordVersion: 3}
+	v4 := materialRecord{ID: "d", recordVersion: 4}
 	fs := materialRecord{ID: "c"}
 	for _, c := range []struct {
 		records []materialRecord
-		floor   bool
+		floor   int
 		refused bool
 	}{
-		{[]materialRecord{v3, fs}, true, false},
-		{[]materialRecord{v2, fs}, false, false},
-		{[]materialRecord{v2}, true, true},
-		{[]materialRecord{v3, v2}, false, true},
+		{[]materialRecord{v3, fs}, 3, false},
+		{[]materialRecord{v2, fs}, 0, false},
+		{[]materialRecord{v2}, 3, true},
+		{[]materialRecord{v3, v2}, 0, true},
+		// Spec: §4.7.10 — a version 4 record counts as a version 3 one.
+		{[]materialRecord{v4, fs}, 3, false},
+		{[]materialRecord{v4, v2}, 0, true},
+		{[]materialRecord{v4, v3}, 0, false},
+		// Spec: §7.5 (Record version floor) — a floor of 4 refuses every
+		// record below version 4, and leaves a filesystem record alone.
+		{[]materialRecord{v4, fs}, 4, false},
+		{[]materialRecord{v4, v3}, 4, true},
+		{[]materialRecord{v2}, 4, true},
 	} {
 		err := checkRecordVersions(c.records, c.floor)
 		var f *attest.Failure

@@ -87,7 +87,7 @@ func rule(name string) version.DeliveryRecord {
 // version 3 record, its resource digest map each body's SHA-384 digest.
 func withInline(rec version.DeliveryRecord, bodies map[string]string) loadSpec {
 	rec.Resources = map[string]string{}
-	v3 := rec.RecordVersion == version.DeliveryRecordV3
+	v3 := version.FramesLayer(rec.RecordVersion)
 	if v3 {
 		rec.ResourceDigests = map[string]string{}
 	}
@@ -105,7 +105,7 @@ func withInline(rec version.DeliveryRecord, bodies map[string]string) loadSpec {
 // version 3 record, its resource digest map each link's content_digest.
 func withLinks(rec version.DeliveryRecord, links map[string]link) loadSpec {
 	rec.Resources = map[string]string{}
-	v3 := rec.RecordVersion == version.DeliveryRecordV3
+	v3 := version.FramesLayer(rec.RecordVersion)
 	if v3 {
 		rec.ResourceDigests = map[string]string{}
 	}
@@ -128,8 +128,8 @@ func (s loadSpec) object(t testing.TB) object {
 		set("content_hash", str(r.ContentHash)).
 		set("sensitivity", str(r.Sensitivity)).
 		set("artifact_revision", str(r.ArtifactRevision))
-	if r.RecordVersion == version.DeliveryRecordV3 {
-		o = o.set("delivery_record", "3")
+	if version.FramesLayer(r.RecordVersion) {
+		o = o.set("delivery_record", strconv.Itoa(r.RecordVersion))
 		if r.Layer != "" {
 			o = o.set("layer", str(r.Layer))
 		}
@@ -155,7 +155,7 @@ func (s loadSpec) object(t testing.TB) object {
 		o = o.set("manifest_body_url", s.manifest.object())
 	}
 	hash := version.DeliveryHash(r)
-	return o.set("delivery_hash", str(hash)).set("delivery_signature", str(signHash(t, hash)))
+	return o.set("delivery_hash", str(hash)).set("delivery_signature", str(signDelivery(t, r.RecordVersion, hash)))
 }
 
 // manifestMembers adds the manifest-document members. A body that carries
@@ -331,10 +331,10 @@ func refusalOutcome(t *testing.T, where string, err error, unsupported int) (str
 }
 
 // recordVersionOf returns the record version a verified record carries, 2
-// for every record that is not of version 3.
+// for every record that is not of version 3 or 4.
 func recordVersionOf(rec version.DeliveryRecord) int {
-	if rec.RecordVersion == version.DeliveryRecordV3 {
-		return version.DeliveryRecordV3
+	if version.FramesLayer(rec.RecordVersion) {
+		return rec.RecordVersion
 	}
 	return version.DeliveryRecordV2
 }

@@ -47,7 +47,7 @@ func laterReleaseStub(t *testing.T) *httptest.Server {
 }
 
 // wantRecordVersionRefusal fails unless out is the §6.10 envelope of a record
-// of version 4.
+// of version 5.
 func wantRecordVersionRefusal(t *testing.T, out any) {
 	t.Helper()
 	m := envelope(t, out)
@@ -56,23 +56,23 @@ func wantRecordVersionRefusal(t *testing.T, out any) {
 	}
 	d, _ := m["details"].(map[string]any)
 	if d["served"] != testharness.LaterRecordVersion || d["implemented"] != version.DeliveryRecordImplemented {
-		t.Errorf("details = %v, want served 4 and implemented 3", d)
+		t.Errorf("details = %v, want served 5 and implemented 4", d)
 	}
 	if m["retryable"] != false {
 		t.Errorf("retryable = %v, want false", m["retryable"])
 	}
-	want := "The registry served delivery record version 4, which this release of the Podium client does not implement; update the client."
+	want := "The registry served delivery record version 5, which this release of the Podium client does not implement; update the client."
 	if m["message"] != want {
 		t.Errorf("message = %q, want %q", m["message"], want)
 	}
-	if s, _ := m["suggested_action"].(string); !strings.Contains(s, "delivery record version 4") {
+	if s, _ := m["suggested_action"].(string); !strings.Contains(s, "delivery record version 5") {
 		t.Errorf("suggested_action = %q, want the update remedy", s)
 	}
 }
 
 // Spec: §4.7.10 (Record version changes, Verification procedure step 2),
 // §6.9, §6.10 — a registry of a later release that serves delivery record
-// version 4, with a delivery hash tag and a member no record version of this
+// version 5, with a delivery hash tag and a member no record version of this
 // build defines, is refused with materialize.record_version_unsupported, the
 // served and implemented versions, and the upgrade notice, under every
 // signature policy and either layer verification setting, on a load_artifact

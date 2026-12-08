@@ -2,6 +2,7 @@ package vectors_test
 
 import (
 	"fmt"
+	"strconv"
 	"testing"
 
 	"github.com/lennylabs/podium/pkg/version"
@@ -81,7 +82,7 @@ func linkRef(path, hash string) ref {
 // reference object then serves.
 func okEntry(rec version.DeliveryRecord, refs ...ref) entrySpec {
 	rec.Resources = map[string]string{}
-	v3 := rec.RecordVersion == version.DeliveryRecordV3
+	v3 := version.FramesLayer(rec.RecordVersion)
 	if v3 {
 		rec.ResourceDigests = map[string]string{}
 	}
@@ -104,8 +105,8 @@ func okEntry(rec version.DeliveryRecord, refs ...ref) entrySpec {
 func (e entrySpec) object(t testing.TB) object {
 	r := e.rec
 	o := object{}.set("id", str(r.ID)).set("status", str("ok"))
-	if r.RecordVersion == version.DeliveryRecordV3 {
-		o = o.set("delivery_record", "3")
+	if version.FramesLayer(r.RecordVersion) {
+		o = o.set("delivery_record", strconv.Itoa(r.RecordVersion))
 	}
 	if r.Layer != "" {
 		o = o.set("layer", str(r.Layer))
@@ -127,7 +128,7 @@ func (e entrySpec) object(t testing.TB) object {
 		o = o.set("resources", array(refs...))
 	}
 	hash := version.DeliveryHash(r)
-	o = o.set("delivery_hash", str(hash)).set("delivery_signature", str(signHash(t, hash))).
+	o = o.set("delivery_hash", str(hash)).set("delivery_signature", str(signDelivery(t, r.RecordVersion, hash))).
 		set("artifact_revision", str(r.ArtifactRevision))
 	if e.edit != nil {
 		o = e.edit(o)

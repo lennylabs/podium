@@ -140,7 +140,7 @@ func Render(ctx context.Context, opts RenderOptions) (*RenderResult, error) {
 	if err := checkLockFloor(prior); err != nil {
 		return nil, fmt.Errorf("publish %q: %w", opts.OutputID, err)
 	}
-	floor := prior != nil && prior.DeliveryRecord == version.DeliveryRecordV3
+	floor := lockFloor(prior)
 	view, views, err := fetchPluginViews(opts, floor)
 	if err != nil {
 		return nil, err
@@ -709,7 +709,7 @@ func qualifiedScope(p PluginFilter) ScopeFilter {
 //
 // Spec: §7.8 (Plugin composition, Author attestation), §7.5 (Record version
 // floor), §7.5.1 (Layer-qualified includes)
-func fetchPluginViews(opts RenderOptions, floor bool) (resolvedView, [][]materialRecord, error) {
+func fetchPluginViews(opts RenderOptions, floor int) (resolvedView, [][]materialRecord, error) {
 	base := Options{
 		RegistryPath:      opts.Registry,
 		Token:             opts.Token,
@@ -747,16 +747,17 @@ func fetchPluginViews(opts RenderOptions, floor bool) (resolvedView, [][]materia
 }
 
 // renderFloor returns the record version floor of the lock a render writes:
-// 3 when the previous lock records it or a plugin selects a record that a
-// version 3 delivery record served, which the render writes.
+// the floor the previous lock records, kept as it is; otherwise 3 when a
+// plugin selects a record that a version 3 or version 4 delivery record
+// served, which the render writes; and 0 otherwise.
 //
 // Spec: §7.5.3 (Record version floor), §7.8
-func renderFloor(prior bool, assignments []assigned) int {
-	if prior {
-		return version.DeliveryRecordV3
+func renderFloor(prior int, assignments []assigned) int {
+	if prior > 0 {
+		return prior
 	}
 	for _, a := range assignments {
-		if a.source.recordVersion == version.DeliveryRecordV3 {
+		if version.FramesLayer(a.source.recordVersion) {
 			return version.DeliveryRecordV3
 		}
 	}

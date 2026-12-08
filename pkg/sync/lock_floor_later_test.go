@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/lennylabs/podium/pkg/attest"
 	"github.com/lennylabs/podium/pkg/version"
 )
 
@@ -66,7 +67,7 @@ func wantLaterFloorRefusal(t *testing.T, err error, served int) {
 // Matrix: §6.10 (materialize.record_version_unsupported)
 func TestLockFloorAboveImplemented_Refused(t *testing.T) {
 	t.Parallel()
-	for _, floor := range []int{4, version.DeliveryRecordMax} {
+	for _, floor := range []int{version.DeliveryRecordImplemented + 1, version.DeliveryRecordMax} {
 		t.Run(strconv.Itoa(floor), func(t *testing.T) {
 			t.Parallel()
 			url, requests := countedStub(t, payInvoiceCopies())
@@ -162,5 +163,48 @@ func TestWriteLock_ReplacesValuesBelowThree(t *testing.T) {
 		if got := mustLock(t, target).DeliveryRecord; got != c.want {
 			t.Errorf("floor %d: save-as wrote %d, want %d", c.floor, got, c.want)
 		}
+	}
+}
+
+// Spec: §7.5 (Record version floor), §7.5.3 (Record version floor) — a lock
+// floor from 3 to the highest record version this build implements is
+// applied as written: a floor of 4 refuses a version 3 record with
+// materialize.request_mismatch, details.served 3, and details.required 4,
+// writes nothing, and accepts a version 4 record, whose run keeps the floor
+// of 4 in the lock it writes. A run that writes from a version 4 record into
+// a target whose lock records no floor writes delivery_record: 3.
+// Matrix: §6.10 (materialize.request_mismatch)
+func TestLockFloorFour_AppliedAsWritten(t *testing.T) {
+	t.Parallel()
+	url := payInvoiceCopies().start(t)
+	target := t.TempDir()
+	before := writeLaterFloor(t, target, 4)
+	_, err := Run(Options{RegistryPath: url, Target: target, Delivery: neverDelivery, AdapterID: "none"})
+	var f *attest.Failure
+	if !errors.As(err, &f) || f.Constraint != attest.ConstraintDeliveryRecord ||
+		f.Details()["served"] != version.DeliveryRecordV3 || f.Details()["required"] != 4 ||
+		!strings.Contains(err.Error(), "a version 4 record floor (delivery_record: 4)") {
+		t.Fatalf("Run under a floor of 4 = %v, want the record floor refusal of a version 3 record", err)
+	}
+	if after, _ := os.ReadFile(LockFilePath(target)); string(after) != string(before) {
+		t.Errorf("the refused run changed the lock to %s", after)
+	}
+
+	v4 := payInvoiceCopies()
+	v4.v4 = true
+	url4 := v4.start(t)
+	if _, err := Run(Options{RegistryPath: url4, Target: target, Delivery: neverDelivery, AdapterID: "none"}); err != nil {
+		t.Fatalf("Run of version 4 records under a floor of 4: %v", err)
+	}
+	if got := mustLock(t, target).DeliveryRecord; got != 4 {
+		t.Errorf("floor = %d, want the previous lock's floor of 4 kept", got)
+	}
+
+	fresh := t.TempDir()
+	if _, err := Run(Options{RegistryPath: url4, Target: fresh, Delivery: neverDelivery, AdapterID: "none"}); err != nil {
+		t.Fatalf("Run of version 4 records: %v", err)
+	}
+	if got := mustLock(t, fresh).DeliveryRecord; got != version.DeliveryRecordV3 {
+		t.Errorf("floor = %d, want 3 after a run that wrote from version 4 records", got)
 	}
 }

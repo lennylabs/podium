@@ -1244,7 +1244,11 @@ func (s *Server) handleLoadArtifact(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	recordVersion := version.RequestedRecordVersionLines(r.Header.Values(DeliveryRecordHeader))
+	// Spec: §7.2 (Delivery record version), §7.2 (Response caching) — the
+	// served version follows the registry's signing key as well as the
+	// request, and the entity tag below covers the served version, so a
+	// cached version 3 record never revalidates against a version 4 registry.
+	recordVersion := s.servedRecordVersion(version.RequestedRecordVersionLines(r.Header.Values(DeliveryRecordHeader)))
 	ifNoneMatch := r.Header.Get("If-None-Match")
 	res, err := s.core.LoadArtifact(r.Context(), s.identity(r), id, core.LoadArtifactOptions{
 		Version: q.Get("version"),
@@ -1336,8 +1340,9 @@ func (s *Server) handleLoadArtifact(w http.ResponseWriter, r *http.Request) {
 		Attestations:       res.Attestations,
 		AttestationOutcome: res.AttestationOutcome,
 	}
-	// Spec: §7.2 (Delivery record version) — a version 3 response says so.
-	if recordVersion == version.DeliveryRecordV3 {
+	// Spec: §7.2 (Delivery record version) — a version 3 or 4 response says
+	// so.
+	if version.FramesLayer(recordVersion) {
 		resp.DeliveryRecord = recordVersion
 	}
 	// Spec: §7.2 (Record fields) — only a version 3 response serves the
@@ -1571,9 +1576,9 @@ func (s *Server) attachManifestBody(ctx context.Context, resp *LoadArtifactRespo
 		Size:        int64(len(doc)),
 		ContentType: "text/markdown",
 	}
-	// Spec: §7.2 (Record fields) — the link of a version 3 response carries
-	// the linked bytes' resource content digest.
-	if resp.DeliveryRecord == version.DeliveryRecordV3 {
+	// Spec: §7.2 (Record fields) — the link of a version 3 or 4 response
+	// carries the linked bytes' resource content digest.
+	if version.FramesLayer(resp.DeliveryRecord) {
 		resp.ManifestBodyURL.ContentDigest = version.ResourceContentDigest(doc)
 	}
 	// §6.6: clear the inline copies so the large body does not also travel

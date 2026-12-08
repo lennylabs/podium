@@ -158,7 +158,7 @@ func ParseLoadResponse(body []byte) (Served, error) {
 	if err := readLoadResources(m, &s); err != nil {
 		return Served{}, err
 	}
-	if s.ManifestLink, err = optionalLink(m, memberManifestBodyURL, s.Record.RecordVersion == DeliveryRecordV3); err != nil {
+	if s.ManifestLink, err = optionalLink(m, memberManifestBodyURL, FramesLayer(s.Record.RecordVersion)); err != nil {
 		return Served{}, err
 	}
 	return s, nil
@@ -265,9 +265,9 @@ func readRecordMembers(m map[string]json.RawMessage) (Served, error) {
 		*f.dst = v
 	}
 	s.Record.RecordVersion = recordVersion
-	if recordVersion == DeliveryRecordV3 {
+	if FramesLayer(recordVersion) {
 		// Spec: §4.7.10 step 2 — a version 2 body's layer and content_digest
-		// lie outside its record, so only version 3 reads them.
+		// lie outside its record, so only versions 3 and 4 read them.
 		if s.Record.Layer, err = optionalString(m, memberLayer); err != nil {
 			return Served{}, err
 		}
@@ -280,9 +280,9 @@ func readRecordMembers(m map[string]json.RawMessage) (Served, error) {
 
 // readRecordVersion reads the delivery_record member that §4.7.10 step 2
 // reads first: an absent or null member is a version 2 record, the number 3
-// is a version 3 record, an integer above 3 and at most DeliveryRecordMax is
-// a RecordVersionUnsupportedError, and any other value is refused as
-// malformed. The number is
+// or 4 is a record of that version, an integer above DeliveryRecordImplemented
+// and at most DeliveryRecordMax is a RecordVersionUnsupportedError, and any
+// other value is refused as malformed. The number is
 // compared by value, so 3.0 and 3e0 are the number 3, as the SDKs read it
 // from their JSON decoders. A version 2 record frames no layer, so the layer
 // member of such a body stays outside the record.
@@ -296,8 +296,8 @@ func readRecordVersion(m map[string]json.RawMessage) (int, error) {
 	t := bytes.TrimSpace(raw)
 	if c := t[0]; c == '-' || (c >= '0' && c <= '9') {
 		f, err := strconv.ParseFloat(string(t), 64)
-		if err == nil && f == DeliveryRecordV3 {
-			return DeliveryRecordV3, nil
+		if err == nil && (f == DeliveryRecordV3 || f == DeliveryRecordV4) {
+			return int(f), nil
 		}
 		// Spec: §4.7.10 step 2 — a later record version is refused as an
 		// upgrade notice rather than as a malformed record.
@@ -305,7 +305,7 @@ func readRecordVersion(m map[string]json.RawMessage) (int, error) {
 			return 0, &RecordVersionUnsupportedError{Served: int(f)}
 		}
 	}
-	return 0, fmt.Errorf("%w: %s holds a value other than the number 3", ErrMalformedRecord, memberDeliveryRecord)
+	return 0, fmt.Errorf("%w: %s holds a value other than the number 3 or 4", ErrMalformedRecord, memberDeliveryRecord)
 }
 
 // readLoadResources reads resources, resources_base64, and large_resources
@@ -319,7 +319,7 @@ func readLoadResources(m map[string]json.RawMessage, s *Served) error {
 	if s.Inline, err = readInlineMap(m, b64); err != nil {
 		return err
 	}
-	v3 := s.Record.RecordVersion == DeliveryRecordV3
+	v3 := FramesLayer(s.Record.RecordVersion)
 	if s.Links, err = readLinkMap(m, v3); err != nil {
 		return err
 	}
@@ -394,7 +394,7 @@ func readBatchResources(m map[string]json.RawMessage, s *Served) error {
 	if err != nil {
 		return err
 	}
-	v3 := s.Record.RecordVersion == DeliveryRecordV3
+	v3 := FramesLayer(s.Record.RecordVersion)
 	s.Inline = make(map[string][]byte)
 	s.Links = make(map[string]Link)
 	hashes := make(map[string]string, len(refs))

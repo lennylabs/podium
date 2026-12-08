@@ -81,13 +81,13 @@ func refusedRecordVersionCases() []responseCase {
 }
 
 // unsupportedRecordVersionCases are the cases of a registry of a later
-// release that serves a record version above 3: every consumer refuses them
+// release that serves a record version above 4: every consumer refuses them
 // with materialize.record_version_unsupported and the served version, before
 // it reads any other member, so an unknown delivery_hash tag and members no
 // record version of this release defines change nothing.
 func unsupportedRecordVersionCases() []responseCase {
 	later := func(name, value string, served int, edit func(object) object) responseCase {
-		return responseCase{name: name, spec: loadSpec{rec: v3(rule("v4"), "team-finance")}, unsupported: served,
+		return responseCase{name: name, spec: loadSpec{rec: v3(rule("v5"), "team-finance")}, unsupported: served,
 			edit: func(o object) object {
 				o = o.set("delivery_record", value)
 				if edit != nil {
@@ -97,14 +97,14 @@ func unsupportedRecordVersionCases() []responseCase {
 			}}
 	}
 	return []responseCase{
-		later("delivery_record 4", "4", 4, nil),
-		later("delivery_record written as 4.0", "4.0", 4, nil),
+		later("delivery_record 5", "5", 5, nil),
+		later("delivery_record written as 5.0", "5.0", 5, nil),
 		later("delivery_record 2147483647", "2147483647", 2147483647, nil),
-		later("delivery_record 4 under an unknown digest tag", "4", 4, func(o object) object {
+		later("delivery_record 5 under an unknown digest tag", "5", 5, func(o object) object {
 			return o.set("delivery_hash", str("sha512:"+strings.Repeat("ab", 64))).
 				plus("record_extensions", `{"pqc":true}`)
 		}),
-		later("delivery_record 4 with a mistyped member", "4", 4, func(o object) object {
+		later("delivery_record 5 with a mistyped member", "5", 5, func(o object) object {
 			return o.set("version", "5")
 		}),
 	}
@@ -136,11 +136,11 @@ func recordVersionBatchCases(first, last entrySpec) []batchCase {
 			e.edit = func(o object) object { return o.set("delivery_record", "2") }
 			return e
 		}()),
-		around("entry with delivery_record 4", func() entrySpec {
-			e := okEntry(v3(rule("batch-v4"), "team-finance"))
-			e.unsupported = 4
+		around("entry with delivery_record 5", func() entrySpec {
+			e := okEntry(v3(rule("batch-v5"), "team-finance"))
+			e.unsupported = 5
 			e.edit = func(o object) object {
-				return o.set("delivery_record", "4").set("delivery_hash", str("sha512:"+strings.Repeat("cd", 64)))
+				return o.set("delivery_record", "5").set("delivery_hash", str("sha512:"+strings.Repeat("cd", 64)))
 			}
 			return e
 		}()),

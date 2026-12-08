@@ -138,38 +138,49 @@ func fetchServerRecords(ctx context.Context, opts Options, check *sign.DeliveryC
 	return out, nil
 }
 
-// Messages of the two §7.5 refusals of a version 2 record that the record
-// version floor and the in-materialization rule add (§6.10).
-const (
-	floorMessage             = "the target's lock records a version 3 record floor (delivery_record: 3), so a party on the network path may have removed the request header or the registry was restored to a release before 0.8.0; after a deliberate change, remove the top-level delivery_record member from the target's lock"
-	inMaterializationMessage = "the registry served version 3 to other requests of this materialization, so a party on the network path may have removed the request header from some requests"
-)
+// inMaterializationMessage is the message of the §7.5 refusal of a version 2
+// record that a version 3 or version 4 record of the same materialization
+// decides (§6.10).
+const inMaterializationMessage = "the registry served version 3 to other requests of this materialization, so a party on the network path may have removed the request header from some requests"
 
-// checkRecordVersions refuses the version 2 records of one materialization
-// of a target: every one when the target's previous lock records the floor,
-// and otherwise every one when the materialization also loaded a version 3
-// record from the source, whichever arrived first. A refusal fails the
-// target, so the error names the first such record in load order.
+// floorMessage is the message of the §7.5 refusal of a record below the
+// record version floor the target's lock records (§6.10).
+func floorMessage(floor int) string {
+	return fmt.Sprintf("the target's lock records a version %d record floor (delivery_record: %d), so a party on the network path may have removed the request header or the registry was restored to a release before 0.8.0; after a deliberate change, remove the top-level delivery_record member from the target's lock", floor, floor)
+}
+
+// checkRecordVersions refuses the records of one materialization of a target
+// that the §7.5 rules refuse: every record of a version below the floor the
+// target's previous lock records, and, when the lock records no floor, every
+// version 2 record once the materialization also loaded a version 3 or
+// version 4 record from the source, whichever arrived first. A refusal fails
+// the target, so the error names the first such record in load order.
 //
 // Spec: §7.5 (Record version floor), §6.10 (materialize.request_mismatch)
-func checkRecordVersions(records []materialRecord, floor bool) error {
+func checkRecordVersions(records []materialRecord, floor int) error {
 	sawV3 := false
-	var v2 *materialRecord
+	var v2, below *materialRecord
 	for i := range records {
-		switch records[i].recordVersion {
-		case version.DeliveryRecordV3:
+		v := records[i].recordVersion
+		// A filesystem-source record carries no delivery record (version 0)
+		// and is outside both rules.
+		if v < version.DeliveryRecordV2 {
+			continue
+		}
+		if version.FramesLayer(v) {
 			sawV3 = true
-		case version.DeliveryRecordV2:
-			if v2 == nil {
-				v2 = &records[i]
-			}
+		} else if v2 == nil {
+			v2 = &records[i]
+		}
+		if floor > 0 && v < floor && below == nil {
+			below = &records[i]
 		}
 	}
 	switch {
-	case v2 == nil:
+	case below != nil:
+		return fmt.Errorf("load_artifact %s: %w", below.ID, attest.NewRecordFloorFailure(below.recordVersion, floor, floorMessage(floor)))
+	case floor > 0 || v2 == nil:
 		return nil
-	case floor:
-		return fmt.Errorf("load_artifact %s: %w", v2.ID, attest.NewVersion2Failure(floorMessage))
 	case sawV3:
 		return fmt.Errorf("load_artifact %s: %w", v2.ID, attest.NewVersion2Failure(inMaterializationMessage))
 	}
@@ -326,7 +337,7 @@ func (f serverFetcher) fetchServerRecord(ctx context.Context, id, layerID string
 		}
 		return materialRecord{ID: id, LayerID: listed, refusal: err, recordVersion: recordVersion}, nil
 	}
-	if implicit && recordVersion != version.DeliveryRecordV3 {
+	if implicit && !version.FramesLayer(recordVersion) {
 		// Spec: §7.5 (Layer member check) — the layer member lies outside
 		// the record; a present member that names another layer than the
 		// manifest entry, an empty string included, is refused, and the
@@ -370,7 +381,7 @@ func loadURL(base, id, layerID string) string {
 //
 // Spec: §4.7.10, §7.5.3
 func recordLayer(served version.Served, fallback string) (string, error) {
-	if served.Record.RecordVersion == version.DeliveryRecordV3 {
+	if version.FramesLayer(served.Record.RecordVersion) {
 		return served.Record.Layer, nil
 	}
 	layer, err := servedLayer(served.Members)

@@ -46,7 +46,7 @@ func deliveryRecordOf(res *core.LoadArtifactResult, recordVersion int) version.D
 	for _, ref := range res.Resources {
 		rec.Resources[ref.Path] = ref.ContentHash
 	}
-	if recordVersion == version.DeliveryRecordV3 {
+	if version.FramesLayer(recordVersion) {
 		rec.ContentDigest = res.ContentDigest
 		rec.ResourceDigests = make(map[string]string, len(res.Resources))
 		for _, ref := range res.Resources {
@@ -64,10 +64,28 @@ func deliveryRecordOf(res *core.LoadArtifactResult, recordVersion int) version.D
 //
 // Spec: §7.2 (Record fields), §7.6.2 (Delivery record)
 func servedDigests(res *core.LoadArtifactResult, recordVersion int) (string, map[string]string) {
-	if recordVersion != version.DeliveryRecordV3 {
+	if !version.FramesLayer(recordVersion) {
 		return "", nil
 	}
 	return res.ContentDigest, res.ResourceDigests
+}
+
+// servedRecordVersion returns the record version this registry serves to a
+// request that selects requested: version 4 when the delivery signer is an
+// ML-DSA-87 key, whose signature only a version 4 envelope carries, and the
+// requested version otherwise, a registry without a delivery signer included.
+//
+// Spec: §4.7.10 (Record version negotiation), §7.2 (Delivery record version)
+func (s *Server) servedRecordVersion(requested int) int {
+	return version.ServedRecordVersion(requested, s.signsWithMLDSA87())
+}
+
+// signsWithMLDSA87 reports whether the delivery signer is an ML-DSA-87 key.
+// Only a provider that reports its signing algorithm can be one; a nil signer
+// and any other provider sign no version 4 envelope.
+func (s *Server) signsWithMLDSA87() bool {
+	k, ok := s.deliverySigner.(interface{ SigningAlgorithm() sign.Algorithm })
+	return ok && k.SigningAlgorithm() == sign.AlgorithmMLDSA87
 }
 
 // attestDelivery returns the delivery hash of res in the record version the

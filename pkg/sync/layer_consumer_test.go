@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/lennylabs/podium/pkg/attest"
+	"github.com/lennylabs/podium/pkg/version"
 )
 
 // copiesStub is a 0.8.0 registry stub that holds several copies of an ID.
@@ -48,6 +49,9 @@ type copiesStub struct {
 	// forceLayer, when set, is the layer every version 3 record frames,
 	// whatever the request named.
 	forceLayer string
+	// v4 answers every load that is not legacy with a version 4 record, as
+	// a registry whose signing key is ML-DSA-87 does.
+	v4 bool
 
 	mu    stdsync.Mutex
 	loads []copiesLoad
@@ -110,6 +114,7 @@ func (c *copiesStub) handler(t *testing.T) http.Handler {
 			return
 		}
 		a.layer = layer
+		a.v4 = c.v4 && !legacy
 		if !legacy && c.forceLayer != "" {
 			a.layer = c.forceLayer
 		}
@@ -185,8 +190,8 @@ func TestRun_ServerSourceLoadsByManifestLayer(t *testing.T) {
 		t.Errorf("layers = %v", got)
 	}
 	for _, l := range stub.seen() {
-		if l.layer != stub.serving[l.id] || l.recordHeader != "3" {
-			t.Errorf("load %+v, want the manifest layer and X-Podium-Delivery-Record: 3", l)
+		if l.layer != stub.serving[l.id] || l.recordHeader != version.DeliveryRecordHeaderValue() {
+			t.Errorf("load %+v, want the manifest layer and X-Podium-Delivery-Record: %s", l, version.DeliveryRecordHeaderValue())
 		}
 	}
 	for _, a := range res.Artifacts {
@@ -218,8 +223,8 @@ func TestRun_ServerSourceAcceptsVersion2ForManifestLayer(t *testing.T) {
 		t.Errorf("layers = %v, want the manifest's layers", got)
 	}
 	for _, l := range stub.seen() {
-		if l.layer != stub.serving[l.id] || l.recordHeader != "3" {
-			t.Errorf("load %+v, want the manifest layer and X-Podium-Delivery-Record: 3", l)
+		if l.layer != stub.serving[l.id] || l.recordHeader != version.DeliveryRecordHeaderValue() {
+			t.Errorf("load %+v, want the manifest layer and X-Podium-Delivery-Record: %s", l, version.DeliveryRecordHeaderValue())
 		}
 	}
 	lock := mustLock(t, target)

@@ -252,3 +252,36 @@ func TestDeliveryHash_Version3SignsADifferentLengthThanTheContentHash(t *testing
 		t.Errorf("signed lengths = %d and %d, want 48 and 32", len(v3), len(content))
 	}
 }
+
+// Spec: §4.7.10 — a version 4 record holds the fields of version 3 and frames
+// them in the version 3 serialization under the tag
+// "podium/delivery-record/4", served as sha384:<hex>. This vector is built
+// from the spec text and not from DeliveryHash, and the version 4 digest
+// differs from the version 3 digest of the same record.
+func TestDeliveryHash_Version4MatchesTheSpecSerialization(t *testing.T) {
+	t.Parallel()
+	stream := deliveryStream(
+		"podium/delivery-record/4",
+		"team/review", "team-finance",
+		"1.2.0", "skill", "sha256:abc", "sha384:abc", "internal",
+		"2025-01-01T00:00:00.000000Z",
+		"---\nname: review\n---\n", "body\n", "---\nname: review\n---\nskill\n",
+		"a.md", "sha256:aaa", "sha384:aaa",
+		"ref.md", "sha256:rrr", "sha384:rrr",
+	)
+	v4 := v3Record()
+	v4.RecordVersion = DeliveryRecordV4
+	got := DeliveryHash(v4)
+	if want := "sha384:" + sha384Hex(stream); got != want {
+		t.Errorf("DeliveryHash (version 4) = %q, want %q", got, want)
+	}
+	if got == DeliveryHash(v3Record()) {
+		t.Error("a version 4 record hashes to the digest of the version 3 record")
+	}
+	// A change to this literal is a change to the record serialization and
+	// needs a spec edit first.
+	const wantV4 = "sha384:4df44c82c7eb5c4c0e403ceeef93c2ee40fd83af79fa426cb94fd1df4e2e9a1f4c2eeb9139c3df44378a559c129e2fbf"
+	if got != wantV4 {
+		t.Errorf("DeliveryHash (version 4) = %q, want the recorded %q", got, wantV4)
+	}
+}
