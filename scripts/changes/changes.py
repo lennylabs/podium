@@ -332,6 +332,8 @@ def status_problem(status: str, step_states: list[str], n_open: int = 0) -> str 
         return "status Implemented but a step is open"
     if status == "Implemented" and "Landed" not in step_states:
         return "status Implemented but no step has landed"
+    if status == "Implemented" and n_open:
+        return f"status Implemented but {n_open} open decisions remain; settle them, or cancel the change"
     return None
 
 
@@ -342,10 +344,6 @@ def change_problem(change: dict, steps: dict, states: dict[str, str], status: st
     sids = change["steps"]
     status = status or change["status"]
     p = status_problem(status, [states[s] for s in sids], change["open"])
-    if not p and status == "In progress" and change["open"]:
-        unruled = [s for s in sids if states[s] in ("Building", "Landed") and not steps[s]["ruled_ready"]]
-        if unruled:
-            p = f"status In progress with {change['open']} open decisions, and {', '.join(unruled)} started without a ruled-ready mark"
     if p and status == "Draft":
         others = [states[s] for s in sids if not steps[s]["ruled_ready"]]
         if not status_problem("Draft", others):
@@ -442,15 +440,24 @@ def components(steps: dict, partial: bool) -> list[list[str]]:
     return sorted(out)
 
 
-def warnings(steps: dict) -> list[str]:
-    """Cycles that close only through partial dependencies. They are allowed,
-    because the waiting parts can land after the rest, but worth a look."""
+def warnings(steps: dict, changes: dict | None = None) -> list[str]:
+    """Cycles that close only through partial dependencies, which are allowed
+    because the waiting parts can land after the rest, and Building steps that
+    carry no ruled-ready mark while their change has open decisions, which are
+    allowed when the step started before the decision arose. Both are worth a
+    look."""
     whole = {tuple(c) for c in components(steps, partial=False)}
-    return [
+    out = [
         "steps that wait on each other through partial dependencies: " + ", ".join(c)
         for c in components(steps, partial=True)
         if tuple(c) not in whole and len(c) > 1
     ]
+    for num, ch in sorted((changes or {}).items()):
+        if ch["open"] and not ch["archived"]:
+            building = [s for s in ch["steps"] if steps[s]["status"] == "Building" and not steps[s]["ruled_ready"]]
+            if building:
+                out.append(f"{ch['dir']}: {', '.join(building)} building with {ch['open']} open decisions and no ruled-ready mark; confirm the step started before the decisions arose, or that they do not touch it")
+    return out
 
 
 # ---------------------------------------------------------------- programs
@@ -1114,7 +1121,7 @@ def run_check(tree: Tree) -> int:
     errors = check(changes, steps, errors, programs(tree))
     for e in errors:
         print(e)
-    for w in warnings(steps):
+    for w in warnings(steps, changes):
         print("warning: " + w)
     print(f"{len(steps)} steps in {len(changes)} changes; {len(errors)} problems")
     return 1 if errors else 0

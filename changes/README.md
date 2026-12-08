@@ -92,8 +92,8 @@ A step can be built while its change is `Draft` when none of the change's open d
 | :-- | :-- |
 | `Draft` | The change is being written, or it has open decisions, and no step has started other than a step ruled ready. |
 | `Decided` | Every decision is settled, and no step has started. |
-| `In progress` | At least one step is `Building` or `Landed`. Open decisions that arise during the build are listed in the change and on the board. While open decisions remain, only steps ruled ready may start. |
-| `Implemented` | Every step is `Landed` or `Cancelled`, and at least one is `Landed`. The folder moves to `archive/`. |
+| `In progress` | At least one step is `Building` or `Landed`. Open decisions that arise during the build are listed in the change and on the board. While open decisions remain, only steps ruled ready may start, and `changes.py check` warns about a building step without a ruled-ready mark. |
+| `Implemented` | Every step is `Landed` or `Cancelled`, at least one is `Landed`, and no open decision remains. The folder moves to `archive/`. |
 | `Cancelled` | The change will not be done. The reason is in `review-history.md`, and the folder moves to `archive/`. |
 
 The change's status follows from its decisions and its steps' statuses.

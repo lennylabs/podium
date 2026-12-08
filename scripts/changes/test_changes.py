@@ -102,7 +102,7 @@ class Fixture(unittest.TestCase):
 
     def problems(self):
         changes, steps, errors = C.load(self.tree)
-        return C.check(changes, steps, errors, C.programs(self.tree)), C.warnings(steps)
+        return C.check(changes, steps, errors, C.programs(self.tree)), C.warnings(steps, changes)
 
     def board(self):
         self.assertEqual(self.run_cli("board")[0], 0)
@@ -513,14 +513,21 @@ class RulesTest(Fixture):
             self.assertIn("is not a date", err.getvalue())
         self.assertFalse(os.path.exists(os.path.join(self.root, "changes", "0102-zeta")))
 
-    def test_a_step_does_not_start_past_open_decisions(self):
+    def test_a_building_step_past_open_decisions_is_a_warning(self):
         self.edit("0101-beta/steps.md", "- status: Planned", "- status: Building")
         self.edit("0101-beta/change.md", "Status: `Draft`", "Status: `In progress`")
-        found, _ = self.problems()
-        self.assertTrue(any("status In progress with 1 open decisions, and 0101.S1 started without a ruled-ready mark" in p for p in found), found)
-        self.edit("0101-beta/steps.md", "- status: Building", "- status: Building\n- ruled-ready: 2026-02-03, names only")
-        found, _ = self.problems()
+        found, warned = self.problems()
         self.assertFalse(any("0101-beta" in p for p in found), found)
+        self.assertTrue(any("0101.S1 building with 1 open decisions" in w for w in warned), warned)
+        self.edit("0101-beta/steps.md", "- status: Building", "- status: Building\n- ruled-ready: 2026-02-03, names only")
+        _, warned = self.problems()
+        self.assertFalse(any("0101.S1 building" in w for w in warned), warned)
+
+    def test_an_open_decision_holds_implemented_back(self):
+        self.edit("0101-beta/steps.md", "- status: Planned", "- status: Landed")
+        self.edit("0101-beta/change.md", "Status: `Draft`", "Status: `Implemented`")
+        found, _ = self.problems()
+        self.assertTrue(any("status Implemented but 1 open decisions remain" in p for p in found), found)
 
     def test_a_fenced_heading_is_not_an_open_decision_heading(self):
         self.assertIsNone(C.open_decisions_problem("- **O1.** Which layout.\n\n```\n### example\n```\n"))
