@@ -1,6 +1,6 @@
 # Post-quantum cryptography: CNSA 2.0
 
-Status: `Draft`, revision 1, 2026-12-08.
+Status: `In progress`, revision 1, 2026-12-08.
 
 ## Problem
 

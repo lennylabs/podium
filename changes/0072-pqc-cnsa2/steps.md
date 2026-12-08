@@ -8,7 +8,7 @@
 ## Steps
 
 ### 0072.S1 ML-DSA-87 verification in the Go module
-- status: Planned
+- status: Building
 - lanes: [specification, code]
 - depends-on: []
 - closes: []
