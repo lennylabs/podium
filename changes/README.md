@@ -56,7 +56,7 @@ The specification, the code, and the documentation are edited on each step's bra
 
 Each open decision is one line that starts in the first column: a bullet (`- `), a numbered item (`1. `), or a table data row. Its options and recommendation are nested under it, indented, and an indented line is never counted as a decision. A section whose text starts with "None" holds none. When the owner settles an open decision, it moves to Decisions with the answer. A change with no decisions writes "None." under both headings.
 
-Only a maintainer settles a decision, sets a change to `Decided`, or rules a step ready, as "Owner decisions" in [`.claude/rules/working-practices.md`](../.claude/rules/working-practices.md#owner-decisions) states.
+Only a maintainer settles a decision, sets a change to `Decided`, or rules a step ready. Each Decisions entry and each `ruled-ready` mark quotes the owner's words with the date and the source, as "Owner decisions" in [`.claude/rules/working-practices.md`](../.claude/rules/working-practices.md#owner-decisions) states, and `changes.py check` reports an Open decisions section that holds a heading or no first-column item.
 
 ## `steps.md`
 
@@ -167,7 +167,7 @@ A change moves through these activities. Their order is typical rather than fixe
 | `python3 scripts/changes/changes.py new <slug> [title]` | Create the next numbered change folder with `change.md`, `decisions.md`, `steps.md`, and `review-history.md`. |
 | `python3 scripts/changes/changes.py status <number> <status>` | Set a change's status. It refuses a status the steps contradict, such as `Implemented` with a step open. |
 | `python3 scripts/changes/changes.py step <step> <status>` | Set a step's status: `Building` when work starts, `Landed` in the last commit of its pull request, and `Cancelled` when it is dropped. It refuses `Landed` while a step it depends on, other than through `(part)`, has neither landed nor been cancelled. |
-| `python3 scripts/changes/changes.py archive <number>` | Move an `Implemented` or `Cancelled` change to `changes/archive/<date>-<folder>/` and rewrite every link into and out of it. |
+| `python3 scripts/changes/changes.py archive <number>` | Move an `Implemented` or `Cancelled` change to `changes/archive/<date>-<folder>/` and rewrite every relative link into and out of it. |
 | `python3 scripts/changes/changes.py check` | Check every step entry (format, identifiers, `closes` entries, lane order, dependencies, cycles, and a landed step with an open dependency), each change's status against its steps, its open decisions, and its place in or out of `archive/`, and each program (its front matter, members, step references, milestone ids, and `current`). |
 | `python3 scripts/changes/changes.py board` | Regenerate `changes/BOARD.md`. Run it after any status, dependency, or program edit, and commit it with that edit. It refuses to run while a program cannot be parsed. |
 | `python3 scripts/changes/changes.py links` | List broken links under `changes/`. |

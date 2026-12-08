@@ -48,8 +48,8 @@ DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 # Link destinations: an inline link `[t](dest)`, `[t](<dest>)`, or
 # `[t](dest "title")`, and a reference definition `[r]: dest`. Group 2 is the
 # destination as written, angle brackets included.
-INLINE_LINK = re.compile(r"""(\]\()(<[^<>\n]*>|[^<)\s][^)\s]*)((?:\s+(?:"[^"\n]*"|'[^'\n]*'|\([^()\n]*\)))?\s*\))""")
-REF_DEF = re.compile(r"(?m)^( {0,3}\[[^\]\n]+\]:[ \t]*)(<[^<>\n]*>|\S+)")
+INLINE_LINK = re.compile(r"""(\]\()(<[^<>\n]*>|[^<)\s\]][^)\s\]]*)((?:\s+(?:"[^"\n]*"|'[^'\n]*'|\([^()\n]*\)))?\s*\))""")
+REF_DEF = re.compile(r"(?m)^( {0,3}\[(?!\^)[^\]\n]+\]:[ \t]*)(<[^<>\n]*>|\S+)")
 SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
 CODE = re.compile(r"```.*?```|`[^`\n]*`", re.S)
 # A Markdown table separator row, matched against the stripped line: cells of
@@ -185,6 +185,20 @@ def count_open_decisions(text: str) -> int:
     return n
 
 
+def open_decisions_problem(text: str) -> str | None:
+    """Return a problem when the "Open decisions" section holds text that the
+    counting rule would read wrongly: a heading, or text with no decision in
+    the first column, which would count as none."""
+    body = text.strip()
+    if not body or re.match(r"(?i)^none\b", body):
+        return None
+    if re.search(r"(?m)^#{3,6} ", body):
+        return "Open decisions holds a heading; write each open decision as one first-column list item or table row"
+    if count_open_decisions(body) == 0:
+        return "Open decisions holds text but no first-column list item or table row; write each open decision as one"
+    return None
+
+
 def load(tree: Tree) -> tuple[dict, dict, list[str]]:
     """Read every change and its steps. Returns the changes by number, the
     steps by identifier, and the format problems found while reading."""
@@ -203,6 +217,9 @@ def load(tree: Tree) -> tuple[dict, dict, list[str]]:
             errors.append(f"{d}: number {num} is also used by {changes[num]['dir']}")
         dp = tree.path(d, "decisions.md")
         open_text = sections(read(dp)).get("Open decisions", "") if os.path.exists(dp) else ""
+        problem = open_decisions_problem(open_text)
+        if problem:
+            errors.append(f"{d}/decisions.md: {problem}")
         changes[num] = {
             "dir": d,
             "title": tm.group(1).strip() if tm else os.path.basename(d),
@@ -793,6 +810,8 @@ Status: `Draft`, revision 1, {date}.
 None.
 
 ## Decisions
+
+None.
 """,
     "steps.md": """# Steps: {number} {title}
 

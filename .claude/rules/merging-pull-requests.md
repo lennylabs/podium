@@ -8,7 +8,7 @@ A pull request lands with a merge commit, so the branch's commits stay in the hi
 
 ## Default
 
-- Merge with `gh pr merge <number> --merge --match-head-commit <sha> --delete-branch`, where `<sha>` is the head commit the checks passed on. Pinning the head commit refuses the merge when the branch moved after CI ran.
+- Merge with `gh pr merge <number> --merge --match-head-commit <sha>`, where `<sha>` is the head commit the checks passed on. Pinning the head commit refuses the merge when the branch moved after CI ran.
 - Do not pass `--squash` by default. A squash collapses the branch into one commit and discards the per-commit messages, the per-step history, and the ability to bisect or revert one step of a multi-commit change.
 - Rebase-merging (`--rebase`) rewrites the branch's commits onto `main` with new hashes. Use it only when the user asks for it.
 
@@ -23,7 +23,7 @@ Every pull request gets an adversarial review before `gh pr merge` runs.
 - The reviewer applies the *Review* section of [`manual-validation.md`](manual-validation.md): it decides whether the PR adds, modifies, or removes a user surface, checks the scenario work in `test/manual-validation.md` that the change needs, and runs the changed scenarios as that section describes. What that section lists as a finding is a finding.
 - Before the merge, each confirmed finding is either fixed, with the fix reviewed again, or explicitly accepted by the user.
 - Every commit pushed after the most recent review is reviewed before the merge as well. This includes a merge of the base branch into the PR's branch and a rebase onto it, whether or not Git reported a conflict, because a merge that Git completes on its own can still be wrong in ways CI does not test. The reviewer checks each resolution, which `git show --remerge-diff <sha>` prints for a merge commit and `git range-diff <old-base>..<old-head> <new-base>..<new-head>` shows for a rebase. The reviewer also compares what the base branch brought in since the reviewed head, `git diff <old-merge-base> <new-merge-base>`, against what the branch changes, including a helper or a rule added in a file the branch does not touch. Examples are a helper or a rule that the branch's new code must now use, a renumbered spec section that the branch cites, a check that a new path on the branch bypasses, and a release cut that moves the branch's `CHANGELOG.md` entry into a released section.
-- A commit that touches only files under `changes/`, such as the commit that records a step as landed or a regenerated `changes/BOARD.md`, needs no new review when `python3 scripts/changes/changes.py check` and `board --check` pass on it. A merge of `main` into the branch is still reviewed as the previous item states.
+- A commit whose diff changes only status lines in `changes/` (the `Status:` line of a `change.md` and the `- status:` lines of a `steps.md`), `changes/BOARD.md`, and the moves and link rewrites that `changes.py archive` makes needs no new review when `python3 scripts/changes/changes.py check` and `board --check` pass on it. Any other edit under `changes/`, such as an entry in `decisions.md`, a `ruled-ready` mark, design text, or a program, is reviewed like any other commit, and a merge of `main` into the branch is reviewed as the previous item states.
 - The review runs after CI is green or alongside CI.
 - The review's outcome, with its findings and how each was resolved, is recorded in the PR as a comment or in the PR description. A review of commits pushed after an earlier review is recorded the same way and names the commits it covered.
 
@@ -33,13 +33,13 @@ Every pull request gets an adversarial review before `gh pr merge` runs.
 
 1. Confirm that the branch contains the current `main`: `git fetch origin main` and `git merge-base --is-ancestor origin/main <head>`.
 2. When it does not, merge `origin/main` into the branch, regenerate the board with `python3 scripts/changes/changes.py board`, and resolve a conflict in `changes/BOARD.md` by regenerating it rather than editing it. Run `check` and `board --check`, commit, push, and wait for CI on the new head before merging.
-3. Merge only that head, with `--match-head-commit`, so a pull request that merged in the meantime sends the branch back to step 1.
+3. Repeat the check of step 1 immediately before `gh pr merge`, and merge only that head with `--match-head-commit`. `--match-head-commit` pins the pull request's own head and does not notice another pull request merging into `main`, so the repeated check is what catches one.
 
 CI runs `board --check` on every pull request, so a board left stale on `main` fails the next pull request's `changes` job until a pull request regenerates it.
 
 ## Delete a branch once merged
 
-After a pull request merges, delete its remote branch, its local branch with `git branch -d`, and its worktree. `gh pr merge --delete-branch` deletes the remote branch. Use `-d` rather than `-D`: a branch that `-d` refuses is not fully merged, and its unique commits are accounted for before it is deleted. Remove a worktree only after `git status --short` in it shows nothing, as [`working-practices.md`](working-practices.md) states.
+After a pull request merges, delete its remote branch with `git push origin --delete <branch>`, its local branch with `git branch -d <branch>`, and its worktree. Do not pass `--delete-branch` to `gh pr merge`, which deletes the local branch with `-D`. Use `-d` rather than `-D`: a branch that `-d` refuses is not fully merged, and its unique commits are accounted for before it is deleted. Remove a worktree only after `git status --short` in it shows nothing, as [`working-practices.md`](working-practices.md) states.
 
 ## When a squash is justified
 

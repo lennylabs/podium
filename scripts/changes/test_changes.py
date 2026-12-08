@@ -444,6 +444,7 @@ class LinearTimeTest(Fixture):
         self.fast(C.slug, "[" * self.N)
         self.assertEqual(self.fast(C.link_matches, f"](a{spaces}x\n[r]:{spaces}\n"), [])
         self.assertEqual(self.fast(C.rewrite_links, f"[t](a{spaces}x", lambda t: "z"), f"[t](a{spaces}x")
+        self.fast(C.link_matches, "](a" * (self.N // 3))
 
 
 class RulesTest(Fixture):
@@ -511,6 +512,15 @@ class RulesTest(Fixture):
             self.assertEqual(rc, 2, bad)
             self.assertIn("is not a date", err.getvalue())
         self.assertFalse(os.path.exists(os.path.join(self.root, "changes", "0102-zeta")))
+
+    def test_open_decisions_in_another_form_are_reported(self):
+        self.assertIn("holds a heading", C.open_decisions_problem("### O1 Which framework\n- (a) one\n- (b) two\n"))
+        self.assertIn("no first-column", C.open_decisions_problem("Which framework do we use? Options are one or two."))
+        self.assertIsNone(C.open_decisions_problem("None."))
+        self.assertIsNone(C.open_decisions_problem("- **O1.** Which framework.\n  - (a) one\n"))
+
+    def test_footnote_definitions_are_not_links(self):
+        self.assertEqual(C.link_matches("[^1]: See the note.\n"), [])
 
     def test_open_decisions_ignore_nested_bullets(self):
         text = "1. **First.** Options:\n   - (a) one\n   - (b) two\n  1. nested\n- **Second.**\n    | not | a row |\n"
