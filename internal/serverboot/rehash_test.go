@@ -770,6 +770,13 @@ func (f failingSigner) Sign(ctx context.Context, contentHash string) (string, er
 	return f.inner.Sign(ctx, contentHash)
 }
 
+func (f failingSigner) SignStored(ctx context.Context, contentHash, contentDigest string) (string, error) {
+	if contentHash == f.failFor {
+		return "", errors.New("key unavailable")
+	}
+	return f.inner.SignStored(ctx, contentHash, contentDigest)
+}
+
 func (f failingSigner) Verify(ctx context.Context, contentHash, signature string) error {
 	return f.inner.Verify(ctx, contentHash, signature)
 }

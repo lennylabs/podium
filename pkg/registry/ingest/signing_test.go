@@ -25,7 +25,7 @@ func TestIngest_AttachesSignatureWhenSignerConfigured(t *testing.T) {
 	signer := sign.Noop{}
 	res, err := ingest.Ingest(context.Background(), st, ingest.Request{
 		TenantID: "t", LayerID: "L",
-		Signer: signer.Sign,
+		Signer: func(ctx context.Context, contentHash, _ string) (string, error) { return signer.Sign(ctx, contentHash) },
 		Files: fstest.MapFS{
 			"x/ARTIFACT.md": &fstest.MapFile{
 				Data: []byte("---\ntype: agent\nversion: 1.0.0\ndescription: x\nsensitivity: medium\n---\n\nbody\n"),
@@ -63,7 +63,7 @@ func TestIngest_SignFailureRejectsArtifact(t *testing.T) {
 	// The signer fails its first call alone, so exactly one artifact of the
 	// batch is refused whatever order ingest walks the files in.
 	var calls atomic.Int32
-	failFirst := func(_ context.Context, hash string) (string, error) {
+	failFirst := func(_ context.Context, hash, _ string) (string, error) {
 		if calls.Add(1) == 1 {
 			return "", errors.New("provider offline")
 		}

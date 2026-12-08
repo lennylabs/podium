@@ -309,7 +309,7 @@ func admIngested(t *testing.T, e *admEnv) store.ManifestRecord {
 		},
 		Linter:      lint.NewIngestLinter(true),
 		ResourcePut: e.objects.Put,
-		Signer:      e.key.Sign,
+		Signer:      e.key.SignStored,
 	}); err != nil {
 		t.Fatalf("Ingest: %v", err)
 	}

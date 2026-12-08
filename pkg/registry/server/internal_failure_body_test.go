@@ -76,7 +76,7 @@ func TestInternalFailure_ReingestReasonsHideDependencies(t *testing.T) {
 		req := ingest.Request{TenantID: "t", LayerID: cfg.ID, Files: os.DirFS(dirs[cfg.ID]), IngestClaim: claim, Linter: &lint.Linter{}}
 		switch cfg.ID {
 		case "sign":
-			req.Signer = func(context.Context, string) (string, error) { return "", errDependency }
+			req.Signer = func(context.Context, string, string) (string, error) { return "", errDependency }
 		case "res":
 			req.ResourcePut = func(context.Context, string, []byte, string) error { return errDependency }
 		case "emb":

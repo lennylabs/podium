@@ -218,7 +218,7 @@ func TestIngest_AutoVersionCommitConflictRederives(t *testing.T) {
 			"x/scripts/run.sh":  &fstest.MapFile{Data: []byte("echo run\n")},
 			"x/references/a.md": &fstest.MapFile{Data: []byte("ref\n")},
 		},
-		Signer: func(context.Context, string) (string, error) {
+		Signer: func(context.Context, string, string) (string, error) {
 			signs++
 			return "envelope", nil
 		},

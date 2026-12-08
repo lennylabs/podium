@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
+	"log"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -139,11 +140,15 @@ func TestLoadRegistrySigner_RefusesUnusableKeyFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	other, err := sign.GenerateKey(sign.AlgorithmMLDSA87)
+	if err != nil {
+		t.Fatal(err)
+	}
 	cases := map[string]string{
-		"ML-DSA-87 seed on the private line": "private: " + b64(seed) + "\npublic: " + b64(seed.Public()) + "\n",
-		"public line does not match private": "private: " + b64(priv) + "\npublic: " + b64(otherPub) + "\n",
-		"undecodable verify line":            "private: " + b64(priv) + "\npublic: " + b64(pub) + "\nverify: !!!\n",
-		"no private line":                    "public: " + b64(pub) + "\n",
+		"ML-DSA-87 seed under another public line": "private: " + b64(seed) + "\npublic: " + b64(other.Public()) + "\n",
+		"public line does not match private":       "private: " + b64(priv) + "\npublic: " + b64(otherPub) + "\n",
+		"undecodable verify line":                  "private: " + b64(priv) + "\npublic: " + b64(pub) + "\nverify: !!!\n",
+		"no private line":                          "public: " + b64(pub) + "\n",
 	}
 	for name, text := range cases {
 		for _, generate := range []bool{true, false} {
@@ -324,4 +329,40 @@ func TestUnmigratedStoreGoverned(t *testing.T) {
 			t.Errorf("signing on = %v, want an error wrapped as registry signing key:", err)
 		}
 	})
+}
+
+// Spec: §4.7.9 (Key formats), §13.12 (Signing) — the registry signs under an
+// ML-DSA-87 key file, and only an Ed25519 signing key draws the startup
+// warning that names the rotation to ML-DSA-87.
+func TestLoadRegistrySigner_MLDSA87AndTheEd25519Warning(t *testing.T) {
+	seed, err := sign.GenerateKey(sign.AlgorithmMLDSA87)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b64 := base64.StdEncoding.EncodeToString
+	path := writeKeyText(t, "private: "+b64(seed)+"\npublic: "+b64(seed.Public())+"\n")
+	key, err := loadRegistrySigner(path, false)
+	if err != nil {
+		t.Fatalf("loadRegistrySigner(ML-DSA-87) = %v", err)
+	}
+	if key.SigningAlgorithm() != sign.AlgorithmMLDSA87 || key.CurrentKeyID() != seed.Public().KeyID() {
+		t.Errorf("signer = %s key %s, want the ML-DSA-87 key", key.SigningAlgorithm(), key.CurrentKeyID())
+	}
+	var buf strings.Builder
+	prev := log.Writer()
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(prev) })
+	warnEd25519SigningKey(key)
+	if buf.Len() != 0 {
+		t.Errorf("an ML-DSA-87 key drew the warning %q", buf.String())
+	}
+	ed, err := sign.GenerateKey(sign.AlgorithmEd25519)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edKey := sign.RegistryManagedKey{PrivateKey: ed}
+	warnEd25519SigningKey(edKey)
+	if got := buf.String(); !strings.Contains(got, "WARNING: registry signing key "+ed.Public().KeyID()+" is an Ed25519 key") || !strings.Contains(got, "--algorithm ml-dsa-87") {
+		t.Errorf("Ed25519 warning = %q", got)
+	}
 }

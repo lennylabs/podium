@@ -430,7 +430,7 @@ func TestCopies_SameBytesOfAnotherLayerAreOwnCopy(t *testing.T) {
 		src := tkArtifact("1.0.0", "same", "")
 		raced := false
 		res := tkIngest(t, st, "org", map[string]string{"ops/x": src}, func(req *ingest.Request) {
-			req.Signer = func(context.Context, string) (string, error) {
+			req.Signer = func(context.Context, string, string) (string, error) {
 				if !raced {
 					raced = true
 					tkIngest(t, st, racer, map[string]string{"ops/x": src}, nil)

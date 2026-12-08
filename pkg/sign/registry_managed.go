@@ -98,6 +98,33 @@ func (k RegistryManagedKey) Sign(_ context.Context, contentHash string) (string,
 	return string(body), nil
 }
 
+// SignStored signs the message a stored-row signature of the signing key
+// covers: contentHash under an Ed25519 key, and contentDigest under an
+// ML-DSA-87 key, so no stored signature covers a weaker digest than its key
+// implies. The registry signs a row through it at ingest, at the §13.4
+// rewrite, and in sign-stored-rows, and podium sign <artifact> signs the
+// served record's values through it. An ML-DSA-87 key refuses an empty
+// contentDigest and signs nothing.
+//
+// Spec: §4.7.9, §13.4.
+func (k RegistryManagedKey) SignStored(ctx context.Context, contentHash, contentDigest string) (string, error) {
+	if k.SigningAlgorithm() != AlgorithmMLDSA87 {
+		return k.Sign(ctx, contentHash)
+	}
+	if contentDigest == "" {
+		return "", fmt.Errorf("sign: an ML-DSA-87 key signs a stored row over its content digest, and none is available")
+	}
+	return k.Sign(ctx, contentDigest)
+}
+
+// SigningAlgorithm returns the algorithm of the signing key, or "" when the
+// provider holds no private key.
+//
+// Spec: §4.7.9 (Key formats).
+func (k RegistryManagedKey) SigningAlgorithm() Algorithm {
+	return k.PrivateKey.Algorithm()
+}
+
 // Verify checks that signature is a valid signature for contentHash under a
 // key of the verification key set, each key under its own algorithm. It is VerifiedKeyID without the
 // key_id of the verifying key. A contentHash that is not a sha256: or sha384:
@@ -151,6 +178,26 @@ func (k RegistryManagedKey) HasAlgorithm(alg Algorithm) bool {
 		}
 	}
 	return false
+}
+
+// OnlyAlgorithm returns a verifier over the keys of k's verification key set
+// whose algorithm is alg, under k's Context. It holds no private key, so it
+// signs nothing. A consumer verifies a delivery signature through it with
+// the algorithm the record version names (DeliveryAlgorithm), so a version 4
+// envelope is tried only under the set's ML-DSA-87 keys and a version 2 or
+// version 3 envelope only under its Ed25519 keys. A set with no key of alg
+// yields a verifier with no key, whose Verify refuses with
+// ErrRegistryManagedUnavailable.
+//
+// Spec: §4.7.10 (Delivery signature envelope).
+func (k RegistryManagedKey) OnlyAlgorithm(alg Algorithm) RegistryManagedKey {
+	out := RegistryManagedKey{Context: k.Context}
+	for _, pub := range k.candidates() {
+		if pub.Algorithm() == alg {
+			out.Trusted = append(out.Trusted, pub)
+		}
+	}
+	return out
 }
 
 // attestedValue is the value the keys of one algorithm verify a signature

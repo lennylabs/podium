@@ -334,10 +334,13 @@ type SemanticOverlapFunc func(ctx context.Context, tenantID, layerID string, sto
 // surface ingest events into the §8 audit log.
 type AuditEmitterFunc func(eventType, target string, ctxFields map[string]string)
 
-// SignerFunc signs the content hash of a freshly-ingested manifest
-// and returns an opaque envelope. Wraps sign.Provider.Sign, whose
-// context-first signature it mirrors (spec: §9.3).
-type SignerFunc func(ctx context.Context, contentHash string) (string, error)
+// SignerFunc signs a freshly-ingested manifest and returns an opaque
+// envelope. It receives the §4.7.6 content hash and the §4.7.10 content
+// digest of the package, because the message follows the signing key: the
+// content hash under Ed25519 and the content digest under ML-DSA-87 (§4.7.9).
+// sign.RegistryManagedKey.SignStored satisfies it, and the signature is
+// context-first as §9.3 requires.
+type SignerFunc func(ctx context.Context, contentHash, contentDigest string) (string, error)
 
 // layerHasArtifact reports whether the ingesting layer already holds a live
 // row of artifactID, so a new version of a copy the layer holds does not
@@ -1260,7 +1263,7 @@ func (p *manifestPlacer) prepare(ctx context.Context) (*RejectedArtifact, error)
 	// signing failure rejects the artifact — unsigned bytes
 	// must not sneak in when a signer is configured.
 	if p.req.Signer != nil {
-		env, err := p.req.Signer(ctx, mr.ContentHash)
+		env, err := p.req.Signer(ctx, mr.ContentHash, p.contentDigest())
 		if err != nil {
 			return &RejectedArtifact{
 				ArtifactID:   mr.ArtifactID,
@@ -1842,6 +1845,14 @@ func persistResources(ctx context.Context, put ResourcePutFunc, refs []store.Res
 		}
 	}
 	return nil
+}
+
+// contentDigest returns the §4.7.10 content digest of the record's package,
+// the SHA-384 digest of the §4.7.6 serialization whose SHA-256 digest is the
+// stored content hash. An ML-DSA-87 signing key signs it at ingest (§4.7.9).
+func (p *manifestPlacer) contentDigest() string {
+	_, digest := version.CanonicalDigests(p.rec.AuthoredBytes, p.rec.SkillBytes, p.rec.Resources)
+	return digest
 }
 
 // contentHashOf computes the canonical content hash for an artifact:

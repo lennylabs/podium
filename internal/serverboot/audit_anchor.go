@@ -315,7 +315,7 @@ func loadOrGenerateAuditSigner(path string) (sign.RegistryManagedKey, string, er
 	if err != nil {
 		return sign.RegistryManagedKey{}, "", err
 	}
-	kf, err := readOrCreateKeyFile(path)
+	kf, err := readOrCreateKeyFile(path, sign.AnchorSigningKey)
 	if err != nil {
 		return sign.RegistryManagedKey{}, path, err
 	}
@@ -338,8 +338,11 @@ func auditKeyPath(path string) (string, error) {
 // readOrCreateKeyFile reads the signing key file at path, or generates a
 // keypair and writes it there when the file is absent. It generates only on
 // fs.ErrNotExist, so an unreadable or malformed file is an error and is never
-// overwritten. Both callers sign, so a file with no private: line is refused.
-func readOrCreateKeyFile(path string) (sign.KeyFile, error) {
+// overwritten. Both callers sign, so signingKey refuses a file whose private:
+// line they cannot sign with: sign.SigningKey for the registry key, and
+// sign.AnchorSigningKey, which admits Ed25519 alone, for the anchor key. A
+// generated key is Ed25519 for both (§13.12).
+func readOrCreateKeyFile(path string, signingKey func(sign.KeyFile, string) (sign.PrivateKey, error)) (sign.KeyFile, error) {
 	kf, err := sign.ReadKeyFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return generateKeyFile(path)
@@ -347,7 +350,7 @@ func readOrCreateKeyFile(path string) (sign.KeyFile, error) {
 	if err != nil {
 		return sign.KeyFile{}, err
 	}
-	if _, err := sign.SigningKey(kf, path); err != nil {
+	if _, err := signingKey(kf, path); err != nil {
 		return sign.KeyFile{}, err
 	}
 	return kf, nil

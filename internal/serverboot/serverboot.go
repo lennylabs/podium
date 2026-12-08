@@ -1286,7 +1286,7 @@ func run(ctx context.Context, stop func()) error {
 		deliveryKey := signKey
 		deliveryKey.Context = sign.ContextDelivery
 		deliveryProvider = deliveryKey
-		ingestSigner = signKey.Sign
+		ingestSigner = signKey.SignStored
 		log.Printf("ingest signing: registry-managed key")
 	}
 

@@ -71,11 +71,11 @@ func TestLoadOrGenerateAuditSigner_DefaultPath(t *testing.T) {
 func TestReadOrCreateKeyFile_LoadsExistingKey(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "audit.key")
-	kf1, err := readOrCreateKeyFile(path)
+	kf1, err := readOrCreateKeyFile(path, sign.SigningKey)
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	kf2, err := readOrCreateKeyFile(path)
+	kf2, err := readOrCreateKeyFile(path, sign.SigningKey)
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
@@ -110,7 +110,7 @@ func TestReadOrCreateKeyFile_RefusesWithoutGenerating(t *testing.T) {
 		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := readOrCreateKeyFile(path); err == nil || !strings.Contains(err.Error(), path) {
+		if _, err := readOrCreateKeyFile(path, sign.SigningKey); err == nil || !strings.Contains(err.Error(), path) {
 			t.Errorf("%s: readOrCreateKeyFile = %v, want an error naming %s", name, err, path)
 		}
 		if got, _ := os.ReadFile(path); string(got) != body {
@@ -149,7 +149,7 @@ func TestReadOrCreateKeyFile_GenerateAndLoaderFailures(t *testing.T) {
 		if err := os.Mkdir(locked, 0o500); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := readOrCreateKeyFile(filepath.Join(locked, "k")); err == nil {
+		if _, err := readOrCreateKeyFile(filepath.Join(locked, "k"), sign.SigningKey); err == nil {
 			t.Error("readOrCreateKeyFile into a read-only directory succeeded")
 		}
 	}

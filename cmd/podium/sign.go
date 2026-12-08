@@ -37,7 +37,7 @@ func signCmd(args []string) int {
 		return parseExit(err)
 	}
 
-	hash := *contentHash
+	hash, digest := *contentHash, ""
 	if artifact != "" {
 		if *contentHash != "" {
 			fmt.Fprintln(os.Stderr, "error: pass either <artifact> or --content-hash, not both")
@@ -51,7 +51,7 @@ func signCmd(args []string) int {
 		if code != 0 {
 			return code
 		}
-		hash = served.ContentHash
+		hash, digest = served.ContentHash, served.ContentDigest
 	}
 	if hash == "" {
 		fmt.Fprintln(os.Stderr, "error: provide <artifact> or --content-hash sha256:<hex>")
@@ -63,7 +63,7 @@ func signCmd(args []string) int {
 		fmt.Fprintf(os.Stderr, "error: %v\n", err)
 		return 1
 	}
-	envelope, err := provider.Sign(context.Background(), hash)
+	envelope, err := signArtifact(context.Background(), provider, artifact != "", hash, digest)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "sign failed: %v\n", err)
 		return 1
@@ -153,10 +153,30 @@ func verifyCmd(args []string) int {
 	return 0
 }
 
+// signArtifact signs for podium sign. The <artifact> form under the
+// registry-managed provider signs the message a stored-row signature of the
+// key covers, the content hash under Ed25519 and the served record's content
+// digest under ML-DSA-87, and the --content-hash form, like every other
+// provider, signs the value it is given.
+//
+// Spec: §4.7.9.
+func signArtifact(ctx context.Context, provider sign.Provider, artifactForm bool, hash, digest string) (string, error) {
+	if key, ok := provider.(sign.RegistryManagedKey); ok && artifactForm {
+		if key.SigningAlgorithm() == sign.AlgorithmMLDSA87 && digest == "" {
+			return "", errors.New("the registry served no content digest for the artifact, such as for a version 2 delivery record, and an ML-DSA-87 key signs the content digest")
+		}
+		return key.SignStored(ctx, hash, digest)
+	}
+	return provider.Sign(ctx, hash)
+}
+
 // servedAttestation is the integrity material `podium sign <artifact>` reads
-// from a load_artifact response: the §4.7.6 content hash it signs.
+// from a load_artifact response: the §4.7.6 content hash, and the §4.7.10
+// content digest that a version 3 or version 4 record carries, one of which
+// it signs.
 type servedAttestation struct {
-	ContentHash string `json:"content_hash"`
+	ContentHash   string `json:"content_hash"`
+	ContentDigest string `json:"content_digest"`
 }
 
 // resolveArtifactSignature fetches an artifact's content hash via the

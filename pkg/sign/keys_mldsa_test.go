@@ -339,8 +339,74 @@ func TestSigningKey(t *testing.T) {
 	if _, err := sign.SigningKey(sign.KeyFile{Public: ed.Public()}, "k"); err == nil || !strings.Contains(err.Error(), `carries no "private:" line`) {
 		t.Errorf("public-only key file = %v", err)
 	}
-	if _, err := sign.SigningKey(sign.KeyFile{Private: ml, Public: ml.Public()}, "k"); err == nil || !strings.Contains(err.Error(), "signs only under an Ed25519 key") {
+	// Spec: §4.7.9 (Key formats) — the registry and podium sign sign under
+	// either algorithm, and the audit anchor signer under Ed25519 alone.
+	if k, err := sign.SigningKey(sign.KeyFile{Private: ml, Public: ml.Public()}, "k"); err != nil || !k.Equal(ml) {
 		t.Errorf("ML-DSA-87 key file = %v", err)
+	}
+	if k, err := sign.AnchorSigningKey(sign.KeyFile{Private: ed, Public: ed.Public()}, "k"); err != nil || !k.Equal(ed) {
+		t.Errorf("Ed25519 anchor key file = %v", err)
+	}
+	if _, err := sign.AnchorSigningKey(sign.KeyFile{Private: ml, Public: ml.Public()}, "k"); err == nil || !strings.Contains(err.Error(), "audit anchor signs only under an Ed25519 key") {
+		t.Errorf("ML-DSA-87 anchor key file = %v", err)
+	}
+	if _, err := sign.AnchorSigningKey(sign.KeyFile{Public: ed.Public()}, "k"); err == nil || !strings.Contains(err.Error(), `carries no "private:" line`) {
+		t.Errorf("public-only anchor key file = %v", err)
+	}
+}
+
+// Spec: §4.7.9, §13.4 — a stored-row signature covers the content hash under
+// an Ed25519 key and the content digest under an ML-DSA-87 key, under the
+// artifact context, and VerifiedStoredKeyID admits each over that message
+// alone. An ML-DSA-87 key with no content digest signs nothing.
+func TestSignStored_MessageFollowsTheKey(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	hash := "sha256:" + strings.Repeat("a", 64)
+	digest := "sha384:" + strings.Repeat("b", 96)
+	for _, priv := range []sign.PrivateKey{genEd25519(t), genMLDSA(t)} {
+		key := sign.RegistryManagedKey{PrivateKey: priv, Context: sign.ContextArtifact}
+		if key.SigningAlgorithm() != priv.Algorithm() {
+			t.Errorf("SigningAlgorithm = %q, want %q", key.SigningAlgorithm(), priv.Algorithm())
+		}
+		env, err := key.SignStored(ctx, hash, digest)
+		if err != nil {
+			t.Fatalf("%s SignStored: %v", priv.Algorithm(), err)
+		}
+		verifier := sign.RegistryManagedKey{Trusted: []sign.PublicKey{priv.Public()}, Context: sign.ContextArtifact}
+		if _, err := verifier.VerifiedStoredKeyID(ctx, hash, digest, env); err != nil {
+			t.Errorf("%s stored envelope does not verify: %v", priv.Algorithm(), err)
+		}
+		message := hash
+		if priv.Algorithm() == sign.AlgorithmMLDSA87 {
+			message = digest
+		}
+		if err := verifier.Verify(ctx, message, env); err != nil {
+			t.Errorf("%s envelope does not cover %s: %v", priv.Algorithm(), message, err)
+		}
+	}
+	ml := sign.RegistryManagedKey{PrivateKey: genMLDSA(t), Context: sign.ContextArtifact}
+	if _, err := ml.SignStored(ctx, hash, ""); err == nil || !strings.Contains(err.Error(), "content digest") {
+		t.Errorf("ML-DSA-87 SignStored with no digest = %v", err)
+	}
+	if got := (sign.RegistryManagedKey{}).SigningAlgorithm(); got != "" {
+		t.Errorf("SigningAlgorithm with no private key = %q", got)
+	}
+}
+
+// Spec: §4.7.10 (Delivery signature envelope) — OnlyAlgorithm keeps the keys
+// of one algorithm, the signing key's public half included, and holds no
+// private key.
+func TestOnlyAlgorithm(t *testing.T) {
+	t.Parallel()
+	ed, ml := genEd25519(t), genMLDSA(t)
+	key := sign.RegistryManagedKey{PrivateKey: ml, Trusted: []sign.PublicKey{ed.Public()}, Context: sign.ContextDelivery}
+	only := key.OnlyAlgorithm(sign.AlgorithmMLDSA87)
+	if len(only.PrivateKey) != 0 || only.Context != sign.ContextDelivery || len(only.Trusted) != 1 || !only.Trusted[0].Equal(ml.Public()) {
+		t.Errorf("OnlyAlgorithm(ML-DSA-87) = %+v", only)
+	}
+	if e := key.OnlyAlgorithm(sign.AlgorithmEd25519); len(e.Trusted) != 1 || !e.Trusted[0].Equal(ed.Public()) {
+		t.Errorf("OnlyAlgorithm(Ed25519) = %+v", e)
 	}
 }
 

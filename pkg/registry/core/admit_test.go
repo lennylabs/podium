@@ -192,7 +192,7 @@ func TestAdmit_RefusesAndAdmitsStoredRows(t *testing.T) {
 				"ops/x/notes.txt":    &fstest.MapFile{Data: []byte("notes")},
 			},
 			ResourcePut: f.objects.Put,
-			Signer:      f.key.Sign,
+			Signer:      f.key.SignStored,
 		}); err != nil {
 			t.Fatalf("Ingest: %v", err)
 		}
