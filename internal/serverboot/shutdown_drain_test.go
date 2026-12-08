@@ -346,19 +346,23 @@ func TestDrainer_SecondSignalExitsWithTheSignalStatus(t *testing.T) {
 	}{{syscall.SIGINT, "SIGINT", 130}, {syscall.SIGTERM, "SIGTERM", 143}} {
 		registered := make(chan chan<- os.Signal, 1)
 		exited := make(chan int, 1)
+		// escaped records the registration, so stop can check the order
+		// without receiving from registered: a receive there would take the
+		// channel the test reads below whenever the watcher sent it before
+		// the test goroutine started waiting.
+		var escaped atomic.Bool
 		d := &drainer{delay: time.Hour,
-			notify: func(c chan<- os.Signal) { registered <- c },
+			notify: func(c chan<- os.Signal) { escaped.Store(true); registered <- c },
 			exit:   func(code int) { exited <- code }}
 		sig, fire := context.WithCancel(context.Background())
 		var stopped atomic.Bool
 		_, release := d.lifecycle(sig, func() {
-			select {
-			case <-registered:
+			if !escaped.Load() {
 				t.Error("stop ran before the escape registered")
-			default:
 			}
 			stopped.Store(true)
 		})
+		t.Cleanup(release)
 		d.arm(func() {})
 		select {
 		case <-registered:
