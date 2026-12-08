@@ -24,6 +24,9 @@ func TestBindRequest_Layer(t *testing.T) {
 	v3 := func(layer string) version.DeliveryRecord {
 		return version.DeliveryRecord{ID: "a", Version: "1.0.0", RecordVersion: version.DeliveryRecordV3, Layer: layer}
 	}
+	v4 := func(layer string) version.DeliveryRecord {
+		return version.DeliveryRecord{ID: "a", Version: "1.0.0", RecordVersion: version.DeliveryRecordV4, Layer: layer}
+	}
 	for _, c := range []struct {
 		name       string
 		req        attest.Request
@@ -38,6 +41,12 @@ func TestBindRequest_Layer(t *testing.T) {
 		{"required, version 3", attest.Request{ID: "a", RequireLayerVerification: true}, v3("org-defaults"), ""},
 		{"default, version 2", attest.Request{ID: "a"}, v2, ""},
 		{"default, version 3", attest.Request{ID: "a"}, v3("alice-personal"), ""},
+		// Spec: §4.7.10 — every version 3 rule applies to version 4, so a
+		// version 4 record with a substituted layer is refused as well.
+		{"named layer, version 4 of another layer", attest.Request{ID: "a", Layer: "team-finance"}, v4("alice-personal"), attest.ConstraintLayer},
+		{"named layer, version 4 of the same layer", attest.Request{ID: "a", Layer: "team-finance"}, v4("team-finance"), ""},
+		{"required, version 4", attest.Request{ID: "a", RequireLayerVerification: true}, v4("org-defaults"), ""},
+		{"implicit layer, version 4 of another layer", attest.Request{ID: "a", Layer: "team", ImplicitLayer: true}, v4("other"), attest.ConstraintLayer},
 		{"id before layer", attest.Request{ID: "b", Layer: "team-finance"}, v2, attest.ConstraintID},
 		{"pin before layer", attest.Request{ID: "a", Pin: "2.x", Layer: "team-finance"}, v2, attest.ConstraintVersion},
 	} {

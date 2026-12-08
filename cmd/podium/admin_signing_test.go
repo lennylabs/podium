@@ -248,3 +248,95 @@ func TestSigningKey_WriteFailures(t *testing.T) {
 		t.Errorf("generate in a read-only directory: exit %d, want 1", code)
 	}
 }
+
+// Spec: §13.12 (Signing), §4.7.9 (Key formats) — generate --algorithm
+// ml-dsa-87 writes an ML-DSA-87 key file, whose private: line is the 32-byte
+// seed of its public: line, and generate defaults to ed25519.
+func TestSigningKeyGenerate_Algorithm(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		args []string
+		want sign.Algorithm
+	}{
+		{nil, sign.AlgorithmEd25519},
+		{[]string{"--algorithm", "ed25519"}, sign.AlgorithmEd25519},
+		{[]string{"--algorithm", "ml-dsa-87"}, sign.AlgorithmMLDSA87},
+	} {
+		path := filepath.Join(t.TempDir(), "k")
+		code, stdout, stderr := runKeyTool(generate, append([]string{"--key-file", path}, c.args...)...)
+		if code != 0 || stderr != "" {
+			t.Fatalf("generate %v = %d, stderr %q", c.args, code, stderr)
+		}
+		kf := readKeyFileT(t, path)
+		if kf.Private.Algorithm() != c.want || kf.Public.Algorithm() != c.want || !kf.Private.Public().Equal(kf.Public) {
+			t.Errorf("generate %v wrote a %s key, want %s", c.args, kf.Private.Algorithm(), c.want)
+		}
+		if !strings.Contains(stdout, "key_id="+kf.Public.KeyID()+" role=signing") {
+			t.Errorf("generate %v stdout %q does not name the key", c.args, stdout)
+		}
+	}
+}
+
+// Spec: §13.12 (Signing) — rotate defaults to the algorithm of the key it
+// replaces, --algorithm changes it, the retired key stays on a verify: line,
+// and rotate warns on stderr exactly when it writes an Ed25519 key.
+func TestSigningKeyRotate_Algorithm(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		from     string
+		args     []string
+		want     sign.Algorithm
+		warnings bool
+	}{
+		{"ed25519", nil, sign.AlgorithmEd25519, true},
+		{"ed25519", []string{"--algorithm", "ml-dsa-87"}, sign.AlgorithmMLDSA87, false},
+		{"ml-dsa-87", nil, sign.AlgorithmMLDSA87, false},
+		{"ml-dsa-87", []string{"--algorithm", "ed25519"}, sign.AlgorithmEd25519, true},
+	} {
+		path := filepath.Join(t.TempDir(), "k")
+		if code, _, stderr := runKeyTool(generate, "--key-file", path, "--algorithm", c.from); code != 0 {
+			t.Fatalf("generate %s: %s", c.from, stderr)
+		}
+		prev := readKeyFileT(t, path)
+		code, _, stderr := runKeyTool(rotate, append([]string{"--key-file", path}, c.args...)...)
+		if code != 0 {
+			t.Fatalf("rotate from %s %v = %d, stderr %q", c.from, c.args, code, stderr)
+		}
+		next := readKeyFileT(t, path)
+		if next.Private.Algorithm() != c.want {
+			t.Errorf("rotate from %s %v wrote a %s key, want %s", c.from, c.args, next.Private.Algorithm(), c.want)
+		}
+		if len(next.Verify) != 1 || !next.Verify[0].Equal(prev.Public) {
+			t.Errorf("rotate from %s %v verify lines = %v, want the retired key", c.from, c.args, next.Verify)
+		}
+		if warned := strings.Contains(stderr, "warning: the new signing key is an Ed25519 key"); warned != c.warnings {
+			t.Errorf("rotate from %s %v stderr %q, want the Ed25519 warning %v", c.from, c.args, stderr, c.warnings)
+		}
+	}
+}
+
+// Spec: §13.12 (Signing) — an --algorithm value other than ed25519 and
+// ml-dsa-87 is a usage error that writes no file, for generate and rotate.
+func TestSigningKey_UnknownAlgorithm(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "k")
+	code, _, stderr := runKeyTool(generate, "--key-file", path, "--algorithm", "p-256")
+	if code != 2 || !strings.Contains(stderr, `--algorithm "p-256" is not ed25519 or ml-dsa-87`) {
+		t.Errorf("generate --algorithm p-256 = %d, stderr %q", code, stderr)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Errorf("generate with an unknown algorithm wrote %s (%v)", path, err)
+	}
+	if code, _, _ := runKeyTool(generate, "--key-file", path); code != 0 {
+		t.Fatal("generate")
+	}
+	before, _ := os.ReadFile(path)
+	code, _, stderr = runKeyTool(rotate, "--key-file", path, "--algorithm", "ED25519")
+	if code != 2 || !strings.Contains(stderr, "is not ed25519 or ml-dsa-87") {
+		t.Errorf("rotate --algorithm ED25519 = %d, stderr %q", code, stderr)
+	}
+	if after, _ := os.ReadFile(path); !bytes.Equal(before, after) {
+		t.Error("rotate with an unknown algorithm rewrote the key file")
+	}
+}

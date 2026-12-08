@@ -320,15 +320,19 @@ func TestRegistryStart_RefusesMalformedSigningKeyFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	otherSeed, err := sign.GenerateKey(sign.AlgorithmMLDSA87)
+	if err != nil {
+		t.Fatal(err)
+	}
 	cases := []struct {
 		name         string
 		text         string
 		podiumServer bool
 	}{
 		{name: "public line only", text: "public: " + b64(pub) + "\n", podiumServer: true},
-		// Spec: §4.7.9 (Key formats) — the registry signs only under an
-		// Ed25519 key in this release.
-		{name: "ML-DSA-87 seed on the private line", text: "private: " + b64(seed) + "\npublic: " + b64(seed.Public()) + "\n", podiumServer: true},
+		// Spec: §4.7.9 (Key formats) — an ML-DSA-87 seed whose public:
+		// line names another key is refused like an Ed25519 mismatch.
+		{name: "ML-DSA-87 seed under another key's public line", text: "private: " + b64(seed) + "\npublic: " + b64(otherSeed.Public()) + "\n", podiumServer: true},
 		{name: "undecodable verify line", text: "private: " + b64(priv) + "\npublic: " + b64(pub) + "\nverify: !!!\n"},
 		{name: "public line does not match private", text: "private: " + b64(priv) + "\npublic: " + b64(otherPub) + "\n"},
 	}

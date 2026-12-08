@@ -2,7 +2,7 @@ package e2e
 
 // End-to-end coverage of the §4.7.10 record version rule: podium-mcp,
 // podium sync, and podium verify, each run as its binary against a stub of a
-// later registry release that serves delivery record version 4, report the
+// later registry release that serves delivery record version 5, report the
 // upgrade notice of materialize.record_version_unsupported rather than a
 // content hash mismatch. A real registry binary answers a request that names
 // a later record version with version 3.
@@ -25,12 +25,13 @@ import (
 	"github.com/lennylabs/podium/pkg/version"
 )
 
-// rvUpgradeNotice is the §6.10 message of a version 4 record.
-const rvUpgradeNotice = "The registry served delivery record version 4, which this release of the Podium client does not implement; update the client."
+// rvUpgradeNotice is the §6.10 message of a version 5 record, the version
+// above the highest one this build implements.
+const rvUpgradeNotice = "The registry served delivery record version 5, which this release of the Podium client does not implement; update the client."
 
 // rvLaterRegistry is a stub of a later registry release: its sync manifest
 // lists team/glossary, and every load is answered with a record of version
-// 4, signed under a registry-managed key whose public half it returns
+// 5, signed under a registry-managed key whose public half it returns
 // base64-encoded for PODIUM_SIGNATURE_VERIFY_KEY.
 func rvLaterRegistry(t *testing.T) (string, string) {
 	t.Helper()
@@ -65,7 +66,7 @@ func rvLaterRegistry(t *testing.T) (string, string) {
 
 // Spec: §4.7.10 (Record version changes, Verification procedure step 2),
 // §6.10, §7.5 — against a registry of a later release that serves delivery
-// record version 4, podium-mcp returns materialize.record_version_unsupported
+// record version 5, podium-mcp returns materialize.record_version_unsupported
 // with the served and implemented versions and the upgrade notice, under
 // either signature policy and either layer verification setting; podium sync
 // reports the code and the notice, exits non-zero, and writes nothing; and
@@ -87,7 +88,7 @@ func TestRecordVersion_LaterRegistry_E2E(t *testing.T) {
 			got := rpcResult(t, res.Stdout, id)
 			details, _ := got["details"].(map[string]any)
 			if got["code"] != version.CodeRecordVersionUnsupported || got["message"] != rvUpgradeNotice ||
-				details["served"] != float64(4) || details["implemented"] != float64(3) || got["retryable"] != false {
+				details["served"] != float64(testharness.LaterRecordVersion) || details["implemented"] != float64(version.DeliveryRecordImplemented) || got["retryable"] != false {
 				t.Errorf("%v: load %d = %v, want the record version refusal", env, id, got)
 			}
 		}
@@ -105,16 +106,16 @@ func TestRecordVersion_LaterRegistry_E2E(t *testing.T) {
 	}
 
 	res := runPodium(t, "", []string{"HOME=" + t.TempDir(), "PODIUM_SIGNATURE_VERIFY_KEY=" + key}, "verify", "--registry", later, "team/glossary")
-	if res.Exit != 1 || !strings.Contains(res.Stdout, "request binding: not run: the registry served delivery record version 4") ||
+	if res.Exit != 1 || !strings.Contains(res.Stdout, "request binding: not run: the registry served delivery record version 5") ||
 		!strings.Contains(res.Stderr, version.CodeRecordVersionUnsupported+": "+rvUpgradeNotice) {
 		t.Errorf("verify exit=%d stdout=%s stderr=%s, want the record version refusal", res.Exit, res.Stdout, res.Stderr)
 	}
 }
 
 // Spec: §7.2 (Delivery record version), §4.7.10 (Record version negotiation)
-// — the registry binary answers a load whose X-Podium-Delivery-Record names a
-// later version, 4, with a version 3 record, so a client of a later release
-// that implements version 3 reads a record it verifies.
+// — a registry binary whose signing key is Ed25519 answers a load whose
+// X-Podium-Delivery-Record names 4 or a later version with a version 3
+// record, so a client of a later release reads a record it verifies.
 func TestRecordVersion_RegistryAnswersALaterVersionWithVersion3_E2E(t *testing.T) {
 	t.Parallel()
 	base, _, bob := lcE2EServer(t)
@@ -139,7 +140,7 @@ func TestRecordVersion_RegistryAnswersALaterVersionWithVersion3_E2E(t *testing.T
 }
 
 // Spec: §7.5.3 (Record version floor), §6.10 — podium sync on a target whose
-// lock records delivery_record 4, a floor a later release recorded, exits 1
+// lock records delivery_record 5, a floor a later release recorded, exits 1
 // with materialize.record_version_unsupported and the upgrade notice before
 // it sends any request, and leaves the lock as it was.
 // Matrix: §6.10 (materialize.record_version_unsupported)
@@ -156,7 +157,7 @@ func TestRecordVersion_LockFloorAboveImplemented_E2E(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(lockPath), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	lock := "version: 2\nprofile: null\ndelivery_record: 4\n"
+	lock := "version: 2\nprofile: null\ndelivery_record: 5\n"
 	if err := os.WriteFile(lockPath, []byte(lock), 0o644); err != nil {
 		t.Fatal(err)
 	}

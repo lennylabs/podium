@@ -7,6 +7,7 @@ import (
 	"github.com/lennylabs/podium/pkg/objectstore"
 	"github.com/lennylabs/podium/pkg/sign"
 	"github.com/lennylabs/podium/pkg/store"
+	"github.com/lennylabs/podium/pkg/version"
 )
 
 // mldsaRotation returns an Ed25519 signing key whose verification key set
@@ -86,5 +87,38 @@ func TestRehashStoredHashes_MLDSA87RowsTheKeyDoesNotCover(t *testing.T) {
 	}
 	if n := counts.stillSigned[ml.CurrentKeyID()]; n != 0 {
 		t.Errorf("still signed under the ML-DSA-87 key = %d, want 0", n)
+	}
+}
+
+// Spec: §13.4, §4.7.9 — under an ML-DSA-87 signing key the rewrite signs each
+// row it re-signs over the content digest of the stored bytes, under the
+// artifact context: a row signed under the retired Ed25519 key is re-signed
+// with an envelope that the ML-DSA-87 key verifies over the digest and no key
+// verifies over the content hash.
+func TestRehashStoredHashes_MLDSA87KeySignsTheDigest(t *testing.T) {
+	ed := testSigner(t)
+	seed, err := sign.GenerateKey(sign.AlgorithmMLDSA87)
+	if err != nil {
+		t.Fatal(err)
+	}
+	current := sign.RegistryManagedKey{PrivateKey: seed, Trusted: []sign.PublicKey{ed.PrivateKey.Public()}, Context: sign.ContextArtifact}
+	st := store.NewMemory()
+	s := rowSeed{tenant: "acme", id: "alpha", version: "1.0.0", framed: true, signWith: ed}
+	objs := objectstore.NewMemory()
+	seedRow(t, st, objs, s)
+	d := deps(st, objs)
+	d.Signer = current
+	counts, _, err := rehashStoredHashes(context.Background(), d, false)
+	if err != nil || counts.rewritten != 1 {
+		t.Fatalf("rehashStoredHashes = rewritten %d, %v; want the row re-signed", counts.rewritten, err)
+	}
+	rec := readRow(t, st, s)
+	_, digest := version.CanonicalDigests(rec.Frontmatter, rec.SkillRaw, nil)
+	verifier := sign.RegistryManagedKey{Trusted: []sign.PublicKey{seed.Public()}, Context: sign.ContextArtifact}
+	if id, err := verifier.VerifiedStoredKeyID(context.Background(), rec.ContentHash, digest, rec.Signature); err != nil || id != seed.Public().KeyID() {
+		t.Errorf("re-signed row verified by %q (%v), want the ML-DSA-87 key over the content digest", id, err)
+	}
+	if err := verifier.Verify(context.Background(), rec.ContentHash, rec.Signature); err == nil {
+		t.Error("the ML-DSA-87 envelope covers the content hash")
 	}
 }

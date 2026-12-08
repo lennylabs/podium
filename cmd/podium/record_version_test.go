@@ -1,13 +1,16 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/lennylabs/podium/internal/testharness"
+	"github.com/lennylabs/podium/pkg/sign"
 	"github.com/lennylabs/podium/pkg/version"
 )
 
@@ -150,5 +153,49 @@ func TestSignCmd_ArtifactContentHash(t *testing.T) {
 				t.Errorf("exit %d stdout %q stderr %q, want exit %d and %q", code, stdout, stderr, c.code, c.stderr)
 			}
 		})
+	}
+}
+
+// Spec: §4.7.9 — under an ML-DSA-87 registry key, podium sign <artifact>
+// signs the content digest of the served record under the artifact context,
+// and exits 1 without signing when the record carries no content digest.
+func TestSignCmd_MLDSA87SignsTheContentDigest(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("PODIUM_SIGNATURE_VERIFY_KEY", "")
+	t.Setenv("PODIUM_SIGNATURE_PROVIDER", "")
+	seed, err := sign.GenerateKey(sign.AlgorithmMLDSA87)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "registry-signing.key")
+	if err := sign.WriteKeyFile(path, sign.KeyFile{Private: seed, Public: seed.Public()}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PODIUM_SIGN_KEY_PATH", path)
+	hash, digest := "sha256:"+strings.Repeat("a", 64), "sha384:"+strings.Repeat("b", 96)
+	srv := verifyStub(t, `{"content_hash":"`+hash+`","content_digest":"`+digest+`"}`)
+	var code int
+	var stdout string
+	stderr := captureStderr(t, func() {
+		stdout = captureStdout(t, func() { code = signCmd([]string{"--registry", srv.URL, "finance/pay"}) })
+	})
+	if code != 0 {
+		t.Fatalf("sign = %d, stderr %q", code, stderr)
+	}
+	verifier := sign.RegistryManagedKey{Trusted: []sign.PublicKey{seed.Public()}, Context: sign.ContextArtifact}
+	env := strings.TrimSpace(stdout)
+	if err := verifier.Verify(context.Background(), digest, env); err != nil {
+		t.Errorf("the envelope does not cover the content digest: %v", err)
+	}
+	if err := verifier.Verify(context.Background(), hash, env); err == nil {
+		t.Error("the envelope covers the content hash")
+	}
+
+	noDigest := verifyStub(t, `{"content_hash":"`+hash+`"}`)
+	stderr = captureStderr(t, func() {
+		stdout = captureStdout(t, func() { code = signCmd([]string{"--registry", noDigest.URL, "finance/pay"}) })
+	})
+	if code != 1 || strings.TrimSpace(stdout) != "" || !strings.Contains(stderr, "no content digest") {
+		t.Errorf("sign of a record with no content digest = %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
 }
