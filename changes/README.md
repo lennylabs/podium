@@ -111,7 +111,7 @@ Each step merges through a pull request under `.claude/rules/merging-pull-reques
 - the documentation pages edited, with their readers, or the reason none needed an edit;
 - the manual-validation scenarios added or changed, or the reason none was needed, as `.claude/rules/manual-validation.md` requires;
 - the checks run on the head with their results;
-- the review outcome: the fixes made, the open decisions raised, and the issues filed;
+- the review outcome: "Review: pending" until the review comment that "Adversarial review before the merge" in `.claude/rules/merging-pull-requests.md` defines is posted, then a link to that comment, which lists the fixes made, the open decisions raised, and the issues filed;
 - every default the agent applied without asking the owner;
 - a `Closes #<number>` line for each issue the step's `closes` lists, except an issue the step closes only in part.
 
