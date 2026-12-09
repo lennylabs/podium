@@ -390,6 +390,8 @@ rm -rf "$WORK"
 | S182 | SHA-384 digests: `podium attest` statements carry both digest forms, a `sha384:` content pin loads by content digest, the plan digest is `sha384:`, and an Ed25519 key refuses a `sha384:` `--content-hash` | standalone | none | none | `jq`, `python3`, `curl` |
 | S183 | Audit schema version 2: a new registry writes SHA-384 chain hashes, an upgraded registry moves to them only by `PODIUM_AUDIT_SCHEMA=2`, a version regression is reported once, `podium-mcp` keeps version 1 by default, and erasure writes SHA-384 tombstones | standalone | none | none | `jq`, `sqlite3`, `curl` |
 | S184 | Runtime keys: `podium admin runtime register` refuses a key below the identity key minimum, a registry refuses to start on such a record, and an ML-DSA-87 runtime key admits ML-DSA-87 tokens | standalone | none | none | `openssl`, `jq`, `curl` |
+| S185 | Author keys: an ML-DSA-87 signature made with OpenSSL over the `.pae` or the `.mu` file becomes a bundle through `podium attest import --statement`, a cosign P-384 bundle imports, a registry verifies both keys, and a P-521 key is refused | standalone | none | none | OpenSSL 3.5 or later, `jq`, `curl`; cosign 3.0 or later for step 6 |
+| S186 | The Sigstore timestamp option: `podium config show --server` reports it, a value other than `optional` or `required` refuses the start, and a consumer policy file takes and refuses its members | standalone | none | none | `jq` |
 
 ---
 
@@ -28948,6 +28950,198 @@ with an old record sees.
    search lists `finance/reconcile`. The RS256 token is rejected with `401`
    and the code `auth.untrusted_runtime`, because the registry verifies the
    runtime's tokens only under the algorithm of its record.
+
+**Cleanup.** `rm -rf "$WORK"`.
+
+---
+
+## S185: Author keys: an ML-DSA-87 signature made with OpenSSL over the `.pae` or the `.mu` file becomes a bundle through `podium attest import --statement`, a cosign P-384 bundle imports, a registry verifies both keys, and a P-521 key is refused
+
+**Goal.** Validate the author keys a signer uses outside Podium: the `.pae`
+and `.mu` files that `podium attest --public-key` writes beside each
+statement, an ML-DSA-87 signature of either file that OpenSSL makes, the
+bundle `podium attest import --statement --signature` builds and checks, a
+P-384 bundle that cosign signs, a registry that serves the layer as verified
+under both keys, and the refusal of a key of another curve.
+
+**Covers.** §4.7.11 Key-based signers, §7.3.5 External signing and Importing
+bundles, and §7.3.1 Layer CLI.
+
+**Why by hand.** The signing happens in tools outside Podium, OpenSSL and
+cosign, whose output an author feeds to the import, and the registry's
+verdict is what the author reads.
+
+**Prerequisites.** OpenSSL 3.5 or later, `jq`, and `curl`. cosign 3.0 or later
+for step 6.
+
+**Steps.**
+
+1. Run the isolation block.
+
+2. Create an ML-DSA-87 key pair, a P-384 key pair, and a P-521 public key, and write a layer with one skill.
+
+   ```bash
+   openssl genpkey -algorithm ML-DSA-87 -out "$WORK/mldsa.pem" && openssl pkey -in "$WORK/mldsa.pem" -pubout -out "$WORK/mldsa.pub"
+   openssl ecparam -name secp384r1 -genkey -noout | openssl pkcs8 -topk8 -nocrypt -out "$WORK/p384.pem"
+   openssl ecparam -name secp521r1 -genkey -noout | openssl ec -pubout -out "$WORK/p521.pub" 2>/dev/null
+   podium artifact scaffold --type skill --description "Reconcile the ledger at month end" "$WORK/reg/finance/reconcile" > /dev/null; echo "exit=$?"
+   ```
+
+   **Expect.** `exit=0`, and `$WORK` holds `mldsa.pem`, `mldsa.pub`,
+   `p384.pem`, and `p521.pub`.
+
+3. Write the statement and the bytes an outside signer signs.
+
+   ```bash
+   podium attest "$WORK/reg" --format statement --public-key "$WORK/mldsa.pub" --out "$WORK/st"; echo "exit=$?"
+   wc -c < "$WORK/st/podium-statement-1.mu"
+   head -c 38 "$WORK/st/podium-statement-1.pae"; echo
+   grep -o '"name":"\.podium/signed-at/[0-9]*"' "$WORK/st/podium-statement-1.json"
+   podium attest "$WORK/reg" --public-key "$WORK/mldsa.pub" --out "$WORK/ck"; echo "exit=$?"
+   ```
+
+   **Expect.** The first command prints the paths of
+   `podium-statement-1.json`, `podium-statement-1.pae`, and
+   `podium-statement-1.mu` under `$WORK/st`, and `exit=0`. The `.mu` file
+   holds `64` bytes. The `.pae` file begins with
+   `DSSEv1 28 application/vnd.in-toto+json`. The statement lists one
+   `.podium/signed-at/<seconds>` subject. The checksums run writes an error
+   that `--public-key` applies to `--format statement`, and prints `exit=2`.
+
+4. Sign the `.pae` file, and the `.mu` file in external-μ mode, with OpenSSL.
+
+   ```bash
+   openssl pkeyutl -sign -rawin -inkey "$WORK/mldsa.pem" -in "$WORK/st/podium-statement-1.pae" -out "$WORK/pae.sig"
+   openssl pkeyutl -sign -inkey "$WORK/mldsa.pem" -in "$WORK/st/podium-statement-1.mu" -pkeyopt mu:1 -out "$WORK/mu.sig"
+   wc -c < "$WORK/mu.sig"
+   openssl pkeyutl -verify -rawin -pubin -inkey "$WORK/mldsa.pub" -in "$WORK/st/podium-statement-1.pae" -sigfile "$WORK/mu.sig"
+   ```
+
+   **Expect.** The `.mu` signature holds `4627` bytes, and OpenSSL prints
+   `Signature Verified Successfully` for it over the `.pae` file.
+
+5. Import the statement with each signature, and check the bundle.
+
+   ```bash
+   podium attest import --dir "$WORK/reg" --statement "$WORK/st/podium-statement-1.json" --signature "$WORK/mu.sig"; echo "exit=$?"
+   podium attest import --dir "$WORK/reg" --statement "$WORK/st/podium-statement-1.json" --signature "$WORK/pae.sig" --public-key "$WORK/p384.pem"; echo "exit=$?"
+   podium attest import --dir "$WORK/reg" --statement "$WORK/st/podium-statement-1.json" --signature "$WORK/mu.sig" --public-key "$WORK/mldsa.pub"; echo "exit=$?"
+   jq -n --rawfile k "$WORK/mldsa.pub" '{trust_requirements: [{signers: [{public_key: $k}]}]}' > "$WORK/req.json"
+   podium attest check "$WORK/reg" --requirements "$WORK/req.json"; echo "exit=$?"
+   ```
+
+   **Expect.** The first import writes an error that `--statement` needs
+   `--public-key` and prints `exit=2`. The second writes an error that names
+   the `--public-key` file, because a private key is no public key, and prints
+   `exit=1`. The third prints one `wrote <path>` line under
+   `$WORK/reg/.podium/attestations/` and `exit=0`. The check prints `exit=0`.
+
+6. Sign a statement with the P-384 key through cosign, and import it.
+
+   ```bash
+   (cd "$WORK" && COSIGN_PASSWORD= cosign import-key-pair --key p384.pem --output-key-prefix cosign > /dev/null 2>&1)
+   podium attest "$WORK/reg" --format statement --signed-time --out "$WORK/st384" > /dev/null
+   COSIGN_PASSWORD= cosign attest-blob --key "$WORK/cosign.key" --statement "$WORK/st384/podium-statement-1.json" \
+     --bundle "$WORK/p384.sigstore.json" --use-signing-config=false --tlog-upload=false --yes < /dev/null > /dev/null 2>&1
+   podium attest import "$WORK/p384.sigstore.json" --dir "$WORK/reg" --public-key "$WORK/cosign.pub"; echo "exit=$?"
+   ls "$WORK/reg/.podium/attestations" | wc -l
+   ```
+
+   **Expect.** The import prints one `wrote <path>` line and `exit=0`. The
+   attestation directory holds `2` bundles, because the bundle of the
+   ML-DSA-87 key, which this import cannot verify, stays.
+
+7. Start the registry, register the layer under both keys, and read the served signers.
+
+   ```bash
+   podium serve --standalone --no-embeddings --bind 127.0.0.1:8185 > "$WORK/srv.log" 2>&1 & SRV=$!
+   server_alive "$SRV" "$WORK/srv.log"
+   export PODIUM_REGISTRY=http://127.0.0.1:8185 PODIUM_VERIFY_SIGNATURES=never
+   podium layer register --id team --local "$WORK/reg" --trust require --trust-public-key "$WORK/mldsa.pub" --trust-public-key "$WORK/cosign.pub" > /dev/null; echo "exit=$?"
+   podium layer reingest team > /dev/null; echo "exit=$?"
+   podium artifact show finance/reconcile --json | jq -r '.attestation_outcome.outcome, (.attestations[].signer.identity)'
+   ```
+
+   **Expect.** `exit=0` twice. The outcome is `verified`, followed by two
+   `sha256:<64 hex>` identities, one for each key.
+
+8. Register a layer with the P-521 key.
+
+   ```bash
+   podium layer register --id other --local "$WORK/reg" --trust require --trust-public-key "$WORK/p521.pub"; echo "exit=$?"
+   kill "$SRV"; wait "$SRV" 2>/dev/null
+   ```
+
+   **Expect.** The registration fails with `registry.invalid_argument` and a
+   message that names the `P-521` curve and states that a key-based signer
+   takes an ECDSA P-256, ECDSA P-384, or ML-DSA-87 key, and prints `exit=1`.
+
+**Cleanup.** `rm -rf "$WORK"`.
+
+---
+
+## S186: The Sigstore timestamp option: `podium config show --server` reports it, a value other than `optional` or `required` refuses the start, and a consumer policy file takes and refuses its members
+
+**Goal.** Validate the operator and consumer surfaces of the timestamp option:
+the `sigstore.public_good.timestamp` and instance `timestamp` values that
+`podium config show --server` reports, the start refusals of an invalid
+value, and a consumer policy file whose `public_good` and instance
+`timestamp` members load in `podium sync` and whose invalid value refuses it.
+
+**Covers.** §4.7.11 Timestamp option and Consumer trust policy, and §13.12
+`sigstore.instances` and `sigstore.public_good`.
+
+**Why by hand.** An operator reads the configuration report and the start
+refusal before turning the option on across replicas.
+
+**Prerequisites.** `jq`. The refusal of a bundle whose only time is a signed
+entry timestamp needs a certificate-signed bundle of a public-good signer and
+is covered by the automated suites.
+
+**Steps.**
+
+1. Run the isolation block.
+
+2. Write a registry configuration with the option on `public-good` and on a `github` instance, and read the report.
+
+   ```bash
+   cp "$PODIUM_REPO/pkg/sign/testdata/attestation/github.trusted_root.json" "$WORK/github.json"
+   printf 'registry:\n  sigstore:\n    public_good:\n      timestamp: required\n    instances:\n      - name: github\n        trusted_root: %s\n        timestamp: required\n' "$WORK/github.json" > "$WORK/registry.yaml"
+   PODIUM_CONFIG_FILE="$WORK/registry.yaml" podium config show --server 2>&1 | grep -E 'sigstore.public_good.timestamp|sigstore.instances.github'
+   ```
+
+   **Expect.** A `sigstore.public_good.timestamp` row with the value
+   `required` from `registry.yaml:sigstore.public_good`, and a
+   `sigstore.instances.github` row whose value ends in `timestamp=required`.
+
+3. Start the registry with an invalid value of each key.
+
+   ```bash
+   printf 'registry:\n  sigstore:\n    public_good:\n      timestamp: always\n' > "$WORK/bad1.yaml"
+   PODIUM_CONFIG_FILE="$WORK/bad1.yaml" podium serve --standalone --no-embeddings --bind 127.0.0.1:8186 2>&1 | grep -o 'config.invalid: sigstore.public_good.timestamp "always" is neither optional nor required'
+   printf 'registry:\n  sigstore:\n    public_good:\n      timestamps: required\n' > "$WORK/bad2.yaml"
+   PODIUM_CONFIG_FILE="$WORK/bad2.yaml" podium serve --standalone --no-embeddings --bind 127.0.0.1:8186 2>&1 | grep -o 'unknown member "timestamps"'
+   ```
+
+   **Expect.** Each start exits, and the first prints the
+   `config.invalid: sigstore.public_good.timestamp "always" is neither
+   optional nor required` refusal and the second prints
+   `unknown member "timestamps"`.
+
+4. Run `podium sync --check` under a policy file with the members, and with an invalid value.
+
+   ```bash
+   printf '{"version":1,"public_good":{"timestamp":"required"},"instances":[{"name":"github","trusted_root_file":"%s","timestamp":"required"}],"rules":[{"ids":["**"],"mode":"none"}]}' "$WORK/github.json" > "$WORK/policy.json"
+   PODIUM_ATTESTATION_POLICY_FILE="$WORK/policy.json" podium sync --check > "$WORK/ok.out" 2>&1; echo "exit=$?"
+   grep -c 'config.attestation_policy_unavailable' "$WORK/ok.out"
+   sed 's/"timestamp":"required"}]/"timestamp":"always"}]/' "$WORK/policy.json" > "$WORK/bad.json"
+   PODIUM_ATTESTATION_POLICY_FILE="$WORK/bad.json" podium sync --check > "$WORK/bad.out" 2>&1; echo "exit=$?"
+   grep -o 'config.attestation_policy_unavailable' "$WORK/bad.out" | head -n 1
+   ```
+
+   **Expect.** The first check loads the policy: it prints `exit=0` and `0`,
+   because its output holds no `config.attestation_policy_unavailable` line.
+   The second prints `exit=2` and `config.attestation_policy_unavailable`.
 
 **Cleanup.** `rm -rf "$WORK"`.
 
