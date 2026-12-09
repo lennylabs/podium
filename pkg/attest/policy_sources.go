@@ -73,7 +73,27 @@ func NewPolicy(sources ...Source) (*Policy, error) {
 			p.files = append(p.files, policyFileRef{file: f, class: s.Class})
 		}
 	}
+	p.raisePublicGoodTimestamp()
 	return p, nil
+}
+
+// raisePublicGoodTimestamp applies the public-good timestamp option of any
+// file to the public-good instance of every file: the strictest source
+// wins, as for the default mode, so a repository source can raise the
+// option and none can lower it.
+//
+// Spec: §4.7.11 (Policy sources)
+func (p *Policy) raisePublicGoodTimestamp() {
+	required := false
+	for _, ref := range p.files {
+		required = required || ref.file.Document.PublicGoodTimestampRequired
+	}
+	if !required {
+		return
+	}
+	for _, ref := range p.files {
+		ref.file.requirePublicGoodTimestamp()
+	}
 }
 
 // AboveNone reports whether the policy holds a rule or a default above

@@ -64,6 +64,11 @@ type policyKeyInstance struct {
 	TransparencyLog         bool   `json:"transparency_log"`
 	CertificateTransparency bool   `json:"certificate_transparency"`
 	RootDigest              string `json:"root_digest"`
+	// Timestamp is the §4.7.11 timestamp option, written only when it is
+	// required, so a policy whose instances set no option keeps the key a
+	// release without the option computed and an upgrade re-evaluates no
+	// link.
+	Timestamp string `json:"timestamp,omitempty"`
 }
 
 // policyState derives the policy key of lc. Before it reads the root records
@@ -95,8 +100,14 @@ func (c *AttestationConfig) policyState(ctx context.Context, st store.Store, lc 
 			has = rec.RootDigest != ""
 		}
 		holds = holds && serr == nil && usable && has && status.Digest == rec.RootDigest
-		doc.Instances = append(doc.Instances, policyKeyInstance{Name: name, TransparencyLog: inst.TransparencyLog,
-			CertificateTransparency: inst.CertificateTransparency, RootDigest: rec.RootDigest})
+		pki := policyKeyInstance{Name: name, TransparencyLog: inst.TransparencyLog,
+			CertificateTransparency: inst.CertificateTransparency, RootDigest: rec.RootDigest}
+		// Spec: §4.7.11 (Policy key) — the option joins the key only when
+		// it is required.
+		if inst.TimestampRequired {
+			pki.Timestamp = "required"
+		}
+		doc.Instances = append(doc.Instances, pki)
 	}
 	raw, err := json.Marshal(doc)
 	if err != nil {
