@@ -404,6 +404,40 @@ def test_presigned_url_routes_by_origin(monkeypatch):
     assert _crypto_profile.fetch_surface("", "https://registry.acme.com/x") == "objectstore"
 
 
+# Spec: §7.6.3 (TLS), §13.12 (Surfaces) — load_artifact fetches a
+# manifest_body_url document by origin: one on the registry's own origin goes
+# to registry-client, and one on another origin is refused on objectstore.
+def test_manifest_body_url_routes_by_origin(monkeypatch):
+    _profile(monkeypatch, "registry-client")
+    doc = b"---\nname: big\n---\nBig body.\n"
+    surfaces = []
+
+    def body_for(url):
+        return served(
+            {"id": "team/x", "type": "rule", "version": "1.0.0", "frontmatter": "", "manifest_body": "",
+             "manifest_body_url": {"presigned_url": url}},
+            fetched={url: doc},
+        )
+
+    state = {"body": body_for("https://registry.acme.com/objects/doc.md")}
+
+    def record(settings, surface, req, timeout=None):
+        settings.check_url(surface, req.full_url)
+        if "/v1/load_artifact" in req.full_url:
+            return io.BytesIO(json.dumps(state["body"]).encode())
+        surfaces.append(surface)
+        return io.BytesIO(doc)
+
+    monkeypatch.setattr(_crypto_profile, "urlopen", record)
+    client = Client("https://registry.acme.com", verify_signatures="never")
+    assert client.load_artifact("team/x").manifest_body == "Big body.\n"
+    assert surfaces == ["registry-client"]
+    state["body"] = body_for("https://store.acme.com/objects/doc.md")
+    with pytest.raises(RegistryError) as exc:
+        client.load_artifact("team/x")
+    assert _code(exc) == ("materialize.crypto_profile_violation", {"surface": "objectstore"})
+
+
 # Spec: §7.6.3 (TLS), §4.7.11 — the trusted root refresh of the sigstore
 # surface is refused before it is sent, and the cached copy serves.
 def test_public_good_refresh_refused(monkeypatch):

@@ -8,7 +8,8 @@
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { createServer as createHttpServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import https from "node:https";
-import { writeFileSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AddressInfo } from "node:net";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -373,6 +374,43 @@ describe("transport and redirects (§7.6.3)", () => {
     const other = `https://localhost:${new URL(a.base).port}/objects/doc.md`;
     body = await reply(other);
     expect((await refusal(new Client({ registry: a.base }).loadArtifact("team/x"))).slice(0, 2)).toEqual([
+      "materialize.crypto_profile_violation",
+      { surface: "objectstore" },
+    ]);
+  });
+
+  // Spec: §7.6.3 (TLS), §13.12 (Surfaces) — materialize() fetches a large
+  // resource through the client's ownership, which carries the registry, so
+  // a presigned URL on the registry's own origin goes to registry-client and
+  // one on another origin to objectstore.
+  it("routes a materialized large resource by origin", async () => {
+    const a = await serve(true);
+    const blob = new TextEncoder().encode("BIGDATA");
+    const reply = async (url: string) => served(
+      { id: "team/x", type: "rule", version: "1.0.0", frontmatter: "---\ntype: rule\nversion: 1.0.0\n---\n", manifest_body: "Body.\n",
+        large_resources: { "data/big.bin": { presigned_url: url } } },
+      { fetched: { [url]: blob } },
+    );
+    let body = await reply(`${a.base}/objects/big.bin`);
+    a.server.removeAllListeners("request");
+    a.server.on("request", (req: IncomingMessage, res: ServerResponse) => {
+      a.seen.push({ method: req.method ?? "", path: req.url ?? "", headers: req.headers, body: "" });
+      if ((req.url ?? "").startsWith("/objects/")) {
+        res.writeHead(200);
+        res.end(Buffer.from(blob));
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify(body));
+    });
+    profile("registry-client");
+    const to = mkdtempSync(join(tmpdir(), "podium-route-"));
+    const written = await (await new Client({ registry: a.base }).loadArtifact("team/x")).materialize(to);
+    expect(written.some((p) => p.endsWith(join("data", "big.bin")))).toBe(true);
+    expect(a.seen.map((s) => s.path)).toContain("/objects/big.bin");
+    body = await reply(`https://localhost:${new URL(a.base).port}/objects/big.bin`);
+    const art = await new Client({ registry: a.base }).loadArtifact("team/x");
+    expect((await refusal(art.materialize(mkdtempSync(join(tmpdir(), "podium-route-"))))).slice(0, 2)).toEqual([
       "materialize.crypto_profile_violation",
       { surface: "objectstore" },
     ]);
