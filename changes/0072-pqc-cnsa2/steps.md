@@ -107,7 +107,7 @@ T1.2: the RSA minimum and the curve binding for identity-provider and runtime ke
 T1.6 and T1.18: P-384 and ML-DSA-87 key-based author signers in Go, Python, and TypeScript, the external signing flow, the P-256 signer retirement procedure, and `timestamp: required` with its policy-key rule. Touched by open decisions 8 and 14.
 
 ### 0072.S12 Webhook and notification transport
-- status: Planned
+- status: Building
 - lanes: [specification, code, documentation]
 - depends-on: []
 - closes: []
