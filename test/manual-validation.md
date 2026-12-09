@@ -115,9 +115,8 @@ account home is the operator's login home and can differ from the `HOME` the
 shell started with; `dscl . -read "/Users/$(id -un)" NFSHomeDirectory` prints
 it on macOS, and `getent passwd "$(id -u)" | cut -d: -f6` prints it on Linux.
 
-In the account's file, `defaults.registry`, `defaults.verify_signatures`, and
-`defaults.require_layer_verification` give way to `PODIUM_REGISTRY`,
-`PODIUM_VERIFY_SIGNATURES`, and `PODIUM_REQUIRE_LAYER_VERIFICATION`, so each
+In the account's file, `defaults.registry` and `defaults.verify_signatures`
+give way to `PODIUM_REGISTRY` and `PODIUM_VERIFY_SIGNATURES`, so each
 scenario sets `PODIUM_REGISTRY` and `PODIUM_VERIFY_SIGNATURES` on every
 `podium-mcp` it starts, with verification on unless the policy is the
 scenario's subject. S65 step 3 and S68 step 4 read the default policy, and
@@ -130,8 +129,8 @@ key other than `defaults`, `listing_budgets`, `profiles`, and `targets`, or an
 unknown key under `defaults`, refuses every `podium-mcp` start with
 `config.attestation_policy_unavailable`. Run the scenarios under an account
 whose `~/.podium/sync.yaml` sets no `min_server_version`, no
-`defaults.attestation`, no unknown key, and no
-`defaults.require_layer_verification: true`, and read the file under the
+`defaults.attestation`, and no unknown key, the removed
+`defaults.require_layer_verification` included, and read the file under the
 account home to confirm it. The machine file `/etc/podium/sync.yaml` is
 outside the block's reach as well, so run the scenarios on a host that has
 none.
@@ -339,7 +338,7 @@ rm -rf "$WORK"
 | S126 | Layer writes and webhook deliveries disclose no layer the caller cannot see, and Bitbucket signatures verify | standalone | none | none | none |
 | S127 | Visibility follows the subject, the verified email, and the token's `podium:` scopes, and an unparseable `DOMAIN.md` hides its folder | standalone | none | none | none |
 | S128 | An anonymous caller sees public layers alone, visibility entries are non-empty and hold no control character, and a registry that applies no visibility says so | standalone | none | none | none |
-| S130 | A version 3 delivery record carries SHA-384 digests, a sync target keeps a record version floor that refuses a stripped request header before it writes, and `podium verify` refuses a tampered record | standalone | none | none | none |
+| S130 | A version 3 delivery record carries SHA-384 digests whatever the request header names, every consumer refuses a version 2 record before it writes, and `podium verify` refuses a tampered record | standalone | none | none | none |
 | S131 | A later delivery record version and a later lock floor are refused with an upgrade notice | standalone | none | none | Python 3.10+, Node.js 22.22.2+, 24.15.0+, or 26+, package-index access for the SDK dependencies |
 | S132 | The registry refuses an old Podium client release with an upgrade notice before it authenticates, and the clients render the notice | standalone | none | none | none |
 | S133 | The version list, the domain listing, and the catalog read list the caller's serving copies and answer a hidden layer as a missing one | standalone | none | none | none |
@@ -1689,7 +1688,7 @@ is refused.
 
 - The server signs each artifact at ingest using the registry key. The server
   log reports `ingest signing: registry-managed key`, and the `load_artifact`
-  response carries a `delivery_hash` (`sha256:<hex>`) and, in
+  response carries a `delivery_hash` (`sha384:<hex>`) and, in
   `delivery_signature`, a registry-managed envelope
   (`{"key_id":...,"signature":...}`) over that delivery hash. The third printed
   line is `[]`, because the response carries no `signature`,
@@ -11641,12 +11640,11 @@ instead of rejected, or a modified source tree is the defect this scenario catch
 refuse an `ARTIFACT.md` that declares `extends:`, that a reingest refuses it
 with `details.constraint: "extends_removed"`, that a child an earlier release
 stored stops serving after the upgrade while its earlier version and the
-lower layer's copy of a same-ID overlay serve, and that a `podium-mcp` in
-`offline-first` that cached the merged child from the earlier registry keeps
-serving it until `podium cache prune` clears the cache, after which the
-registry's version 3 answer for the older version is accepted, because the
-mark that the earlier registry's version 2 answer set does not apply to a
-version 3 answer, and `podium cache reset-revisions` deletes both marks.
+lower layer's copy of a same-ID overlay serve, that the current `podium-mcp`
+refuses the earlier registry's version 2 record of the merged child and
+caches nothing from it, and that it then takes the upgraded registry's
+version 3 answer for the older version, which `podium cache prune` and
+`podium cache reset-revisions` leave in effect.
 
 **Covers.** The §4.6 no-inheritance rule and same-ID copies, §7.3.1 ingest
 outcome, §13.11.3 removed inheritance, §7.2 entity tag, and the §6.5 content
@@ -11733,13 +11731,15 @@ that still serves `extends:`.
 
    **Expect.** The reingest prints no `rejected:` line and `exit=0`. The loads
    print `ops/c 2.0.0 ops/base@1.0.0` and `ops/x 2.0.0 ops/x@1.0.0`: the old
-   release merged both. `mcp_load` prints `version: 2.0.0`, a `tags:` line,
-   and a `- base` entry, the merged body: the old registry writes the merged
-   `tags` as a block sequence, so the tag sits on its own line. The bridge
-   also records a revision mark for `ops/c` at the 2.0.0 row's ingest time.
-   A `rejected:` line here means the old
-   binary already refuses `extends:`, and the later steps prove nothing. A
-   missing `ARTIFACT.md` means the load failed; read `$WORK/out-old.err`.
+   release merged both. `mcp_load` prints nothing and `grep` reports that
+   `$WORK/out-old/ops/c/ARTIFACT.md` does not exist, and `$WORK/out-old.out`
+   carries `materialize.request_mismatch` with
+   `"constraint":"delivery_record"`, `"served":2`, and `"required":3`: the
+   `v0.5.2` registry serves a version 2 delivery record, which the current
+   bridge refuses on every load, so it caches nothing and records no
+   revision mark. A `rejected:` line here means the old binary already
+   refuses `extends:`, and the later steps prove nothing. A `version: 2.0.0`
+   line means the bridge accepted a version 2 record.
 
 4. Lint and sync the directory with the build under test.
 
@@ -11814,11 +11814,12 @@ that still serves `extends:`.
    load prints `1.1.0`. A `rejected:` line or another version here means the
    retired `team` row still affects the lower layer's `ops/x`.
 
-7. Load `ops/c` through the warm `offline-first` cache, prune it, load
-   again, reset the revision mark, and load a third time.
+7. Load `ops/c` through the `offline-first` cache against the upgraded
+   registry, prune the cache, load again, reset the revision mark, and load
+   a third time.
 
    ```bash
-   mcp_load "$WORK/out-warm"
+   mcp_load "$WORK/out-new"
    podium cache prune --dir "$WORK/mcp" --days 0
    mcp_load "$WORK/out-pruned"
    grep -c 'materialize.stale_resolution' "$WORK/out-pruned.out"
@@ -11827,28 +11828,13 @@ that still serves `extends:`.
    mcp_load "$WORK/out-reset"
    ```
 
-   **Expect.** The warm load prints `version: 2.0.0`, a `tags:` line, and a
-   `- base` entry: `offline-first` serves the record it cached in step 3
-   without calling the registry, as proposal 0064 accepts (D-9) and the
-   CHANGELOG states.
-   After the prune the bridge finds no cached content and calls the
-   registry, which serves `ops/c` 1.0.0 at an ingest time below the mark
-   step 3 recorded. The `v0.5.2` registry of step 3 answered with a version
-   2 delivery record, which attests no layer, so the bridge recorded that
-   mark under the reserved layer key. The upgraded registry answers with a
-   version 3 record that frames the layer `team`, and the bridge compares a
-   version 3 answer only with the mark of its own credential scope and
-   layer, which holds none. The pruned load therefore prints
-   `version: 1.0.0` with no `tags:` line and no `- base` entry, the first
-   `grep` prints `0`, and the second prints `"layer":"team"`. The reset
-   prints `cache: reset 2 revision mark(s)`, the reserved-key mark of step
-   3 and the `team` mark of the pruned load, and `exit=0`, and the third
-   load prints `version: 1.0.0`. `version: 2.0.0` after the prune means the
-   prune left the merged record in place. A `materialize.stale_resolution`
-   after the prune means the bridge compared a version 3 answer with the
-   mark of a version 2 answer, which the per-layer marks exclude. A cache
-   filled by a `v0.5.2` bridge is a miss under the current cache layout and
-   does not reproduce the warm load.
+   **Expect.** Each load prints `version: 1.0.0` with no `tags:` line and no
+   `- base` entry: step 3 cached nothing, and the upgraded registry serves
+   `ops/c` 1.0.0 in a version 3 record that frames the layer `team`. The
+   first `grep` prints `0`, and the second prints `"layer":"team"`. The reset
+   prints `cache: reset 1 revision mark(s)`, the `team` mark of the first
+   load, and `exit=0`. `version: 2.0.0` means the bridge cached the `v0.5.2`
+   registry's merged record in step 3.
 
 8. Clean up.
 
@@ -13369,10 +13355,10 @@ scenario catches.
 
 **Goal.** Validate that lint, a filesystem-source sync, and ingest refuse an
 `ARTIFACT.md` of a removed type with `type_removed`, that the current
-registry serves no row of a removed type that 0.6.0 stored, that a cached
-newer `latest` is served until the cache is pruned and the older version 3
-answer is then accepted over the mark of the 0.6.0 registry's version 2
-answer, that
+registry serves no row of a removed type that 0.6.0 stored, that the current
+`podium-mcp` refuses the 0.6.0 registry's version 2 record and caches nothing
+from it, that the current registry's older version 3 answer is then served
+and its revision mark reset, that
 a layer converted by hand as the upgrade notes describe lints clean and
 serves, and that each harness receives the user-only control or the command-file
 fallback for a user-invoked skill.
@@ -13465,10 +13451,14 @@ address for both, because a revision mark is keyed by the registry URL.
    kill "$SRV"; wait "$SRV" 2>/dev/null
    ```
 
-   **Expect.** `type: command` and `version: 2.0.0`: the load returns
-   version 2.0.0, and the bridge records a revision mark for `ops/mixed` at
-   that row's ingest time. A missing `ARTIFACT.md` means the load failed; read
-   `$WORK/out-old.err`.
+   **Expect.** `grep` prints nothing and reports that
+   `$WORK/out-old/ops/mixed/ARTIFACT.md` does not exist, and
+   `$WORK/out-old.out` carries `materialize.request_mismatch` with
+   `"constraint":"delivery_record"`, `"served":2`, and `"required":3`: the
+   0.6.0 registry serves a version 2 delivery record, which the current
+   `podium-mcp` refuses on every load, so it records no revision mark and
+   caches nothing. An `ARTIFACT.md` with `version: 2.0.0` means the bridge
+   accepted a version 2 record.
 
 3. Run the current `podium lint` on the layer directory, once in text form
    and once with `--json`, and a current filesystem-source `podium sync
@@ -13528,12 +13518,12 @@ address for both, because a revision mark is keyed by the registry URL.
    for `ops/cmd` or `ops/ref`, or `2.0.0` for `ops/mixed`, means a retired
    row is still served.
 
-5. Load `ops/mixed` through the warm `offline-first` cache against the
-   current registry. Prune the cache and load again. Reset the revision mark
-   and load a third time.
+5. Load `ops/mixed` through the `offline-first` cache against the current
+   registry. Prune the cache and load again. Reset the revision mark and load
+   a third time.
 
    ```bash
-   mcp_load "$WORK/out-warm"
+   mcp_load "$WORK/out-new"
    podium cache prune --dir "$WORK/mcp-cache" --days 0
    mcp_load "$WORK/out-pruned"
    grep -c 'materialize.stale_resolution' "$WORK/out-pruned.out"
@@ -13541,22 +13531,12 @@ address for both, because a revision mark is keyed by the registry URL.
    mcp_load "$WORK/out-reset"
    ```
 
-   **Expect.** The warm load prints `type: command` and `version: 2.0.0`,
-   the cached command body, because `offline-first` serves a cached record
-   without calling the registry, as the upgrade notes state. After the prune
-   the bridge calls the registry, which serves `ops/mixed` 1.0.0 at an ingest
-   time below the mark step 2 recorded. That mark came from the 0.6.0
-   registry's version 2 delivery record, which attests no layer, so the
-   bridge keeps it under the reserved layer key, and it compares the current
-   registry's version 3 answer, which frames the layer `reg`, only with the
-   mark of that layer, which holds none. The pruned load prints
-   `type: skill` and `version: 1.0.0`, and the `grep` prints `0`. The reset
-   prints `cache: reset 2 revision mark(s)`, the reserved-key mark of step 2
-   and the `reg` mark of the pruned load, and `exit=0`, and the third load
-   prints `type: skill` and `version: 1.0.0`. `type: command` after the
-   prune means the prune left the cached record in place, and a
-   `materialize.stale_resolution` means the bridge compared a version 3
-   answer with the mark of a version 2 answer.
+   **Expect.** Each load prints `type: skill` and `version: 1.0.0`, because
+   step 2 cached nothing and the current registry serves the stored 1.0.0
+   skill row in a version 3 record that frames the layer `reg`. The `grep`
+   prints `0`. The reset prints `cache: reset 1 revision mark(s)`, the `reg`
+   mark of the first load, and `exit=0`. `type: command` means the bridge
+   cached the 0.6.0 registry's record in step 2.
 
 6. Convert `ops/cmd`, `ops/ref`, and `ops/mixed` by hand as the upgrade-notes
    procedure describes. Each `SKILL.md` takes the directory name as `name`,
@@ -16198,30 +16178,33 @@ rm -rf "$WORK"
 
 ---
 
-## S130: A version 3 delivery record carries SHA-384 digests, a sync target keeps a record version floor that refuses a stripped request header before it writes, and `podium verify` refuses a tampered record
+## S130: A version 3 delivery record carries SHA-384 digests whatever the request header names, every consumer refuses a version 2 record before it writes, and `podium verify` refuses a tampered record
 
-**Goal.** Validate that the registry serves a version 3 delivery record, with a
-`sha384:` delivery hash and a `content_digest`, only to a request whose
-`X-Podium-Delivery-Record` header names a version from 3 to 2147483647, that
-`podium-mcp` and a server-source `podium sync` take version 3, that the sync
-lock then records `delivery_record: 3`, that a proxy which removes the request
-header makes the next sync of that target fail with
-`materialize.request_mismatch` and the constraint `delivery_record` before it
-writes anything while a fresh target accepts the version 2 records, that the
-layer verification setting makes `podium-mcp` and `podium verify` refuse the
-version 2 record, and that `podium verify <artifact>` and `podium-mcp` refuse a
-record whose served body a party on the path altered.
+**Goal.** Validate that a registry whose signing key is Ed25519 serves a
+version 3 delivery record, with a `sha384:` delivery hash and a
+`content_digest`, to every request whatever its `X-Podium-Delivery-Record`
+header holds, a request with no header included, that `podium-mcp` and a
+server-source `podium sync` take version 3, that the sync lock then records
+`delivery_record: 3`, that a proxy which removes the request header changes
+nothing, that a proxy which rewrites each answer into a version 2 body makes
+`podium sync` fail with `materialize.request_mismatch` and the constraint
+`delivery_record` before it writes anything, for a floored and a fresh target
+alike, and makes `podium-mcp` and `podium verify` refuse the record whatever
+`PODIUM_REQUIRE_LAYER_VERIFICATION` holds, and that `podium verify <artifact>`
+and `podium-mcp` refuse a record whose served body a party on the path
+altered.
 
-**Covers.** Record version negotiation, the SHA-384 digests of record version
-3, the record version floor of the sync lock, the layer verification setting,
-and the delivery check of `podium verify <artifact>` and `podium-mcp`, through
-the compiled `podium`, `podium-server`, and `podium-mcp` binaries and a local
-HTTP proxy.
+**Covers.** The serving rule of the delivery record version, the SHA-384
+digests of record version 3, the refusal of version 2 by every consumer, the
+record version floor of the sync lock, and the delivery check of
+`podium verify <artifact>` and `podium-mcp`, through the compiled `podium`,
+`podium-server`, and `podium-mcp` binaries and a local HTTP proxy.
 
 **Why by hand.** An operator reads the raw responses, the lock file, the
-refusal line, and the files on disk together. A `sha256:` hash on a version 3
-answer, a lock without `delivery_record: 3`, a sync through the proxy that
-rewrites the target or the lock, or `verify ok` for a tampered record is the
+refusal line, and the files on disk together. A version 2 answer to a request
+with no header, a `sha256:` hash on a version 3 answer, a lock without
+`delivery_record: 3`, a sync through the rewriting proxy that rewrites the
+target or the lock, or `verify ok` for a version 2 or a tampered record is the
 defect this scenario catches. The proxy stands in for an intermediary that
 removes a header or rewrites a body, which no automated suite drives through
 the binaries.
@@ -16266,17 +16249,13 @@ external service. The scenario binds 127.0.0.1:8620 for the registry and
    done
    ```
 
-   **Expect.** Six lines:
-   `none None sha256 64 False`, then `3 3 sha384 96 True sha384:`,
-   `4 3 sha384 96 True sha384:`, `2147483647 3 sha384 96 True sha384:`,
-   `03 None sha256 64 False`, and `2147483648 None sha256 64 False`. A request
-   that names a version from 3 to 2147483647 receives version 3, which carries
-   `delivery_record: 3`, a `sha384:` delivery hash of 96 hexadecimal digits,
-   and a `sha384:` `content_digest`. A request with no header, or with a value
-   that is not such an integer (a leading zero, a value above 2147483647),
-   receives version 2, which carries no `delivery_record` and no
-   `content_digest` and a `sha256:` delivery hash. A version 3 answer to `03`
-   means the registry parses a leading zero.
+   **Expect.** Six lines, each of the form `<header> 3 sha384 96 True sha384:`,
+   with `none`, `3`, `4`, `2147483647`, `03`, and `2147483648` as the header:
+   every request receives version 3, which carries `delivery_record: 3`, a
+   `sha384:` delivery hash of 96 hexadecimal digits, and a `sha384:`
+   `content_digest`, because the registry's Ed25519 signing key decides the
+   version and the header does not. A line with `None` and `sha256` means the
+   registry served version 2.
 
 4. Load `ops/rotate` through `podium-mcp` with signature verification on, and
    read the record the bridge kept in its content cache. `podium-mcp` reads
@@ -16306,8 +16285,9 @@ external service. The scenario binds 127.0.0.1:8620 for the registry and
 
    **Expect.** `loaded 0.1.0 reg`, then `SKILL.md` and `scripts`, then `3`,
    `sha384:`, and `sha384:`: the cached delivery directory holds a version 3
-   record, its `sha384:` delivery hash, and its `sha384:` content digest. A version 2 record or an empty content
-   digest here means `podium-mcp` did not ask for version 3.
+   record, its `sha384:` delivery hash, and its `sha384:` content digest. An
+   empty content digest here means the bridge cached a record that carries
+   none.
 
 5. Sync the registry into a target and read the lock's top-level members.
 
@@ -16323,10 +16303,13 @@ external service. The scenario binds 127.0.0.1:8620 for the registry and
 6. Start a proxy on 127.0.0.1:8621 that forwards every request to the
    registry and, in `strip` mode, removes the `X-Podium-Delivery-Record`
    request header. Publish `ops/rotate` 0.2.0 with a changed body, and sync
-   the floored target through the proxy. Then sync a fresh target through the
-   proxy, load through it with `podium-mcp` and `podium verify` under the
-   default and the strict layer verification setting, and finally sync the
-   floored target from the registry directly.
+   the floored target through the proxy. Then restart the proxy in `v2` mode,
+   which removes the `delivery_record` member from every successful
+   `load_artifact` answer, as a registry before 0.8.0 answers. Publish 0.3.0,
+   sync the floored target and a fresh target through it, load through it
+   with `podium-mcp` and `podium verify` with
+   `PODIUM_REQUIRE_LAYER_VERIFICATION=false`, a variable this release does not
+   read, and finally sync the floored target from the registry directly.
 
    ```bash
    cat > "$WORK/proxy.py" <<'EOF'
@@ -16348,12 +16331,12 @@ external service. The scenario binds 127.0.0.1:8620 for the registry and
            except urllib.error.HTTPError as e:
                r = e
            body = r.read()
-           if self.command == "GET" and self.path.startswith("/v1/load_artifact") and r.status == 200 and mode in ("tamper", "v4"):
+           if self.command == "GET" and self.path.startswith("/v1/load_artifact") and r.status == 200 and mode in ("tamper", "v2"):
                d = json.loads(body)
                if mode == "tamper":
                    d["manifest_body"] = d["manifest_body"].replace("do Y", "do Z")
-               elif d.get("delivery_record") == 3:
-                   d["delivery_record"] = 4
+               else:
+                   d.pop("delivery_record", None)
                body = json.dumps(d).encode()
            self.send_response(r.status)
            for k, v in r.headers.items():
@@ -16371,56 +16354,62 @@ external service. The scenario binds 127.0.0.1:8620 for the registry and
    proxy() { python3 "$WORK/proxy.py" 8621 "$REG" "$1" "$WORK/proxy-$1.log" & PRX=$!
      curl -s --retry 20 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:8621/healthz; }
    unproxy() { kill "$PRX" 2>/dev/null; wait "$PRX" 2>/dev/null; }
+   bump() { sed -i.bak -e "s/$1/$2/" -e "s/version: \"$3\"/version: \"$4\"/" "$WORK/reg/ops/rotate/SKILL.md"
+     rm "$WORK/reg/ops/rotate/SKILL.md.bak"
+     podium layer reingest --registry "$REG" reg > /dev/null; echo "reingest exit=$?"; }
    PROXY=http://127.0.0.1:8621
    proxy strip
-   curl -s -H 'X-Podium-Delivery-Record: 3' "$PROXY/v1/load_artifact?id=ops/rotate" | rec proxied
-   sed -i.bak -e 's/do Y\./do Y now./' -e 's/version: "0.1.0"/version: "0.2.0"/' "$WORK/reg/ops/rotate/SKILL.md"
-   rm "$WORK/reg/ops/rotate/SKILL.md.bak"
-   podium layer reingest --registry "$REG" reg > /dev/null; echo "reingest exit=$?"
-   cp "$WORK/ws/.podium/sync.lock" "$WORK/lock.before"
-   podium sync --registry "$PROXY" --target "$WORK/ws" --harness none > /dev/null; echo "floored exit=$?"
-   cmp -s "$WORK/lock.before" "$WORK/ws/.podium/sync.lock" && echo "lock unchanged"
+   curl -s -H 'X-Podium-Delivery-Record: 3' "$PROXY/v1/load_artifact?id=ops/rotate" | rec stripped
+   bump 'do Y\.' 'do Y now.' 0.1.0 0.2.0
+   podium sync --registry "$PROXY" --target "$WORK/ws" --harness none > /dev/null; echo "stripped exit=$?"
    grep -c 'do Y now' "$WORK/ws/ops/rotate/SKILL.md"
-   podium sync --registry "$PROXY" --target "$WORK/fresh" --harness none > /dev/null; echo "fresh exit=$?"
-   grep -c '^delivery_record:' "$WORK/fresh/.podium/sync.lock"
-   mcp_load "$PROXY" "$WORK/m2"
-   mcp_load "$PROXY" "$WORK/m3" PODIUM_REQUIRE_LAYER_VERIFICATION=true
-   ls "$WORK/m3" 2>&1 | grep -c 'No such file'
-   podium verify --registry "$PROXY" ops/rotate > "$WORK/v2.out" 2>&1; echo "verify exit=$?"
-   tail -n 1 "$WORK/v2.out"
-   PODIUM_REQUIRE_LAYER_VERIFICATION=true podium verify --registry "$PROXY" ops/rotate > "$WORK/v.out" 2>&1
-   echo "strict verify exit=$?"; grep -o 'materialize.request_mismatch' "$WORK/v.out" | sort -u
+   unproxy
+   proxy v2
+   curl -s "$PROXY/v1/load_artifact?id=ops/rotate" | rec rewritten
+   bump 'do Y now\.' 'do Y again.' 0.2.0 0.3.0
+   cp "$WORK/ws/.podium/sync.lock" "$WORK/lock.before"
+   podium sync --registry "$PROXY" --target "$WORK/ws" --harness none > /dev/null 2> "$WORK/floored.err"; echo "floored exit=$?"
+   cat "$WORK/floored.err"
+   cmp -s "$WORK/lock.before" "$WORK/ws/.podium/sync.lock" && echo "lock unchanged"
+   grep -c 'do Y again' "$WORK/ws/ops/rotate/SKILL.md"
+   podium sync --registry "$PROXY" --target "$WORK/fresh" --harness none > /dev/null 2> "$WORK/fresh.err"; echo "fresh exit=$?"
+   grep -c 'materialize.request_mismatch (delivery_record)' "$WORK/fresh.err"
+   ls "$WORK/fresh/ops" 2>&1 | grep -c 'No such file'
+   mcp_load "$PROXY" "$WORK/m2" PODIUM_REQUIRE_LAYER_VERIFICATION=false
+   ls "$WORK/m2" 2>&1 | grep -c 'No such file'
+   PODIUM_REQUIRE_LAYER_VERIFICATION=false podium verify --registry "$PROXY" ops/rotate > "$WORK/v.out" 2>&1
+   echo "verify exit=$?"; grep -o -e 'request binding: refused: materialize.request_mismatch (delivery_record)' -e 'verify ok' "$WORK/v.out"
    unproxy
    podium sync --registry "$REG" --target "$WORK/ws" --harness none > /dev/null; echo "direct exit=$?"
-   grep -c 'do Y now' "$WORK/ws/ops/rotate/SKILL.md"
+   grep -c 'do Y again' "$WORK/ws/ops/rotate/SKILL.md"
    grep '^delivery_record:' "$WORK/ws/.podium/sync.lock"
    ```
 
-   **Expect.** The proxied read prints `proxied None sha256 64 False`, which
-   confirms the proxy removes the header: the registry answers the forwarded
-   request with version 2. `reingest exit=0`. The floored sync prints one
-   standard-error line that begins
+   **Expect.** The stripped read prints `stripped 3 sha384 96 True sha384:`:
+   the proxy removed the header and the registry still served version 3.
+   `reingest exit=0`, then `stripped exit=0` and `1`: the floored target took
+   0.2.0 through the proxy. The rewritten read prints
+   `rewritten None sha384 96 True sha384:`, which confirms the proxy removes
+   `delivery_record`. `reingest exit=0`. The floored sync prints
+   `floored exit=1` and one standard-error line that begins
    `sync failed: load_artifact ops/rotate: materialize.request_mismatch (delivery_record):`
-   and states that the target's lock records a version 3 record floor, that a
-   party on the network path may have removed the request header or the
-   registry was restored to a release before 0.8.0, and which lock member to
-   remove after a deliberate change, as §6.10 states for this refusal,
-   then `floored exit=1`, `lock unchanged`, and `0`: the target still holds
-   the 0.1.0 body and the run wrote nothing. The fresh target, whose lock
-   records no floor, is the negative control: `fresh exit=0` and `0`, because
-   a load that names its layer implicitly accepts a version 2 record and a
-   target that wrote no version 3 record records no floor. `podium-mcp` under
-   the default setting prints `loaded 0.2.0 reg`, and under
-   `PODIUM_REQUIRE_LAYER_VERIFICATION=true` it prints
+   and states that the registry served a version 2 delivery record, which
+   attests no layer, and that a registry serves no version 3 record when it
+   runs a release before 0.8.0 or when a party on the network path removed the
+   request header from a request to a 0.8.0 registry. Then `lock unchanged`
+   and `0`: the target still holds the 0.2.0 body and the run wrote nothing.
+   The fresh target, whose lock records no floor, is refused the same way:
+   `fresh exit=1`, `1`, and `1`, because every consumer refuses version 2
+   whatever the lock records. `podium-mcp` prints
    `{"code": "materialize.request_mismatch", "details": {"artifact_id": "ops/rotate", "constraint": "delivery_record", "required": 3, "served": 2}}`
-   and writes no file, so the `grep` prints `1`. `podium verify` under the
-   default setting prints `verify exit=0` and ends with `verify ok`, and under the
-   strict setting prints `strict verify exit=1` and
-   `materialize.request_mismatch`. The direct sync prints `direct exit=0`,
-   `1`, and `delivery_record: 3`: with the header intact the target takes
-   0.2.0 and keeps its floor. A floored sync that exits 0, rewrites the lock,
-   or writes `do Y now` through the proxy means the floor is not enforced
-   before the write.
+   and writes no file, so the `grep` prints `1`. `podium verify` prints
+   `verify exit=1` and
+   `request binding: refused: materialize.request_mismatch (delivery_record)`
+   and no `verify ok`. The direct sync prints `direct exit=0`, `1`, and
+   `delivery_record: 3`: with the answer intact the target takes 0.3.0 and
+   keeps its floor. A sync through the rewriting proxy that exits 0, rewrites
+   the lock, or writes `do Y again`, and a `loaded` line or `verify ok`
+   through it, mean a consumer accepted a version 2 record.
 
 7. Restart the proxy in `tamper` mode, which rewrites the `manifest_body` of
    every successful `load_artifact` answer, and verify the artifact directly
@@ -16703,9 +16692,10 @@ rm -rf "$WORK"
 
 ## S132: The registry refuses an old Podium client release with an upgrade notice before it authenticates, and the clients render the notice
 
-**Goal.** Validate that the registry refuses a request from a `podium-mcp`
-release older than the built-in `mcp` minimum with
-`400 registry.client_version_unsupported`, that an operator minimum and an
+**Goal.** Validate that the registry refuses a request from a `podium` CLI,
+`podium-mcp`, or SDK release older than the built-in minimum of 0.8.0 with
+`400 registry.client_version_unsupported`, that it admits a source tree's
+`0.0.0-dev` version, that an operator minimum and an
 operator message raise and reword the refusal, that the refusal precedes
 authentication, that the health, metrics, and web UI routes are outside the
 floor, that an invalid setting refuses the start with `config.invalid`, and
@@ -16726,16 +16716,9 @@ credential, a refused `/healthz`, or a terminal escape sequence that reaches
 the user's terminal is the defect this scenario catches.
 
 **Prerequisites.** Built binaries on `PATH`, a Go toolchain for
-`tools/minttoken`, and `python3`. The built-in `mcp` minimum is set in the
-release prep commit, because an untagged build reports the previous
-release's version in `X-Podium-Client` and a minimum equal to the release
-being prepared would refuse the `podium-mcp` built from the same source.
-On a build whose `podium version` prints a version below `0.8.0`, such as
-an untagged build of `main` (`0.7.0+<n>.g<commit>`), the built-in `mcp`
-minimum is absent, so the step 2 refusal of `mcp` 0.7.0, the step 5 refusal
-of `mcp=0.7.0`, and the `mcp=0.8.0` entry of the step 5 `config show` line
-do not apply. Record those three checks as skipped for such a build. The
-scenario binds 127.0.0.1:8626 for the registry, 127.0.0.1:8627 for the
+`tools/minttoken`, and `python3`. The built-in minimums of `cli`, `mcp`, and
+`sdk` are 0.8.0, which every build from the 0.8.0 line on meets, so the
+clients built from the same source are admitted. The scenario binds 127.0.0.1:8626 for the registry, 127.0.0.1:8627 for the
 starts step 5 expects to be refused, and 127.0.0.1:8628 for a stub.
 
 **Steps.**
@@ -16747,8 +16730,8 @@ starts step 5 expects to be refused, and 127.0.0.1:8628 for a stub.
    podium version
    ```
 
-   **Expect.** `which podium` prints `$PODIUM_BIN/podium`. A release build
-   prints `podium 0.8.0` or later; see Prerequisites for any other value.
+   **Expect.** `which podium` prints `$PODIUM_BIN/podium`, and the version is
+   `0.8.0` or later, with build metadata on an untagged build.
 
 2. Serve a one-artifact layer with neither client setting, and send search
    requests that report several client names and versions. `probe` prints
@@ -16776,7 +16759,8 @@ starts step 5 expects to be refused, and 127.0.0.1:8628 for a stub.
      python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(json.dumps({k: d[k] for k in ("code","message","details","retryable") if k in d}) if "code" in d else "ok")' "$WORK/p.json"
    }
    serve 1
-   for V in 'name=mcp&version=0.7.0' 'name=mcp&version=0.8.0' 'name=cli&version=0.1.0' 'name=sdk&version=0.1.0'; do
+   for V in 'name=mcp&version=0.7.0' 'name=cli&version=0.7.0' 'name=sdk&version=0.7.0' 'name=sdk&version=0.8.0-rc.1' \
+            'name=mcp&version=0.8.0' 'name=cli&version=0.8.0' 'name=sdk&version=0.8.0' 'name=sdk&version=0.0.0-dev' 'name=sdk'; do
      printf '%s -> ' "$V"; probe "$V"
    done
    stop
@@ -16787,8 +16771,16 @@ starts step 5 expects to be refused, and 127.0.0.1:8628 for a stub.
    `Podium client version 0.7.0 is no longer supported by this registry; update to version 0.8.0 or later.`,
    `"details": {"client": "mcp", "version": "0.7.0", "minimum": "0.8.0"}`,
    and `"retryable": false`: the built-in `mcp` minimum of 0.8.0 applies with
-   no setting. The other three print `200 ok`, because the built-in `cli`
-   and `sdk` minimums are absent and `mcp` 0.8.0 meets its minimum.
+   no setting. `name=cli&version=0.7.0`, `name=sdk&version=0.7.0`, and
+   `name=sdk&version=0.8.0-rc.1` print the same refusal with their own client
+   name and version and the minimum `0.8.0`, because the built-in `cli` and
+   `sdk` minimums are 0.8.0 as well and a pre-release orders below its
+   release. The other five print `200 ok`: each 0.8.0 client meets its
+   minimum, `0.0.0-dev`, whose major, minor, and patch numbers are all zero,
+   is a source tree that the floor admits under every minimum, and an `sdk`
+   value with no version is admitted. A `200` for any 0.7.0 client means the
+   built-in minimum is absent, and a `400` for `0.0.0-dev` means the floor
+   refuses a source tree.
 
 3. Restart the registry with an identity provider that verifies every
    caller, an operator minimum for `cli`, and an operator message. Send the
@@ -16813,7 +16805,7 @@ starts step 5 expects to be refused, and 127.0.0.1:8628 for a stub.
    A1=$(wc -l < "$WORK/audit.log")
    echo "audit lines added by refusals: $((A1 - A0))"
    for V in 'name=cli&version=0.9.0' 'name=cli&version=0.9.0%2Bbuild.7' 'name=cli&version=vv0.1.0' 'name=cli' \
-            'name=sdk&version=0.1.0' 'name=other&version=0.1.0' 'name=CLI&version=0.1.0'; do
+            'name=sdk&version=0.0.0-dev' 'name=other&version=0.1.0' 'name=CLI&version=0.1.0'; do
      printf '%s -> ' "$V"; probe "$V" "$BAD"
    done
    printf 'no header -> '; curl -s -o "$WORK/p.json" -w '%{http_code} ' -H "Authorization: Bearer $BAD" "$URL/v1/search_artifacts?query=example"
@@ -16834,8 +16826,8 @@ starts step 5 expects to be refused, and 127.0.0.1:8628 for a stub.
    runs before the registry verifies the token. The audit line count does
    not move (`audit lines added by refusals: 0`). The seven admitted values,
    which are the minimum itself, the minimum with build metadata, a version
-   with two leading `v` characters (it does not parse), no `version`, a name
-   with no minimum, another name, and `CLI`, which is compared exactly and is
+   with two leading `v` characters (it does not parse), no `version`, a
+   source tree's `0.0.0-dev`, another name, and `CLI`, which is compared exactly and is
    not `cli`, each print
    `401 {"code": "auth.untrusted_runtime", ...}`, as does the request with no
    header: they pass the floor and reach authentication, which refuses the
@@ -16875,6 +16867,7 @@ starts step 5 expects to be refused, and 127.0.0.1:8628 for a stub.
    }
    unset PODIUM_CLIENT_MIN_VERSIONS PODIUM_CLIENT_UPGRADE_MESSAGE
    refused PODIUM_CLIENT_MIN_VERSIONS=mcp=0.7.0
+   refused PODIUM_CLIENT_MIN_VERSIONS=sdk=0.7.0
    refused PODIUM_CLIENT_MIN_VERSIONS=cli=v0.9.0
    refused PODIUM_CLIENT_MIN_VERSIONS=bogus=1.0.0
    refused PODIUM_CLIENT_MIN_VERSIONS=cli=0.9.0,cli=1.0.0
@@ -16885,12 +16878,13 @@ starts step 5 expects to be refused, and 127.0.0.1:8628 for a stub.
 
    **Expect.** No start prints `STARTED`. Each prints `exit=1` and a
    `config.invalid` line naming `PODIUM_CLIENT_MIN_VERSIONS` or
-   `PODIUM_CLIENT_UPGRADE_MESSAGE`: the `mcp=0.7.0` line names both `0.7.0`
-   and the built-in `0.8.0`, the `v0.9.0` line names a version that is not a
+   `PODIUM_CLIENT_UPGRADE_MESSAGE`: the `mcp=0.7.0` and `sdk=0.7.0` lines
+   each name both `0.7.0` and the built-in `0.8.0`, the `v0.9.0` line names a version that is not a
    Semantic Versioning version, the `bogus` line names the unknown client
    name, the repeated `cli` line names the client listed twice, and the
    message line names the control character. The `config show` lines report
-   `client_min_versions` with `cli=0.9.0` and the built-in `mcp=0.8.0`, and
+   `client_min_versions` with `cli=0.9.0` and the built-in `mcp=0.8.0` and
+   `sdk=0.8.0`, and
    `client_upgrade_message` with `Install {minimum}.`, each with its source
    variable.
 
