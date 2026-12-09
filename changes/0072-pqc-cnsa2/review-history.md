@@ -151,3 +151,13 @@ After every step was built on `change/0072-pqc-cnsa2`, four independent reviewer
 ## 2026-12-09, owner answer on the 0.8.x patch release
 
 The owner settled open decision 16 (now decision 14): if the curve report is confirmed, a 0.8.x patch ships the P-384 author-signer acceptance and `timestamp: required`, which are additive, and keeps every backward-incompatible change, including the refusal of Ed25519 signatures over `sha384:` values, in 0.9.0. The release sequencing paragraph of `change.md` now says so.
+
+## 2026-12-09, owner answers on the chart front end, release signing, and the TypeScript agent
+
+The owner settled three more open decisions:
+
+- **13 (now 15).** No in-pod OpenSSL front end in the chart in this change.
+- **18 to 20 (now 16).** Release signing proceeds as built, with AWS KMS, a fail-closed preflight, and placeholder keys, and is expected to be removed once GitHub offers a post-quantum alternative. T1.10 in `change.md` records that expectation.
+- **31 (now 17).** The TypeScript SDK refuses a `cnsa2` request when a dependency replaced or patched Node's global agent. The spec edit `3ffdd749` adds §7.6.3 *Node's global agents*, and the SDK, its tests, and the SDK documentation implement it. This closes review finding D9.
+
+The first Linux CI run of the branch (pull request #467) found two defects that macOS runs skip: the Python SDK raised `ImportError` for an ML-DSA-87 key file on cryptography before 47 (`db5518e9`), and an end-to-end test compared a record that an erasure re-chains under audit schema v2 byte for byte (`92d8b506`).

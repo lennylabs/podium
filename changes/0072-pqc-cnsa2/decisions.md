@@ -40,9 +40,6 @@ The first seven entries are design choices the agent applied while fixing review
 12. The name of the SHA-384 webhook signature header (T1.9).
     - Options: (a) `X-Podium-Signature-384: sha384=<hex>`; (b) a second `X-Podium-Signature` value.
     - Recommendation: (a), because a receiver that reads one header value keeps working.
-13. Whether the Helm chart later renders an in-pod OpenSSL front end, so that a chart install's inbound path is CNSA 2.0.
-    - Options: (a) not in this change; (b) in this change.
-    - Recommendation: (a), because the earlier sidecar disabled the bind guards.
 14. Whether the registry confirms, at ingest, a Rekor v1 entry that supplies a bundle's only verified time against the live log by its log index. It adds a network dependency at ingest, needs a §13.12 setting and a failure mode, and depends on the Rekor v1 read API staying available after the Rekor v1 freeze.
     - Options: (a) not in this change, with `timestamp: required` (T1.18) as the measure; (b) in this change.
     - Recommendation: (a).
@@ -53,17 +50,8 @@ The first seven entries are design choices the agent applied while fixing review
     - Options: (a) a floor N from 3 to the highest implemented version refuses every record below N, and a value above it is refused as unsupported; (b) a value from 3 to the implemented version reads as the version 3 floor; (c) keep the 0.8.0 rule that refuses every value above 3, which contradicts the 0.8.0 text naming the implemented version once a client implements 4.
     - Recommendation: (a), applied on the branch.
 
-Entries 18 to 31 arose while building the steps on `change/0072-pqc-cnsa2`. The branch follows each recommendation until the owner settles it.
+Entries 21 to 30 arose while building the steps on `change/0072-pqc-cnsa2`. The branch follows each recommendation until the owner settles it.
 
-18. The key management service that holds the release signing keys of T1.10 (0072.S13).
-    - Options: (a) AWS KMS, whose `ML_DSA_87` and `ECC_NIST_P384` key specs and `EXTERNAL_MU` signing mode cover both signatures, reached through the AWS CLI with GitHub OIDC federation and named in repository variables; (b) another provider with ML-DSA-87 keys.
-    - Recommendation: (a).
-19. What the release workflow does when the KMS keys are not configured (0072.S13).
-    - Options: (a) fail closed: a preflight job compares the KMS public keys with the committed public keys and stops the release on a difference or a missing key; (b) publish without the signatures and warn.
-    - Recommendation: (a).
-20. Which release public keys the branch commits before the owner creates the KMS keys and the IAM role (0072.S13).
-    - Options: (a) placeholder keys, which the preflight of entry 19 refuses, replaced with the real keys before the merge; (b) hold 0072.S13 until the keys exist.
-    - Recommendation: (a).
 21. How an empty `PODIUM_NOTIFICATION_SMTP_TLS` reads (0072.S12).
     - Options: (a) as unset, under the §13.12 white-space class rule, with a white-space value refusing startup; (b) an empty value refuses startup, as an exception to the class rule.
     - Recommendation: (a), applied on the branch; the operator table in `change.md` now says so.
@@ -94,10 +82,6 @@ Entries 18 to 31 arose while building the steps on `change/0072-pqc-cnsa2`. The 
 30. How the spec treats peers whose certificate chains are all ML-DSA-87 (raised while building 0072.S9). Go 1.27.4 lists ML-DSA in `signature_algorithms` and leaves it out of `signature_algorithms_cert`, so an OpenSSL 3.6 server with an ML-DSA-87 CA refuses the handshake, and in practice a peer needs a P-384 CA and the `:cnsa1` exception.
     - Options: (a) state the limit in the documentation and in T3.1, and lift it when Go advertises ML-DSA for certificates; (b) add a spec note in §13.12 now.
     - Recommendation: (a); the branch documents the limit and its tests pin it.
-31. Which agent the TypeScript SDK's `cnsa2` requests use (raised by the review of 0072.S9). Today they use Node's `https.globalAgent`, which a dependency can replace. Under `NODE_USE_ENV_PROXY=1` the global agent carries Node's environment proxy and a new `https.Agent` does not, so an explicit agent changes whether requests go through the proxy, which the spec does not settle.
-    - Options: (a) keep the global agent; (b) an explicit agent without the proxy; (c) an explicit agent that carries the environment proxy exactly when Node's global agent does, with a test-only certificate injection.
-    - Recommendation: (c), in a follow-up; the branch keeps (a).
-
 ## Decisions
 
 1. Changes are classified by backward compatibility and ecosystem compatibility only. Owner, 2026-12-03, this session (https://claude.ai/code/session_013fHJ7MPNbQ3Tx7hXAhBZHG): "It doesn't matter if something has been built or if it's in the spec, the only considerations for prioritizing and classifying the changes should be: 1. Backwards compatibility 2. Ecosystem compatibility."
@@ -114,3 +98,6 @@ Entries 18 to 31 arose while building the steps on `change/0072-pqc-cnsa2`. The 
 12. The built-in client minimum that follows the signing key is dropped; the audit chain version is set per deployment, with a note to switch every deployment in a later release; the TypeScript SDK keeps the global `fetch` under `default`, with `node:https` only under `cnsa2`. Owner, 2026-12-07, this session: "1. drop it 2. ok but we should make a note to switch at a later version 3. ok"
 13. Under `cnsa2` the TypeScript SDK refuses non-excepted TLS surfaces, as the Python SDK does, and per-connection CNSA TLS in the SDKs is Tier 3 (T3.4). Owner, 2026-12-07, this session: "(a)"
 14. If the curve report is confirmed, a 0.8.x patch release ships the T1.6 acceptance of P-384 author signers and T1.18, which change nothing for an operator or a consumer that does not use them. The refusal of Ed25519 signatures over `sha384:` values stays in 0.9.0, because it breaks `podium sign` invocations that 0.8.x accepts. Owner, 2026-12-09, this session (https://claude.ai/code/session_013fHJ7MPNbQ3Tx7hXAhBZHG), answering open decision 16: "ok as long as it doesn't break anything in 0.8.x"
+15. The Helm chart renders no in-pod OpenSSL front end in this change, because the earlier sidecar disabled the bind guards; operators place the documented OpenSSL front end themselves, and a later change can add one once the registry can apply the bind guards behind a proxy that forwards remote traffic. Owner, 2026-12-09, this session (https://claude.ai/code/session_013fHJ7MPNbQ3Tx7hXAhBZHG), answering open decision 13: "ok"
+16. Release signing (T1.10) uses AWS KMS with GitHub OIDC federation, the release stops when the KMS keys are missing or differ from the committed keys, and the branch commits placeholder public keys until the owner creates the keys. The owner expects GitHub to offer a post-quantum alternative to its build provenance and the release signing to be removed then. Owner, 2026-12-09, this session (https://claude.ai/code/session_013fHJ7MPNbQ3Tx7hXAhBZHG), answering open decisions 18 to 20: "i have to believe Github will provide an alternative soon. We can go with this for now but we will likely remove it later."
+17. Under `cnsa2` the TypeScript SDK keeps sending through Node's global agents and, before each request on a surface without a bare entry, refuses the request with `materialize.crypto_profile_violation` when the agent is not Node's own (§7.6.3 *Node's global agents*), instead of an explicit agent that mirrors Node's environment-proxy rules. Owner, 2026-12-09, this session (https://claude.ai/code/session_013fHJ7MPNbQ3Tx7hXAhBZHG), answering open decision 31 ("Do you want this detect-and-refuse check on the branch instead of the option (c) follow-up?"): "yes"
