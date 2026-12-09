@@ -7,6 +7,7 @@
 
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { createServer as createHttpServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import http from "node:http";
 import https from "node:https";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -321,6 +322,40 @@ describe("transport and redirects (§7.6.3)", () => {
     expect([code, message.includes("https:// proxy")]).toEqual(["materialize.crypto_profile_violation", true]);
     settings().checkURL("registry-client", "http://podium.acme.com/x", { http_proxy: "https://proxy.acme.com:3128" }, []);
     settings("registry-client").checkURL("registry-client", "https://podium.acme.com/x", env, []);
+  });
+
+  // Spec: §7.6.3 (Node's global agents) — a request on a surface without a
+  // bare entry is refused before it is sent when the global agent of
+  // node:http is not Node's own: an agent of another constructor, and Node's
+  // agent with an own createConnection or addRequest. A bare entry skips the
+  // check, and Node's own agent passes it.
+  it("refuses a replaced global agent", async () => {
+    const a = await serve();
+    const original = http.globalAgent;
+    class ProxyAgent extends http.Agent {}
+    const patched = (name: string) => Object.assign(new http.Agent(), { [name]: () => undefined });
+    try {
+      for (const [name, agent] of [
+        ["another constructor", new ProxyAgent()],
+        ["own createConnection", patched("createConnection")],
+        ["own addRequest", patched("addRequest")],
+      ] as const) {
+        http.globalAgent = agent;
+        const before = a.seen.length;
+        const [code, details, message] = await refusal(go(settings(), `${a.base}/agent`));
+        expect([code, details, message.includes("global agent of node:http"), a.seen.length], name).toEqual([
+          "materialize.crypto_profile_violation",
+          { surface: "registry-client" },
+          true,
+          before,
+        ]);
+      }
+      http.globalAgent = new ProxyAgent();
+      expect((await go(settings("registry-client"), `${a.base}/agent`)).status).toBe(200);
+    } finally {
+      http.globalAgent = original;
+    }
+    expect((await go(settings(), `${a.base}/agent`)).status).toBe(200);
   });
 
   // Spec: §7.6.3 (Redirects) — under default the client keeps the global

@@ -242,7 +242,7 @@ export function checkPin(settings: Settings, pin: string): void {
 // The client's own transport under cnsa2.
 // ---------------------------------------------------------------------------
 
-interface NodeModules {
+export interface NodeModules {
   http: typeof import("node:http");
   https: typeof import("node:https");
   stream: typeof import("node:stream");
@@ -281,6 +281,30 @@ function bodyBytes(body: unknown): Uint8Array | undefined {
 
 // send makes one request through node:http or node:https and resolves with
 // its response, without following a redirect.
+// checkAgent refuses a request on a surface without a bare entry when the
+// global agent that send would use for its scheme is not Node's own: an
+// agent of another constructor, or Node's agent with its own
+// createConnection or addRequest. A proxy library installs such an agent,
+// and it can send the request through a proxy or a connection that
+// checkURL did not see. The check runs before each request because a
+// dependency can replace the agent after construction. A dependency that
+// wraps the request functions, or changes the options of Node's own agent,
+// passes it.
+//
+// Spec: §7.6.3 (Node's global agents)
+export function checkAgent(settings: Settings, surface: Surface, mods: NodeModules, url: URL): void {
+  if (!settings.strict(surface)) return;
+  const mod = url.protocol === "https:" ? mods.https : mods.http;
+  const agent = mod.globalAgent as object;
+  const own = (name: string) => Object.prototype.hasOwnProperty.call(agent, name);
+  if (agent.constructor === mod.Agent && !own("createConnection") && !own("addRequest")) return;
+  const name = url.protocol === "https:" ? "node:https" : "node:http";
+  throw useViolation(
+    surface,
+    `the cnsa2 profile refuses the request to ${url.origin}: the global agent of ${name} is not Node's own, so the request could go through a proxy or a connection the client did not check`,
+  );
+}
+
 function send(mods: NodeModules, url: URL, hop: Hop): Promise<Response> {
   const mod = url.protocol === "https:" ? mods.https : mods.http;
   const headers: Record<string, string> = {};
@@ -336,6 +360,7 @@ export function profileFetch(settings: Settings, surface: Surface): typeof fetch
     };
     for (let redirects = 0; ; redirects++) {
       settings.checkURL(surface, url.toString());
+      checkAgent(settings, surface, mods, url);
       const resp = await send(mods, url, hop);
       const location = resp.headers.get("location");
       if (!REDIRECTS.has(resp.status) || location === null) return resp;
