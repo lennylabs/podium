@@ -134,6 +134,15 @@ type Settings struct {
 // refusal carries config.invalid.
 var ErrInvalid = errors.New("config.invalid")
 
+// entryWhiteSpace is the set trimmed around each exception entry: space,
+// horizontal tab, line feed, vertical tab, form feed, and carriage return.
+// strings.TrimSpace also trims Unicode spaces such as U+00A0, which the
+// SDKs' own trims treat differently, so the set is spelled out and the
+// three implementations read one value the same way.
+//
+// Spec: §13.12 (Cryptography profile)
+const entryWhiteSpace = " \t\n\v\f\r"
+
 // Parse resolves the two settings. profileSet reports whether
 // PODIUM_CRYPTO_PROFILE is set at all, because an unset variable selects
 // default while every other value but default and cnsa2, the empty string
@@ -151,7 +160,7 @@ func Parse(profile string, profileSet bool, exceptions string) (Settings, error)
 		}
 	}
 	for _, raw := range strings.Split(exceptions, ",") {
-		entry := strings.TrimSpace(raw)
+		entry := strings.Trim(raw, entryWhiteSpace)
 		if entry == "" {
 			continue
 		}

@@ -76,6 +76,17 @@ func TestParse_ExceptionEntries(t *testing.T) {
 			t.Errorf("Parse(exceptions %q) = %v, want config.invalid naming %s and listing the surfaces", bad, err, EnvExceptions)
 		}
 	}
+	// Spec: §13.12 — the six ASCII white-space characters are trimmed and
+	// no other character is, so each SDK reads one value as Go does.
+	trimmed, err := Parse("cnsa2", true, " \t\n\v\f\rsigning \t\n\v\f\r")
+	if err != nil || trimmed.Level(Signing) != BareEntry {
+		t.Fatalf("ASCII white space around an entry: %v %v", trimmed.Level(Signing), err)
+	}
+	for _, kept := range []string{"\x1fsigning", "\ufeffsigning", "signing\u00a0", "\u0085signing", "\u2003signing"} {
+		if _, err := Parse("cnsa2", true, kept); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "names no surface") {
+			t.Errorf("Parse(exceptions %q) = %v, want the entry refused as naming no surface", kept, err)
+		}
+	}
 	// Spec: §13.12 — the list is checked under both profiles.
 	if _, err := Parse("", false, "nonsense"); err == nil {
 		t.Error("an unknown surface under default was accepted")
