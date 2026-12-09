@@ -1695,11 +1695,12 @@ podium admin runtime register --keys-file <path> --issuer <name> --algorithm <al
 |:--|:--|
 | `--keys-file <path>` | Path to the registry's runtime keys file, the same path the registry process reads from `PODIUM_RUNTIME_KEYS_PATH`. Required; it takes no environment default. |
 | `--issuer <name>` | Issuer name the runtime puts in the token's `iss` claim. Required. |
-| `--algorithm <alg>` | JWS algorithm the runtime signs with (`RS256`, `ES256`, `EdDSA`, and so on). Required. |
-| `--public-key-file <path>` | Path to the PEM-encoded public key. Required. The command reads the file and parses it against `--algorithm`, so a mismatched key fails here instead of at the registry's next start. |
+| `--algorithm <alg>` | JWS algorithm the runtime signs with: `RS256`, `RS384`, `RS512`, `ES256`, `ES384`, `ES512`, `EdDSA`, or `ML-DSA-87`, written exactly so. Required. `ES384`, `RS256` with an RSA key of at least 2048 bits, and `ML-DSA-87` are recommended. |
+| `--public-key-file <path>` | Path to the PEM-encoded public key. Required. The command reads the file and parses it against `--algorithm`, so a mismatched key fails here instead of at the registry's next start. An `RS*` algorithm takes an RSA key of at least 2048 bits, an `ES*` algorithm a key on its own curve (P-256, P-384, or P-521), `EdDSA` an Ed25519 key, and `ML-DSA-87` an ML-DSA-87 key. |
 
 Notes:
 
+- A key that does not meet the requirement of `--algorithm` exits 1 with the reason and the recommended algorithms on standard error, and the file is left unchanged.
 - The command reads the existing records and rewrites the whole file. The keys file therefore has a single writer, and the result of concurrent `register` invocations is undefined.
 - The registry loads the new record at its next start.
 - Read the file back with `cat` or `jq`. It holds public keys alone.

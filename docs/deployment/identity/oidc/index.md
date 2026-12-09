@@ -11,7 +11,7 @@ Under the `oidc-jwt` identity provider, the registry verifies an IdP-signed JWT 
 ## How OIDC identity works
 
 - **Token acquisition.** A CLI, an SDK, or another API client acquires a token from the IdP through the `oauth-device-code` flow and caches it in the OS keychain. On a registry that enables the browser flow, the registry obtains a token for the browser through its own authorization-code exchange and returns it in the `__Host-podium_session` cookie. A gateway in front of the registry can also authenticate the caller and forward the caller's token.
-- **Token verification.** The registry verifies each presented token against the issuer's JWKS, which it resolves from the discovery document at `<issuer>/.well-known/openid-configuration`. It selects the signing key by `kid`, accepts only asymmetric signing algorithms (RSA, ECDSA, and EdDSA), and validates `iss`, `aud`, `exp`, and `nbf`.
+- **Token verification.** The registry verifies each presented token against the issuer's JWKS, which it resolves from the discovery document at `<issuer>/.well-known/openid-configuration`. It selects the signing key by `kid`, accepts only asymmetric signing algorithms (RSA, ECDSA, EdDSA, and ML-DSA-87) under the [key minimum](#signing-key-minimum), and validates `iss`, `aud`, `exp`, and `nbf`.
 - **Claims.** The registry records the caller's subject (`sub` unless [`subject_claim`](#subject-claim) names another claim) and, when the token's `email_verified` claim is `true` or the registry sets [`PODIUM_ACCEPT_UNVERIFIED_EMAIL`](#oidc-jwt-settings), its `email` (see [Verified email](../../content/access-control#verified-email)), and reads group membership from the `groups` claim unless `groups_claim` names another. On a multi-tenant registry it reads the tenant from the `org_id` claim, as [Tenants and admins](../tenants) describes.
 - **Group resolution.** The registry resolves group membership from the token's group claim through the `IdpGroupMapping` adapter, and from a directory the IdP pushes over SCIM 2.0. [Groups and SCIM](../groups) describes both.
 
@@ -95,6 +95,27 @@ The registry reads group membership from the token's `groups` claim, or from the
 | The issuer's JWKS is unreachable and the cached set is within the TTL plus the stale grace | The registry verifies against the cached set. |
 
 On a registry that enables the browser flow (see [Web UI](../#web-ui)), a request without a `Bearer` credential is anonymous only when it also presents no valid `__Host-podium_session` cookie. The registry still reads the configured token header first. A registry with the browser flow disabled reads no cookie.
+
+## Signing key minimum
+
+The registry uses a key from the issuer's JWKS under these rules:
+
+| Key type (`kty`) | Tokens it verifies | Requirement |
+| --- | --- | --- |
+| `RSA` | `RS256`, `RS384`, and `RS512` | A modulus of at least 2048 bits. |
+| `EC` | The algorithm of its curve: `ES256` for P-256, `ES384` for P-384, and `ES512` for P-521 | A token whose `alg` names another curve's algorithm is rejected with `auth.untrusted_token`. |
+| `OKP` | `EdDSA` | The Ed25519 curve. |
+| `AKP` | `ML-DSA-87` | The `alg` member is `ML-DSA-87`, and `pub` holds a 2592-byte ML-DSA-87 public key. |
+
+The registry skips a key that does not meet its requirement, as it skips a key of a type it does not use, and the other keys of the set keep verifying. For an RSA key below 2048 bits it also logs a line that names the key's `kid` and size, once per key ID while the process runs:
+
+```text
+oidc-jwt: skipping JWKS key kid="<kid>" of issuer <issuer>: identity: key below the identity key minimum: RSA key is 1024 bits, want at least 2048
+```
+
+A key set in which no key is usable counts as a failed fetch. At startup the registry refuses to start, as it does when the JWKS is unreachable. At run time the cached set keeps verifying within the stale grace, as [Issuer outages](#issuer-outages) describes. A registry whose IdP publishes only RSA keys below 2048 bits therefore refuses to start.
+
+An ML-DSA-87 access token is larger than the 4096 bytes that browsers store for one cookie, because its signature alone is 4627 bytes before base64url encoding. The web UI's browser sign-in returns the token in the `__Host-podium_session` cookie, so a browser drops the cookie of an IdP that signs with ML-DSA-87, and the browser session stays anonymous. CLI, SDK, and gateway callers send the token in a header and are not affected.
 
 ## Issuer outages
 

@@ -103,6 +103,20 @@ Audit records gain schema version 2, whose `hash` and `prev_hash` are SHA-384 va
 
 **Programs that import Podium's Go packages.** `audit.OpenOptions` gains `SchemaVersion`, `audit.Stream` gains `Version` and `Check`, and `audit.FileSink` gains `Check`, which reports version regressions beside a broken link. `audit.Tombstone` returns the SHA-384 form. The `store.Store` interface gains `RecordRollbackFloor` and `NewAtOpen`, so a type that implements it adds both.
 
+### Identity key minimum and ML-DSA-87 identity keys
+
+Runtime signing keys and identity provider keys meet a minimum under every deployment, and both accept ML-DSA-87. [Runtime key algorithms](../modes/clustered#runtime-key-algorithms) and [Signing key minimum](../identity/oidc/#signing-key-minimum) state the rules.
+
+- **Required:** Replace or remove each record of the `PODIUM_RUNTIME_KEYS_PATH` file that does not meet the runtime key rule: an RSA key under 2048 bits, an ECDSA key on another curve than its algorithm names, such as `ES256` with a P-384 key, or an algorithm outside `RS256`, `RS384`, `RS512`, `ES256`, `ES384`, `ES512`, `EdDSA`, and `ML-DSA-87` as written there, such as `rs256`. Such a record refuses the start under every identity provider with `config.runtime_keys_unavailable`, and the message names the record's issuer. `openssl pkey -pubin -noout -text` prints a record's key size and curve when given its `public_key_pem` value. A record whose algorithm was written in another case verified no token on 0.8.0 either.
+- **Required:** Check the JWKS of each `oidc-jwt` issuer for RSA keys under 2048 bits. A registry whose issuer publishes only such keys refuses to start. A key set that holds such a key beside a usable key keeps working: the registry skips the short key and logs its `kid` and size once per key ID.
+- An EC key in the issuer's JWKS verifies only the algorithm of its curve. A token whose `alg` names another curve's algorithm, such as an `ES384` token signed by a P-256 key, is rejected with `auth.untrusted_token`; 0.8.0 accepted it.
+- `podium admin runtime register` refuses a key that does not meet the rule, and its help recommends `ES384`, `RS256` with an RSA key of at least 2048 bits, or `ML-DSA-87`.
+- A runtime record can name `ML-DSA-87` with an ML-DSA-87 public key, and an issuer's JWKS can publish an `AKP` key whose `alg` is `ML-DSA-87`. The web UI's browser sign-in cannot carry an ML-DSA-87 access token, which is larger than a browser cookie.
+
+**Rolling back to 0.8.0.** 0.8.0 refuses a runtime record that names `ML-DSA-87` at start with `config.runtime_keys_unavailable`, so remove such records before reverting. A 0.8.0 registry skips an `AKP` key in the issuer's JWKS and rejects ML-DSA-87 tokens.
+
+**Programs that import Podium's Go packages.** `identity.ParsePublicKeyPEM` and `identity.RuntimeKeyRegistry.Register` refuse an algorithm outside the list above and a key below the minimum, with an error that wraps `identity.ErrUnsupportedKey` or the new `identity.ErrKeyBelowMinimum`. `identity.CheckKeyMinimum` applies the rule, and `identity.SigningMethodMLDSA87` is the ML-DSA-87 JWS signing method, registered with `golang-jwt` under `ML-DSA-87`.
+
 ## 0.8.1 (unreleased)
 
 ### Stored tenant floors that break a floor rule

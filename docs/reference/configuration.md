@@ -157,6 +157,7 @@ A boolean environment variable reads `true`, `1`, `yes`, and `on` as true, ignor
 
 - The registry reads the file before it binds a listener and never writes it. A key added to the file takes effect at the next process start.
 - A file the registry cannot read or parse aborts startup with `config.runtime_keys_unavailable` under every identity provider.
+- A record whose algorithm or key does not meet the runtime key rule aborts startup with the same code under every identity provider, and the message names the record's issuer. [Runtime key algorithms](../deployment/modes/clustered#runtime-key-algorithms) states the rule.
 - Under `injected-session-token`, an unset path, or a path naming a file that carries no key, aborts startup with the same code.
 
 `PODIUM_SCIM_STORE_PATH` notes:

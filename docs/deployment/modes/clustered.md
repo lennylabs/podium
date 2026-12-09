@@ -338,6 +338,19 @@ The registry process reads its own `PODIUM_IDENTITY_PROVIDER` separately. Set it
 
 Setting the registry's provider to `injected-session-token` also requires `PODIUM_RUNTIME_KEYS_PATH`, which names the JSON file holding the trusted runtime signing keys. Write a record into it with `podium admin runtime register --keys-file`, ship the same file to every replica, and restart the process to pick a new key up. On the chart, `runtimeKeys.enabled` and `runtimeKeys.secretName` mount the file from a Secret. A registry that cannot read or parse the file aborts startup with `config.runtime_keys_unavailable`, as does an `injected-session-token` registry whose key set is empty.
 
+### Runtime key algorithms
+
+Each record names the JWS algorithm the runtime signs with, and its public key meets the requirement of that algorithm:
+
+| Algorithm | Public key |
+| --- | --- |
+| `RS256`, `RS384`, `RS512` | RSA, at least 2048 bits |
+| `ES256`, `ES384`, `ES512` | ECDSA on P-256, P-384, or P-521, matching the algorithm |
+| `EdDSA` | Ed25519 |
+| `ML-DSA-87` | ML-DSA-87, as a PKIX `PUBLIC KEY` PEM block |
+
+Use `ES384`, `RS256` with an RSA key of at least 2048 bits, or `ML-DSA-87`. The algorithm is written exactly as in the table. `podium admin runtime register` refuses a key that does not meet the requirement and leaves the file unchanged. A record that does not meet it, written by hand or by an earlier release, aborts the registry's startup with `config.runtime_keys_unavailable` under every identity provider, and the message names the record's issuer and the remedy: replace the record's key or remove the record. The registry verifies a runtime's token only under the algorithm of its record, so a token whose `alg` header names another algorithm is rejected with `auth.untrusted_runtime`. An `ML-DSA-87` token carries the ML-DSA-87 signature over the JWS signing input with the empty context string, as RFC 9964 specifies for JOSE.
+
 For each identity, the registry composes the caller's effective view from every layer that identity is entitled to see, in precedence order. When several layers hold the same artifact ID, each holds its own copy, and the caller is served the copy of the first layer of the caller's resolution order that holds the ID, as [Copies of one ID in several layers](../content/layers#copies-of-one-id-in-several-layers) describes.
 
 ---
