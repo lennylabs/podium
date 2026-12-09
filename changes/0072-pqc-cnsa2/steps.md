@@ -115,7 +115,7 @@ T1.6 and T1.18: P-384 and ML-DSA-87 key-based author signers in Go, Python, and 
 T1.9 and T1.16: the SHA-384 webhook signature header beside the SHA-256 header, and `PODIUM_NOTIFICATION_SMTP_TLS`. Touched by open decision 12.
 
 ### 0072.S13 Release signing and deployment documentation
-- status: Planned
+- status: Building
 - lanes: [code, documentation]
 - depends-on: []
 - closes: []
