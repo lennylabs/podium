@@ -9,6 +9,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -19,6 +20,7 @@ import (
 	"time"
 
 	"github.com/lennylabs/podium/internal/testharness/auditharness"
+	"github.com/lennylabs/podium/pkg/cryptoprofile"
 	"github.com/lennylabs/podium/pkg/objectstore"
 	"github.com/lennylabs/podium/pkg/sign"
 	"github.com/lennylabs/podium/pkg/store"
@@ -1183,5 +1185,41 @@ func TestRunSignStoredRows_FlushesQueuedAuditRecords(t *testing.T) {
 		if !targets[s.id] {
 			t.Errorf("the receiver holds no artifact.signed record for %s when the command returns", s.id)
 		}
+	}
+}
+
+// Spec: §13.12 (Signing, Evaluation) — under cnsa2 the command evaluates
+// the signing key and the verify: keys it reads as a start does: an
+// Ed25519 key without a signing entry refuses it with
+// config.crypto_profile_violation naming the key file before any row
+// changes, and a signing entry admits the key.
+func TestRunSignStoredRows_CNSA2RefusesAnEd25519Key(t *testing.T) {
+	current, retired := rotatedSigner(t)
+	f := newSignPassFixture(t, current)
+	s := rowSeed{tenant: "acme", id: "alpha", version: "1.0.0", framed: true, signWith: retired}
+	f.seed(t, true, s)
+	before := f.row(t, s)
+	t.Setenv("PODIUM_CRYPTO_PROFILE", "cnsa2")
+	t.Setenv("PODIUM_CRYPTO_EXCEPTIONS", "")
+
+	_, err := runCommand(t)
+	if !errors.Is(err, cryptoprofile.ErrViolation) || !strings.Contains(err.Error(), "config.crypto_profile_violation") ||
+		!strings.Contains(err.Error(), "signing: PODIUM_SIGN_KEY_PATH") || !strings.Contains(err.Error(), "Ed25519 signing key") ||
+		!strings.Contains(err.Error(), "Ed25519 verify: key "+retired.CurrentKeyID()) {
+		t.Fatalf("err = %v, want config.crypto_profile_violation naming the signing key and the verify: key", err)
+	}
+	if SignStoredRowsExitCode(io.Discard, err) != 1 {
+		t.Errorf("exit status %d, want 1", SignStoredRowsExitCode(io.Discard, err))
+	}
+	if after := f.row(t, s); after.Signature != before.Signature {
+		t.Fatal("a refused command re-signed a row")
+	}
+
+	t.Setenv("PODIUM_CRYPTO_EXCEPTIONS", "signing")
+	if _, err := runCommand(t); err != nil {
+		t.Fatalf("sign-stored-rows under a signing entry: %v", err)
+	}
+	if id := verifiedBy(t, current, f.row(t, s)); id != current.CurrentKeyID() {
+		t.Errorf("row verified by %s, want the signing key", id)
 	}
 }

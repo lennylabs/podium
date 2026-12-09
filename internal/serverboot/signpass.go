@@ -9,6 +9,7 @@ import (
 	"os"
 
 	"github.com/lennylabs/podium/pkg/audit"
+	"github.com/lennylabs/podium/pkg/cryptoprofile"
 	"github.com/lennylabs/podium/pkg/sign"
 )
 
@@ -180,6 +181,9 @@ func openSignPassDeps(ctx context.Context, cfg *Config, opts signStoredRowsOptio
 			return rehashDeps{}, nil, err
 		}
 	}
+	if err := refuseSignPassKeys(cfg); err != nil {
+		return rehashDeps{}, nil, err
+	}
 	scrubber, err := cfg.piiRedaction.BuildScrubber()
 	if err != nil {
 		return rehashDeps{}, nil, fmt.Errorf("pii redaction config: %w", err)
@@ -236,6 +240,26 @@ func openSignPassDeps(ctx context.Context, cfg *Config, opts signStoredRowsOptio
 		d.MintUnsigned = mintUnsigned
 	}
 	return d, cleanup, nil
+}
+
+// refuseSignPassKeys evaluates the signing key and the verify: keys the
+// command reads as the registry's startup evaluation does, so under cnsa2
+// an Ed25519 key without a signing entry refuses the command with
+// config.crypto_profile_violation before the store opens, rather than
+// re-signing rows under a key the registry would refuse to start with. The
+// command runs no audit anchoring, so the anchor key is not evaluated.
+//
+// Spec: §13.12 (Signing, Evaluation)
+func refuseSignPassKeys(cfg *Config) error {
+	if !cfg.cryptoProfile.CNSA2() {
+		return nil
+	}
+	var v cryptoprofile.Violations
+	signingKeyViolations(cfg, cfg.cryptoProfile, false, &v)
+	if err := v.Err(); err != nil {
+		return fmt.Errorf("sign-stored-rows: %w", err)
+	}
+	return nil
 }
 
 // loadSignPassSigner loads the registry signing key without generating one and

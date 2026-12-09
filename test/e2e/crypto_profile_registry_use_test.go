@@ -71,3 +71,28 @@ func TestCryptoProfile_CNSA2RefusesAGitFetchOverSSH(t *testing.T) {
 		t.Errorf("the registry log lacks %q:\n%s", want, log)
 	}
 }
+
+// Spec: §13.12 (Signing, Evaluation) — through both binaries, sign-stored-rows
+// under cnsa2 evaluates the signing key it reads as a start does: an Ed25519
+// key without a signing entry exits 1 with config.crypto_profile_violation,
+// and a signing entry admits it.
+// Matrix: §6.10 (config.crypto_profile_violation)
+func TestCryptoProfile_CNSA2SignStoredRowsRefusesAnEd25519Key(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	keyPath := t.TempDir() + "/registry-signing.key"
+	env := append(rotationEnv(home, keyPath), "PODIUM_CRYPTO_PROFILE=cnsa2")
+	generateKeyFile(t, keyPath, "--algorithm", "ed25519")
+	for _, res := range []cliResult{
+		signStoredRows(t, env, "--dry-run"),
+		runServerBin(t, env, "sign-stored-rows", "--dry-run"),
+	} {
+		if res.Exit != 1 || !strings.Contains(res.Stderr, "config.crypto_profile_violation") || !strings.Contains(res.Stderr, "Ed25519 signing key") {
+			t.Errorf("exit %d, want 1 with config.crypto_profile_violation naming the Ed25519 key\nstderr:\n%s", res.Exit, res.Stderr)
+		}
+	}
+	excepted := signStoredRows(t, append(env, "PODIUM_CRYPTO_EXCEPTIONS=signing"), "--dry-run")
+	if strings.Contains(excepted.Stderr, "config.crypto_profile_violation") {
+		t.Errorf("a signing entry did not admit the key\nstderr:\n%s", excepted.Stderr)
+	}
+}
