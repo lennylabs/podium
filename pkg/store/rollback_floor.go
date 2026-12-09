@@ -199,14 +199,22 @@ func refuseFloorAtOpen(db *sql.DB, exists, table string) error {
 
 // recordFloorNow records the build's floor in the SQLite store outside any
 // part transaction, for a part that commits in a vector database of its own.
+// The floor record and the audit marker of a store that was new at open
+// commit in one transaction of their own, so neither lands without the
+// other.
+//
+// Spec: §8.6 (Audit schema version), §13.4 (Rollback floors)
 func (s *SQLite) recordFloorNow(ctx context.Context) error {
-	return recordFloor(ctx, s.faultable(s.db), `?`, s.newAtOpen)
+	return s.RecordRollbackFloor(ctx, false)
 }
 
 // recordFloorNow records the build's floor in the Postgres store outside any
-// part transaction, for a part that commits in a vector database of its own.
+// part transaction, for a part that commits in a vector database of its own,
+// in one transaction with the audit marker as the SQLite form does.
+//
+// Spec: §8.6 (Audit schema version), §13.4 (Rollback floors)
 func (p *Postgres) recordFloorNow(ctx context.Context) error {
-	return recordFloor(ctx, p.faultable(p.db), `$`, p.newAtOpen)
+	return p.RecordRollbackFloor(ctx, false)
 }
 
 // recordFloor inserts this build's floor record through ex, leaving a

@@ -253,3 +253,25 @@ func TestAuditMarker_FloorWriteFailures(t *testing.T) {
 		t.Error("Postgres floor write on a closed store succeeded")
 	}
 }
+
+// Spec: §8.6 (Audit schema version), §13.4 (Rollback floors) — the floor a
+// part in a vector database of its own records outside its part
+// transaction commits in one transaction with the audit marker of a store
+// that was new at open: a marker that cannot be written leaves no floor
+// record either.
+func TestAuditMarker_FloorOutsideAPartIsOneTransaction(t *testing.T) {
+	ctx := context.Background()
+	s := openTestSQLite(t)
+	if !s.NewAtOpen() {
+		t.Fatal("a fresh store is not new at open")
+	}
+	s.keyTxFault = func(ex keyTx) keyTx { return markerFault{ex} }
+	err := s.recordFloorNow(ctx)
+	got := fmt.Sprintf("fault=%v %s", errors.Is(err, errStatementFault), markerRecords(t, s))
+	s.keyTxFault = nil
+	err = s.recordFloorNow(ctx)
+	got += fmt.Sprintf("; retry=%v %s", err, markerRecords(t, s))
+	if want := "fault=true floor=false marker=false; retry=<nil> floor=true marker=true"; got != want {
+		t.Errorf("%s, want %s", got, want)
+	}
+}
