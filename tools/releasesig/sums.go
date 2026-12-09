@@ -71,6 +71,8 @@ func fileSHA384(path string) (string, error) {
 	}
 	defer func() { _ = f.Close() }()
 	h := sha512.New384()
+	// A read error after a successful open, such as an I/O error on the
+	// runner's disk, has no portable trigger in a test.
 	if _, err := io.Copy(h, f); err != nil {
 		return "", fmt.Errorf("read %s: %w", path, err)
 	}

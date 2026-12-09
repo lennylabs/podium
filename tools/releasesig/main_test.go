@@ -143,7 +143,14 @@ func TestSums_Refusals(t *testing.T) {
 		"space in a name": func(dir string) { write(t, filepath.Join(dir, "a b"), "x") },
 		"subdirectory":    func(dir string) { _ = os.Mkdir(filepath.Join(dir, "sub"), 0o755) },
 		"no asset":        func(string) {},
+		"unreadable asset": func(dir string) {
+			write(t, filepath.Join(dir, "podium"), "x")
+			_ = os.Chmod(filepath.Join(dir, "podium"), 0)
+		},
 	} {
+		if name == "unreadable asset" && os.Geteuid() == 0 {
+			continue
+		}
 		dir := t.TempDir()
 		setup(dir)
 		if code, _ := runCmd("sums", dir); code != 1 {
