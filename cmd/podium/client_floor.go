@@ -39,8 +39,14 @@ func installClientFloor(stderr io.Writer, exit func(int)) {
 }
 
 // cliCryptoSettings returns the cryptography settings of the environment, or
-// the default profile's when they do not parse, which checkCryptoProfile
-// refuses for every command but version and help.
+// the default profile's when they do not parse. The fallback admits no
+// request under a profile the operator did not choose: main installs the
+// outbound policy before checkCryptoProfile, which refuses an invalid value
+// and exits for every command but version and help, before any of them
+// sends a request; version and help send none; and every other caller runs
+// inside a command, after that check passed on the same environment.
+//
+// Spec: §13.12 (Cryptography profile)
 func cliCryptoSettings() cryptoprofile.Settings {
 	s, err := cryptoprofile.FromEnv(os.LookupEnv)
 	if err != nil {
