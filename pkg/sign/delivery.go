@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/lennylabs/podium/pkg/cryptoprofile"
 	"github.com/lennylabs/podium/pkg/version"
 )
 
@@ -18,6 +19,10 @@ type DeliveryCheck struct {
 	// Verifier verifies delivery_signature. EnforceVerification never touches
 	// it under never, so a check resolved under never may leave it nil.
 	Verifier Provider
+	// RequireVersion4 refuses a record below version 4, whose signature is
+	// Ed25519, while the policy is above never: the cnsa2 profile without a
+	// signing entry (§4.7.9).
+	RequireVersion4 bool
 }
 
 // Verify recomputes the delivery hash of rec, compares it with servedHash, and
@@ -38,6 +43,12 @@ func (c DeliveryCheck) Verify(ctx context.Context, rec version.DeliveryRecord, s
 	}
 	if got := version.DeliveryHash(rec); got != servedHash {
 		return fmt.Errorf("materialize.content_hash_mismatch: recomputed delivery hash %s does not match served %s", got, servedHash)
+	}
+	// Spec: §4.7.9, §13.12 (Evaluation) — under cnsa2 a consumer that
+	// verifies accepts only version 4 records, refused before the signature
+	// check so the refusal names the profile.
+	if c.RequireVersion4 && c.Policy != PolicyNever && rec.RecordVersion < version.DeliveryRecordV4 {
+		return &cryptoprofile.UseError{Surface: cryptoprofile.Signing, Detail: fmt.Sprintf("the cnsa2 profile refuses delivery record version %d, whose signature is Ed25519; the registry serves version 4 once its signing key is ML-DSA-87, and the signing entry of PODIUM_CRYPTO_EXCEPTIONS admits version 3", rec.RecordVersion)}
 	}
 	verifier := deliveryVerifier(c.Verifier, rec.RecordVersion)
 	if k, ok := verifier.(RegistryManagedKey); ok && len(k.Trusted) == 0 && c.Policy != PolicyNever && servedSig != "" {

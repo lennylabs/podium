@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	stdsync "sync"
 
+	"github.com/lennylabs/podium/pkg/cryptoprofile"
+	"github.com/lennylabs/podium/pkg/outbound"
 	"github.com/lennylabs/podium/pkg/sign"
 )
 
@@ -108,7 +110,7 @@ func ResolveDeliveryCheck(startDir, home string, getenv func(string) string) (*s
 	if err != nil {
 		return nil, warning, err
 	}
-	return &sign.DeliveryCheck{Policy: policy, Verifier: verifier}, warning, nil
+	return &sign.DeliveryCheck{Policy: policy, Verifier: verifier, RequireVersion4: outbound.Default().Settings().Strict(cryptoprofile.Signing)}, warning, nil
 }
 
 // DeliveryCheckFunc returns the delivery check a server-source sync applies.

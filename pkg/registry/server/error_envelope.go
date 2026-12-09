@@ -2,7 +2,9 @@ package server
 
 import (
 	"errors"
+	"strings"
 
+	"github.com/lennylabs/podium/pkg/cryptoprofile"
 	"github.com/lennylabs/podium/pkg/registry/core"
 )
 
@@ -31,6 +33,11 @@ type errorCodeMeta struct {
 // quota.storage_exceeded) so the remediation text is defined in one
 // place if any handler emits them.
 var errorCodeRegistry = map[string]errorCodeMeta{
+	// Spec: §6.10 — a request the cnsa2 profile refuses repeats until the
+	// request or the profile changes.
+	cryptoprofile.CodeMaterializeViolation: {
+		suggestedAction: "Pin the version with its sha384: content digest, or ask the registry operator to add the surface to PODIUM_CRYPTO_EXCEPTIONS.",
+	},
 	// Transient conditions: the caller may retry.
 	"registry.unavailable": {
 		retryable:       true,
@@ -108,6 +115,7 @@ var errorCodeRegistry = map[string]errorCodeMeta{
 			"below_floor":           floorPolicyAction,
 			"missing_required_type": floorPolicyAction,
 			"signer_outside_floor":  floorPolicyAction,
+			"crypto_profile":        "Replace each signer the registry's cnsa2 profile refuses with an ML-DSA-87 key-based signer, or add attestation to PODIUM_CRYPTO_EXCEPTIONS (attestation:cnsa1 admits an ECDSA P-384 signer).",
 		},
 	},
 	// The public-good root is stale until a refresh succeeds, which the
@@ -220,4 +228,23 @@ func enrichEnvelope(e *ErrorResponse) {
 	if constraint, _ := e.Details["constraint"].(string); meta.byConstraint[constraint] != "" {
 		e.SuggestedAction = meta.byConstraint[constraint]
 	}
+}
+
+// isProfileRefusal reports whether err is a refusal of the cnsa2 profile at
+// use.
+func isProfileRefusal(err error) bool {
+	_, ok := cryptoprofile.UseSurface(err)
+	return ok
+}
+
+// profileRefusalEnvelope is the §6.10 envelope of a cnsa2 refusal at use:
+// materialize.crypto_profile_violation with details.surface.
+//
+// Spec: §6.10 (materialize.crypto_profile_violation)
+func profileRefusalEnvelope(err error) *ErrorResponse {
+	surface, _ := cryptoprofile.UseSurface(err)
+	msg := strings.TrimPrefix(err.Error(), cryptoprofile.CodeMaterializeViolation+": ")
+	e := &ErrorResponse{Code: cryptoprofile.CodeMaterializeViolation, Message: msg, Details: map[string]any{"surface": string(surface)}}
+	enrichEnvelope(e)
+	return e
 }

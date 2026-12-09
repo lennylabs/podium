@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/lennylabs/podium/pkg/cryptoprofile"
+	"github.com/lennylabs/podium/pkg/outbound"
 	"github.com/lennylabs/podium/pkg/sign"
 	podsync "github.com/lennylabs/podium/pkg/sync"
 )
@@ -275,6 +277,29 @@ func TestNewDeliveryCheckFunc_ConfigError(t *testing.T) {
 		}
 		if !strings.HasPrefix(err.Error(), "PODIUM_VERIFY_SIGNATURES must be never | always") || errors.Unwrap(err) != cfgErr.Err {
 			t.Errorf("call %d: message %q or unwrap differs from the inner error", i, err)
+		}
+	}
+}
+
+// Spec: §4.7.9, §13.12 (Evaluation) — under the process's cnsa2 profile the
+// delivery check of a server-source sync requires a version 4 record, and
+// the signing entry lifts the rule. The test installs the process policy,
+// so it does not run in parallel.
+func TestResolveDeliveryCheck_CNSA2RequiresVersion4(t *testing.T) {
+	for _, tc := range []struct {
+		entries string
+		want    bool
+	}{{"", true}, {"signing", false}} {
+		s, err := cryptoprofile.Parse("cnsa2", true, tc.entries)
+		if err != nil {
+			t.Fatal(err)
+		}
+		outbound.SetDefault(outbound.New(s))
+		start, home, _, _, _ := verifyScopes(t)
+		check, _, err := podsync.ResolveDeliveryCheck(start, home, mapEnv(map[string]string{"PODIUM_SIGN_KEY_PATH": testKeyFile(t)}))
+		outbound.SetDefault(nil)
+		if err != nil || check.RequireVersion4 != tc.want {
+			t.Errorf("%q: check %+v, %v; want RequireVersion4 %v", tc.entries, check, err, tc.want)
 		}
 	}
 }

@@ -417,6 +417,8 @@ func errorEnvelopeFor(ctx context.Context, artifactID string, err error) *ErrorR
 		return itemFailure(ctx, artifactID, "registry.unavailable", err)
 	case errors.Is(err, core.ErrInvalidArgument):
 		e = &ErrorResponse{Code: "registry.invalid_argument", Message: err.Error()}
+	case isProfileRefusal(err):
+		e = profileRefusalEnvelope(err)
 	case errors.Is(err, core.ErrContentHashMismatch),
 		errors.Is(err, core.ErrStoredSignatureMissing),
 		errors.Is(err, core.ErrStoredSignatureInvalid):

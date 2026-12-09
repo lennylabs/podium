@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/lennylabs/podium/pkg/cryptoprofile"
 	"github.com/lennylabs/podium/pkg/sign"
 	"github.com/lennylabs/podium/pkg/version"
 )
@@ -217,5 +218,35 @@ func TestDeliveryCheck_VerifyByRecordVersion(t *testing.T) {
 	// A provider other than the registry-managed key keeps its own answer.
 	if err := (sign.DeliveryCheck{Policy: sign.PolicyAlways, Verifier: sign.Noop{}}).Verify(ctx, v4, version.DeliveryHash(v4), sig4); err == nil || !strings.Contains(err.Error(), "noop provider does not verify") {
 		t.Errorf("noop verifier = %v", err)
+	}
+}
+
+// Spec: §4.7.9, §13.12 (Evaluation) — under cnsa2 a consumer whose policy
+// verifies refuses a version 3 record with materialize.crypto_profile_violation
+// and the signing surface, accepts a version 4 record, and refuses nothing
+// under never.
+func TestDeliveryCheck_RequireVersion4(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	v3, v4, sig3, sig4, ed, ml := v34Fixture(t)
+	both := sign.RegistryManagedKey{Trusted: []sign.PublicKey{ed.Public(), ml.Public()}, Context: sign.ContextDelivery}
+	check := sign.DeliveryCheck{Policy: sign.PolicyAlways, Verifier: both, RequireVersion4: true}
+	err := check.Verify(ctx, v3, version.DeliveryHash(v3), sig3)
+	if surface, ok := cryptoprofile.UseSurface(err); !ok || surface != cryptoprofile.Signing || !strings.Contains(err.Error(), "delivery record version 3") {
+		t.Errorf("version 3 = %v, want a signing refusal", err)
+	}
+	if err := check.Verify(ctx, v4, version.DeliveryHash(v4), sig4); err != nil {
+		t.Errorf("version 4 = %v", err)
+	}
+	never := sign.DeliveryCheck{Policy: sign.PolicyNever, RequireVersion4: true}
+	if err := never.Verify(ctx, v3, version.DeliveryHash(v3), ""); err != nil {
+		t.Errorf("never = %v", err)
+	}
+	// The hash comparison runs first: a tampered version 3 record is a hash
+	// mismatch rather than a profile refusal.
+	tampered := v3
+	tampered.ManifestBody = "altered\n"
+	if err := check.Verify(ctx, tampered, version.DeliveryHash(v3), sig3); err == nil || !strings.HasPrefix(err.Error(), "materialize.content_hash_mismatch") {
+		t.Errorf("tampered version 3 = %v", err)
 	}
 }

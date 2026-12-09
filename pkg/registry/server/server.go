@@ -1777,6 +1777,11 @@ func (s *Server) writeCoreError(w http.ResponseWriter, r *http.Request, err erro
 		writeError(w, http.StatusForbidden, "auth.forbidden", err.Error())
 	case errors.Is(err, core.ErrInvalidArgument):
 		writeError(w, http.StatusBadRequest, "registry.invalid_argument", err.Error())
+	case isProfileRefusal(err):
+		// Spec: §4.7.6, §13.12 (Evaluation) — a request the cnsa2 profile
+		// refuses is answered with 400 and the surface.
+		e := profileRefusalEnvelope(err)
+		writeErrorDetails(w, http.StatusBadRequest, e.Code, e.Message, e.Details)
 	case errors.Is(err, core.ErrDomainNotFound):
 		writeError(w, http.StatusNotFound, "domain.not_found", err.Error())
 	case errors.Is(err, core.ErrNotFound):

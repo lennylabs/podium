@@ -1760,6 +1760,11 @@ func (r *Registry) LoadArtifact(ctx context.Context, id layer.Identity, artifact
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidArgument, err)
 	}
+	// Spec: §4.7.6, §13.12 (Evaluation) — under cnsa2 a sha256: content pin
+	// is refused before anything is resolved, unless content-pin is excepted.
+	if err := refuseContentPin(pin); err != nil {
+		return nil, err
+	}
 	copies, err := r.loadCopies(ctx, id, artifactID, opts)
 	if err != nil {
 		return nil, err
