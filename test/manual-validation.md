@@ -396,6 +396,7 @@ rm -rf "$WORK"
 | S188 | The cryptography profile: an invalid value refuses every process, a `cnsa2` registry with Ed25519 keys is refused with one refusal that names every violation, the `signing` entry admits it, the posture table warns under both profiles, and `podium version` reports the profile | standalone | none | none | none |
 | S189 | Outbound TLS under `cnsa2`: an audit destination that selects AES-128-GCM or presents a P-384 chain is refused and logged, `:cnsa1` admits the P-384 chain, and a `default` registry negotiates `SecP384r1MLKEM1024` with a server that accepts only that group | standalone | none | none | OpenSSL 3.5 or later, `curl` |
 | S190 | Refusals at use under `cnsa2`: the registry and `podium artifact show` refuse a `sha256:` content pin and serve a `sha384:` pin, `podium sign` refuses a `sha256:` value and an Ed25519 key, `podium verify` refuses a version 3 record, `podium sync` refuses a P-256 policy signer, and the registry writes `audit-event.v2` | standalone | none | none | `curl`, `openssl` |
+| S191 | The cryptography profile in the SDKs: under `cnsa2` both SDKs refuse an `https` registry without `registry-client` and admit it with the entry, refuse a redirect to `https`, and refuse an `https://` proxy under Node's environment-proxy mode | none | none | none | Python 3.10 or later, Node 24.15 or later, `npm` |
 
 ---
 
@@ -29786,6 +29787,124 @@ scenario catches.
    line that names `the policy file` and
    `names the ECDSA P-256 key-based signer sha256:<hex> (entry: attestation)`,
    and `sync exit=2`. The second prints `sync excepted exit=0`.
+
+**Cleanup.**
+
+```bash
+rm -rf "$WORK"
+```
+
+---
+
+## S191: The cryptography profile in the SDKs: under `cnsa2` both SDKs refuse an `https` registry without `registry-client` and admit it with the entry, refuse a redirect to `https`, and refuse an `https://` proxy under Node's environment-proxy mode
+
+**Goal.** Validate the §7.6.3 profile rules of `podium-py` and `podium-ts`
+from a program's point of view: under `cnsa2`, constructing a client for an
+`https` registry fails with `config.crypto_profile_violation` naming
+`registry-client`, and the `registry-client` entry admits it; a plain-HTTP
+request whose response redirects to an `https` URL fails with
+`materialize.crypto_profile_violation` before the `https` request is sent; and
+the TypeScript client refuses construction when `NODE_USE_ENV_PROXY=1` and
+`HTTPS_PROXY` names an `https://` proxy.
+
+**Covers.** §7.6.3 (Cryptography profile in the SDKs) and §6.10
+`config.crypto_profile_violation` and `materialize.crypto_profile_violation`.
+
+**Why by hand.** A program that inherits `PODIUM_CRYPTO_PROFILE=cnsa2` from a
+shell that exports it for `podium-mcp` meets these refusals first, and the
+message is what tells its author which entry to add. A refusal that reaches
+the program as a connection error, or a redirect the SDK follows into TLS, is
+the defect this scenario catches.
+
+**Prerequisites.** Python 3.10 or later, Node 24.15 or later, and `npm` with
+access to the npm registry. A local server binds 127.0.0.1:8215.
+
+**Steps.**
+
+1. Run the isolation block. Install the TypeScript SDK with `tsx` into a Node
+   project under `$WORK`, and start a plain-HTTP server that redirects every
+   request to an `https` URL.
+
+   ```bash
+   export PYTHONPATH="$PODIUM_REPO/sdks/podium-py"
+   mkdir -p "$WORK/node"
+   (cd "$WORK/node" && npm init -y > /dev/null && npm install -s --no-audit --no-fund tsx@4.19.2 "$PODIUM_REPO/sdks/podium-ts"); echo "npm exit=$?"
+   python3 - > "$WORK/redirect.log" 2>&1 <<'PY' &
+   import http.server
+   class H(http.server.BaseHTTPRequestHandler):
+       def do_GET(self):
+           self.send_response(302)
+           self.send_header("Location", "https://podium.acme.com/v1/load_domain")
+           self.send_header("Content-Length", "0")
+           self.end_headers()
+   http.server.HTTPServer(("127.0.0.1", 8215), H).serve_forever()
+   PY
+   REDIR=$!
+   sleep 1
+   ```
+
+   **Expect.** `npm exit=0`.
+
+2. Construct a Python client for an `https` registry under `cnsa2`, without
+   and with the `registry-client` entry, and load a domain from the
+   redirecting server.
+
+   ```bash
+   cat > "$WORK/profile.py" <<'PY'
+   from podium import Client, RegistryError
+   def attempt(label, fn):
+       try:
+           fn()
+           print(label, "ok")
+       except RegistryError as e:
+           print(label, e.code, e.details)
+   import sys
+   attempt("https", lambda: Client("https://podium.acme.com", verify_signatures="never"))
+   if sys.argv[1:] != ["https"]:
+       attempt("redirect", lambda: Client("http://127.0.0.1:8215", cache_mode="offline-first", verify_signatures="never").load_domain())
+   PY
+   PODIUM_CRYPTO_PROFILE=cnsa2 python3 "$WORK/profile.py"
+   PODIUM_CRYPTO_PROFILE=cnsa2 PODIUM_CRYPTO_EXCEPTIONS=registry-client python3 "$WORK/profile.py" https
+   ```
+
+   **Expect.** The first run prints
+   `https config.crypto_profile_violation {'surfaces': ['registry-client']}`
+   and `redirect materialize.crypto_profile_violation {'surface': 'registry-client'}`.
+   The second run prints `https ok`.
+
+3. Do the same with the TypeScript client, then construct it with Node's
+   environment-proxy mode on and an `https://` proxy.
+
+   ```bash
+   cat > "$WORK/node/profile.mts" <<'TS'
+   import { Client } from "@lennylabs/podium-sdk";
+   async function attempt(label: string, fn: () => unknown) {
+     try {
+       await fn();
+       console.log(label, "ok");
+     } catch (e: any) {
+       console.log(label, e.code, JSON.stringify(e.details));
+     }
+   }
+   await attempt("https", () => new Client({ registry: "https://podium.acme.com", verifySignatures: "never" }));
+   if (process.argv[2] !== "https") {
+     await attempt("redirect", () => new Client({ registry: "http://127.0.0.1:8215", cacheMode: "offline-first", verifySignatures: "never" }).loadDomain());
+   }
+   TS
+   (cd "$WORK/node" && PODIUM_CRYPTO_PROFILE=cnsa2 npx tsx profile.mts)
+   (cd "$WORK/node" && PODIUM_CRYPTO_PROFILE=cnsa2 PODIUM_CRYPTO_EXCEPTIONS=registry-client npx tsx profile.mts https)
+   (cd "$WORK/node" && PODIUM_CRYPTO_PROFILE=cnsa2 PODIUM_CRYPTO_EXCEPTIONS=registry-client \
+     NODE_USE_ENV_PROXY=1 HTTPS_PROXY=https://proxy.acme.com:3128 npx tsx profile.mts https)
+   kill "$REDIR"
+   ```
+
+   **Expect.** The first run prints
+   `https config.crypto_profile_violation {"surfaces":["registry-client"]}` and
+   `redirect materialize.crypto_profile_violation {"surface":"registry-client"}`.
+   The second prints `https ok`. The third prints
+   `https config.crypto_profile_violation {"surfaces":["registry-client"]}`,
+   because the environment-proxy mode with an `https://` proxy is refused
+   whatever the entries.
 
 **Cleanup.**
 
