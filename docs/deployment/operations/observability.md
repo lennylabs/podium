@@ -482,7 +482,7 @@ The webhook body is a JSON object with the members `severity`, `title`, `body`, 
 `PODIUM_NOTIFICATION_SMTP_TLS` sets whether the `email` provider requires STARTTLS on its connection to the relay:
 
 - `opportunistic`, the default, upgrades the connection with STARTTLS when the relay offers it and sends over the unencrypted connection when the relay does not.
-- `required` sends a notification only over a connection that STARTTLS has upgraded. When the relay does not offer STARTTLS, the provider closes the session before it sends credentials, the sender, or a recipient, and logs a `notification (email):` line that says the relay does not offer STARTTLS.
+- `required` sends a notification only over a connection that STARTTLS has upgraded. When the relay does not offer STARTTLS, the provider closes the session before it sends credentials, the sender, or a recipient, and the registry logs a `notification (email):` line, or a `notification (multi):` line under the `multi` provider, that says the relay does not offer STARTTLS.
 
 Under either value, the relay certificate must verify for `PODIUM_NOTIFICATION_SMTP_HOST` against the system trust store, and a STARTTLS handshake that fails fails the delivery. The registry refuses to start with `config.invalid` when the variable holds any other value, including a value in another case such as `Required`, and when it holds white space alone. The empty string selects the default. The registry validates the value whichever notification provider is selected.
 
