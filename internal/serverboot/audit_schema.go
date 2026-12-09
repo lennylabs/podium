@@ -16,11 +16,14 @@ type auditMarkerReader interface {
 }
 
 // configuredAuditSchema is the audit version the configuration asks for: 2
-// under PODIUM_AUDIT_SCHEMA=2, and 0, which asks for nothing, otherwise.
-// 0072.S9 adds the cnsa2 profile here.
+// under PODIUM_AUDIT_SCHEMA=2 or the cnsa2 profile, and 0, which asks for
+// nothing, otherwise.
 //
 // Spec: §8.6 (Audit schema version), §13.12
 func configuredAuditSchema(cfg *Config) int {
+	if cfg.cryptoProfile.CNSA2() {
+		return audit.SchemaVersion2
+	}
 	return cfg.auditSchema
 }
 

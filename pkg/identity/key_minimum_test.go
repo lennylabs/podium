@@ -374,8 +374,10 @@ func TestOIDCVerifier_IdentityKeyMinimum(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if len(lines) != 1 || !strings.Contains(lines[0], `kid="weak"`) || !strings.Contains(lines[0], "1024 bits") {
-		t.Errorf("log lines = %q, want one line naming kid weak and its size", lines)
+	// Spec: §6.3.3 — the P-256 key draws a warning on its first fetch.
+	if len(lines) != 2 || !strings.Contains(lines[0], `kid="weak"`) || !strings.Contains(lines[0], "1024 bits") ||
+		!strings.Contains(lines[1], `warning: oidc-jwt: JWKS key kid="ec256"`) || !strings.Contains(lines[1], "P-256") {
+		t.Errorf("log lines = %q, want the kid weak line with its size and the ec256 warning", lines)
 	}
 }
 

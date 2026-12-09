@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lennylabs/podium/pkg/cryptoprofile"
+	"github.com/lennylabs/podium/pkg/outbound"
 	"github.com/lennylabs/podium/pkg/store"
 	"github.com/lennylabs/podium/pkg/webhook"
 )
@@ -1045,5 +1047,34 @@ func TestPass_WindowAndClaimEdges(t *testing.T) {
 	}
 	if s.count() != before+1 {
 		t.Errorf("deliveries with one attempt slot over two passes = %d, want %d", s.count(), before+1)
+	}
+}
+
+// Spec: §7.3.2 (Delivery guarantee), §13.12 (Cryptography profile) — under
+// cnsa2 a delivery carries X-Podium-Signature-384 alone, both headers with a
+// bare webhooks entry, and the SHA-384 header alone with webhooks:cnsa1. The
+// test installs the process policy, so it does not run in parallel.
+func TestPass_CNSA2OmitsTheSHA256Header(t *testing.T) {
+	for _, tc := range []struct {
+		entries string
+		with256 bool
+	}{{"", false}, {"webhooks", true}, {"webhooks:cnsa1", false}} {
+		s, err := cryptoprofile.Parse("cnsa2", true, tc.entries)
+		if err != nil {
+			t.Fatal(err)
+		}
+		outbound.SetDefault(outbound.New(s))
+		sk := newSink(t, false, nil)
+		h := newHarness(t, sk.srv.Client(), store.WebhookReceiver{ID: "r1", URL: sk.srv.URL, Secret: "k"})
+		h.record(t, "artifact.published", map[string]any{"id": "x", "layer": "l"})
+		h.w.Pass(context.Background())
+		outbound.SetDefault(nil)
+		if sk.count() != 1 {
+			t.Fatalf("%q: deliveries = %d, want 1", tc.entries, sk.count())
+		}
+		body, _, sig := sk.at(0)
+		if (sig != "") != tc.with256 || webhook.VerifyBody384(body, sk.sig384(0), "k") != nil {
+			t.Errorf("%q: X-Podium-Signature %q, X-Podium-Signature-384 %q; want the SHA-256 header %v", tc.entries, sig, sk.sig384(0), tc.with256)
+		}
 	}
 }

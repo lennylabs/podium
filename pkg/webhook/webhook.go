@@ -239,15 +239,24 @@ const (
 // signature does not match the body under the secret.
 var ErrSignatureMismatch = errors.New("webhook: signature mismatch")
 
-// SetSignatureHeaders sets both §7.3.2 signature headers on h for body under
+// SetSignatureHeaders sets the §7.3.2 signature headers on h for body under
 // secret. It is the one place that signs a request: the outbound webhook
-// worker and the §9.1 notification webhook both call it, so a change to which
-// headers a delivery carries, such as the profile rule that omits the
-// SHA-256 header, lands here once and reaches both.
+// worker and the §9.1 notification webhook both call it, so the profile rule
+// on which headers a request carries reaches both. Under the process's cnsa2
+// profile the request carries X-Podium-Signature-384 alone unless webhooks
+// has a bare entry; a webhooks:cnsa1 entry keeps it alone.
 //
 // Spec: §7.3.2 (Delivery guarantee), §13.12 (Notifications)
 func SetSignatureHeaders(h http.Header, body []byte, secret string) {
-	h.Set(SignatureHeader, "sha256="+SignBody(body, secret))
+	setSignatureHeaders(h, body, secret, !outbound.Default().Settings().Strict(cryptoprofile.Webhooks))
+}
+
+// setSignatureHeaders sets X-Podium-Signature-384, and X-Podium-Signature
+// when with256 holds.
+func setSignatureHeaders(h http.Header, body []byte, secret string, with256 bool) {
+	if with256 {
+		h.Set(SignatureHeader, "sha256="+SignBody(body, secret))
+	}
 	h.Set(Signature384Header, "sha384="+SignBody384(body, secret))
 }
 

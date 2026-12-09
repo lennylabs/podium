@@ -15,7 +15,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lennylabs/podium/pkg/cryptoprofile"
 	"github.com/lennylabs/podium/pkg/notification"
+	"github.com/lennylabs/podium/pkg/outbound"
 )
 
 // Spec: §9 — Noop provider discards notifications.
@@ -125,4 +127,35 @@ func (d dummyProvider) Notify(context.Context, notification.Notification) error 
 		d.onNotify()
 	}
 	return nil
+}
+
+// Spec: §13.12 (Notifications, Cryptography profile) — under cnsa2 a
+// notification request carries X-Podium-Signature-384 alone, both headers
+// with a bare webhooks entry, and the SHA-384 header alone with
+// webhooks:cnsa1. The test installs the process policy, so it does not run
+// in parallel.
+func TestWebhook_CNSA2OmitsTheSHA256Header(t *testing.T) {
+	for _, tc := range []struct {
+		entries string
+		with256 bool
+	}{{"", false}, {"webhooks", true}, {"webhooks:cnsa1", false}} {
+		s, err := cryptoprofile.Parse("cnsa2", true, tc.entries)
+		if err != nil {
+			t.Fatal(err)
+		}
+		outbound.SetDefault(outbound.New(s))
+		var got256, got384 string
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			got256, got384 = r.Header.Get("X-Podium-Signature"), r.Header.Get("X-Podium-Signature-384")
+		}))
+		err = notification.Webhook{URL: ts.URL, Secret: "shh"}.Notify(context.Background(), notification.Notification{Title: "t", Time: time.Now()})
+		ts.Close()
+		outbound.SetDefault(nil)
+		if err != nil {
+			t.Fatalf("%q: Notify: %v", tc.entries, err)
+		}
+		if (got256 != "") != tc.with256 || !strings.HasPrefix(got384, "sha384=") {
+			t.Errorf("%q: X-Podium-Signature %q, X-Podium-Signature-384 %q; want the SHA-256 header %v", tc.entries, got256, got384, tc.with256)
+		}
+	}
 }

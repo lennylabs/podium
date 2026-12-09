@@ -440,3 +440,27 @@ func TestCheck_MissingUnreadableAndNoFile(t *testing.T) {
 		t.Errorf("stream without a file: %v, %v", r, err)
 	}
 }
+
+// Spec: §8.6 (Audit schema version), §13.12 — a process asks for version 2
+// under PODIUM_AUDIT_SCHEMA=2 or the cnsa2 profile, and a value the setting
+// refuses is refused under either profile.
+func TestProcessSchema(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		raw   string
+		cnsa2 bool
+		want  int
+		err   bool
+	}{
+		{"", false, 0, false},
+		{"", true, SchemaVersion2, false},
+		{"2", false, SchemaVersion2, false},
+		{"2", true, SchemaVersion2, false},
+		{"1", true, 0, true},
+	} {
+		got, err := ProcessSchema(tc.raw, tc.cnsa2)
+		if got != tc.want || (err != nil) != tc.err {
+			t.Errorf("ProcessSchema(%q, %v) = %d, %v", tc.raw, tc.cnsa2, got, err)
+		}
+	}
+}

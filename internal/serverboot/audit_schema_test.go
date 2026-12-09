@@ -265,3 +265,27 @@ func TestAuditSchema_ServingRegistryRecordsARegression(t *testing.T) {
 		t.Errorf("the event does not name the regressing record:\n%s", data)
 	}
 }
+
+// Spec: §8.6 (Audit schema version), §13.12 — the cnsa2 profile moves an
+// upgraded store to v2 and records the marker, so a start without the
+// profile keeps v2.
+func TestAuditSchema_CNSA2Profile(t *testing.T) {
+	f := newBootFixture(t)
+	f.upgradedStore(t)
+	t.Setenv("PODIUM_CRYPTO_PROFILE", "cnsa2")
+	t.Setenv("PODIUM_CRYPTO_EXCEPTIONS", "signing")
+	if logs, err := f.bootLoad(t); err != nil {
+		t.Fatalf("boot: %v\n%s", err, logs)
+	}
+	set := fmt.Sprintf("%s marker=%v", f.lastVersion(t), f.markerRecorded(t))
+	t.Setenv("PODIUM_CRYPTO_PROFILE", "default")
+	t.Setenv("PODIUM_CRYPTO_EXCEPTIONS", "")
+	if _, err := f.bootLoad(t); err != nil {
+		t.Fatal(err)
+	}
+	f.verifyAudit(t)
+	got := fmt.Sprintf("cnsa2 %s; removed %s", set, f.lastVersion(t))
+	if want := "cnsa2 v2/96 marker=true; removed v2/96"; got != want {
+		t.Errorf("%s, want %s", got, want)
+	}
+}

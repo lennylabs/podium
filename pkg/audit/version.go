@@ -40,6 +40,21 @@ func ParseSchemaSetting(raw string) (int, error) {
 	return 0, fmt.Errorf("config.invalid: %s takes the value 2 or no value, got %q", SchemaEnv, raw)
 }
 
+// ProcessSchema is the audit version a process asks for: 2 when
+// PODIUM_AUDIT_SCHEMA is 2 or the process runs under the cnsa2 profile, and
+// 0, which leaves the version to the other §8.6 rules, otherwise. A
+// PODIUM_AUDIT_SCHEMA value ParseSchemaSetting refuses is refused under
+// every profile.
+//
+// Spec: §8.6 (Audit schema version), §13.12
+func ProcessSchema(raw string, cnsa2 bool) (int, error) {
+	v, err := ParseSchemaSetting(raw)
+	if err != nil || !cnsa2 {
+		return v, err
+	}
+	return SchemaVersion2, nil
+}
+
 // recordVersion returns the version a record hashes under: a record without
 // schema_version, or with 1, is v1.
 //

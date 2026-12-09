@@ -161,6 +161,12 @@ type OIDCVerifier struct {
 	// the life of the process rather than on every refresh (§6.3.3). Guarded
 	// by mu.
 	loggedBelowMinimum map[string]bool
+	// loggedWeak holds the key IDs of P-256 and Ed25519 keys whose first
+	// fetch the verifier has warned about (§6.3.3). Guarded by mu.
+	loggedWeak map[string]bool
+	// profile is the cryptography profile applied to the key set and to
+	// each token; it is written at construction.
+	profile cryptoprofile.Settings
 	// logf writes the below-minimum log line. It is log.Printf outside
 	// tests, which substitute it in-package; it is written at construction.
 	logf func(format string, args ...any)
@@ -391,6 +397,11 @@ func (v *OIDCVerifier) Verify(raw string) (Identity, error) {
 	// the set only under alg ML-DSA-87.
 	keyFunc := func(token *jwt.Token) (any, error) {
 		if err := checkTokenKeyBinding(token.Method.Alg(), key); err != nil {
+			return nil, err
+		}
+		// Spec: §6.3.3, §13.12 — under cnsa2 a token whose algorithm the
+		// profile refuses fails, though its key is admitted for another.
+		if err := tokenProfileRefusal(v.profile, token.Method.Alg(), key); err != nil {
 			return nil, err
 		}
 		return key, nil
@@ -713,10 +724,13 @@ type jwk struct {
 }
 
 // belowMinimumKey names a JWKS key skipped for breaking the identity key
-// minimum, and the reason, for the §6.3.3 log line.
+// minimum or refused by the cnsa2 profile, and the reason, for the §6.3.3
+// log line. warning marks a key fetched and kept whose algorithm the
+// verifier warns about on its first fetch.
 type belowMinimumKey struct {
-	kid    string
-	reason string
+	kid     string
+	reason  string
+	warning bool
 }
 
 // fetchJWKS fetches and parses the JWKS at uri into a kid->public-key map. It
@@ -735,6 +749,7 @@ func (v *OIDCVerifier) fetchJWKS(uri string) (map[string]any, []belowMinimumKey,
 	}
 	out := make(map[string]any, len(set.Keys))
 	var belowMinimum []belowMinimumKey
+	profileSkipped := 0
 	for _, k := range set.Keys {
 		key, err := k.publicKey()
 		if err != nil {
@@ -747,10 +762,25 @@ func (v *OIDCVerifier) fetchJWKS(uri string) (map[string]any, []belowMinimumKey,
 			}
 			continue
 		}
+		// Spec: §6.3.3 — a P-256 or Ed25519 key is warned about on its
+		// first fetch under every profile, and under cnsa2 a key the profile
+		// refuses on the identity surface is skipped.
+		if w := weakKeyWarning(key); w != "" {
+			belowMinimum = append(belowMinimum, belowMinimumKey{kid: k.Kid, reason: w, warning: true})
+		}
+		if why := profileSkipReason(v.profile, key); why != "" {
+			belowMinimum = append(belowMinimum, belowMinimumKey{kid: k.Kid, reason: why})
+			profileSkipped++
+			continue
+		}
 		out[k.Kid] = key
 	}
 	if len(out) == 0 {
-		// Spec: §6.3.3 — a key set with no usable key is a failed fetch.
+		// Spec: §6.3.3 — a key set with no usable key is a failed fetch,
+		// and one the profile emptied names the profile.
+		if profileSkipped > 0 {
+			return nil, belowMinimum, fmt.Errorf("JWKS %s has no usable asymmetric keys: the cnsa2 profile refuses %d of its keys on the identity surface; publish an ML-DSA-87 key, or add identity to PODIUM_CRYPTO_EXCEPTIONS", uri, profileSkipped)
+		}
 		return nil, belowMinimum, fmt.Errorf("JWKS %s has no usable asymmetric keys", uri)
 	}
 	return out, belowMinimum, nil
@@ -764,13 +794,21 @@ func (v *OIDCVerifier) fetchJWKS(uri string) (map[string]any, []belowMinimumKey,
 // Spec: §6.3.3 (Identity key minimum)
 func (v *OIDCVerifier) logBelowMinimumLocked(keys []belowMinimumKey) {
 	for _, k := range keys {
-		if v.loggedBelowMinimum[k.kid] {
+		logged := &v.loggedBelowMinimum
+		if k.warning {
+			logged = &v.loggedWeak
+		}
+		if (*logged)[k.kid] {
 			continue
 		}
-		if v.loggedBelowMinimum == nil {
-			v.loggedBelowMinimum = map[string]bool{}
+		if *logged == nil {
+			*logged = map[string]bool{}
 		}
-		v.loggedBelowMinimum[k.kid] = true
+		(*logged)[k.kid] = true
+		if k.warning {
+			v.logf("warning: oidc-jwt: JWKS key kid=%q of issuer %s %s", k.kid, v.issuer, k.reason)
+			continue
+		}
 		v.logf("oidc-jwt: skipping JWKS key kid=%q of issuer %s: %s", k.kid, v.issuer, k.reason)
 	}
 }

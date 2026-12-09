@@ -350,6 +350,7 @@ func oidcVerifierFromConfig(cfg *Config) *identity.OIDCVerifier {
 		identity.WithSubjectClaim(cfg.oauthSubjectClaim),
 		identity.WithClaimOptions(identity.AcceptUnverifiedEmail(cfg.acceptUnverifiedEmail)),
 		identity.WithGroupsClaim(cfg.oauthGroupsClaim),
+		identity.WithCryptoProfile(cfg.cryptoProfile),
 	)
 }
 
