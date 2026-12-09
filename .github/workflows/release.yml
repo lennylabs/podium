@@ -495,6 +495,9 @@ jobs:
   # the container image by its manifest digest, and sign it with the
   # ML-DSA-87 and ECDSA P-384 keys that AWS KMS holds. The script verifies
   # both signatures against the committed public keys before the upload.
+  # The container image is pushed before this job, because SHA384SUMS names
+  # its digest; every other publish job waits on this one, so a signing
+  # failure leaves only the image published (RELEASING.md).
   sign:
     needs: [build, container, release-keys]
     runs-on: ubuntu-latest
@@ -599,7 +602,7 @@ jobs:
   # repository + this workflow file + the publish-py job. No API token
   # is stored as a secret.
   publish-py:
-    needs: [go, python, typescript, typescript-mldsa, postgres, s3, release-keys]
+    needs: [go, python, typescript, typescript-mldsa, postgres, s3, release-keys, sign]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -629,7 +632,7 @@ jobs:
   # lennylabs/podium and this workflow file, release.yml; OPERATIONS.md has
   # the setup.
   publish-ts:
-    needs: [go, python, typescript, typescript-mldsa, postgres, s3, release-keys]
+    needs: [go, python, typescript, typescript-mldsa, postgres, s3, release-keys, sign]
     runs-on: ubuntu-latest
     permissions:
       contents: read

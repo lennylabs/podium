@@ -62,7 +62,8 @@ func readReleaseWorkflow(t *testing.T) map[string]releaseJob {
 // SHA384SUMS with the KMS keys and publishes the signatures with the
 // release, and fails closed: every job that publishes waits on the
 // preflight that compares the KMS keys with the committed keys, so a
-// release with missing or mismatched keys publishes nothing.
+// release with missing or mismatched keys publishes nothing, and every
+// publish job but the container image waits on the signing itself.
 func TestReleaseWorkflow_SignsAndFailsClosed(t *testing.T) {
 	jobs := readReleaseWorkflow(t)
 	vars := []string{"RELEASE_SIGNING_AWS_ROLE_ARN", "RELEASE_SIGNING_AWS_REGION", "RELEASE_SIGNING_ML_DSA_KEY_ID", "RELEASE_SIGNING_P384_KEY_ID"}
@@ -98,6 +99,16 @@ func TestReleaseWorkflow_SignsAndFailsClosed(t *testing.T) {
 		if !slices.Contains(jobs[name].needs(), "release-keys") {
 			t.Errorf("the %s job publishes without waiting on release-keys", name)
 		}
+	}
+	// The image precedes sign, which signs its digest; every other publish
+	// job waits on sign, so a signing failure publishes the image alone.
+	for _, name := range []string{"publish-py", "publish-ts"} {
+		if !slices.Contains(jobs[name].needs(), "sign") {
+			t.Errorf("the %s job publishes without waiting on sign", name)
+		}
+	}
+	if slices.Contains(jobs["container"].needs(), "sign") {
+		t.Error("the container job waits on sign, which signs the image's digest")
 	}
 	release := jobs["release"]
 	if !slices.Contains(release.needs(), "sign") {

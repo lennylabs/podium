@@ -14,9 +14,12 @@ import (
 // runVerify checks a signed release directory as a user would: both
 // signatures over SHA384SUMS under the committed keys, and every asset in
 // the directory against the digest the file lists for it, with no asset
-// unlisted and no listed asset missing. The release workflow runs it after
-// signing, so a signature that does not verify against the published keys
-// stops the release before it is published.
+// unlisted and no listed asset missing. The release workflow runs it in
+// the sign job, so a signature that does not verify against the published
+// keys stops the GitHub Release and the PyPI and npm packages, which wait
+// on that job. The container image is already pushed by then, because
+// SHA384SUMS names its digest; RELEASING.md gives the maintainer's steps
+// for that case.
 func runVerify(args []string, stdout io.Writer) error {
 	fs := flag.NewFlagSet("verify", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
