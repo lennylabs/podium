@@ -392,6 +392,7 @@ rm -rf "$WORK"
 | S184 | Runtime keys: `podium admin runtime register` refuses a key below the identity key minimum, a registry refuses to start on such a record, and an ML-DSA-87 runtime key admits ML-DSA-87 tokens | standalone | none | none | `openssl`, `jq`, `curl` |
 | S185 | Author keys: an ML-DSA-87 signature made with OpenSSL over the `.pae` or the `.mu` file becomes a bundle through `podium attest import --statement`, a cosign P-384 bundle imports, a registry verifies both keys, and a P-521 key is refused | standalone | none | none | OpenSSL 3.5 or later, `jq`, `curl`; cosign 3.0 or later for step 6 |
 | S186 | The Sigstore timestamp option: `podium config show --server` reports it, a value other than `optional` or `required` refuses the start, and a consumer policy file takes and refuses its members | standalone | none | none | `jq` |
+| S187 | Notification webhooks carry both signature headers, and `PODIUM_NOTIFICATION_SMTP_TLS=required` sends no email to a relay without STARTTLS | standalone | none | none | `python3`, `openssl` |
 
 ---
 
@@ -10178,6 +10179,7 @@ catches.
        def do_POST(self):
            body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
            print("SIG", self.headers.get("X-Podium-Signature"), flush=True)
+           print("SIG384", self.headers.get("X-Podium-Signature-384"), flush=True)
            print("BODY", body.decode(), flush=True)
            self.send_response(200); self.end_headers()
    srv = http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), H)
@@ -10297,7 +10299,8 @@ catches.
    ```
 
    **Expect.** Each registration returns HTTP 201, and the reorder returns HTTP
-   200. `carol-sink.log` holds a `SIG` line with a non-empty signature and a
+   200. `carol-sink.log` holds a `SIG` line with `sha256=` and 64 hexadecimal
+   digits, a `SIG384` line with `sha384=` and 96 hexadecimal digits, and a
    `BODY` line whose `event` is `layer.config_changed` and whose `data.layer`
    names both layers. `bob-sink.log` is empty.
 
@@ -29144,5 +29147,229 @@ is covered by the automated suites.
    The second prints `exit=2` and `config.attestation_policy_unavailable`.
 
 **Cleanup.** `rm -rf "$WORK"`.
+
+---
+
+## S187: Notification webhooks carry both signature headers, and `PODIUM_NOTIFICATION_SMTP_TLS=required` sends no email to a relay without STARTTLS
+
+**Goal.** Validate the signature headers of a notification webhook request and
+the STARTTLS setting of the email notification provider: with
+`PODIUM_NOTIFICATION_WEBHOOK_SECRET` set, an ingest-failure notification
+carries `X-Podium-Signature` and `X-Podium-Signature-384`, both of which
+verify under the secret; under `required` a relay that offers no STARTTLS
+receives no sender, recipient, or message; under the default the same relay
+receives the message without TLS; a relay certificate that does not verify
+fails the delivery; and a value of the setting that names neither mode refuses
+the start.
+
+**Covers.** §13.12 Notifications (`PODIUM_NOTIFICATION_WEBHOOK_SECRET` and
+`PODIUM_NOTIFICATION_SMTP_TLS`) and Values the registry refuses, §7.3.2
+Delivery guarantee (the signature headers), and §9.1 `NotificationProvider`.
+
+**Why by hand.** An operator reads the SMTP commands a relay received beside
+the registry's `notification (multi):` line before requiring STARTTLS in
+production. A `MAIL` command at the relay without STARTTLS under `required` is
+the defect this scenario catches.
+
+**Prerequisites.** `python3` and `openssl`. The registry binds 127.0.0.1:8211,
+the notification listener 127.0.0.1:9891, the relay without STARTTLS
+127.0.0.1:9892, and the relay with STARTTLS 127.0.0.1:9893. The relay with
+STARTTLS presents a self-signed certificate that the registry does not trust,
+so step 5 runs the same on Linux and on macOS.
+
+**Steps.**
+
+1. Run the isolation block. Write the notification listener, which verifies
+   both signature headers under the secret, and the relay, which prints each
+   SMTP command with whether STARTTLS had upgraded the session and the subject
+   of each message it accepts. Start the listener and both relays, and write a
+   one-artifact registry.
+
+   ```bash
+   cat > "$WORK/listener.py" <<'EOF'
+   import hashlib, hmac, http.server, sys
+   port, secret = int(sys.argv[1]), sys.argv[2].encode()
+   class H(http.server.BaseHTTPRequestHandler):
+       def do_POST(self):
+           body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+           def check(header, algo, name):
+               want = name + "=" + hmac.new(secret, body, algo).hexdigest()
+               return "ok" if hmac.compare_digest(want, self.headers.get(header, "")) else "BAD"
+           print("NOTIFY", "sig256=" + check("X-Podium-Signature", hashlib.sha256, "sha256"),
+                 "sig384=" + check("X-Podium-Signature-384", hashlib.sha384, "sha384"),
+                 self.headers.get("X-Podium-Signature-384", "")[:7], flush=True)
+           self.send_response(200); self.end_headers()
+       def log_message(self, *args):
+           pass
+   http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
+   EOF
+   cat > "$WORK/relay.py" <<'EOF'
+   import socket, ssl, sys
+   port, mode = int(sys.argv[1]), sys.argv[2]
+   ctx = None
+   if mode == "starttls":
+       ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+       ctx.load_cert_chain(sys.argv[3], sys.argv[4])
+   srv = socket.create_server(("127.0.0.1", port))
+   while True:
+       conn, _ = srv.accept()
+       tls, f = False, conn.makefile("rb")
+       conn.sendall(b"220 relay ESMTP\r\n")
+       try:
+           while True:
+               line = f.readline().decode().rstrip("\r\n")
+               if not line:
+                   break
+               verb = line.split(" ")[0].upper()
+               print("CMD", verb, "tls=%s" % tls, flush=True)
+               if verb in ("EHLO", "HELO"):
+                   ext = ["relay"] + (["STARTTLS"] if ctx and not tls else [])
+                   conn.sendall("".join("250%s%s\r\n" % ("-" if i < len(ext) - 1 else " ", e) for i, e in enumerate(ext)).encode())
+               elif verb == "STARTTLS" and ctx and not tls:
+                   conn.sendall(b"220 go ahead\r\n")
+                   conn = ctx.wrap_socket(conn, server_side=True)
+                   tls, f = True, conn.makefile("rb")
+               elif verb == "DATA":
+                   conn.sendall(b"354 send\r\n")
+                   lines = []
+                   while True:
+                       l = f.readline()
+                       if l in (b".\r\n", b""):
+                           break
+                       lines.append(l.decode().rstrip("\r\n"))
+                   print("MESSAGE tls=%s" % tls, [l for l in lines if l.startswith("Subject:")], flush=True)
+                   conn.sendall(b"250 queued\r\n")
+               elif verb == "QUIT":
+                   conn.sendall(b"221 bye\r\n")
+                   break
+               else:
+                   conn.sendall(b"250 ok\r\n")
+       except (ssl.SSLError, OSError) as e:
+           print("ERROR", type(e).__name__, flush=True)
+       conn.close()
+   EOF
+   openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=127.0.0.1" \
+     -addext "subjectAltName=IP:127.0.0.1" -keyout "$WORK/relay.key" -out "$WORK/relay.pem" 2> /dev/null
+   python3 "$WORK/listener.py" 9891 notify-secret > "$WORK/listener.log" 2>&1 &
+   LISTENER=$!
+   python3 "$WORK/relay.py" 9892 plain >> "$WORK/relay-plain.log" 2>&1 &
+   RELAY_PLAIN=$!
+   python3 "$WORK/relay.py" 9893 starttls "$WORK/relay.pem" "$WORK/relay.key" > "$WORK/relay-tls.log" 2>&1 &
+   RELAY_TLS=$!
+   mkdir -p "$WORK/registry/seed"
+   printf -- '---\ntype: context\nversion: 1.0.0\ndescription: Seed artifact for the notification scenario.\n---\n\nSeed body.\n' > "$WORK/registry/seed/ARTIFACT.md"
+   ```
+
+   **Expect.** The three processes are running, and the three log files are
+   empty.
+
+2. Define a helper that starts a standalone registry with the `multi`
+   notification provider, which sends each notification to the listener and to
+   the relay on the port it is given, with `PODIUM_NOTIFICATION_SMTP_TLS` set
+   to its second argument or unset when that argument is empty. Define a second
+   helper that fails an ingest: it registers a local layer, writes an artifact
+   without `type` as its only artifact, and reingests it.
+
+   ```bash
+   boot() {  # boot <relay port> <smtp tls value>
+     env PODIUM_NOTIFICATION_PROVIDER=multi \
+       PODIUM_NOTIFICATION_WEBHOOK_URL=http://127.0.0.1:9891/notify \
+       PODIUM_NOTIFICATION_WEBHOOK_SECRET=notify-secret \
+       PODIUM_NOTIFICATION_SMTP_HOST=127.0.0.1 PODIUM_NOTIFICATION_SMTP_PORT="$1" \
+       PODIUM_NOTIFICATION_SMTP_FROM=podium@acme.com PODIUM_NOTIFICATION_SMTP_TO=ops@acme.com \
+       ${2:+PODIUM_NOTIFICATION_SMTP_TLS=$2} \
+       podium serve --standalone --no-embeddings --layer-path "$WORK/registry" \
+       --bind 127.0.0.1:8211 > "$WORK/srv.log" 2>&1 &
+     SRV=$!
+     server_alive "$SRV" "$WORK/srv.log"
+   }
+   fail_ingest() {  # fail_ingest <layer id>
+     mkdir -p "$WORK/$1/broken"
+     podium layer register --registry http://127.0.0.1:8211 --id "$1" --local "$WORK/$1" > /dev/null
+     printf -- '---\nversion: 1.0.0\n---\n\nbody\n' > "$WORK/$1/broken/ARTIFACT.md"
+     podium layer reingest --registry http://127.0.0.1:8211 "$1" > /dev/null 2>&1; echo "reingest exit=$?"
+     sleep 2
+   }
+   stop() { kill "$SRV"; wait "$SRV" 2>/dev/null; }
+   ```
+
+   **Expect.** Both helpers are defined. `${2:+...}` expands to one word under
+   bash and zsh alike, because the value holds no white space.
+
+3. Start the registry with `required` against the relay without STARTTLS, and
+   fail an ingest.
+
+   ```bash
+   boot 9892 required
+   fail_ingest required-layer
+   cat "$WORK/listener.log"; echo ---; cat "$WORK/relay-plain.log"; echo ---
+   grep 'notification (multi):' "$WORK/srv.log"
+   stop
+   ```
+
+   **Expect.** `reingest exit=` is not 0. The listener prints one line,
+   `NOTIFY sig256=ok sig384=ok sha384=`: the notification carries both headers,
+   and both verify under the secret. The relay prints `CMD EHLO tls=False` and
+   `CMD QUIT tls=False` and no `MAIL`, `RCPT`, `DATA`, or `MESSAGE` line. The
+   registry log holds one `notification (multi):` line, which reports the
+   failure of a provider the `multi` provider wraps, that says the relay does
+   not offer STARTTLS and names `PODIUM_NOTIFICATION_SMTP_TLS=required`.
+
+4. Start the registry with the setting unset against the same relay, and fail
+   an ingest.
+
+   ```bash
+   : > "$WORK/relay-plain.log"
+   boot 9892 ""
+   fail_ingest default-layer
+   cat "$WORK/relay-plain.log"
+   grep -c 'notification (multi):' "$WORK/srv.log"
+   stop
+   ```
+
+   **Expect.** The relay prints `CMD MAIL tls=False`, `CMD RCPT tls=False`, and
+   `MESSAGE tls=False ['Subject: [podium error] ingest failed for layer default-layer']`:
+   the default sends without STARTTLS when the relay offers none. The count of
+   `notification (multi):` lines is `0`.
+
+5. Start the registry with `required` against the relay with STARTTLS, whose
+   certificate the registry does not trust, and fail an ingest.
+
+   ```bash
+   boot 9893 required
+   fail_ingest untrusted-layer
+   cat "$WORK/relay-tls.log"
+   grep 'notification (multi):' "$WORK/srv.log"
+   stop
+   ```
+
+   **Expect.** The relay prints `CMD EHLO tls=False`, `CMD STARTTLS tls=False`,
+   and an `ERROR` line, and no `MAIL` or `MESSAGE` line. The registry log holds
+   one `notification (multi):` line that names STARTTLS and a certificate
+   verification failure.
+
+6. Start the registry with a value that names neither mode, and with a value of
+   white space alone.
+
+   ```bash
+   PODIUM_NOTIFICATION_SMTP_TLS=Required podium serve --standalone --no-embeddings \
+     --layer-path "$WORK/registry" --bind 127.0.0.1:8212 2>&1 | grep -o 'config.invalid: PODIUM_NOTIFICATION_SMTP_TLS.*'
+   PODIUM_NOTIFICATION_SMTP_TLS=' ' podium serve --standalone --no-embeddings \
+     --layer-path "$WORK/registry" --bind 127.0.0.1:8212 2>&1 | grep -o 'config.invalid: PODIUM_NOTIFICATION_SMTP_TLS is set to white space alone'
+   ```
+
+   **Expect.** Each start exits without serving. The first prints
+   `config.invalid: PODIUM_NOTIFICATION_SMTP_TLS takes opportunistic or required, got "Required"`,
+   and the second prints
+   `config.invalid: PODIUM_NOTIFICATION_SMTP_TLS is set to white space alone`.
+   No notification provider is selected in either start, which shows that the
+   value is checked whichever provider is selected.
+
+**Cleanup.**
+
+```bash
+kill "$LISTENER" "$RELAY_PLAIN" "$RELAY_TLS" 2>/dev/null; wait "$LISTENER" "$RELAY_PLAIN" "$RELAY_TLS" 2>/dev/null
+rm -rf "$WORK"
+```
 
 ---
