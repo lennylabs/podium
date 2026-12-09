@@ -15,6 +15,7 @@ import (
 	"github.com/lennylabs/podium/internal/buildinfo"
 	"github.com/lennylabs/podium/pkg/attest"
 	"github.com/lennylabs/podium/pkg/audit"
+	"github.com/lennylabs/podium/pkg/cryptoprofile"
 	"github.com/lennylabs/podium/pkg/manifest"
 	"github.com/lennylabs/podium/pkg/objectstore"
 	"github.com/lennylabs/podium/pkg/outbound"
@@ -36,6 +37,21 @@ type serverUnreachableError struct{ err error }
 
 func (e *serverUnreachableError) Error() string { return e.err.Error() }
 func (e *serverUnreachableError) Unwrap() error { return e.err }
+
+// transportError classifies a failed request. A connection that the cnsa2
+// profile refused is not an unreachable registry: it is returned as the
+// refusal itself, whose text leads with materialize.crypto_profile_violation
+// and names the surface, so neither cache mode answers it from the cache or
+// as offline. Every other transport failure is a serverUnreachableError.
+//
+// Spec: §13.12 (Evaluation: at use), §7.4
+func transportError(err error) error {
+	var refusal cryptoprofile.SurfaceError
+	if errors.As(err, &refusal) {
+		return refusal
+	}
+	return &serverUnreachableError{err}
+}
 
 // syncManifestResponse is the GET /v1/sync/manifest body: the caller's
 // effective view as a flat artifact list (§7.5 server-source enumeration).
@@ -476,7 +492,7 @@ func httpGetBody(ctx context.Context, client *http.Client, rawURL, token, client
 		// A transport-level failure (the registry could not be reached) is the
 		// §7.4 degraded-network condition; tag it so Run can apply the cache
 		// mode. A non-2xx status below is a structured rejection, not this.
-		return nil, &serverUnreachableError{err}
+		return nil, transportError(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
@@ -541,7 +557,7 @@ func fetchBytes(ctx context.Context, client *http.Client, rawURL, token string) 
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, &serverUnreachableError{err}
+		return nil, transportError(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
