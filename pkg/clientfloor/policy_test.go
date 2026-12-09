@@ -173,6 +173,28 @@ func TestPolicy_CheckReadsATagVersion(t *testing.T) {
 	}
 }
 
+// Spec: §7.2.3 — a reported version whose release part is 0.0.0, which only
+// a source tree reports, is admitted under every built-in and operator
+// minimum, and a version just above it is refused below the minimum.
+func TestPolicy_CheckAdmitsASourceTreeVersion(t *testing.T) {
+	t.Parallel()
+	p := mustPolicy(t, BuiltinMinimums(), map[string]string{"cli": "0.9.0", "mcp": "1.2.3"}, "")
+	for header, wantRefused := range map[string]bool{
+		"name=sdk&version=0.0.0-dev":     false,
+		"name=sdk&version=0.0.0":         false,
+		"name=cli&version=0.0.0%2Bbuild": false,
+		"name=mcp&version=v0.0.0-dev":    false,
+		"name=sdk&version=0.0.1-dev":     true,
+		"name=cli&version=0.7.0":         true,
+		"name=sdk&version=0.7.0":         true,
+		"name=sdk&version=0.8.0":         false,
+	} {
+		if _, refused := p.Check(header); refused != wantRefused {
+			t.Errorf("Check(%q) refused = %v, want %v", header, refused, wantRefused)
+		}
+	}
+}
+
 // Spec: §7.2.3 — the message is the operator message or the default
 // sentence, with {version} and {minimum} substituted in one pass, so a
 // substituted value is never substituted again and other braces stay.
