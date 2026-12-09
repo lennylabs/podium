@@ -389,6 +389,7 @@ rm -rf "$WORK"
 | S181 | A generated audit anchor key is ML-DSA-87, an ML-DSA-87 key replaces an Ed25519 anchor key, anchors the chain head under its context, verifies with OpenSSL, and is refused when it is also the registry signing key | standalone | none | none | `jq`, `xxd`; OpenSSL 3.5 or later for steps 5 and 6 |
 | S182 | SHA-384 digests: `podium attest` statements carry both digest forms, a `sha384:` content pin loads by content digest, the plan digest is `sha384:`, and an Ed25519 key refuses a `sha384:` `--content-hash` | standalone | none | none | `jq`, `python3`, `curl` |
 | S183 | Audit schema version 2: a new registry writes SHA-384 chain hashes, an upgraded registry moves to them only by `PODIUM_AUDIT_SCHEMA=2`, a version regression is reported once, `podium-mcp` keeps version 1 by default, and erasure writes SHA-384 tombstones | standalone | none | none | `jq`, `sqlite3`, `curl` |
+| S184 | Runtime keys: `podium admin runtime register` refuses a key below the identity key minimum, a registry refuses to start on such a record, and an ML-DSA-87 runtime key admits ML-DSA-87 tokens | standalone | none | none | `openssl`, `jq`, `curl` |
 
 ---
 
@@ -28842,6 +28843,111 @@ switching a deployment.
    version is `2` and whose hash has `96` digits. The second run writes
    `open audit log: config.invalid: PODIUM_AUDIT_SCHEMA takes the value 2 or
    no value, got "1"` and prints `exit=1`.
+
+**Cleanup.** `rm -rf "$WORK"`.
+
+---
+
+## S184: Runtime keys: `podium admin runtime register` refuses a key below the identity key minimum, a registry refuses to start on such a record, and an ML-DSA-87 runtime key admits ML-DSA-87 tokens
+
+**Goal.** Validate the runtime key rule an operator meets when writing the
+`injected-session-token` keys file: `podium admin runtime register` refuses an
+RSA key under 2048 bits and an ECDSA key on another curve than its algorithm
+names, and leaves the file unwritten; its help names the recommended
+algorithms; a registry whose keys file holds such a record refuses to start
+with `config.runtime_keys_unavailable` naming the record's issuer and the
+remedy; and an `ML-DSA-87` record admits a token the runtime signs with
+ML-DSA-87 while an `RS256` token under the same issuer is rejected.
+
+**Covers.** §6.3.2 Runtime key algorithms, §6.3.3 Identity key minimum, and
+§13.12 `PODIUM_RUNTIME_KEYS_PATH`.
+
+**Why by hand.** An operator reads the refusal messages and the help text when
+writing the keys file, and the startup refusal is what a deployment upgraded
+with an old record sees.
+
+**Prerequisites.** `openssl` (OpenSSL 3), `jq`, and `curl`.
+
+**Steps.**
+
+1. Run the isolation block.
+
+2. Write an RSA-1024 key and a P-384 key, register each, and read the help.
+
+   ```bash
+   openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:1024 2>/dev/null | openssl pkey -pubout -out "$WORK/rsa1024.pem"
+   openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-384 2>/dev/null | openssl pkey -pubout -out "$WORK/p384.pem"
+   podium admin runtime register --keys-file "$WORK/runtimes.json" --issuer manual-runtime --algorithm RS256 --public-key-file "$WORK/rsa1024.pem"; echo "exit=$?"
+   podium admin runtime register --keys-file "$WORK/runtimes.json" --issuer manual-runtime --algorithm ES256 --public-key-file "$WORK/p384.pem"; echo "exit=$?"
+   ls "$WORK/runtimes.json" 2>&1 | grep -c 'No such file'
+   podium admin runtime register -h 2>&1 | grep -A2 -- '-algorithm'
+   ```
+
+   **Expect.** The first register writes an error that names
+   `RSA key is 1024 bits, want at least 2048`, then
+   `Use an ES384 key, an RS256 key of at least 2048 bits, or an ML-DSA-87 key, with the matching --algorithm.`,
+   and prints `exit=1`. The second writes an error that names
+   `ES256 needs a P-256 key, got a P-384 key`, the same recommendation, and
+   `exit=1`. The `ls` check prints `1`: no keys file was written. The help
+   lists the algorithms `RS256`, `RS384`, `RS512`, `ES256`, `ES384`, `ES512`,
+   `EdDSA`, and `ML-DSA-87`, and names `ES384`, `RS256` with RSA of at least
+   2048 bits, and `ML-DSA-87` as recommended.
+
+3. Write the RSA-1024 record into a keys file by hand, as an earlier release
+   would have accepted it, and start a registry on it.
+
+   ```bash
+   jq -n --rawfile pem "$WORK/rsa1024.pem" '[{issuer: "legacy-runtime", algorithm: "RS256", public_key_pem: $pem}]' > "$WORK/legacy.json"
+   PODIUM_RUNTIME_KEYS_PATH="$WORK/legacy.json" podium serve --standalone --no-embeddings --bind 127.0.0.1:8184 > "$WORK/legacy.log" 2>&1; echo "exit=$?"
+   grep -o 'config.runtime_keys_unavailable.*' "$WORK/legacy.log"
+   ```
+
+   **Expect.** The registry exits without listening, with a non-zero status.
+   The log holds one `config.runtime_keys_unavailable` line that names
+   `"legacy-runtime"`, `RSA key is 1024 bits, want at least 2048`, and the
+   remedy: replace the record's key with an ES384 key, an RS256 key of at least
+   2048 bits, or an ML-DSA-87 key, or remove the record, then restart the
+   registry.
+
+4. Generate an ML-DSA-87 runtime key, register it, and start an
+   `injected-session-token` registry on it.
+
+   ```bash
+   go -C "$PODIUM_REPO" run ./tools/minttoken --keys "$WORK/keys" --alg ML-DSA-87 >/dev/null 2>&1
+   go -C "$PODIUM_REPO" run ./tools/minttoken --keys "$WORK/keys" >/dev/null 2>&1
+   podium admin runtime register --keys-file "$WORK/runtimes.json" --issuer manual-runtime --algorithm ML-DSA-87 --public-key-file "$WORK/keys/runtime-mldsa87-pub.pem"; echo "exit=$?"
+   jq -r '.[] | .issuer + " " + .algorithm' "$WORK/runtimes.json"
+   podium artifact scaffold --type skill --description "Reconcile the ledger at month end" "$WORK/reg/finance/reconcile" > /dev/null
+   PODIUM_IDENTITY_PROVIDER=injected-session-token PODIUM_RUNTIME_KEYS_PATH="$WORK/runtimes.json" \
+     PODIUM_OAUTH_AUDIENCE=https://podium.manual PODIUM_DEFAULT_LAYER_VISIBILITY=public \
+     podium serve --standalone --no-embeddings --layer-path "$WORK/reg" --bind 127.0.0.1:8184 > "$WORK/srv.log" 2>&1 & SRV=$!
+   curl -s --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:8184/healthz
+   server_alive "$SRV" "$WORK/srv.log"
+   grep -o 'trusts runtime issuers .*' "$WORK/srv.log"
+   ```
+
+   **Expect.** The register prints `Registered runtime manual-runtime
+   (ML-DSA-87) in <path>. Restart the registry to load it.` and `exit=0`, and
+   the file lists `manual-runtime ML-DSA-87`. The registry starts, and its log
+   names `manual-runtime` among the trusted runtime issuers.
+
+5. Search with an ML-DSA-87 token and with an RS256 token from the same
+   issuer.
+
+   ```bash
+   PQ=$(go -C "$PODIUM_REPO" run ./tools/minttoken --keys "$WORK/keys" --alg ML-DSA-87 --sub alice@acme.com)
+   RS=$(go -C "$PODIUM_REPO" run ./tools/minttoken --keys "$WORK/keys" --sub alice@acme.com)
+   printf '%s' "$PQ" | jq -rR 'split(".")[0] | gsub("-"; "+") | gsub("_"; "/") | @base64d | fromjson | .alg'
+   curl -s -H "Authorization: Bearer $PQ" "http://127.0.0.1:8184/v1/search_artifacts?query=ledger" | jq -r '.results[].id'
+   curl -s -o "$WORK/rs.json" -w '%{http_code}\n' -H "Authorization: Bearer $RS" "http://127.0.0.1:8184/v1/search_artifacts?query=ledger"
+   jq -r .code "$WORK/rs.json"
+   kill "$SRV"; wait "$SRV" 2>/dev/null
+   ```
+
+   **Expect.** The token header names `ML-DSA-87`. The ML-DSA-87 token's
+   search lists `finance/reconcile`. The RS256 token is rejected with `401`
+   and the code `auth.untrusted_runtime`, because the registry verifies the
+   runtime's tokens only under the algorithm of its record.
 
 **Cleanup.** `rm -rf "$WORK"`.
 

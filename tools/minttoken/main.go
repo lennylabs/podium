@@ -1,5 +1,5 @@
-// Command minttoken generates a runtime RSA signing key and mints RS256
-// injected-session-token JWTs for the manual validation scenarios in
+// Command minttoken generates a runtime signing key and mints RS256 or
+// ML-DSA-87 injected-session-token JWTs for the manual validation scenarios in
 // test/manual-validation.md. A standalone registry started with
 // PODIUM_IDENTITY_PROVIDER=injected-session-token verifies these tokens once
 // the public key is written into the registry's keys file with
@@ -15,6 +15,10 @@
 //
 //	TOKEN=$(go run ./tools/minttoken --keys "$WORK/keys" --sub alice@acme.com --groups engineering)
 //
+// --alg ML-DSA-87 keeps a separate ML-DSA-87 keypair in the same directory
+// and mints ML-DSA-87 tokens (§6.3.2 Runtime key algorithms); the register
+// command it prints names --algorithm ML-DSA-87.
+//
 // The claims mirror the §6.3.2 set the server verifies: iss, aud, sub, act,
 // exp, and the optional groups, email (with email_verified true unless
 // --email-unverified is set), org_id, and scope claims. The issuer
@@ -24,6 +28,8 @@
 package main
 
 import (
+	"crypto"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -36,6 +42,8 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+
+	"github.com/lennylabs/podium/pkg/identity"
 )
 
 func main() {
@@ -50,9 +58,15 @@ func main() {
 	aud := flag.String("aud", "https://podium.manual", "audience (must equal the server's PODIUM_OAUTH_AUDIENCE)")
 	ttl := flag.Duration("ttl", 30*time.Minute, "token lifetime")
 	registerFor := flag.String("register-cmd", "", "print the `podium admin runtime register` command for this keys-file path, then exit")
+	alg := flag.String("alg", "RS256", "signing algorithm: RS256 or ML-DSA-87")
 	flag.Parse()
 
-	priv, pubPath, created, err := loadOrCreateKey(*keys)
+	method, ok := signingMethods[*alg]
+	if !ok {
+		fmt.Fprintf(os.Stderr, "error: --alg %q: use RS256 or ML-DSA-87\n", *alg)
+		os.Exit(2)
+	}
+	priv, pubPath, created, err := loadOrCreateKey(*keys, *alg)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
 		os.Exit(1)
@@ -62,8 +76,8 @@ func main() {
 	}
 
 	registerCmd := fmt.Sprintf(
-		"podium admin runtime register --keys-file %s --issuer %s --algorithm RS256 --public-key-file %s",
-		"$PODIUM_RUNTIME_KEYS_PATH", *iss, pubPath)
+		"podium admin runtime register --keys-file %s --issuer %s --algorithm %s --public-key-file %s",
+		"$PODIUM_RUNTIME_KEYS_PATH", *iss, *alg, pubPath)
 	if *registerFor != "" {
 		registerCmd = strings.Replace(registerCmd, "$PODIUM_RUNTIME_KEYS_PATH", *registerFor, 1)
 		fmt.Println(registerCmd)
@@ -100,7 +114,7 @@ func main() {
 		claims["scope"] = *scope
 	}
 
-	tok := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
+	tok := jwt.NewWithClaims(method, claims)
 	signed, err := tok.SignedString(priv)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "error: sign:", err)
@@ -120,12 +134,30 @@ func splitComma(s string) []string {
 	return out
 }
 
-// loadOrCreateKey returns the RSA private key under dir, generating and
-// persisting a fresh RSA-2048 keypair (PKCS#8 private, PKIX public) when none
-// exists yet. The bool reports whether a new key was created.
-func loadOrCreateKey(dir string) (*rsa.PrivateKey, string, bool, error) {
-	privPath := filepath.Join(dir, "runtime-priv.pem")
-	pubPath := filepath.Join(dir, "runtime-pub.pem")
+// signingMethods maps each --alg value to its JWS signing method.
+var signingMethods = map[string]jwt.SigningMethod{
+	"RS256":     jwt.SigningMethodRS256,
+	"ML-DSA-87": identity.SigningMethodMLDSA87,
+}
+
+// keyFileNames returns the private and public key file names for alg. The
+// RS256 names predate --alg and stay as they were, so existing scenario
+// directories keep working.
+func keyFileNames(alg string) (priv, pub string) {
+	if alg == "ML-DSA-87" {
+		return "runtime-mldsa87-priv.pem", "runtime-mldsa87-pub.pem"
+	}
+	return "runtime-priv.pem", "runtime-pub.pem"
+}
+
+// loadOrCreateKey returns the private key for alg under dir, generating and
+// persisting a fresh keypair (PKCS#8 private, PKIX public) when none exists
+// yet: RSA-2048 for RS256 and ML-DSA-87 for ML-DSA-87. The bool reports
+// whether a new key was created.
+func loadOrCreateKey(dir, alg string) (crypto.Signer, string, bool, error) {
+	privName, pubName := keyFileNames(alg)
+	privPath := filepath.Join(dir, privName)
+	pubPath := filepath.Join(dir, pubName)
 
 	if b, err := os.ReadFile(privPath); err == nil {
 		block, _ := pem.Decode(b)
@@ -136,17 +168,29 @@ func loadOrCreateKey(dir string) (*rsa.PrivateKey, string, bool, error) {
 		if err != nil {
 			return nil, "", false, err
 		}
-		rk, ok := key.(*rsa.PrivateKey)
-		if !ok {
-			return nil, "", false, fmt.Errorf("%s is not an RSA key", privPath)
+		switch k := key.(type) {
+		case *rsa.PrivateKey:
+			if alg == "RS256" {
+				return k, pubPath, false, nil
+			}
+		case *mldsa.PrivateKey:
+			if alg == "ML-DSA-87" {
+				return k, pubPath, false, nil
+			}
 		}
-		return rk, pubPath, false, nil
+		return nil, "", false, fmt.Errorf("%s does not hold a %s key", privPath, alg)
 	}
 
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, "", false, err
 	}
-	priv, err := rsa.GenerateKey(rand.Reader, 2048)
+	var priv crypto.Signer
+	var err error
+	if alg == "ML-DSA-87" {
+		priv, err = mldsa.GenerateKey(mldsa.MLDSA87())
+	} else {
+		priv, err = rsa.GenerateKey(rand.Reader, 2048)
+	}
 	if err != nil {
 		return nil, "", false, err
 	}
@@ -157,7 +201,7 @@ func loadOrCreateKey(dir string) (*rsa.PrivateKey, string, bool, error) {
 	if err := os.WriteFile(privPath, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: privDER}), 0o600); err != nil {
 		return nil, "", false, err
 	}
-	pubDER, err := x509.MarshalPKIXPublicKey(&priv.PublicKey)
+	pubDER, err := x509.MarshalPKIXPublicKey(priv.Public())
 	if err != nil {
 		return nil, "", false, err
 	}
