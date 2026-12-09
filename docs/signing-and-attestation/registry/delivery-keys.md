@@ -40,7 +40,7 @@ The algorithm of the signing key decides three things:
 
 - **The stored-row message.** An Ed25519 key signs a row's SHA-256 content hash, and an ML-DSA-87 key signs its SHA-384 content digest.
 - **The delivery record version.** A registry whose signing key is ML-DSA-87 serves delivery record version 4 to every request, whatever version the request names. Version 4 carries an ML-DSA-87 delivery signature. A registry whose signing key is Ed25519 serves version 3 to every request. A consumer release that implements only version 3 refuses every version 4 record with `materialize.record_version_unsupported` and a message that tells the user to update the client.
-- **The startup warning.** A registry that signs under an Ed25519 key logs a warning at start that names the key's `key_id` and the rotation to ML-DSA-87. The rotation is optional, and [Rotate the key to ML-DSA-87](#rotate-the-key-to-ml-dsa-87) gives its steps.
+- **The startup warning.** A registry that signs under an Ed25519 key logs a warning at start, as a line of its [posture table](../../reference/configuration#posture), that names the key's `key_id` and the rotation to ML-DSA-87. Under `PODIUM_CRYPTO_PROFILE=cnsa2` such a key refuses the start with `config.crypto_profile_violation` unless `PODIUM_CRYPTO_EXCEPTIONS` names `signing`. The rotation is optional, and [Rotate the key to ML-DSA-87](#rotate-the-key-to-ml-dsa-87) gives its steps.
 
 An ML-DSA-87 signature carries a context string that names its purpose, so a signature made for one purpose verifies for no other: `podium/artifact/v1` for a stored-row signature and for the envelopes of `podium sign` and `podium verify`, and `podium/delivery/v1` for a delivery signature. An Ed25519 signature carries no context.
 
@@ -247,7 +247,7 @@ On a Helm chart deployment, the migrate Job runs both commands, as [Upgrading th
 
 ### The registry logs that its signing key is an Ed25519 key
 
-- **Cause.** The registry signs under an Ed25519 key. The line names the key's `key_id` and is a warning: the registry starts and serves delivery record version 3.
+- **Cause.** The registry signs under an Ed25519 key. The `posture: WARNING: signing:` line names the key's `key_id` and is a warning: the registry starts and serves delivery record version 3.
 - **Fix.** None is needed to keep serving. To move to ML-DSA-87, follow [Rotate the key to ML-DSA-87](#rotate-the-key-to-ml-dsa-87).
 
 ### A process of an earlier release refuses the key file or the key set

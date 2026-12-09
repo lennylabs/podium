@@ -32,7 +32,7 @@ A 0.9.0 registry serves no delivery record version 2. It serves version 3 when i
 
 The registry signing key can be an ML-DSA-87 key (FIPS 204) as well as an Ed25519 key. `podium admin signing-key generate` and `rotate` take `--algorithm ed25519` or `--algorithm ml-dsa-87`. `generate` defaults to `ml-dsa-87`, and a registry that generates its key at start generates an ML-DSA-87 key, as [New keys default to ML-DSA-87](#new-keys-default-to-ml-dsa-87) describes. `rotate` defaults to the algorithm of the key it replaces and warns on standard error when it writes an Ed25519 key. An existing registry keeps its key and serves delivery record version 3.
 
-A registry that signs under an Ed25519 key logs a startup warning that names the key's `key_id` and the rotation to ML-DSA-87. The warning needs no action to keep serving.
+A registry that signs under an Ed25519 key logs a warning in its posture table that names the key's `key_id` and the rotation to ML-DSA-87, as [The cryptography profile and the posture table](#the-cryptography-profile-and-the-posture-table) describes. The warning needs no action to keep serving.
 
 A registry whose signing key is ML-DSA-87 serves delivery record version 4 to every request, whatever version the request names. Version 4 carries an ML-DSA-87 delivery signature, and an ML-DSA-87 key signs stored rows over their SHA-384 content digest. Before a registry signs under an ML-DSA-87 key, through `generate`, a first start that generates the key, or a rotation, take these steps:
 
@@ -140,6 +140,18 @@ Outbound webhook deliveries and signed notification webhook requests carry a sec
 **Rolling back to 0.8.0.** 0.8.0 sends only `X-Podium-Signature: sha256=`, so re-enable SHA-256 verification on each receiver that verifies only the SHA-384 header before reverting. 0.8.0 ignores `PODIUM_NOTIFICATION_SMTP_TLS` and sends notification email over opportunistic STARTTLS, so treat notification email as opportunistic until 0.9.0 runs again.
 
 ## 0.8.1 (unreleased)
+
+### The cryptography profile and the posture table
+
+`PODIUM_CRYPTO_PROFILE` takes `default` or `cnsa2`, and `PODIUM_CRYPTO_EXCEPTIONS` names the surfaces where a `cnsa2` process accepts other cryptography. A deployment that sets neither variable runs as `default`, and nothing changes for it apart from the posture table. [Cryptography profile](../../reference/configuration#cryptography-profile) describes both settings.
+
+- **Required:** Remove an empty or white-space `PODIUM_CRYPTO_PROFILE` value from every environment. The registry, `podium-mcp`, and every `podium` command but `podium version` refuse it with `config.invalid` rather than read it as unset.
+- **Required:** Remove an unknown surface name from `PODIUM_CRYPTO_EXCEPTIONS`. The registry, `podium-mcp`, and the `podium` commands check the list under both profiles and refuse an unknown surface, a level other than `:cnsa1`, `:cnsa1` on `signing` or `content-pin`, and a surface named twice.
+- The registry and `podium-mcp` log a posture table at start, one `posture:` line per surface, under both profiles. The table warns about an Ed25519 registry or anchor key, a `podium-mcp` key set that holds an Ed25519 key beside an ML-DSA-87 key, an ECDSA P-256 key-based signer in a trust policy, an `ES256` or `EdDSA` runtime key, a P-256 or Ed25519 client certificate key, and a registry audit chain on version 1. Under `default` the warnings refuse nothing. Read the table after the upgrade. The warning for an Ed25519 signing key is a `posture: WARNING: signing:` line, and log rules that matched the earlier `WARNING: registry signing key` line match the new text.
+- Under `cnsa2`, the registry refuses to start with `config.crypto_profile_violation` when its own configuration uses cryptography the profile refuses, and the one refusal lists every violation with the entry that admits it. Start with the entries the refusal names, plus an entry for each surface whose peer lacks CNSA 2.0 support, then remove each entry that the posture marks as covering no startup violation.
+- A release before 0.9.0 ignores both variables and runs as `default` without a warning.
+
+**Rolling back to 0.8.0.** 0.8.0 ignores `PODIUM_CRYPTO_PROFILE=cnsa2`, so treat a rolled-back deployment as not under `cnsa2` until it runs 0.9.0 again.
 
 ### Stored tenant floors that break a floor rule
 

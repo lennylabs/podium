@@ -15,7 +15,9 @@ The `podium` CLI is a single binary.
 | Flag | Effect |
 |:--|:--|
 | `podium --help`, `-h`, or `podium help` | Print the command list. |
-| `podium --version`, `-v`, or `podium version` | Print the build version. |
+| `podium --version`, `-v`, or `podium version` | Print the build version, and on a second line the cryptography profile and exception entries that the environment sets, such as `cryptography: profile cnsa2, exceptions registry-client`. A `PODIUM_CRYPTO_PROFILE` or `PODIUM_CRYPTO_EXCEPTIONS` value that the settings do not admit is printed as `cryptography: invalid (...)` with the refusal, and the command still exits 0. |
+
+Every other command refuses an invalid `PODIUM_CRYPTO_PROFILE` or `PODIUM_CRYPTO_EXCEPTIONS` value, the empty profile included, with `config.invalid` and exit status 2 before it reads another setting. [Cryptography profile](configuration#cryptography-profile) describes both variables.
 
 ## Subcommand help
 
@@ -2268,6 +2270,8 @@ OAuth provider notes:
 When `PODIUM_AUDIT_SINK` is set, `podium-mcp` also reads the audit transport and queue variables that [Configuration](configuration#audit) lists: `PODIUM_AUDIT_HEADERS_FILE`, `PODIUM_AUDIT_TLS_CA_FILE`, `PODIUM_AUDIT_TLS_CERT_FILE`, `PODIUM_AUDIT_TLS_KEY_FILE`, and `PODIUM_AUDIT_QUEUE_MAX_BYTES`.
 
 When `PODIUM_AUDIT_SINK` is set, `podium-mcp` also reads `PODIUM_AUDIT_SCHEMA`. The local stream writes version 1 audit records unless `PODIUM_AUDIT_SCHEMA=2` is set or its first record chains from a version 2 record in its file destination, as [Schema versions](audit-events#schema-versions) describes. Any value other than `2` or no value refuses startup with `config.invalid` naming the variable. `podium-mcp` set to version 2 on a file that a registry also writes, such as `~/.podium/audit.log`, moves that registry to version 2 at its next start.
+
+`podium-mcp` reads `PODIUM_CRYPTO_PROFILE` and `PODIUM_CRYPTO_EXCEPTIONS` at start and logs a posture table on standard error under both profiles, as [Cryptography profile](configuration#cryptography-profile) describes. The table warns while the verification key set holds an Ed25519 key beside an ML-DSA-87 key. Under `cnsa2`, a policy above `never` with an Ed25519 key in the set refuses the start with `config.crypto_profile_violation` unless `PODIUM_CRYPTO_EXCEPTIONS` names `signing`.
 
 `PODIUM_AUDIT_SINK` refuses `podium-mcp` startup with `config.audit_sink_unavailable` in these cases:
 
