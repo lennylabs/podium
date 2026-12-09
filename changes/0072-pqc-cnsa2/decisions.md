@@ -49,9 +49,6 @@ The first seven entries are design choices the agent applied while fixing review
 15. When the later release that makes audit schema v2 the default for every deployment ships.
     - Options: (a) the release after 0.9.0, announced in the 0.9.0 notes; (b) a release chosen later.
     - Recommendation: (b), decided when the 0.9.0 upgrade feedback is in.
-16. Whether to ship the T1.6 P-384 acceptance, T1.18, and the refusal of Ed25519 signatures over `sha384:` values in a 0.8.x patch release if the curve report is confirmed.
-    - Options: (a) yes, if confirmed; (b) no, 0.9.0 only.
-    - Recommendation: (a).
 17. How a release that implements record version 4 reads a lock whose `delivery_record` holds 4, which no release writes (raised while building 0072.S2).
     - Options: (a) a floor N from 3 to the highest implemented version refuses every record below N, and a value above it is refused as unsupported; (b) a value from 3 to the implemented version reads as the version 3 floor; (c) keep the 0.8.0 rule that refuses every value above 3, which contradicts the 0.8.0 text naming the implemented version once a client implements 4.
     - Recommendation: (a), applied on the branch.
@@ -116,3 +113,4 @@ Entries 18 to 31 arose while building the steps on `change/0072-pqc-cnsa2`. The 
 11. The change-proposal pipeline is not used for this work. Owner, 2026-12-07, this session: "We will not use the change-proposal pipeline"
 12. The built-in client minimum that follows the signing key is dropped; the audit chain version is set per deployment, with a note to switch every deployment in a later release; the TypeScript SDK keeps the global `fetch` under `default`, with `node:https` only under `cnsa2`. Owner, 2026-12-07, this session: "1. drop it 2. ok but we should make a note to switch at a later version 3. ok"
 13. Under `cnsa2` the TypeScript SDK refuses non-excepted TLS surfaces, as the Python SDK does, and per-connection CNSA TLS in the SDKs is Tier 3 (T3.4). Owner, 2026-12-07, this session: "(a)"
+14. If the curve report is confirmed, a 0.8.x patch release ships the T1.6 acceptance of P-384 author signers and T1.18, which change nothing for an operator or a consumer that does not use them. The refusal of Ed25519 signatures over `sha384:` values stays in 0.9.0, because it breaks `podium sign` invocations that 0.8.x accepts. Owner, 2026-12-09, this session (https://claude.ai/code/session_013fHJ7MPNbQ3Tx7hXAhBZHG), answering open decision 16: "ok as long as it doesn't break anything in 0.8.x"

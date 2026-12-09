@@ -148,3 +148,6 @@ After every step was built on `change/0072-pqc-cnsa2`, four independent reviewer
 - **Re-review.** A fifth reviewer reran each reproduction against the fixes and checked that each regression test fails without its fix. It found five follow-ups, fixed in a second round that the coordinator reviewed.
 - **Not fixed.** The TypeScript SDK's agent under `cnsa2` is open decision 31.
 
+## 2026-12-09, owner answer on the 0.8.x patch release
+
+The owner settled open decision 16 (now decision 14): if the curve report is confirmed, a 0.8.x patch ships the P-384 author-signer acceptance and `timestamp: required`, which are additive, and keeps every backward-incompatible change, including the refusal of Ed25519 signatures over `sha384:` values, in 0.9.0. The release sequencing paragraph of `change.md` now says so.

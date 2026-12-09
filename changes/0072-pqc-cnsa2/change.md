@@ -360,7 +360,7 @@ These surfaces depend on parties that cannot produce or verify CNSA 2.0 algorith
    - Authors may register P-384 or ML-DSA-87 signers once every registry and consumer that loads the trust policy runs release N, and, for an ML-DSA-87 signer, every SDK consumer runs on a runtime that provides ML-DSA-87; they then delete the P-256 signer.
 3. Tier 3 and Tier 4 rows move as their constraints clear.
 
-If the curve report is confirmed before release N, for example at the US House hearing on 2026-12-10 or by a publication, the T1.6 acceptance of P-384 author signers and T1.18 can ship in a 0.8.x patch release, and the release notes recommend rotating registry keys as soon as release N is available (an open decision in [`decisions.md`](decisions.md)).
+If the curve report is confirmed before release N, for example at the US House hearing on 2026-12-10 or by a publication, the T1.6 acceptance of P-384 author signers and T1.18 ship in a 0.8.x patch release, and the release notes recommend rotating registry keys as soon as release N is available. Both change nothing for an operator or a consumer that does not use them; a backward-incompatible change, such as the refusal of Ed25519 signatures over `sha384:` values, stays in release N (decision 14 in [`decisions.md`](decisions.md)).
 
 The steps after which a plain binary revert no longer works are D3 step 3 (an ML-DSA-87 key in a registry key file or a consumer key list), the generation of ML-DSA-87 keys by a new release-N registry, and the first `audit-event.v2` record in an audit file, which a new deployment writes from its first event and an existing deployment writes after `PODIUM_AUDIT_SCHEMA=2` or `cnsa2`.
 
