@@ -1946,7 +1946,9 @@ Local form:
 - The local form's `user.erased` event is written to that file only and reaches no other destination.
 - Stop the registry first, because a running registry's next write would break the rewritten chain.
 
-Redaction replaces `sub` with `redacted-<sha256(sub+salt)>` and preserves audit event sequencing. Erasure is itself logged as a `user.erased` event.
+Redaction replaces `sub` with `redacted-<sha384(sub+salt)>` and preserves audit event sequencing. A tombstone written by a release before 0.9.0 keeps its `redacted-<sha256(sub+salt)>` form. Erasure is itself logged as a `user.erased` event.
+
+The local form re-chains every record it keeps under the higher of the file's highest audit schema version and the version of the command, which is 2 when `PODIUM_AUDIT_SCHEMA=2` is set and 1 otherwise. Run it with the registry's own settings, because a version 2 rewrite of a registry's file moves that registry to version 2 (see [Schema versions](audit-events#schema-versions)). Any other value of `PODIUM_AUDIT_SCHEMA` refuses the command with `config.invalid` and exit status 1.
 
 ### `podium admin retention`
 
@@ -1961,7 +1963,7 @@ podium admin retention --policy <type>=<duration> [--policy <type>=<duration>]..
 | `--policy <type>=<duration>` | Maximum age for one event type, for example `artifacts.searched=720h`. Repeatable, and at least one is required. The duration is a Go duration string, and an `Nd` form such as `30d` is also accepted. |
 | `--audit-path <path>` | Audit log path. Default: `~/.podium/audit.log`. |
 
-The command prints the number of audit events dropped.
+The command prints the number of audit events dropped. It re-chains the records it keeps under the audit schema version that the local form of `podium admin erase` uses, so `PODIUM_AUDIT_SCHEMA` applies to it in the same way.
 
 ---
 
@@ -2256,6 +2258,8 @@ OAuth provider notes:
 | `PODIUM_AUDIT_SINK` | Read by `podium-mcp`. The local audit stream's destination list: a comma-separated list of file paths, `http://` and `https://` URLs, `otlp+http://` and `otlp+https://` URLs, and the token `default`, which names the file `~/.podium/audit.log`. Set without a value, it names that file. Unset, it disables the local stream. The `--audit-sink` flag and the `audit-sink` config-file key take the same list. See the list below the table for the values that refuse startup. |
 
 When `PODIUM_AUDIT_SINK` is set, `podium-mcp` also reads the audit transport and queue variables that [Configuration](configuration#audit) lists: `PODIUM_AUDIT_HEADERS_FILE`, `PODIUM_AUDIT_TLS_CA_FILE`, `PODIUM_AUDIT_TLS_CERT_FILE`, `PODIUM_AUDIT_TLS_KEY_FILE`, and `PODIUM_AUDIT_QUEUE_MAX_BYTES`.
+
+When `PODIUM_AUDIT_SINK` is set, `podium-mcp` also reads `PODIUM_AUDIT_SCHEMA`. The local stream writes version 1 audit records unless `PODIUM_AUDIT_SCHEMA=2` is set or its first record chains from a version 2 record in its file destination, as [Schema versions](audit-events#schema-versions) describes. Any value other than `2` or no value refuses startup with `config.invalid` naming the variable. `podium-mcp` set to version 2 on a file that a registry also writes, such as `~/.podium/audit.log`, moves that registry to version 2 at its next start.
 
 `PODIUM_AUDIT_SINK` refuses `podium-mcp` startup with `config.audit_sink_unavailable` in these cases:
 

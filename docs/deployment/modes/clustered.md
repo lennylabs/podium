@@ -124,7 +124,7 @@ The registry keeps outbound webhook receivers, their pending deliveries, and the
 
 ### GDPR erasure
 
-`podium admin erase --salt <tenant-salt> <user-id>` performs the erasure. It unregisters the user's user-defined layers and redacts the user's identity in the audit records of the tenant the request acts in, behind a `redacted-<sha256(user_id+salt)>` tombstone. It returns the purged layer ids plus the count of redacted audit events.
+`podium admin erase --salt <tenant-salt> <user-id>` performs the erasure. It unregisters the user's user-defined layers and redacts the user's identity in the audit records of the tenant the request acts in, behind a `redacted-<sha384(user_id+salt)>` tombstone. It returns the purged layer ids plus the count of redacted audit events.
 
 The same erasure replaces the user's identity in the change events the registry keeps in the store for the tenant and removes their groups, matching the user ID and the identities the audit records pair with it. Every replica then serves the replaced value, because the events live in the store.
 

@@ -31,13 +31,13 @@ Each record is one JSON object. It names the event type, the time, the caller, t
 
 ### Hash chain
 
-Every record carries a `hash` and a `prev_hash`. The `hash` is the SHA-256 digest of the record's body chained to the `hash` of the record before it, and `prev_hash` holds that earlier `hash`. A deleted record that a later record links to therefore leaves a gap that a verifier detects.
+Every record carries a `hash` and a `prev_hash`. The `hash` is the digest of the record's body chained to the `hash` of the record before it, and `prev_hash` holds that earlier `hash`. A deleted record that a later record links to therefore leaves a gap that a verifier detects. The digest is SHA-384 in a version 2 record, which a deployment first started on 0.9.0 or later writes, and SHA-256 in a version 1 record, which an upgraded deployment writes until `PODIUM_AUDIT_SCHEMA=2` moves it. [Schema versions](../../reference/audit-events#schema-versions) describes how a deployment's version is set.
 
 Each process chains its own records. Registry replicas do not share a chain, and each `podium-mcp` process chains its own local records. A receiver that collects several processes holds one chain per process.
 
 The registry checks the chain on a schedule when its stream lists a file destination:
 
-- **Verification.** The registry verifies the file every `PODIUM_AUDIT_VERIFY_INTERVAL_SECONDS` seconds, 3600 by default. `0` disables it. A gap logs the line `audit integrity ALERT` and records an `audit.gap_detected` event.
+- **Verification.** The registry verifies the file every `PODIUM_AUDIT_VERIFY_INTERVAL_SECONDS` seconds, 3600 by default. `0` disables it. A gap logs the line `audit integrity ALERT` and records an `audit.gap_detected` event. A version 1 record that chains from a version 2 record, which a `podium-mcp`, `podium` CLI, or registry of a release before 0.9.0 appends to a shared file, logs a warning and records one `audit.version_regressed` event per such record. It is not a gap, and the remedy is to upgrade every Podium binary that writes the file and point the destination at a new file.
 - **Local chain-head anchoring.** When `PODIUM_AUDIT_ANCHOR_INTERVAL_SECONDS` is above `0`, the registry signs the chain head at that interval with a dedicated anchor key and appends an `audit.anchored` event. A failed periodic attempt records `audit.anchor_failed`. The default is `0`, which disables anchoring.
 - **Anchor key.** `PODIUM_AUDIT_SIGNING_KEY_PATH` names the anchor key file, `~/.podium/standalone/audit.key` by default. The file uses the format of the registry signing key file and holds an Ed25519 key or an ML-DSA-87 key. When anchoring runs and the file is absent, the registry generates an ML-DSA-87 key file; to start with an Ed25519 anchor key, write the file with `podium admin signing-key generate --algorithm ed25519` before anchoring first runs. The anchor key must be a separate keypair from the registry signing key and from each of its `verify:` keys, whatever the algorithm of each. Keep its public half, because an auditor needs it to check the anchors.
 

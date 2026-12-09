@@ -27,8 +27,8 @@ Every destination carries a record as one JSON object with the following members
 | `tenant` | The org ID of the tenant the event concerns. |
 | `resolved_layers` | The caller's effective layer composition on a read event. |
 | `result_size` | The number of results a read event returned. |
-| `schema_version` | The version of this record format. The current version is `1`. |
-| `hash` | The SHA-256 hash of the record's body chained to `prev_hash`. |
+| `schema_version` | The version of this record format, `1` or `2`. [Schema versions](#schema-versions) describes both. |
+| `hash` | The hash of the record's body chained to `prev_hash`: SHA-256 with 64 hexadecimal digits in a version 1 record, and SHA-384 with 96 digits in a version 2 record. |
 | `prev_hash` | The `hash` of the record before this one in the same chain. |
 
 `type`, `timestamp`, and `hash` are always present. Every other member is omitted when its value is empty, false, or zero, so the first record of a chain carries no `prev_hash`.
@@ -37,9 +37,38 @@ Every destination carries a record as one JSON object with the following members
 {"type":"artifact.loaded","timestamp":"2026-11-11T14:03:22.418273Z","trace_id":"4bf92f3577b34da6a3ce929d0e0e4736","caller":{"identity":"alice","email":"alice@acme.com","groups":["platform"],"client":{"name":"mcp","version":"0.7.0","host":"claude-code","host_version":"2.1.0","harness":"claude-code"}},"target":"platform/deploy-runbook","context":{"version":"1.2.0"},"tenant":"acme","resolved_layers":["org-defaults","team-platform"],"result_size":1,"schema_version":1,"hash":"9f2c4e7a1b8d3f60c5e2a9d4b7f1038e6c2d5a9b4e7f1c3a8d6b2e0f5a9c7d41","prev_hash":"3e8b1d6f0a4c7e2b9d5f8a1c4e7b0d3f6a9c2e5b8d1f4a7c0e3b6d9f2a5c8e10"}
 ```
 
-`schema_version` increments when the record's members or their meaning change. A new event type leaves it unchanged. The JSON Schema for version 1 is published at [`https://raw.githubusercontent.com/lennylabs/podium/main/pkg/audit/schema/audit-event.v1.schema.json`](https://raw.githubusercontent.com/lennylabs/podium/main/pkg/audit/schema/audit-event.v1.schema.json).
+`schema_version` increments when the record's members, their meaning, or the way `hash` is computed change. A new event type leaves it unchanged.
 
-`schema_version` is part of the hashed body, and a record that lacks it adds nothing to that body. Records written before the release that added `schema_version` therefore lack the member, keep their hashes, and still verify. They predate the schema and fall outside it, so skip them when validating a file destination against the schema.
+`schema_version` is part of the hashed body, and a record that lacks it adds nothing to that body. Records written before the release that added `schema_version` therefore lack the member, keep their hashes, and still verify. They predate the schemas and fall outside them, so skip them when validating a file destination against a schema.
+
+### Schema versions
+
+Both versions have the members in the table above. They differ in how `hash` and `prev_hash` are computed.
+
+| Version | `hash` | `prev_hash` | JSON Schema |
+|:--|:--|:--|:--|
+| `1` | SHA-256 of the body followed by `prev_hash`, 64 lowercase hexadecimal digits | 64 digits | [`audit-event.v1.schema.json`](https://raw.githubusercontent.com/lennylabs/podium/main/pkg/audit/schema/audit-event.v1.schema.json) |
+| `2` | SHA-384 of the body followed by `prev_hash`, 96 lowercase hexadecimal digits | 96 digits, or 64 when the record before it is a version 1 record or has no `schema_version` | [`audit-event.v2.schema.json`](https://raw.githubusercontent.com/lennylabs/podium/main/pkg/audit/schema/audit-event.v2.schema.json) |
+
+A receiver validates each record against the schema its `schema_version` names, and a chain verifier hashes each record under its own version. A file can hold both versions: when a registry moves to version 2, its first version 2 record links to the last version 1 record with 64 digits.
+
+**Which version a registry writes.** A registry writes version 2 when its metadata store holds the audit marker, a record named `audit-schema-2` in the store's table of completed data migrations, and version 1 otherwise. The version only rises:
+
+- A deployment first started on 0.9.0 or later writes version 2. Its store holds no manifest row and no data-migration record when it is first opened, so the first command that records a rollback floor in it, whether a start, `podium-server layer-keys migrate`, or `sign-stored-rows`, records the marker in the same transaction.
+- A deployment upgraded from an earlier release keeps writing version 1 to every destination, the `stdout`, HTTP, and OTLP destinations included, even when it holds no artifact.
+- `PODIUM_AUDIT_SCHEMA=2` moves a registry to version 2 and records the marker, so removing the setting later keeps version 2. A rollback leaves the marker in place.
+- A registry whose file destination ends with a version 2 record writes version 2 and records the marker at its start. A `podium-mcp` set to version 2 on a file it shares with a registry, such as `~/.podium/audit.log`, therefore moves that registry, with every destination of its stream, to version 2 at the registry's next start.
+- A metadata store that keeps nothing across restarts, such as the in-memory test store, counts as new at every start.
+- `podium admin migrate-to-standard` sets the marker on its target when the source holds it and removes it when the source does not.
+- A restore of a store backup taken before the marker was recorded returns the registry to version 1, while a file destination that ends with a version 2 record keeps it on version 2.
+
+The registry logs the version it writes at startup, in a line such as `registry start: audit records use schema version 2 (audit-event.v2)`.
+
+**`podium-mcp`.** `podium-mcp` has no metadata store, so it writes its local stream as version 1 unless `PODIUM_AUDIT_SCHEMA=2` is set or its first record chains from a version 2 record in its file destination. A local stream with no file destination returns to version 1 when the setting is removed.
+
+**Retention and erasure.** A retention or erasure rewrite of a file re-chains every record it keeps, and its closing event, under the higher of the file's highest version and the version of the process that runs it, and sets each record's `schema_version` to that version. An offline rewrite by `podium admin erase --local` or `podium admin retention` runs as version 2 when `PODIUM_AUDIT_SCHEMA=2` is set and as version 1 otherwise. A version 2 offline rewrite of a registry's file moves that registry to version 2, so run the offline commands with the registry's own settings.
+
+**Releases before 0.9.0.** A release before 0.9.0 reads a version 2 record as a hash-chain gap, appends version 1 records after version 2 records in a file it shares, and rewrites version 2 records with SHA-256 in a retention or erasure pass, after which the file no longer verifies. Upgrade every Podium binary that writes an audit file before that file holds a version 2 record.
 
 ### Client software
 
@@ -94,11 +123,12 @@ The registry stream records the following events. Each carries the trace ID of t
 | `audit.anchored` | The registry signed the chain head with the anchor key. |
 | `audit.anchor_failed` | A periodic anchor attempt failed. |
 | `audit.gap_detected` | The scheduled verification found a hash-chain gap in the file destination. |
+| `audit.version_regressed` | The scheduled verification found a version 1 record that chains from a version 2 record, which a release before 0.9.0 appends to a file it shares with a later release. `target` holds the hash of that record. The registry records one event per such record and none for a record the file already names in an earlier event, so a later pass or a restart adds none. |
 | `audit.retention_enforced` | A retention pass rewrote the file destination. |
 
 The `podium-mcp` local stream records `domain.loaded`, `domains.searched`, `artifacts.searched`, and `artifact.loaded` for the calls it serves.
 
-Events about the registry as a whole name no tenant. These include the `audit.*` events, the read-only mode events, and `vector.outbox_lagging`. Scheduled retention never drops `audit.anchored`, `audit.anchor_failed`, `audit.gap_detected`, `audit.retention_enforced`, or `user.erased`.
+Events about the registry as a whole name no tenant. These include the `audit.*` events, the read-only mode events, and `vector.outbox_lagging`. Scheduled retention never drops `audit.anchored`, `audit.anchor_failed`, `audit.gap_detected`, `audit.version_regressed`, `audit.retention_enforced`, or `user.erased`.
 
 ---
 
@@ -230,6 +260,7 @@ A receiving system checks the stream it collects with the following rules.
 
 - **Deduplication.** `hash` identifies a record. A retried batch can deliver a record more than once, so a receiver keeps one copy per `hash`.
 - **Gap check.** A receiver detects a missing record as a non-empty `prev_hash` that matches no `hash` it has received. The registry applies the same check to its file destination on the `PODIUM_AUDIT_VERIFY_INTERVAL_SECONDS` schedule. Each process chains its own records, so a receiver that collects several registry replicas or several `podium-mcp` processes holds one chain per process.
+- **Link lengths.** A version 1 record's `prev_hash` has 64 digits, and a version 2 record's has 96, or 64 when it names a version 1 record. A record with another length, or with a `schema_version` above `2`, fails the check. A version 1 record whose `prev_hash` has 96 digits is a version regression rather than a gap: its own hash and link are still checked, and the check continues past it. The registry reports a regression in its log and with `audit.version_regressed`, and a file whose only finding is a regression verifies without an `audit.gap_detected` event. The remedy is a new file destination that no release before 0.9.0 writes.
 - **Closing events.** Every retention or erasure rewrite of a file destination closes with an event that records the chain head the rewrite superseded as `context.superseded_head`. A retention pass that drops an event or ages out query text appends `audit.retention_enforced`, and an erasure appends `user.erased`. The closing event's `prev_hash` links to the rewritten file, so a receiver of another destination cannot resolve it. The receiver accepts it when it holds the record whose `hash` equals `superseded_head`.
 - **Chain continued from a file.** When the list names a file destination, a starting process continues the chain from the last record in that file, which any process that writes the file may have appended. When the receiver never received that last record, the first record the process delivers carries an unresolvable `prev_hash` although no record was lost. Examples of such a last record are a record the offline `podium admin erase --local` form appended, the event that closed another process's rewrite, and any record in the file when an HTTP or OTLP destination is added to a list that already names the file. A receiver cannot tell this case from a record that follows a lost record. Without a file destination, the first record a process chains carries no `prev_hash`.
 - **End of a process's records.** The check cannot detect records lost after the last record a destination delivered. [Loss accounting](#loss-accounting) states which losses the process counts and which it does not.
@@ -274,6 +305,8 @@ A list that names `stdout` refuses startup with `config.audit_sink_unavailable` 
 ## Retention and erasure
 
 Retention and erasure rewrite only the file destination. The receiving system of a stdout, HTTP, or OTLP destination owns the retention and redaction of the records it received, and that includes records a tailer shipped from the file.
+
+An erasure replaces the user's identity with the tombstone `redacted-<sha384(user_id+salt)>`, the lowercase hexadecimal SHA-384 digest of the user ID followed by the salt, in records of either schema version and in the change events the registry keeps. A tombstone written by a release before 0.9.0 keeps its SHA-256 form, `redacted-` followed by 64 digits, so one user can carry a tombstone of each form, and a SIEM rule that matches tombstones matches both.
 
 An erasure through the registry rewrites the registry stream's file destination when its list names one, and every destination of that stream receives the `user.erased` event. When the list names no file destination, such as the Helm chart's `stdout` default, the registry rewrites no record and records only the `user.erased` event, and the receiving system redacts the records already delivered to it. The offline `podium admin erase --local` form rewrites only the file it names, and its `user.erased` event reaches no other destination.
 
