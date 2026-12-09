@@ -5,12 +5,14 @@ import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rsa"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"math/big"
 	"math/rand/v2"
 	"net/http"
@@ -19,6 +21,9 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+
+	"github.com/lennylabs/podium/pkg/cryptoprofile"
+	"github.com/lennylabs/podium/pkg/outbound"
 )
 
 // OIDCJWT is the server-side oidc-jwt provider (§6.3.3). It verifies the
@@ -100,7 +105,7 @@ func untrustedToken(issuer, reason string) error {
 // accepts. Symmetric (HS*) and "none" are excluded: a JWKS publishes
 // asymmetric public keys, and accepting HS* would let an attacker sign with
 // the public key as the HMAC secret.
-var oidcAllowedAlgs = []string{"RS256", "RS384", "RS512", "ES256", "ES384", "ES512", "EdDSA"}
+var oidcAllowedAlgs = []string{"RS256", "RS384", "RS512", "ES256", "ES384", "ES512", "EdDSA", AlgMLDSA87}
 
 // OIDCVerifier verifies an OIDC JWT against the issuer's JWKS (§6.3.3
 // oidc-jwt). It receives the raw token with no knowledge of the location it
@@ -149,8 +154,22 @@ type OIDCVerifier struct {
 	// empty when the document names none (§6.3.3). It is a second accepted
 	// value for a token's iss claim and is never dereferenced.
 	accessTokenIssuer string
-	keys              map[string]any // kid -> *rsa.PublicKey | *ecdsa.PublicKey | ed25519.PublicKey
+	keys              map[string]any // kid -> *rsa.PublicKey | *ecdsa.PublicKey | ed25519.PublicKey | *mldsa.PublicKey
 	fetchedAt         time.Time
+	// loggedBelowMinimum holds the key IDs of RSA keys below the identity
+	// key minimum that the verifier has logged, so each is logged once for
+	// the life of the process rather than on every refresh (§6.3.3). Guarded
+	// by mu.
+	loggedBelowMinimum map[string]bool
+	// loggedWeak holds the key IDs of P-256 and Ed25519 keys whose first
+	// fetch the verifier has warned about (§6.3.3). Guarded by mu.
+	loggedWeak map[string]bool
+	// profile is the cryptography profile applied to the key set and to
+	// each token; it is written at construction.
+	profile cryptoprofile.Settings
+	// logf writes the below-minimum log line. It is log.Printf outside
+	// tests, which substitute it in-package; it is written at construction.
+	logf func(format string, args ...any)
 	// refreshing is the discovery-and-JWKS fetch in progress, nil when none
 	// runs. It makes the fetch single-flight (§6.3.3): the fetch runs without
 	// v.mu held, so a hung IdP never blocks a request the cached set can
@@ -282,8 +301,9 @@ func NewOIDCVerifier(issuer string, audiences []string, cacheTTL time.Duration, 
 		cacheTTL:   cacheTTL,
 		staleGrace: DefaultJWKSStaleGrace,
 		backoff:    defaultFetchBackoff,
-		httpc:      &http.Client{Timeout: 10 * time.Second},
+		httpc:      outbound.Default().Client(cryptoprofile.Identity, outbound.WithTimeout(10*time.Second)),
 		clock:      time.Now,
+		logf:       log.Printf,
 	}
 	for _, opt := range opts {
 		opt(v)
@@ -371,7 +391,22 @@ func (v *OIDCVerifier) Verify(raw string) (Identity, error) {
 			return jwtTime(v.clock())
 		}))
 	}
-	if _, err := jwt.NewParser(opts...).Parse(raw, func(*jwt.Token) (any, error) { return key, nil }); err != nil {
+	// Spec: §6.3.3 (Identity key minimum) — an EC key verifies only the
+	// algorithm of its curve. The signing methods' own type checks keep RSA,
+	// Ed25519, and ML-DSA-87 keys to their algorithms, and an AKP key enters
+	// the set only under alg ML-DSA-87.
+	keyFunc := func(token *jwt.Token) (any, error) {
+		if err := checkTokenKeyBinding(token.Method.Alg(), key); err != nil {
+			return nil, err
+		}
+		// Spec: §6.3.3, §13.12 — under cnsa2 a token whose algorithm the
+		// profile refuses fails, though its key is admitted for another.
+		if err := tokenProfileRefusal(v.profile, token.Method.Alg(), key); err != nil {
+			return nil, err
+		}
+		return key, nil
+	}
+	if _, err := jwt.NewParser(opts...).Parse(raw, keyFunc); err != nil {
 		if errors.Is(err, jwt.ErrTokenExpired) {
 			return Identity{}, fmt.Errorf("%w: %v", ErrTokenExpired, err)
 		}
@@ -635,11 +670,12 @@ func (v *OIDCVerifier) fetchKeySet(jwksURI, accessTokenIssuer string) error {
 		}
 		jwksURI, accessTokenIssuer = uri, strings.TrimRight(ati, "/")
 	}
-	keys, err := v.fetchJWKS(jwksURI)
+	keys, belowMinimum, err := v.fetchJWKS(jwksURI)
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	v.jwksURI = jwksURI
 	v.accessTokenIssuer = accessTokenIssuer
+	v.logBelowMinimumLocked(belowMinimum)
 	if err != nil {
 		return err
 	}
@@ -673,43 +709,108 @@ func (v *OIDCVerifier) discoverJWKSURI() (jwksURI, accessTokenIssuer string, err
 }
 
 // jwk is one JSON Web Key from a JWKS (RFC 7517). Only the fields needed to
-// reconstruct an asymmetric public key are decoded.
+// reconstruct an asymmetric public key are decoded. Alg and Pub carry an AKP
+// key (RFC 9964), whose alg member is required.
 type jwk struct {
 	Kid string `json:"kid"`
 	Kty string `json:"kty"`
+	Alg string `json:"alg"`
 	Crv string `json:"crv"`
 	N   string `json:"n"`
 	E   string `json:"e"`
 	X   string `json:"x"`
 	Y   string `json:"y"`
+	Pub string `json:"pub"`
 }
 
-// fetchJWKS fetches and parses the JWKS at uri into a kid->public-key map.
-func (v *OIDCVerifier) fetchJWKS(uri string) (map[string]any, error) {
+// belowMinimumKey names a JWKS key skipped for breaking the identity key
+// minimum or refused by the cnsa2 profile, and the reason, for the §6.3.3
+// log line. warning marks a key fetched and kept whose algorithm the
+// verifier warns about on its first fetch.
+type belowMinimumKey struct {
+	kid     string
+	reason  string
+	warning bool
+}
+
+// fetchJWKS fetches and parses the JWKS at uri into a kid->public-key map. It
+// also returns the keys it skipped for breaking the identity key minimum,
+// even when the set holds no usable key, so the caller can log them.
+func (v *OIDCVerifier) fetchJWKS(uri string) (map[string]any, []belowMinimumKey, error) {
 	body, err := v.getJSON(uri)
 	if err != nil {
-		return nil, fmt.Errorf("fetch JWKS %s: %w", uri, err)
+		return nil, nil, fmt.Errorf("fetch JWKS %s: %w", uri, err)
 	}
 	var set struct {
 		Keys []jwk `json:"keys"`
 	}
 	if err := json.Unmarshal(body, &set); err != nil {
-		return nil, fmt.Errorf("parse JWKS %s: %w", uri, err)
+		return nil, nil, fmt.Errorf("parse JWKS %s: %w", uri, err)
 	}
 	out := make(map[string]any, len(set.Keys))
+	var belowMinimum []belowMinimumKey
+	profileSkipped := 0
 	for _, k := range set.Keys {
 		key, err := k.publicKey()
 		if err != nil {
 			// Skip keys this verifier cannot use rather than failing the whole
 			// set; an IdP may publish key types beyond the accepted algorithms.
+			// Spec: §6.3.3 (Identity key minimum) — an RSA key below the
+			// minimum is skipped as well, and logged.
+			if errors.Is(err, ErrKeyBelowMinimum) {
+				belowMinimum = append(belowMinimum, belowMinimumKey{kid: k.Kid, reason: err.Error()})
+			}
+			continue
+		}
+		// Spec: §6.3.3 — a P-256 or Ed25519 key is warned about on its
+		// first fetch under every profile, and under cnsa2 a key the profile
+		// refuses on the identity surface is skipped.
+		if w := weakKeyWarning(key); w != "" {
+			belowMinimum = append(belowMinimum, belowMinimumKey{kid: k.Kid, reason: w, warning: true})
+		}
+		if why := profileSkipReason(v.profile, key); why != "" {
+			belowMinimum = append(belowMinimum, belowMinimumKey{kid: k.Kid, reason: why})
+			profileSkipped++
 			continue
 		}
 		out[k.Kid] = key
 	}
 	if len(out) == 0 {
-		return nil, fmt.Errorf("JWKS %s has no usable asymmetric keys", uri)
+		// Spec: §6.3.3 — a key set with no usable key is a failed fetch,
+		// and one the profile emptied names the profile.
+		if profileSkipped > 0 {
+			return nil, belowMinimum, fmt.Errorf("JWKS %s has no usable asymmetric keys: the cnsa2 profile refuses %d of its keys on the identity surface; publish an ML-DSA-87 key, or add identity to PODIUM_CRYPTO_EXCEPTIONS", uri, profileSkipped)
+		}
+		return nil, belowMinimum, fmt.Errorf("JWKS %s has no usable asymmetric keys", uri)
 	}
-	return out, nil
+	return out, belowMinimum, nil
+}
+
+// logBelowMinimumLocked logs each skipped below-minimum key whose key ID it
+// has not logged before, so a key the issuer keeps publishing is logged once
+// for the life of the process rather than on every refresh. The line names
+// the key ID and the reason, which carries the key size. Caller holds v.mu.
+//
+// Spec: §6.3.3 (Identity key minimum)
+func (v *OIDCVerifier) logBelowMinimumLocked(keys []belowMinimumKey) {
+	for _, k := range keys {
+		logged := &v.loggedBelowMinimum
+		if k.warning {
+			logged = &v.loggedWeak
+		}
+		if (*logged)[k.kid] {
+			continue
+		}
+		if *logged == nil {
+			*logged = map[string]bool{}
+		}
+		(*logged)[k.kid] = true
+		if k.warning {
+			v.logf("warning: oidc-jwt: JWKS key kid=%q of issuer %s %s", k.kid, v.issuer, k.reason)
+			continue
+		}
+		v.logf("oidc-jwt: skipping JWKS key kid=%q of issuer %s: %s", k.kid, v.issuer, k.reason)
+	}
 }
 
 // publicKey reconstructs the asymmetric public key from a JWK.
@@ -727,6 +828,10 @@ func (k jwk) publicKey() (any, error) {
 		e := new(big.Int).SetBytes(eBytes)
 		if !e.IsInt64() || e.Int64() < 2 {
 			return nil, errors.New("rsa e out of range")
+		}
+		// Spec: §6.3.3 (Identity key minimum) — RSA of at least 2048 bits.
+		if bits := n.BitLen(); bits < MinRSAKeyBits {
+			return nil, fmt.Errorf("%w: RSA key is %d bits, want at least %d", ErrKeyBelowMinimum, bits, MinRSAKeyBits)
 		}
 		return &rsa.PublicKey{N: n, E: int(e.Int64())}, nil
 	case "EC":
@@ -769,9 +874,38 @@ func (k jwk) publicKey() (any, error) {
 			return nil, errors.New("okp x wrong length")
 		}
 		return ed25519.PublicKey(x), nil
+	case "AKP":
+		return k.akpPublicKey()
 	default:
 		return nil, fmt.Errorf("unsupported kty %q", k.Kty)
 	}
+}
+
+// akpPublicKey reconstructs an ML-DSA-87 key from an AKP JWK (RFC 9964). The
+// alg member is required for an AKP key and names its parameter set, so the
+// key is used only when alg is ML-DSA-87 and pub decodes to an ML-DSA-87
+// public key.
+//
+// Spec: §6.3.3 (Identity key minimum)
+func (k jwk) akpPublicKey() (any, error) {
+	if k.Alg != AlgMLDSA87 {
+		return nil, fmt.Errorf("unsupported AKP alg %q", k.Alg)
+	}
+	pub, err := base64.RawURLEncoding.DecodeString(k.Pub)
+	if err != nil {
+		return nil, fmt.Errorf("akp pub: %w", err)
+	}
+	if len(pub) != mldsa.MLDSA87PublicKeySize {
+		return nil, fmt.Errorf("akp pub is %d bytes, want %d", len(pub), mldsa.MLDSA87PublicKeySize)
+	}
+	// NewPublicKey accepts every encoding of the right length, because each
+	// packed coefficient of an ML-DSA public key is in range; the error is
+	// kept for a future library that checks more, and no test can reach it.
+	key, err := mldsa.NewPublicKey(mldsa.MLDSA87(), pub)
+	if err != nil {
+		return nil, fmt.Errorf("akp pub: %w", err)
+	}
+	return key, nil
 }
 
 func ecCurve(crv string) (elliptic.Curve, int, error) {

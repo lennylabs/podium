@@ -41,7 +41,7 @@ func deliveryServer(t *testing.T, signer sign.Provider) *httptest.Server {
 	return ts
 }
 
-// Spec: §4.7.10 — a loaded artifact carries a sha256 delivery_hash over its
+// Spec: §4.7.10 — a loaded artifact carries a sha384 delivery_hash over its
 // served record and a delivery_signature that verifies against the registry
 // key.
 func TestLoadArtifact_ServesASignedDeliveryHash(t *testing.T) {
@@ -50,7 +50,7 @@ func TestLoadArtifact_ServesASignedDeliveryHash(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GenerateKey: %v", err)
 	}
-	ts := deliveryServer(t, sign.RegistryManagedKey{PrivateKey: priv, PublicKey: pub})
+	ts := deliveryServer(t, sign.RegistryManagedKey{PrivateKey: sign.PrivateKey(priv), PublicKey: sign.PublicKey(pub)})
 	status, body := getBody(t, ts.URL+"/v1/load_artifact?id=team/plain")
 	if status != http.StatusOK {
 		t.Fatalf("status %d: %s", status, body)
@@ -59,10 +59,10 @@ func TestLoadArtifact_ServesASignedDeliveryHash(t *testing.T) {
 	if err := json.Unmarshal(body, &resp); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	if !strings.HasPrefix(resp.DeliveryHash, "sha256:") || len(resp.DeliveryHash) != len("sha256:")+64 {
-		t.Errorf("delivery_hash = %q, want sha256:<64 hex>", resp.DeliveryHash)
+	if !strings.HasPrefix(resp.DeliveryHash, "sha384:") || len(resp.DeliveryHash) != len("sha384:")+96 || resp.DeliveryRecord != version.DeliveryRecordV3 {
+		t.Errorf("delivery_hash = %q, delivery_record %d, want sha384:<96 hex> and 3", resp.DeliveryHash, resp.DeliveryRecord)
 	}
-	if err := (sign.RegistryManagedKey{PublicKey: pub}).Verify(context.Background(), resp.DeliveryHash, resp.DeliverySignature); err != nil {
+	if err := (sign.RegistryManagedKey{PublicKey: sign.PublicKey(pub)}).Verify(context.Background(), resp.DeliveryHash, resp.DeliverySignature); err != nil {
 		t.Errorf("delivery signature does not verify: %v", err)
 	}
 }
@@ -134,7 +134,7 @@ func TestLoadArtifact_ServesTheArtifactRevisionOnBothPaths(t *testing.T) {
 	if err != nil || version.FormatArtifactRevision(parsed) != single.ArtifactRevision {
 		t.Errorf("artifact_revision = %q, want the canonical §7.2.1 layout (%v)", single.ArtifactRevision, err)
 	}
-	if got, want := resp.Header.Get("ETag"), testharness.EntityTag(single.ContentHash, single.Layer, single.ArtifactRevision, version.DeliveryRecordV2); got != want {
+	if got, want := resp.Header.Get("ETag"), testharness.EntityTag(single.ContentHash, single.Layer, single.ArtifactRevision, version.DeliveryRecordV3); got != want {
 		t.Errorf("ETag = %q, want %q", got, want)
 	}
 	batch, err := http.Post(ts.URL+"/v1/artifacts:batchLoad", "application/json",

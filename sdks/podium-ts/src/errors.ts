@@ -79,7 +79,7 @@ export class ClientVersionUnsupported extends RegistryError {
 // version this release implements (§4.7.10), that version, and the highest
 // version a consumer reports as one it does not implement.
 export const CODE_RECORD_VERSION_UNSUPPORTED = "materialize.record_version_unsupported";
-export const RECORD_VERSION_IMPLEMENTED = 3;
+export const RECORD_VERSION_IMPLEMENTED = 4;
 export const RECORD_VERSION_MAX = 2147483647;
 
 // RecordVersionUnsupported is thrown when the registry serves a delivery

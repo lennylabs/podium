@@ -2,6 +2,7 @@ package filesystem
 
 import (
 	"crypto/sha256"
+	"crypto/sha512"
 	"fmt"
 	"io/fs"
 	"path"
@@ -43,13 +44,14 @@ func NewPackageRecord(id string, l Layer, hasArtifact, hasSkill bool, files map[
 		SkillMD:       files[manifest.SkillFile],
 		HasSkillMD:    hasSkill,
 	})
-	sums := fileSums(files)
-	digest := attest.PackageDigest(attest.NewPackage(res, sums))
+	sums, sums384 := fileSums(files)
+	pkg := attest.NewPackage(res, sums).WithSHA384(sums384)
+	digest, digest2 := attest.PackageDigest(pkg), attest.PackageDigest2(pkg)
 	pathErr := entryPathError(files)
 	if !res.Resolved {
 		rec := UnparseableRecord(id, l, res.FailedFile, res.Err)
-		rec.PackageDigest = digest
-		rec.FileSums = sums
+		rec.PackageDigest, rec.PackageDigest2 = digest, digest2
+		rec.FileSums, rec.FileSums384 = sums, sums384
 		rec.entryPathErr = pathErr
 		return rec
 	}
@@ -63,8 +65,10 @@ func NewPackageRecord(id string, l Layer, hasArtifact, hasSkill bool, files map[
 		VersionAssigned: isSkill && res.Artifact.Version == "",
 		AuthoredVersion: res.Artifact.Version,
 		PackageDigest:   digest,
+		PackageDigest2:  digest2,
 		Fields:          res.Fields,
 		FileSums:        sums,
+		FileSums384:     sums384,
 		entryPathErr:    pathErr,
 	}
 	if hasArtifact {
@@ -102,13 +106,15 @@ func entryPathError(files map[string][]byte) error {
 	return nil
 }
 
-// fileSums returns the SHA-256 digest of each file in files.
-func fileSums(files map[string][]byte) map[string]attest.Sum {
+// fileSums returns the SHA-256 and the SHA-384 digest of each file in files,
+// which the /1 and /2 forms of the package digest frame.
+func fileSums(files map[string][]byte) (map[string]attest.Sum, map[string]attest.Sum384) {
 	sums := make(map[string]attest.Sum, len(files))
+	sums384 := make(map[string]attest.Sum384, len(files))
 	for p, b := range files {
-		sums[p] = sha256.Sum256(b)
+		sums[p], sums384[p] = sha256.Sum256(b), sha512.Sum384(b)
 	}
-	return sums
+	return sums, sums384
 }
 
 // SubjectName returns the §4.7.6 subject name of the record: the canonical ID
@@ -126,7 +132,7 @@ func (r *ArtifactRecord) SubjectName() (string, error) {
 }
 
 // LayerSubjects returns one subject per record, its subject name and its
-// package digest, for the §4.7.6 layer digest. records is the walk of one
+// package digest in both forms, for the §4.7.6 layer digest. records is the walk of one
 // layer taken before any refusal, so a package that ingest refuses is listed.
 // A record with no subject name fails the list with an error that names the
 // package, because a layer that holds one has no layer digest.
@@ -139,7 +145,7 @@ func LayerSubjects(records []ArtifactRecord) ([]attest.Subject, error) {
 		if err != nil {
 			return nil, fmt.Errorf("filesystem: package %q: %w", records[i].ID, err)
 		}
-		subjects = append(subjects, attest.Subject{Name: name, Digest: records[i].PackageDigest})
+		subjects = append(subjects, attest.Subject{Name: name, Digest: records[i].PackageDigest, Digest2: records[i].PackageDigest2})
 	}
 	return subjects, nil
 }
@@ -155,9 +161,19 @@ func LayerSubjects(records []ArtifactRecord) ([]attest.Subject, error) {
 //
 // Spec: §4.5.1, §4.7.6
 func LayerFiles(fsys fs.FS) (map[string]attest.Sum, error) {
-	files := map[string]attest.Sum{}
+	files, _, err := layerFileSums(fsys)
+	return files, err
+}
+
+// layerFileSums returns the layer files of LayerFiles with the SHA-256 and
+// the SHA-384 digest of each, which the /1 and /2 forms of the layer digest
+// frame.
+//
+// Spec: §4.7.6 (SHA-384 forms)
+func layerFileSums(fsys fs.FS) (map[string]attest.Sum, map[string]attest.Sum384, error) {
+	files := layerSums{sums: map[string]attest.Sum{}, sums384: map[string]attest.Sum384{}}
 	if err := addLayerFile(fsys, LayerConfigFile, files); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	err := fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -175,14 +191,20 @@ func LayerFiles(fsys fs.FS) (map[string]attest.Sum, error) {
 		return addLayerFile(fsys, p, files)
 	})
 	if err != nil {
-		return nil, fmt.Errorf("filesystem: list layer files: %w", err)
+		return nil, nil, fmt.Errorf("filesystem: list layer files: %w", err)
 	}
-	return files, nil
+	return files.sums, files.sums384, nil
 }
 
-// addLayerFile records the digest of name in files when it resolves to a
+// layerSums collects the two digests of each layer file.
+type layerSums struct {
+	sums    map[string]attest.Sum
+	sums384 map[string]attest.Sum384
+}
+
+// addLayerFile records the digests of name in files when it resolves to a
 // regular file.
-func addLayerFile(fsys fs.FS, name string, files map[string]attest.Sum) error {
+func addLayerFile(fsys fs.FS, name string, files layerSums) error {
 	ok, err := regularFile(fsys, name)
 	if err != nil || !ok {
 		return err
@@ -191,7 +213,8 @@ func addLayerFile(fsys fs.FS, name string, files map[string]attest.Sum) error {
 	if err != nil {
 		return fmt.Errorf("filesystem: read layer file %s: %w", name, err)
 	}
-	files[path.Clean(name)] = sha256.Sum256(b)
+	files.sums[path.Clean(name)] = sha256.Sum256(b)
+	files.sums384[path.Clean(name)] = sha512.Sum384(b)
 	return nil
 }
 
@@ -205,11 +228,11 @@ func LayerDigestInput(records []ArtifactRecord, fsys fs.FS) (attest.Layer, error
 	if err != nil {
 		return attest.Layer{}, err
 	}
-	files, err := LayerFiles(fsys)
+	files, files384, err := layerFileSums(fsys)
 	if err != nil {
 		return attest.Layer{}, err
 	}
-	return attest.Layer{Subjects: subjects, Files: files}, nil
+	return attest.Layer{Subjects: subjects, Files: files, Files384: files384}, nil
 }
 
 // LayerContent walks the layer l with the filesystem-source walk and returns

@@ -19,13 +19,13 @@ func WithDeliverySigner(p sign.Provider) Option {
 }
 
 // deliveryRecordOf builds the §4.7.10 delivery record of an admitted load
-// result in the record version the request selected. Every value is the one
-// the response serves before the manifest-body channel moves the document out
-// of line, and each resource contributes the content hash its ref carries
-// rather than its body. A version 3 record also frames the serving layer, the
-// content digest, and each resource content digest, which admission computed
-// from the bytes it read, so composing the record reads nothing from object
-// storage beyond the admission check.
+// result in the record version the registry serves, 3 or 4. Every value is
+// the one the response serves before the manifest-body channel moves the
+// document out of line, and each resource contributes the content hash its
+// ref carries rather than its body. The record also frames the serving
+// layer, the content digest, and each resource content digest, which
+// admission computed from the bytes it read, so composing the record reads
+// nothing from object storage beyond the admission check.
 //
 // Spec: §4.7.10.
 func deliveryRecordOf(res *core.LoadArtifactResult, recordVersion int) version.DeliveryRecord {
@@ -43,31 +43,31 @@ func deliveryRecordOf(res *core.LoadArtifactResult, recordVersion int) version.D
 		SkillRaw:         string(res.SkillRaw),
 		Resources:        make(map[string]string, len(res.Resources)),
 	}
+	rec.ContentDigest = res.ContentDigest
+	rec.ResourceDigests = make(map[string]string, len(res.Resources))
 	for _, ref := range res.Resources {
 		rec.Resources[ref.Path] = ref.ContentHash
-	}
-	if recordVersion == version.DeliveryRecordV3 {
-		rec.ContentDigest = res.ContentDigest
-		rec.ResourceDigests = make(map[string]string, len(res.Resources))
-		for _, ref := range res.Resources {
-			rec.ResourceDigests[ref.Path] = res.ResourceDigests[ref.Path]
-		}
+		rec.ResourceDigests[ref.Path] = res.ResourceDigests[ref.Path]
 	}
 	return rec
 }
 
-// servedDigests returns the content digest and the resource content digests a
-// response that carries a record of recordVersion serves beside the record:
-// the admitted values for a version 3 record and none for a version 2 record,
-// which carries content_digest neither at the top level nor in a link object
-// or reference.
+// servedRecordVersion returns the record version this registry serves to
+// every request: version 4 when the delivery signer is an ML-DSA-87 key,
+// whose signature only a version 4 envelope carries, and version 3 otherwise,
+// a registry without a delivery signer included.
 //
-// Spec: §7.2 (Record fields), §7.6.2 (Delivery record)
-func servedDigests(res *core.LoadArtifactResult, recordVersion int) (string, map[string]string) {
-	if recordVersion != version.DeliveryRecordV3 {
-		return "", nil
-	}
-	return res.ContentDigest, res.ResourceDigests
+// Spec: §4.7.10 (Record version negotiation), §7.2 (Delivery record version)
+func (s *Server) servedRecordVersion() int {
+	return version.ServedRecordVersion(s.signsWithMLDSA87())
+}
+
+// signsWithMLDSA87 reports whether the delivery signer is an ML-DSA-87 key.
+// Only a provider that reports its signing algorithm can be one; a nil signer
+// and any other provider sign no version 4 envelope.
+func (s *Server) signsWithMLDSA87() bool {
+	k, ok := s.deliverySigner.(interface{ SigningAlgorithm() sign.Algorithm })
+	return ok && k.SigningAlgorithm() == sign.AlgorithmMLDSA87
 }
 
 // attestDelivery returns the delivery hash of res in the record version the

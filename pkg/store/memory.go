@@ -41,6 +41,10 @@ type Memory struct {
 	// is store-wide rather than per tenant, and mu guards it like every
 	// other map here.
 	migrations map[string]bool
+	// newAtOpen is always true: an in-memory store keeps nothing across
+	// restarts, so it is new at every start and its first floor record
+	// carries the §8.6 audit marker.
+	newAtOpen bool
 	// background holds the §13.1.3 run claims and deployment flags, under
 	// its own lock.
 	background backgroundState
@@ -87,6 +91,7 @@ func NewMemory() *Memory {
 		ingestClaims:  map[string]string{},
 		scim:          memSCIM{dirs: map[string]*memSCIMDir{}},
 		hooks:         newMemWebhooks(),
+		newAtOpen:     true,
 	}
 }
 

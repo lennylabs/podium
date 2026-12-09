@@ -603,16 +603,16 @@ func TestLoadConfig_IgnoresPresignTTL(t *testing.T) {
 // pkg/sign, which owns them.
 func TestLoadConfig_VerifierResolution(t *testing.T) {
 	type outcome struct {
-		code string                     // refusal code, or "" when loadConfig returns
-		id   string                     // resolved verifier ID, or "" for a nil verifier
-		keys func() []ed25519.PublicKey // expected registry-managed Trusted set, when set
-		msg  []string                   // strings the refusal names
-		not  []string                   // strings the refusal must not name
+		code string                  // refusal code, or "" when loadConfig returns
+		id   string                  // resolved verifier ID, or "" for a nil verifier
+		keys func() []sign.PublicKey // expected registry-managed Trusted set, when set
+		msg  []string                // strings the refusal names
+		not  []string                // strings the refusal must not name
 	}
 	var keyA ed25519.PublicKey
 	keyB := testVerifyKey(t)
-	decode := func(ks ...string) []ed25519.PublicKey {
-		out := make([]ed25519.PublicKey, len(ks))
+	decode := func(ks ...string) []sign.PublicKey {
+		out := make([]sign.PublicKey, len(ks))
 		for i, k := range ks {
 			b, _ := base64.StdEncoding.DecodeString(k)
 			out[i] = b
@@ -640,11 +640,11 @@ func TestLoadConfig_VerifierResolution(t *testing.T) {
 		{
 			name: "verify key set and decodes", policy: "always", provider: "registry-managed", keyFile: true,
 			env:  map[string]string{"PODIUM_SIGNATURE_VERIFY_KEY": keyB},
-			want: outcome{id: "registry-managed", keys: func() []ed25519.PublicKey { return decode(keyB) }},
+			want: outcome{id: "registry-managed", keys: func() []sign.PublicKey { return decode(keyB) }},
 		},
 		{
 			name: "key file resolves", policy: "always", provider: "registry-managed", keyFile: true,
-			want: outcome{id: "registry-managed", keys: func() []ed25519.PublicKey { return []ed25519.PublicKey{keyA} }},
+			want: outcome{id: "registry-managed", keys: func() []sign.PublicKey { return []sign.PublicKey{sign.PublicKey(keyA)} }},
 		},
 		{
 			name: "nothing resolves", policy: "always", provider: "registry-managed",

@@ -50,7 +50,7 @@ func writeRegistryKeyFile(t *testing.T) (ed25519.PrivateKey, ed25519.PublicKey) 
 // signWith returns a registry-managed envelope over hash under priv.
 func signWith(t *testing.T, priv ed25519.PrivateKey, hash string) string {
 	t.Helper()
-	env, err := sign.RegistryManagedKey{PrivateKey: priv}.Sign(context.Background(), hash)
+	env, err := sign.RegistryManagedKey{PrivateKey: sign.PrivateKey(priv)}.Sign(context.Background(), hash)
 	if err != nil {
 		t.Fatalf("sign: %v", err)
 	}
@@ -78,7 +78,7 @@ func loadArtifactStub(t *testing.T, contentHash, deliveryHash, deliverySignature
 			t.Errorf("path = %q, want /v1/load_artifact", r.URL.Path)
 		}
 		hits++
-		body := map[string]any{"id": r.URL.Query().Get("id"), "content_hash": contentHash}
+		body := map[string]any{"id": r.URL.Query().Get("id"), "content_hash": contentHash, "delivery_record": 3}
 		if deliveryHash != "" {
 			body["delivery_hash"] = deliveryHash
 		}
@@ -369,7 +369,7 @@ func TestSignVerifyCmd_MalformedVerifyKey(t *testing.T) {
 		}
 	}
 	sig := signContentHash(t, hash)
-	if err := (sign.RegistryManagedKey{PublicKey: pub}).Verify(context.Background(), hash, sig); err != nil {
+	if err := (sign.RegistryManagedKey{PublicKey: sign.PublicKey(pub)}).Verify(context.Background(), hash, sig); err != nil {
 		t.Errorf("the key file's public half does not verify the envelope sign produced: %v", err)
 	}
 }
@@ -473,7 +473,7 @@ func TestSignVerifyCmd_PublicOnlyKeyFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(t.TempDir(), "registry-signing.key")
-	if err := sign.WriteKeyFile(path, sign.KeyFile{Public: pub, Verify: []ed25519.PublicKey{retiredPub}}); err != nil {
+	if err := sign.WriteKeyFile(path, sign.KeyFile{Public: sign.PublicKey(pub), Verify: []sign.PublicKey{sign.PublicKey(retiredPub)}}); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PODIUM_SIGN_KEY_PATH", path)
@@ -504,7 +504,7 @@ func TestSignCmd_EnvelopeCarriesKeyID(t *testing.T) {
 	if err := json.Unmarshal([]byte(sig), &env); err != nil {
 		t.Fatalf("parse envelope: %v", err)
 	}
-	if want := sign.KeyIDFor(pub); env.KeyID != want {
+	if want := sign.PublicKey(pub).KeyID(); env.KeyID != want {
 		t.Errorf("envelope key_id = %q, want %q", env.KeyID, want)
 	}
 }
@@ -607,5 +607,76 @@ func TestVerifyCmd_ExplicitSignatureNeedsTheRegistryKeySet(t *testing.T) {
 	})
 	if code != 1 || !strings.Contains(stderr, "config.signature_provider_unavailable") || strings.Contains(stdout, "request binding: ok") {
 		t.Errorf("verifyCmd = %d, stdout %q, stderr %q; want 1 and config.signature_provider_unavailable before any binding", code, stdout, stderr)
+	}
+}
+
+// Spec: §4.7.9 — under an Ed25519 registry key, podium sign --content-hash
+// refuses a sha384: value with exit status 1, prints no envelope, and names
+// the remedies, because an Ed25519 signature over those 48 bytes is also a
+// version 3 delivery signature; a sha256: value still signs.
+func TestSignCmd_ContentHashSHA384UnderEd25519IsRefused(t *testing.T) {
+	writeRegistryKeyFile(t)
+	var code int
+	var stdout string
+	stderr := captureStderr(t, func() {
+		stdout = captureStdout(t, func() {
+			code = signCmd([]string{"--content-hash", "sha384:" + strings.Repeat("a", 96)})
+		})
+	})
+	if code != 1 || strings.TrimSpace(stdout) != "" {
+		t.Errorf("sign sha384: under Ed25519 = %d, stdout %q; want 1 and no envelope", code, stdout)
+	}
+	for _, want := range []string{"sha256:", "ml-dsa-87", "delivery signature"} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("refusal %q does not name %q", stderr, want)
+		}
+	}
+	if sig := signContentHash(t, "sha256:"+strings.Repeat("a", 64)); sig == "" {
+		t.Error("a sha256: value no longer signs under Ed25519")
+	}
+}
+
+// Spec: §4.7.9 — podium verify --content-hash still verifies an Ed25519
+// envelope over a sha384: value that an earlier release made, and warns that
+// it cannot be told apart from a delivery signature; a sha256: envelope
+// verifies without the warning.
+func TestVerifyCmd_ContentHashSHA384UnderEd25519Warns(t *testing.T) {
+	priv, _ := writeRegistryKeyFile(t)
+	value := "sha384:" + strings.Repeat("c", 96)
+	code, stderr := verifyContentHash(t, value, signWith(t, priv, value))
+	if code != 0 || !strings.Contains(stderr, "verify ok") || !strings.Contains(stderr, "warning:") {
+		t.Errorf("verify of an Ed25519 sha384: envelope = %d, stderr %q; want 0 with a warning", code, stderr)
+	}
+	short := "sha256:" + strings.Repeat("c", 64)
+	if code, stderr := verifyContentHash(t, short, signWith(t, priv, short)); code != 0 || strings.Contains(stderr, "warning:") {
+		t.Errorf("verify of a sha256: envelope = %d, stderr %q; want 0 without a warning", code, stderr)
+	}
+}
+
+// Spec: §4.7.9 — under an ML-DSA-87 registry key the --content-hash forms
+// sign and verify a value of either tag under the artifact context, with no
+// warning.
+func TestSignVerifyCmd_ContentHashUnderMLDSA87SignsEitherTag(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("PODIUM_SIGNATURE_VERIFY_KEY", "")
+	t.Setenv("PODIUM_SIGNATURE_PROVIDER", "")
+	seed, err := sign.GenerateKey(sign.AlgorithmMLDSA87)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "registry-signing.key")
+	if err := sign.WriteKeyFile(path, sign.KeyFile{Private: seed, Public: seed.Public()}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PODIUM_SIGN_KEY_PATH", path)
+	for _, value := range []string{"sha256:" + strings.Repeat("d", 64), "sha384:" + strings.Repeat("d", 96)} {
+		sig := signContentHash(t, value)
+		if code, stderr := verifyContentHash(t, value, sig); code != 0 || strings.Contains(stderr, "warning:") {
+			t.Errorf("%s: verify = %d, stderr %q; want 0 without a warning", value[:7], code, stderr)
+		}
+		artifact := sign.RegistryManagedKey{Trusted: []sign.PublicKey{seed.Public()}, Context: sign.ContextArtifact}
+		if err := artifact.Verify(context.Background(), value, sig); err != nil {
+			t.Errorf("%s: the envelope does not verify under the artifact context: %v", value[:7], err)
+		}
 	}
 }

@@ -112,7 +112,9 @@ func setupKind(t *testing.T) *liveEnv {
 	env.podium = filepath.Join(work, "podium")
 	mustRun(t, root, 10*time.Minute, "go", "build", "-o", env.podium, "./cmd/podium")
 	env.keyFile = filepath.Join(work, "registry-signing.key")
-	mustRun(t, work, time.Minute, env.podium, "admin", "signing-key", "generate", "--key-file", env.keyFile)
+	// The v0.4.0 image reads only Ed25519 key files, and generate now defaults
+	// to ML-DSA-87 (§13.12), so the key the old release starts on is Ed25519.
+	mustRun(t, work, time.Minute, env.podium, "admin", "signing-key", "generate", "--key-file", env.keyFile, "--algorithm", "ed25519")
 	raw, err := os.ReadFile(env.keyFile)
 	if err != nil {
 		t.Fatal(err)
@@ -716,7 +718,7 @@ func (k *cluster) dryRun(t *testing.T, values string) (log, notes, digest string
 }
 
 // planDigestLine matches the dry run's digest line.
-var planDigestLine = regexp.MustCompile(`(?m)^dry-run: plan digest (sha256:[0-9a-f]{64}) over (\d+) row\(s\)$`)
+var planDigestLine = regexp.MustCompile(`(?m)^dry-run: plan digest (sha384:[0-9a-f]{96}) over (\d+) row\(s\)$`)
 
 // dryRunRowClass matches a dry-run row line and captures its class token, so
 // a comparison reads the whole token wherever it sits on the line.

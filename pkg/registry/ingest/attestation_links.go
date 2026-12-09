@@ -178,9 +178,9 @@ func (p *linkPlan) links(rec *filesystem.ArtifactRecord, stored []store.Attestat
 		if p.evaluated == nil {
 			return nil, false
 		}
-		out = p.verifiedLinks(name, rec.PackageDigest, stored)
+		out = p.verifiedLinks(name, rec.PackageDigest, rec.PackageDigest2, stored)
 	case p.present:
-		out = p.unverifiedLinks(name, rec.PackageDigest)
+		out = p.unverifiedLinks(name, rec.PackageDigest, rec.PackageDigest2)
 	default:
 		return nil, false
 	}
@@ -194,7 +194,7 @@ func (p *linkPlan) links(rec *filesystem.ArtifactRecord, stored []store.Attestat
 // and an unverified link is kept while the limit leaves room.
 //
 // Spec: §4.7.11 (Verified links)
-func (p *linkPlan) verifiedLinks(name, digest string, stored []store.AttestationLink) []store.AttestationLink {
+func (p *linkPlan) verifiedLinks(name, digest, digest2 string, stored []store.AttestationLink) []store.AttestationLink {
 	byKey := map[store.LinkKey]store.AttestationLink{}
 	for _, l := range stored {
 		byKey[l.Key()] = l
@@ -204,7 +204,7 @@ func (p *linkPlan) verifiedLinks(name, digest string, stored []store.Attestation
 	for r := range p.cycle.layer.TrustRequirements {
 		var cs []linkCandidate
 		for _, b := range p.evaluated {
-			if v := b.accepted[r]; v != nil && lists(v, name, digest) {
+			if v := b.accepted[r]; v != nil && lists(v, name, digest, digest2) {
 				cs = append(cs, linkCandidate{bundle: b, v: v})
 			}
 		}
@@ -241,10 +241,10 @@ func (p *linkPlan) verifiedLinks(name, digest string, stored []store.Attestation
 // the keys of the latest attested times where they exceed the limit.
 //
 // Spec: §4.7.11 (Unverified links)
-func (p *linkPlan) unverifiedLinks(name, digest string) []store.AttestationLink {
+func (p *linkPlan) unverifiedLinks(name, digest, digest2 string) []store.AttestationLink {
 	var cs []linkCandidate
 	for _, c := range p.unverified {
-		if lists(c.v, name, digest) {
+		if lists(c.v, name, digest, digest2) {
 			cs = append(cs, c)
 		}
 	}

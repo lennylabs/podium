@@ -1263,7 +1263,9 @@ func TestStandaloneServer_MigrateToStandardWithTheSourceKey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the source key: %v", err)
 	}
-	if err := (sign.RegistryManagedKey{PublicKey: kf.Public}).Verify(context.Background(), served.DeliveryHash, served.DeliverySignature); err != nil {
+	// The source generated an ML-DSA-87 key, whose delivery signature carries
+	// the delivery context.
+	if err := (sign.RegistryManagedKey{PublicKey: kf.Public, Context: sign.ContextDelivery}).Verify(context.Background(), served.DeliveryHash, served.DeliverySignature); err != nil {
 		t.Fatalf("the target's delivery pair does not verify under the source key: %v\nlog:\n%s", err, target.log())
 	}
 }

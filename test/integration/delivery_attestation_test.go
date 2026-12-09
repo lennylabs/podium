@@ -101,7 +101,7 @@ func newDAFixture(t *testing.T) *daFixture {
 	reg := core.New(st, "default", nil).WithAdmission(nil, objects, objectstore.DefaultReadTimeout)
 	srv := server.New(reg,
 		server.WithObjectStore(objects, "placeholder", time.Hour),
-		server.WithDeliverySigner(sign.RegistryManagedKey{PrivateKey: priv, PublicKey: pub}),
+		server.WithDeliverySigner(sign.RegistryManagedKey{PrivateKey: sign.PrivateKey(priv), PublicKey: sign.PublicKey(pub)}),
 		server.WithIdentityResolver(func(r *http.Request) layer.Identity {
 			sub := r.Header.Get(daUserHeader)
 			return layer.Identity{Sub: sub, IsAuthenticated: sub != ""}
@@ -230,7 +230,7 @@ func batchRecord(t *testing.T, raw []byte) version.DeliveryRecord {
 func TestLoadArtifact_SingleAndBatchAgreeOnTheDeliveryHash(t *testing.T) {
 	t.Parallel()
 	f := newDAFixture(t)
-	verifier := sign.RegistryManagedKey{PublicKey: f.pub}
+	verifier := sign.RegistryManagedKey{PublicKey: sign.PublicKey(f.pub)}
 	synthesized, err := manifest.SynthesizedSkillDocument("1.0.0")
 	if err != nil {
 		t.Fatalf("SynthesizedSkillDocument: %v", err)
@@ -430,7 +430,7 @@ func (f *daFixture) syncAs(t *testing.T, user string, check *sign.DeliveryCheck)
 func TestServerSync_SignedAlwaysVerifies(t *testing.T) {
 	t.Parallel()
 	f := newDAFixture(t)
-	check := &sign.DeliveryCheck{Policy: sign.PolicyAlways, Verifier: sign.RegistryManagedKey{Trusted: []ed25519.PublicKey{f.pub}}}
+	check := &sign.DeliveryCheck{Policy: sign.PolicyAlways, Verifier: sign.RegistryManagedKey{Trusted: []sign.PublicKey{sign.PublicKey(f.pub)}}}
 	target, err := f.syncAs(t, "alice", check)
 	if err != nil {
 		t.Fatalf("signed sync: %v", err)
@@ -450,7 +450,7 @@ func TestServerSync_WrongKeyRefuses(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GenerateKey: %v", err)
 	}
-	check := &sign.DeliveryCheck{Policy: sign.PolicyAlways, Verifier: sign.RegistryManagedKey{Trusted: []ed25519.PublicKey{other}}}
+	check := &sign.DeliveryCheck{Policy: sign.PolicyAlways, Verifier: sign.RegistryManagedKey{Trusted: []sign.PublicKey{sign.PublicKey(other)}}}
 	target, err := f.syncAs(t, "alice", check)
 	if err == nil || !strings.Contains(err.Error(), "materialize.signature_invalid") {
 		t.Fatalf("wrong-key sync = %v, want materialize.signature_invalid", err)

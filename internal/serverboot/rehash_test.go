@@ -32,7 +32,7 @@ func testSigner(t *testing.T) sign.RegistryManagedKey {
 	if err != nil {
 		t.Fatalf("generate key: %v", err)
 	}
-	return sign.RegistryManagedKey{PrivateKey: priv, PublicKey: pub}
+	return sign.RegistryManagedKey{PrivateKey: sign.PrivateKey(priv), PublicKey: sign.PublicKey(pub)}
 }
 
 // rowSeed describes one stored row the test seeds at the digest the previous
@@ -49,6 +49,10 @@ type rowSeed struct {
 	// signWith mints the row's envelope over its seeded hash. Nil leaves
 	// the row unsigned.
 	signWith sign.Provider
+	// signDigest makes signWith sign the framed content digest of the
+	// row's bytes instead, the message of an ML-DSA-87 stored-row
+	// signature.
+	signDigest bool
 	// framed seeds the row at the framed digest instead of the
 	// pre-framing one.
 	framed bool
@@ -129,7 +133,11 @@ func seedRow(t *testing.T, st store.Store, objs objectstore.Provider, s rowSeed)
 		IngestedAt:  time.Now().UTC(),
 	}
 	if s.signWith != nil {
-		env, err := s.signWith.Sign(ctx, hash)
+		value := hash
+		if s.signDigest {
+			_, value = version.CanonicalDigests(s.fm, s.skill, bodies)
+		}
+		env, err := s.signWith.Sign(ctx, value)
 		if err != nil {
 			t.Fatalf("sign seed row: %v", err)
 		}
@@ -762,13 +770,24 @@ func (f failingSigner) Sign(ctx context.Context, contentHash string) (string, er
 	return f.inner.Sign(ctx, contentHash)
 }
 
+func (f failingSigner) SignStored(ctx context.Context, contentHash, contentDigest string) (string, error) {
+	if contentHash == f.failFor {
+		return "", errors.New("key unavailable")
+	}
+	return f.inner.SignStored(ctx, contentHash, contentDigest)
+}
+
 func (f failingSigner) Verify(ctx context.Context, contentHash, signature string) error {
 	return f.inner.Verify(ctx, contentHash, signature)
 }
 
-func (f failingSigner) VerifiedKeyID(ctx context.Context, contentHash, signature string) (string, error) {
-	return f.inner.VerifiedKeyID(ctx, contentHash, signature)
+func (f failingSigner) VerifiedStoredKeyID(ctx context.Context, contentHash, contentDigest, signature string) (string, error) {
+	return f.inner.VerifiedStoredKeyID(ctx, contentHash, contentDigest, signature)
 }
+
+func (f failingSigner) HasAlgorithm(alg sign.Algorithm) bool { return f.inner.HasAlgorithm(alg) }
+
+func (f failingSigner) SigningAlgorithm() sign.Algorithm { return f.inner.SigningAlgorithm() }
 
 func (f failingSigner) CurrentKeyID() string { return f.inner.CurrentKeyID() }
 
@@ -1439,7 +1458,7 @@ func rotatedSigner(t *testing.T) (current, retired sign.RegistryManagedKey) {
 	t.Helper()
 	retired = testSigner(t)
 	current = testSigner(t)
-	current.Trusted = []ed25519.PublicKey{retired.PublicKey}
+	current.Trusted = []sign.PublicKey{retired.PublicKey}
 	return current, retired
 }
 
@@ -1702,7 +1721,7 @@ func TestRehashStoredHashes_ComparesTheReviewedPlan(t *testing.T) {
 	}
 
 	d, st := newDeps()
-	d.ReviewedPlan = "sha256:" + strings.Repeat("0", 64)
+	d.ReviewedPlan = "sha384:" + strings.Repeat("0", 96)
 	if _, _, err := rehashStoredHashes(context.Background(), d, false); !errors.Is(err, ErrSignStoredRowsPlanChanged) {
 		t.Fatalf("mismatched digest: err = %v, want ErrSignStoredRowsPlanChanged", err)
 	}

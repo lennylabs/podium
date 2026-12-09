@@ -18,6 +18,9 @@ import (
 type SQLite struct {
 	db *sql.DB
 	keyFaultHook
+	// newAtOpen records that the database held no manifest row and no
+	// data-migration record when it was opened (§8.6).
+	newAtOpen bool
 }
 
 // OpenSQLite opens (or creates) the SQLite database at path. Use
@@ -61,7 +64,15 @@ func OpenSQLite(path string) (*SQLite, error) {
 		_ = db.Close()
 		return nil, err
 	}
-	s := &SQLite{db: db}
+	// Spec: §8.6 (Audit schema version) — newness is read before the schema
+	// setup and before any record is written, so the first floor record can
+	// carry the audit marker.
+	newAtOpen, err := sqliteNewAtOpen(db)
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	s := &SQLite{db: db, newAtOpen: newAtOpen}
 	if err := s.applySchema(); err != nil {
 		_ = db.Close()
 		return nil, err

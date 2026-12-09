@@ -12,7 +12,7 @@ The terms below are general to signing and attestation and name no Podium settin
 
 ## Digest
 
-A digest is a short fixed-length value computed from some bytes by a hash function. Podium writes most digests with SHA-256, as `sha256:` followed by 64 hexadecimal digits, and writes the content digests and the delivery hash of a version 3 delivery record with SHA-384, as `sha384:` followed by 96 hexadecimal digits:
+A digest is a short fixed-length value computed from some bytes by a hash function. Podium writes most digests with SHA-256, as `sha256:` followed by 64 hexadecimal digits, and writes the content digests and the delivery hash of a version 3 delivery record with SHA-384, as `sha384:` followed by 96 hexadecimal digits. The package and layer digests that attestations list have both forms, and a statement that `podium attest` writes carries both:
 
 ```text
 sha256:9f2c4b0e…e1

@@ -30,9 +30,9 @@ type callerRequest struct {
 	caller, method, ifNoneMatch string
 }
 
-// callerStub is a registry before 0.8.0 whose answer depends on the caller:
-// it serves each JWT subject the version 2 record and the members of that
-// subject's view, under an entity tag that covers those members, as the
+// callerStub is a registry whose answer depends on the caller: it serves
+// each JWT subject the version 3 record of that subject's serving layer and
+// the members of that subject's view, under an entity tag that covers those members, as the
 // registry's tag covers `overrides` and the layer (§7.2 Response caching).
 // A conditional GET that sends the caller's current tag is answered 304.
 type callerStub struct {
@@ -75,7 +75,12 @@ func (c *callerStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	_, _ = w.Write([]byte(servedJSON(c.t, sealDelivery(v.rec), v.members)))
+	// Spec: §4.7.10 — the record frames the serving layer of the view.
+	rec := v.rec
+	if l, ok := v.members["layer"].(string); ok {
+		rec.Layer = l
+	}
+	_, _ = w.Write([]byte(servedJSON(c.t, sealDelivery(rec), v.members)))
 }
 
 // since returns the requests after the first n.
@@ -257,45 +262,6 @@ func TestCache_PerCallerMembers(t *testing.T) {
 			wantCallerMembers(t, caller+" 304", out, views[caller].members)
 			if len(reqs) != 1 || reqs[0].ifNoneMatch != b.stub.tag(views[caller]) {
 				t.Errorf("%s past the TTL: requests %+v, want one GET with its own tag %s", caller, reqs, b.stub.tag(views[caller]))
-			}
-		}
-	})
-
-	// Two copies with one content hash share the reserved version 2
-	// delivery directory. Once bob's load replaced the record there, the
-	// entry of alice's reference confirms another record, so alice's lookup
-	// is a miss: a fetch with no validator, or the cache-miss error offline.
-	t.Run("replaced record", func(t *testing.T) {
-		t.Parallel()
-		later := sharedRecord(200)
-		b := newCallerBridge(t, map[string]callerView{
-			"alice": {shared, map[string]any{"layer": "alice-personal"}},
-			"bob":   {later, map[string]any{"layer": "team-finance"}},
-		})
-		b.load(t, "alice", "always-revalidate", args)
-		for _, step := range []struct {
-			name, mode string
-			expire     bool
-		}{
-			{"revalidation match", "always-revalidate", false},
-			{"expired entry", "always-revalidate", true},
-			{"offline-first", "offline-first", false},
-			{"offline-only", "offline-only", false},
-		} {
-			if out, _ := b.load(t, "bob", "always-revalidate", args); out["error"] != nil {
-				t.Fatalf("%s: bob's load: %v", step.name, out)
-			}
-			if step.expire {
-				expireEntries(t, b.s.resolutions, false)
-			}
-			out, reqs := b.load(t, "alice", step.mode, args)
-			if step.mode == "offline-only" {
-				wantRefused(t, out, "network.offline_cache_miss")
-				continue
-			}
-			wantCallerMembers(t, step.name, out, map[string]any{"layer": "alice-personal"})
-			if h, u, c := countRequests(reqs); h != 0 || u != 1 || c != 0 {
-				t.Errorf("%s: %d HEAD, %d unconditional, %d conditional GET; want one GET with no validator", step.name, h, u, c)
 			}
 		}
 	})
@@ -642,8 +608,11 @@ func TestCache_PartialRecordIsRefetched(t *testing.T) {
 	if out, _ := b.load(t, "alice", "always-revalidate", args); out["error"] != nil {
 		t.Fatalf("fresh load: %v", out)
 	}
+	served := rec
+	served.Layer = "alice-personal"
+	served = sealDelivery(served)
 	for _, mode := range []string{"offline-first", "always-revalidate"} {
-		if err := os.Remove(filepath.Join(deliveryDir(b.dir, sealDelivery(rec)), "sensitivity")); err != nil {
+		if err := os.Remove(filepath.Join(deliveryDir(b.dir, served), "sensitivity")); err != nil {
 			t.Fatal(err)
 		}
 		out, reqs := b.load(t, "alice", mode, args)

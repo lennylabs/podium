@@ -277,7 +277,7 @@ func adminEraseCmd(args []string) int {
 		}
 		// The offline form reads only --audit-path, never
 		// PODIUM_AUDIT_LOG_PATH, so its stream has no network destination.
-		stream, err := audit.OpenFile(*auditPath, audit.OpenOptions{})
+		stream, err := openOfflineAuditFile(*auditPath)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "open audit log: %v\n", err)
 			return 1
@@ -311,6 +311,21 @@ func adminEraseCmd(args []string) int {
 	return 0
 }
 
+// openOfflineAuditFile opens the file at path for an offline §8.4 or §8.5
+// rewrite. The rewrite re-chains under the higher of the file's highest
+// version and the process's version, which is 2 under PODIUM_AUDIT_SCHEMA=2
+// or the cnsa2 profile and 1 otherwise, so an operator runs the offline forms with the
+// registry's own settings. A setting other than 2 or no value is refused.
+//
+// Spec: §8.6 (Audit schema version), §13.12
+func openOfflineAuditFile(path string) (*audit.Stream, error) {
+	version, err := audit.ProcessSchema(os.Getenv(audit.SchemaEnv), cliCryptoSettings().CNSA2())
+	if err != nil {
+		return nil, err
+	}
+	return audit.OpenFile(path, audit.OpenOptions{SchemaVersion: version})
+}
+
 func adminRetentionCmd(args []string) int {
 	fs := flag.NewFlagSet("admin retention", flag.ContinueOnError)
 	setUsage(fs, "Apply audit retention policies to the local audit log.")
@@ -330,7 +345,7 @@ func adminRetentionCmd(args []string) int {
 		fmt.Fprintf(os.Stderr, "parse --policy: %v\n", err)
 		return 2
 	}
-	stream, err := audit.OpenFile(*auditPath, audit.OpenOptions{})
+	stream, err := openOfflineAuditFile(*auditPath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "open audit log: %v\n", err)
 		return 1

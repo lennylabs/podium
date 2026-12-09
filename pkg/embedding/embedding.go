@@ -16,6 +16,9 @@ import (
 	"fmt"
 	"net/http"
 	"time"
+
+	"github.com/lennylabs/podium/pkg/cryptoprofile"
+	"github.com/lennylabs/podium/pkg/outbound"
 )
 
 // Errors returned by Provider implementations.
@@ -48,10 +51,13 @@ type Provider interface {
 	Embed(ctx context.Context, texts []string) ([][]float32, error)
 }
 
-// httpClient is the package-internal default HTTP client. Tests
-// override per-provider via the explicit Client field on each
+// httpClient returns the package-internal default HTTP client, the
+// embedding surface's client of the process's outbound policy (§13.12).
+// Tests override per-provider via the explicit Client field on each
 // concrete struct.
-var httpClient = &http.Client{Timeout: 30 * time.Second}
+func httpClient() *http.Client {
+	return outbound.Default().Client(cryptoprofile.Embedding, outbound.WithTimeout(30*time.Second))
+}
 
 // classify maps an HTTP status code to one of the package-level
 // error sentinels so consumers can distinguish failure modes

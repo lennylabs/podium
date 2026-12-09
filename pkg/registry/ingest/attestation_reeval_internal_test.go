@@ -2,10 +2,15 @@ package ingest
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/lennylabs/podium/internal/clock"
+	"github.com/lennylabs/podium/pkg/sign"
 	"github.com/lennylabs/podium/pkg/store"
 )
 
@@ -47,5 +52,51 @@ func TestReevaluation_RemainingLinkReadFailsClosed(t *testing.T) {
 	w, err := r.writes(ctx, []store.AttestationLink{lost, kept}, []store.AttestationLink{lost}, checks)
 	if err != nil || len(w.Versions) != 1 || w.Versions[0].Outcome == nil || *w.Versions[0].Outcome.Failure.Requirement != 0 {
 		t.Fatalf("writes = %+v, %v", w, err)
+	}
+}
+
+// Spec: §4.7.11 (Policy key) — the timestamp option joins the policy key
+// only when it is required: a policy whose instance sets optional keeps the
+// key of a document with no option member, which a release without the
+// option computes, and required gives another key.
+func TestPolicyKey_TimestampOption(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := store.NewMemory()
+	lc := store.LayerConfig{TrustRequirements: []store.TrustRequirement{{Signers: []store.TrustSigner{{Issuer: "i", Identity: "a@acme.com", Instance: "acme"}}}}}
+	if err := st.PutLayerConfig(ctx, store.LayerConfig{TenantID: "t", ID: "l", SourceType: "local", LocalPath: "/x"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.ReplaceRootRecord(ctx, nil, store.RootRecord{Instance: "acme", RootDigest: "sha256:root", RootTime: time.Unix(1, 0)}); err != nil {
+		t.Fatal(err)
+	}
+	key := func(required bool) string {
+		cfg := &AttestationConfig{Instances: map[string]sign.AttestationInstance{"acme": {Name: "acme", TransparencyLog: true, TimestampRequired: required}}}
+		p, err := cfg.policyState(ctx, st, lc, "require")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p.key
+	}
+	// The instance member as a release without the option writes it.
+	type legacyInstance struct {
+		Name                    string `json:"name"`
+		TransparencyLog         bool   `json:"transparency_log"`
+		CertificateTransparency bool   `json:"certificate_transparency"`
+		RootDigest              string `json:"root_digest"`
+	}
+	legacy, err := json.Marshal(struct {
+		Requirements []store.TrustRequirement `json:"trust_requirements"`
+		Instances    []legacyInstance         `json:"instances"`
+	}{lc.TrustRequirements, []legacyInstance{{Name: "acme", TransparencyLog: true, RootDigest: "sha256:root"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(legacy)
+	if got, want := key(false), "sha256:"+hex.EncodeToString(sum[:]); got != want {
+		t.Fatalf("optional key %s, want the key without the option %s", got, want)
+	}
+	if key(true) == key(false) {
+		t.Fatal("required leaves the policy key unchanged")
 	}
 }

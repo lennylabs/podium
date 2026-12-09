@@ -1,7 +1,10 @@
 package sigstoreharness
 
 import (
+	"crypto"
 	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
@@ -118,9 +121,15 @@ type bundleConfig struct {
 	// signingKey, when set, signs the envelope in place of a fresh leaf
 	// key; keyID is the envelope signature's keyid and hint the public key
 	// hint of a bundle without a certificate (keysigned.go).
-	signingKey *ecdsa.PrivateKey
+	signingKey crypto.Signer
 	keyID      string
 	hint       string
+	// signHash overrides the digest an ECDSA signing key signs under, and
+	// signContext the context of an ML-DSA signing key (keysigned.go).
+	signHash    crypto.Hash
+	signContext string
+	// rawSig writes an ECDSA signature as r||s (keysigned.go).
+	rawSig bool
 	// mediaTypeKey, when set, is the member name the media type is
 	// written under in place of mediaType.
 	mediaTypeKey string
@@ -228,18 +237,29 @@ func (h *Harness) DSSEBundle(payload []byte, opts ...BundleOpt) []byte {
 func (h *Harness) buildBundle(payload []byte, cfg bundleConfig) ([]byte, error) {
 	key := cfg.signingKey
 	if key == nil {
+		ec, err := newECKey()
+		if err != nil {
+			return nil, err
+		}
+		key = ec
+	}
+	// A key-signed bundle carries no leaf, so a signing key of an algorithm
+	// no leaf takes, such as ML-DSA-87, issues none.
+	var leafDER []byte
+	if ec, ok := key.(*ecdsa.PrivateKey); ok {
 		var err error
-		if key, err = newECKey(); err != nil {
+		if leafDER, err = h.issueLeafDER(cfg.leaf, ec, cfg.sct); err != nil {
 			return nil, err
 		}
 	}
-	leafDER, err := h.issueLeafDER(cfg.leaf, key, cfg.sct)
+	sig, err := signPAE(key, cfg.payloadType, payload, cfg.signHash, cfg.signContext)
 	if err != nil {
 		return nil, err
 	}
-	sig, err := signPAE(key, cfg.payloadType, payload)
-	if err != nil {
-		return nil, err
+	if ec, ok := key.(*ecdsa.PrivateKey); ok && cfg.rawSig {
+		if sig, err = rawECDSASignature(sig, ec.Curve); err != nil {
+			return nil, err
+		}
 	}
 	if cfg.flipSig {
 		sig[len(sig)-1] ^= 0x01
@@ -344,14 +364,36 @@ func marshalBundle(b bundleJSON, hint, mediaTypeKey string) ([]byte, error) {
 	return json.MarshalIndent(doc, "", "  ")
 }
 
-// signPAE signs the DSSE pre-authentication encoding of payload.
-func signPAE(key *ecdsa.PrivateKey, payloadType string, payload []byte) ([]byte, error) {
-	digest := sha256.Sum256(PAE(payloadType, payload))
-	sig, err := ecdsa.SignASN1(rand.Reader, key, digest[:])
-	if err != nil {
-		return nil, fmt.Errorf("sign envelope: %w", err)
+// signPAE signs the DSSE pre-authentication encoding of payload under the
+// §4.7.11 signature rule of key's algorithm: ECDSA over the SHA-256 digest
+// under a P-256 key and over the SHA-384 digest under a P-384 key, unless
+// hash overrides the digest, and pure ML-DSA under context, which is empty
+// for a valid signature.
+func signPAE(key crypto.Signer, payloadType string, payload []byte, hash crypto.Hash, context string) ([]byte, error) {
+	msg := PAE(payloadType, payload)
+	switch k := key.(type) {
+	case *ecdsa.PrivateKey:
+		if hash == 0 {
+			hash = crypto.SHA256
+			if k.Curve == elliptic.P384() {
+				hash = crypto.SHA384
+			}
+		}
+		h := hash.New()
+		h.Write(msg)
+		sig, err := ecdsa.SignASN1(rand.Reader, k, h.Sum(nil))
+		if err != nil {
+			return nil, fmt.Errorf("sign envelope: %w", err)
+		}
+		return sig, nil
+	case *mldsa.PrivateKey:
+		sig, err := k.Sign(rand.Reader, msg, &mldsa.Options{Context: context})
+		if err != nil {
+			return nil, fmt.Errorf("sign envelope: %w", err)
+		}
+		return sig, nil
 	}
-	return sig, nil
+	return nil, fmt.Errorf("sign envelope: unsupported key %T", key)
 }
 
 // PAE is the DSSE version 1 pre-authentication encoding.
@@ -364,6 +406,8 @@ func PAE(payloadType string, payload []byte) []byte {
 type Subject struct {
 	Name   string
 	SHA256 string
+	// SHA384 is the subject's sha384 member, written only when non-empty.
+	SHA384 string
 }
 
 // statementJSON is an in-toto Statement v1.
@@ -385,7 +429,11 @@ func Statement(t testing.TB, predicateType string, subjects ...Subject) []byte {
 	t.Helper()
 	st := statementJSON{Type: "https://in-toto.io/Statement/v1", PredicateType: predicateType}
 	for _, s := range subjects {
-		st.Subject = append(st.Subject, subjectJSON{Name: s.Name, Digest: map[string]string{"sha256": s.SHA256}})
+		digest := map[string]string{"sha256": s.SHA256}
+		if s.SHA384 != "" {
+			digest["sha384"] = s.SHA384
+		}
+		st.Subject = append(st.Subject, subjectJSON{Name: s.Name, Digest: digest})
 	}
 	out, err := json.Marshal(st)
 	must(t, err)

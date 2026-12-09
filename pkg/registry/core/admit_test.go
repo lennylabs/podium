@@ -36,7 +36,7 @@ func admKey(t *testing.T) sign.RegistryManagedKey {
 	if err != nil {
 		t.Fatalf("GenerateKey: %v", err)
 	}
-	return sign.RegistryManagedKey{PrivateKey: priv}
+	return sign.RegistryManagedKey{PrivateKey: sign.PrivateKey(priv)}
 }
 
 // admFixture is one isolated store and object store with the registry's key
@@ -192,7 +192,7 @@ func TestAdmit_RefusesAndAdmitsStoredRows(t *testing.T) {
 				"ops/x/notes.txt":    &fstest.MapFile{Data: []byte("notes")},
 			},
 			ResourcePut: f.objects.Put,
-			Signer:      f.key.Sign,
+			Signer:      f.key.SignStored,
 		}); err != nil {
 			t.Fatalf("Ingest: %v", err)
 		}

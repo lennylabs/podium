@@ -69,8 +69,6 @@ def test_delivery_hash_pinned_digests():
     assert _delivery.delivery_hash(record) == (
         "sha384:e51eae57f0df7fc72f31e40ae52a7a63de81c705cbaf96d43885a15aab596b7bfaf34e2d647274da54a9061b7bcefab6"
     )
-    record["record_version"] = _delivery.RECORD_V2
-    assert _delivery.delivery_hash(record) == "sha256:15123656698d8ee1362a0e09ba521eb37bf4bb5dc7fcde3deb887e8c24c5c26f"
 
 
 # Spec: §4.7.10 — step 6 compares both digests and skips an empty one.
@@ -154,16 +152,18 @@ def test_version3_batch_checks_the_reference_digests(stub_server, tmp_path):
     assert (tmp_path / "ok" / "acme" / "a" / "big.bin").read_bytes() == b"BIG"
 
 
-# Spec: §4.7.10 step 2 — a version 2 body ignores content_digest members,
-# a mistyped one included, and its hash stays sha256:.
-def test_version2_body_ignores_content_digest_members(stub_server):
+# Spec: §4.7.10 step 2, §6.10 — a version 2 body, which carries no
+# delivery_record, is refused with materialize.request_mismatch before its
+# content_digest members, a mistyped one included, are read.
+# Matrix: §6.10 (materialize.request_mismatch)
+def test_version2_body_is_refused_whatever_its_content_digest_members(stub_server):
     body = _v3("acme/v2")
-    del body["delivery_record"], body["layer"]
+    body["delivery_record"] = None
     sealed = served(body)
     sealed["content_digest"] = 5
-    assert sealed["delivery_hash"].startswith("sha256:")
     stub_server.next_response = sealed
-    assert _client(stub_server).load_artifact("acme/v2").delivery_hash == sealed["delivery_hash"]
+    err = _raises("materialize.request_mismatch", lambda: _client(stub_server).load_artifact("acme/v2"))
+    assert err.details == {"constraint": "delivery_record", "served": 2, "required": 3}
 
 
 # Spec: §4.7.9 — the verifier refuses every signed value other than sha256:
@@ -201,14 +201,32 @@ def test_version3_manifest_document_failing_its_content_digest_is_refused(stub_s
     assert "manifest_body_url document: content digest" in err.message
 
 
-# Spec: §4.7.10 step 2 — a version 2 manifest_body_url link's content_digest
-# lies outside the record, so a bogus one is ignored and the load verifies.
-def test_version2_manifest_link_ignores_a_bogus_content_digest(stub_server, object_server):
-    doc = b"---\nname: big\n---\nBig body.\n"
-    body = _v3("acme/v2")
-    del body["delivery_record"], body["layer"], body["content_digest"]
-    stub_server.next_response = _manifest_link_body(
-        object_server, doc, body, content_hash=digest(doc), content_digest=digest384(b"other")
-    )
-    art = _client(stub_server).load_artifact("acme/v2")
-    assert (art.frontmatter, art.manifest_body) == (doc.decode(), "Big body.\n")
+# Spec: §4.7.11 (Request binding) — a single load and a batch entry at a
+# sha384: pin are bound to the served content digest of a version 3 record,
+# in either case of the pin's digits; another digest is refused with the
+# constraint content_digest, and a version 2 record with delivery_record.
+def test_sha384_pin_binds_the_served_content_digest(stub_server):
+    body = _v3("acme/pinned")
+    pin = body["content_digest"]
+    upper = "sha384:" + pin[len("sha384:") :].upper()
+    stub_server.next_response = served(body)
+    assert _client(stub_server).load_artifact("acme/pinned", version=upper).version == "1.0.0"
+
+    other = "sha384:" + "e" * 96
+    stub_server.next_response = served(body)
+    err = _raises("materialize.request_mismatch", lambda: _client(stub_server).load_artifact("acme/pinned", version=other))
+    assert err.details["constraint"] == "content_digest"
+
+    v2 = {k: v for k, v in body.items() if k not in ("layer", "content_digest")}
+    v2["delivery_record"] = None
+    stub_server.next_response = served(v2)
+    err = _raises("materialize.request_mismatch", lambda: _client(stub_server).load_artifact("acme/pinned", version=pin))
+    assert err.details["constraint"] == "delivery_record"
+
+    entry = served(_v3("acme/pinned", status="ok", resources=[]))
+    stub_server.next_response = [entry]
+    out = _client(stub_server).load_artifacts(["acme/pinned"], version_pins={"acme/pinned": other})
+    assert out[0].status == "error" and out[0].error.details["constraint"] == "content_digest"
+    stub_server.next_response = [entry]
+    out = _client(stub_server).load_artifacts(["acme/pinned"], version_pins={"acme/pinned": upper})
+    assert out[0].status == "ok"

@@ -50,7 +50,7 @@ scoop install podium
 podium version
 ```
 
-**Direct binary download:** download `podium-<os>-<arch>`, or the `.tar.gz` or `.zip` bundle that includes every binary, from the [latest release](https://github.com/lennylabs/podium/releases/latest).
+**Direct binary download:** download `podium-<os>-<arch>`, or the `.tar.gz` or `.zip` bundle that includes every binary, from the [latest release](https://github.com/lennylabs/podium/releases/latest). [Verifying a release](../deployment/operations/verifying-releases) gives the commands that check a download against the release's signed `SHA384SUMS` file.
 
 **From source** (Go 1.27.4+ required):
 
@@ -268,8 +268,10 @@ change. A saved edit to `SKILL.md`, or to an `ARTIFACT.md` overlay, lands in
   `load_domain`, `search_domains`, and `search_artifacts` and loads one with
   `load_artifact`, requires a server. So does a single audit log for a team.
   Start a single-node server on the same directory with
-  `podium serve --standalone --layer-path ~/podium-artifacts/`. See
-  [Single node](../deployment/modes/single-node) and
+  `podium serve --standalone --layer-path ~/podium-artifacts/`. The server
+  generates an ML-DSA-87 signing key, which a language SDK on the same
+  machine verifies on Node 24.15.0 or later or on `cryptography` 48 or later.
+  See [Single node](../deployment/modes/single-node) and
   [Browsing the catalog](../consuming/browsing-the-catalog).
 
 ---

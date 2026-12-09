@@ -23,7 +23,7 @@ func tagTestKey(t *testing.T) sign.RegistryManagedKey {
 	if err != nil {
 		t.Fatalf("GenerateKey: %v", err)
 	}
-	return sign.RegistryManagedKey{PrivateKey: priv}
+	return sign.RegistryManagedKey{PrivateKey: sign.PrivateKey(priv)}
 }
 
 // rawEnvelope signs msg directly with the key and returns the §4.7.9 envelope,
@@ -32,8 +32,8 @@ func tagTestKey(t *testing.T) sign.RegistryManagedKey {
 func rawEnvelope(t *testing.T, k sign.RegistryManagedKey, msg []byte) string {
 	t.Helper()
 	b, err := json.Marshal(map[string]string{
-		"key_id":    sign.KeyIDFor(k.PrivateKey.Public().(ed25519.PublicKey)),
-		"signature": base64.StdEncoding.EncodeToString(ed25519.Sign(k.PrivateKey, msg)),
+		"key_id":    k.PrivateKey.Public().KeyID(),
+		"signature": base64.StdEncoding.EncodeToString(ed25519.Sign(ed25519.PrivateKey(k.PrivateKey), msg)),
 	})
 	if err != nil {
 		t.Fatal(err)

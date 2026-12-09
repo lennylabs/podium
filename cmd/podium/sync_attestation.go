@@ -146,6 +146,11 @@ func loadSyncAttestation(in syncAttestationInputs) (*sync.Attestation, error) {
 	if att.Policy, err = attest.NewPolicy(b.sources...); err != nil {
 		return nil, err
 	}
+	// Spec: §4.7.11 (Cryptography profile) — under cnsa2 a signer that a
+	// policy file names and the profile refuses refuses the invocation.
+	if err := att.Policy.ProfileViolations(cliCryptoSettings()).Err(); err != nil {
+		return nil, err
+	}
 	if att.Policy.AboveNone() && settings.rootFile != "" {
 		// A root file the environment names refuses the invocation when it
 		// cannot be read, whether or not a rule names public-good.
@@ -503,7 +508,6 @@ func sameFile(a, b string) bool {
 type targetChecks struct {
 	delivery    sync.DeliveryCheckFunc
 	attestation sync.AttestationFunc
-	layers      sync.LayerVerificationFunc
 }
 
 // reportAttestationNotes writes the §4.7.11 warnings of a run and the

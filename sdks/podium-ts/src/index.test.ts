@@ -416,6 +416,7 @@ describe("Client", () => {
       manifest_body: "",
       frontmatter: "",
       manifest_body_url: { content_hash: "sha256:abc" },
+      delivery_record: 3,
       delivery_hash: "sha256:abc",
     });
     const c = new Client({ registry: "http://reg", fetcher });
@@ -505,7 +506,7 @@ describe("Client", () => {
       sessionID: "s",
       harness: "claude-code",
     } as unknown as { sessionID: string });
-    expect(JSON.parse(body)).toEqual({ ids: ["a", "b"], session_id: "s", delivery_record: 3 });
+    expect(JSON.parse(body)).toEqual({ ids: ["a", "b"], session_id: "s", delivery_record: 4 });
     expect(out.length).toBe(2);
     expect(out[0].status).toBe("ok");
     expect(out[1].status).toBe("error");

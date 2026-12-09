@@ -28,6 +28,7 @@ import (
 	"github.com/lennylabs/podium/internal/testharness"
 	"github.com/lennylabs/podium/internal/testharness/cmdharness"
 	"github.com/lennylabs/podium/pkg/layer"
+	"github.com/lennylabs/podium/pkg/sign"
 )
 
 // cliResult captures one subprocess invocation.
@@ -519,6 +520,30 @@ func startServerUnsigned(t testing.TB, registry string) *serverProc {
 		args = append(args, "--layer-path", registry)
 	}
 	return startServerArgs(t, []string{"HOME=" + t.TempDir(), "PODIUM_SIGN=none"}, args...)
+}
+
+// writeEd25519StandaloneKey writes an Ed25519 registry key file at the
+// standalone default path under home, ~/.podium/standalone/registry-signing.key,
+// and returns that path. A registry that starts on home signs under it and
+// serves record version 3. A case about record version 3 or 2, or about a
+// consumer that cannot verify ML-DSA-87, writes it before the first start,
+// because a registry otherwise generates an ML-DSA-87 key and serves version 4
+// (§13.12, §4.7.10). It is what `podium admin signing-key generate --algorithm
+// ed25519` writes.
+func writeEd25519StandaloneKey(t testing.TB, home string) string {
+	t.Helper()
+	path := filepath.Join(home, ".podium", "standalone", "registry-signing.key")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	priv, err := sign.GenerateKey(sign.AlgorithmEd25519)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sign.WriteKeyFile(path, sign.KeyFile{Private: priv, Public: priv.Public()}); err != nil {
+		t.Fatal(err)
+	}
+	return path
 }
 
 // srvSyncEnv returns the environment a server-source podium sync against srv

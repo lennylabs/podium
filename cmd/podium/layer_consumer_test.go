@@ -12,6 +12,7 @@ import (
 
 	"github.com/lennylabs/podium/internal/testharness"
 	"github.com/lennylabs/podium/pkg/sync"
+	"github.com/lennylabs/podium/pkg/version"
 )
 
 // Spec: §7.6.1 — podium artifact show forwards --layer as the layer
@@ -109,29 +110,27 @@ func layerVerifyStub(t *testing.T, v3 bool, signer func(string) string) (*httpte
 	return srv, &hits, &header
 }
 
-// Spec: §4.7.10 (Layer verification setting), §4.7.9 — podium verify
-// <artifact> asks for a version 3 record and resolves the setting from the
-// variable and defaults.require_layer_verification: under true a version 2
-// record fails the command with status 1 and materialize.request_mismatch,
-// under false it passes, a version 3 record passes under true, and an
-// invalid value exits 2 before the request.
+// Spec: §4.7.10 (Record version negotiation, Verification procedure step
+// 2), §4.7.9 — podium verify <artifact> names version 4: a version 2 record
+// fails the command with status 1 and materialize.request_mismatch before
+// any key is resolved, whatever PODIUM_REQUIRE_LAYER_VERIFICATION holds,
+// which the command no longer reads, and a version 3 record passes.
 // Matrix: §6.10 (materialize.request_mismatch)
-func TestVerifyCmd_LayerVerification(t *testing.T) {
+func TestVerifyCmd_RefusesVersion2(t *testing.T) {
 	priv, _ := writeRegistryKeyFile(t)
 	sign := func(h string) string { return signWith(t, priv, h) }
+	t.Setenv("PODIUM_REQUIRE_LAYER_VERIFICATION", "yes")
 	for _, c := range []struct {
-		name, setting string
-		v3            bool
-		want          int
-		stdout        string
+		name   string
+		v3     bool
+		want   int
+		stdout string
 	}{
-		{"false accepts version 2", "false", false, 0, "request binding: ok"},
-		{"true refuses version 2", "true", false, 1, "materialize.request_mismatch (delivery_record)"},
-		{"true accepts version 3", "true", true, 0, "request binding: ok"},
+		{"version 2", false, 1, "materialize.request_mismatch (delivery_record)"},
+		{"version 3", true, 0, "request binding: ok"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			srv, hits, header := layerVerifyStub(t, c.v3, sign)
-			t.Setenv("PODIUM_REQUIRE_LAYER_VERIFICATION", c.setting)
 			var code int
 			var stdout string
 			withStderr(t, func() {
@@ -140,17 +139,10 @@ func TestVerifyCmd_LayerVerification(t *testing.T) {
 			if code != c.want || !strings.Contains(stdout, c.stdout) {
 				t.Errorf("verify = %d, stdout %q; want %d and %q", code, stdout, c.want, c.stdout)
 			}
-			if hits.Load() != 1 || header.Load() != "3" {
-				t.Errorf("hits = %d, header = %v; want one request asking for version 3", hits.Load(), header.Load())
+			if hits.Load() != 1 || header.Load() != version.DeliveryRecordHeaderValue() {
+				t.Errorf("hits = %d, header = %v; want one request naming the highest implemented version", hits.Load(), header.Load())
 			}
 		})
-	}
-	srv, hits, _ := layerVerifyStub(t, true, sign)
-	t.Setenv("PODIUM_REQUIRE_LAYER_VERIFICATION", "yes")
-	var code int
-	stderr := captureStderr(t, func() { code = verifyCmd([]string{"--registry", srv.URL, "finance/pay"}) })
-	if code != 2 || hits.Load() != 0 || !strings.Contains(stderr, "PODIUM_REQUIRE_LAYER_VERIFICATION") {
-		t.Errorf("invalid setting: code %d, hits %d, stderr %q; want 2 before any request", code, hits.Load(), stderr)
 	}
 }
 
@@ -222,7 +214,6 @@ func copyVerifyStub(t *testing.T, v3 bool, served string, signer func(string) st
 func TestVerifyCmd_LayerQualifiedArgument(t *testing.T) {
 	priv, _ := writeRegistryKeyFile(t)
 	sign := func(h string) string { return signWith(t, priv, h) }
-	t.Setenv("PODIUM_REQUIRE_LAYER_VERIFICATION", "false")
 	for _, c := range []struct {
 		name, arg, served string
 		v3                bool
@@ -237,7 +228,9 @@ func TestVerifyCmd_LayerQualifiedArgument(t *testing.T) {
 			"materialize.request_mismatch (delivery_record)", "id=finance%2Fpay&layer=team-finance"},
 		{"a record of another layer", "finance/pay@layer:team-finance", "org-defaults", true, 1,
 			"materialize.request_mismatch (layer)", "id=finance%2Fpay&layer=team-finance"},
-		{"a bare ID", "finance/pay", "team-finance", false, 0, "request binding: ok", "id=finance%2Fpay"},
+		{"a bare ID", "finance/pay", "team-finance", true, 0, "request binding: ok", "id=finance%2Fpay"},
+		{"a bare ID answered by a version 2 record", "finance/pay", "team-finance", false, 1,
+			"materialize.request_mismatch (delivery_record)", "id=finance%2Fpay"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			srv, queries := copyVerifyStub(t, c.v3, c.served, sign)

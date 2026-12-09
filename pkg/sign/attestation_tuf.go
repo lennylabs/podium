@@ -21,6 +21,8 @@ import (
 	"github.com/theupdateframework/go-tuf/v2/metadata"
 
 	"github.com/lennylabs/podium/internal/clock"
+	"github.com/lennylabs/podium/pkg/cryptoprofile"
+	"github.com/lennylabs/podium/pkg/outbound"
 )
 
 // The built-in Sigstore instances of §4.7.11.
@@ -260,9 +262,9 @@ func (c *TUFRootConfig) fill() error {
 		// One refresh a day gains nothing from a kept connection, and an
 		// idle HTTP/2 connection would keep a reader goroutine alive past
 		// the process context.
-		t := http.DefaultTransport.(*http.Transport).Clone()
+		t := outbound.Default().TransportWith(cryptoprofile.Sigstore, outbound.TLSMaterial{})
 		t.DisableKeepAlives = true
-		c.HTTPClient = &http.Client{Transport: t}
+		c.HTTPClient = outbound.Default().Client(cryptoprofile.Sigstore, outbound.WithTransport(t))
 	}
 	if c.Jitter == nil {
 		c.Jitter = rand.Float64
@@ -459,8 +461,14 @@ func (s *TUFAttestationRoot) Refresh(ctx context.Context) error {
 		}
 	}
 	s.mu.Lock()
+	prev := s.root
 	s.root, s.at, s.origin = r, now, RootRefreshed
 	s.mu.Unlock()
+	// Spec: §13.12 (Posture) — a refresh that changes the set of CA,
+	// timestamp-authority, or log keys logs a notice, under every profile.
+	if prev != nil && !sameKeySet(prev.KeySet(), r.KeySet()) {
+		s.cfg.Logf("notice: attestation: the refreshed public-good trusted root (%s) changes its set of certificate-authority, timestamp-authority, or log keys; compare the new keys with Sigstore's announcements", r.Digest())
+	}
 	return nil
 }
 
@@ -526,7 +534,7 @@ func fetchTUFTarget(ctx context.Context, mirror string, tufRoot []byte, dir stri
 // Spec: §4.7.11.
 func FetchPublicGoodRoot(ctx context.Context, mirror string, tufRoot []byte, client *http.Client) ([]byte, error) {
 	if client == nil {
-		client = http.DefaultClient
+		client = outbound.Default().Client(cryptoprofile.Sigstore)
 	}
 	dir, err := os.MkdirTemp("", "podium-tuf-*")
 	if err != nil {

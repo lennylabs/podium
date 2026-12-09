@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/lib/pq"
+
+	"github.com/lennylabs/podium/pkg/outbound"
 )
 
 // Postgres is a Store implementation backed by Postgres via lib/pq.
@@ -39,6 +41,9 @@ type Postgres struct {
 	// already created, so the per-call routing skips the idempotent DDL after
 	// the first write for an org.
 	provisioned map[string]bool
+	// newAtOpen records that the database held no manifest row and no
+	// data-migration record when it was opened (§8.6).
+	newAtOpen bool
 }
 
 // orgIDPattern is the allowlist an org id must match before it is interpolated
@@ -347,7 +352,7 @@ var rlsStmts = []string{
 // applied on every open; existing schemas are unchanged thanks to
 // IF NOT EXISTS. Per-org schemas are provisioned lazily on first use.
 func OpenPostgres(dsn string) (*Postgres, error) {
-	db, err := sql.Open("postgres", dsn)
+	db, err := outbound.Default().OpenPostgres(dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open postgres: %w", err)
 	}
@@ -361,7 +366,15 @@ func OpenPostgres(dsn string) (*Postgres, error) {
 		_ = db.Close()
 		return nil, err
 	}
-	p := &Postgres{db: db, provisioned: map[string]bool{}}
+	// Spec: §8.6 (Audit schema version) — newness is read before the schema
+	// setup and before any record is written, so the first floor record can
+	// carry the audit marker.
+	newAtOpen, err := postgresNewAtOpen(db)
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	p := &Postgres{db: db, provisioned: map[string]bool{}, newAtOpen: newAtOpen}
 	if err := p.applySchema(); err != nil {
 		_ = db.Close()
 		return nil, err

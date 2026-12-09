@@ -3,14 +3,13 @@ package version
 import (
 	"fmt"
 	"strconv"
-	"strings"
 )
 
 // DeliveryRecordImplemented is the highest §4.7.10 record version this build
 // implements. A client names it when it selects a record version (§7.2), and
 // a served record of a higher version is refused with
 // CodeRecordVersionUnsupported.
-const DeliveryRecordImplemented = DeliveryRecordV3
+const DeliveryRecordImplemented = DeliveryRecordV4
 
 // DeliveryRecordHeaderValue is the X-Podium-Delivery-Record value every
 // load of this build sends: DeliveryRecordImplemented in decimal, so raising
@@ -71,69 +70,46 @@ func (e *RecordVersionUnsupportedError) Details() map[string]any {
 // the served version.
 func (e *RecordVersionUnsupportedError) Retryable() bool { return false }
 
-// RequestedRecordVersion returns the record version a load_artifact request
-// selects with the X-Podium-Delivery-Record header. The header names the
-// highest version the client implements, as a decimal integer in ASCII digits
-// with no sign and no leading zero, and a value from 3 to DeliveryRecordMax
-// selects version 3. The spaces and horizontal tabs HTTP allows around a field
-// value are not part of it, and no other character is removed: a value with
-// Unicode white space, a list, or a parameter is another value. Every other
-// value, an absent header included, selects version 2, so a client of a later
-// release that names a later version receives version 3 from this release.
+// Version2Message is the §6.10 message of a refused version 2 record: it
+// names both causes, a registry before 0.8.0, which serves no version 3
+// record, and a party on the network path that removed the request header
+// from a request to a 0.8.0 registry.
+const Version2Message = "the registry served a version 2 delivery record, which attests no layer and which this client refuses; a registry serves no version 3 record when it runs a release before 0.8.0 or when a party on the network path removed the request header from a request to a 0.8.0 registry"
+
+// Version2RecordError reports a load_artifact body or batch entry that
+// carries no delivery_record member, which is a version 2 record. A registry
+// of this release serves none, and every consumer refuses one before it reads
+// any other member, so no consumer reads a record that attests no layer and
+// that a 0.8.0 registry serves to a request whose header was removed. The
+// consumer reports it as materialize.request_mismatch with the constraint
+// delivery_record (attest.ServedRecordFailure); it does not wrap
+// ErrMalformedRecord, because the record is well formed for the release that
+// served it.
 //
-// Spec: §7.2 (Delivery record version), §4.7.10 (Record version negotiation,
-// Record version changes)
-func RequestedRecordVersion(header string) int {
-	header = strings.Trim(header, " \t")
-	if !canonicalDecimal(header) {
-		return DeliveryRecordV2
-	}
-	n, err := strconv.ParseInt(header, 10, 64)
-	if err != nil || n < DeliveryRecordV3 || n > DeliveryRecordMax {
-		return DeliveryRecordV2
+// Spec: §4.7.10 (Record version negotiation, Verification procedure step 2),
+// §6.10
+type Version2RecordError struct{}
+
+// Error renders the code, the constraint, and the message.
+func (e *Version2RecordError) Error() string {
+	return "materialize.request_mismatch (delivery_record): " + Version2Message
+}
+
+// ServedRecordVersion returns the record version a registry serves to every
+// request: version 4 when it signs under an ML-DSA-87 key, because only a
+// version 4 envelope carries such a signature, and version 3 otherwise, a
+// registry that holds no signing key included. The request names the highest
+// version its client implements, and the registry does not read it, so a
+// party on the network path that removes or rewrites the request header or
+// the batch member selects no other version, and no request receives version
+// 2, which a 0.7.0 client cannot tell from an altered record.
+//
+// Spec: §4.7.10 (Record version negotiation), §7.2 (Delivery record version)
+func ServedRecordVersion(signsWithMLDSA87 bool) int {
+	if signsWithMLDSA87 {
+		return DeliveryRecordV4
 	}
 	return DeliveryRecordV3
-}
-
-// RequestedRecordVersionLines returns the record version a load_artifact
-// request selects with the field lines of its X-Podium-Delivery-Record
-// header, as http.Header.Values returns them. Exactly one line is read by
-// RequestedRecordVersion. Repeated lines combine into a list under HTTP,
-// which is a reserved form, so they select version 2, as no line does.
-//
-// Spec: §7.2 (Delivery record version), §4.7.10 (Record version changes)
-func RequestedRecordVersionLines(lines []string) int {
-	if len(lines) != 1 {
-		return DeliveryRecordV2
-	}
-	return RequestedRecordVersion(lines[0])
-}
-
-// RequestedRecordVersionNumber returns the record version a batch request
-// selects with its delivery_record member, already decoded as a JSON number:
-// version 3 for an integer value from 3 to DeliveryRecordMax, so 4.0 names 4,
-// and version 2 for every other value.
-//
-// Spec: §7.2 (Delivery record version), §7.6.2
-func RequestedRecordVersionNumber(n float64) int {
-	if n < DeliveryRecordV3 || n > DeliveryRecordMax || n != float64(int64(n)) {
-		return DeliveryRecordV2
-	}
-	return DeliveryRecordV3
-}
-
-// canonicalDecimal reports whether s is a non-empty run of ASCII digits with
-// no leading zero.
-func canonicalDecimal(s string) bool {
-	if s == "" || (s[0] == '0' && len(s) > 1) {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		if s[i] < '0' || s[i] > '9' {
-			return false
-		}
-	}
-	return true
 }
 
 // unimplementedRecordVersion reports whether the numeric value of a served

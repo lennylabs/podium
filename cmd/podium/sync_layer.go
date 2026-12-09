@@ -3,26 +3,12 @@ package main
 import (
 	"fmt"
 	"io"
-	"os"
 	"strings"
 
 	"github.com/lennylabs/podium/pkg/manifest"
 
 	"github.com/lennylabs/podium/pkg/sync"
 )
-
-// newSyncLayerVerification builds the memoized §4.7.10 layer verification
-// resolver a podium sync invocation passes to every pkg/sync call, beside the
-// delivery check. startDir is where the defaults.require_layer_verification
-// workspace scope is discovered, as for defaults.verify_signatures. Building
-// it reads nothing; pkg/sync resolves it before the first request to a server
-// source.
-//
-// Spec: §4.7.10 (Layer verification setting), §7.5
-func newSyncLayerVerification(startDir string) sync.LayerVerificationFunc {
-	home, _ := os.UserHomeDir()
-	return sync.NewLayerVerificationFunc(startDir, home, os.Getenv)
-}
 
 // reportLayerChanges writes one line on w for each ID whose record a run took
 // from another layer than the target's previous lock records, such as

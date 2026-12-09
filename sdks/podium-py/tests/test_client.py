@@ -1154,7 +1154,10 @@ def test_load_artifact_large_resource_size_is_an_int(stub_server):
             "type": "context",
             "version": "1.0.0",
             "large_resources": {
-                "big.bin": {"presigned_url": "http://store/big", "content_hash": "sha256:00", "size": 5242880},
+                "big.bin": {
+                    "presigned_url": "http://store/big", "content_hash": "sha256:00", "content_digest": "sha384:00",
+                    "size": 5242880,
+                },
             },
         }
     )

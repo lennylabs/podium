@@ -16,6 +16,8 @@
 // importable, and a public consume or finish method would let a caller burn
 // a handle.
 
+import { isProfileRefusal } from "./crypto_profile.js";
+
 // Spec: §6.3, §7.7 — the finish call polls until the user completes the
 // flow or a 10-minute timeout elapses.
 export const DEFAULT_TIMEOUT_MS = 600_000;
@@ -73,6 +75,8 @@ export async function discoverIdp(
   try {
     resp = await fetcher(url, { headers: { Accept: "application/json" } });
   } catch (err) {
+    // Spec: §7.6.3 — a refusal of the cryptography profile keeps its code.
+    if (isProfileRefusal(err)) throw err;
     throw new DeviceCodeError(`registry metadata request failed: ${String(err)}`, "failed", {
       cause: err,
     });
@@ -114,6 +118,7 @@ async function postForm(
     });
   } catch (err) {
     if (signal?.aborted) throw cancelledError(signal);
+    if (isProfileRefusal(err)) throw err;
     throw new DeviceCodeError(`request to ${url} failed: ${String(err)}`, "failed", {
       cause: err,
     });

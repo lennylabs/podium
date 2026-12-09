@@ -32,6 +32,7 @@ The following values select what the registry runs. The defaults are those in `v
 | `config.defaultLayerVisibility` | Empty | The visibility of a layer registered without one. Empty keeps the registry's default. |
 | `config.publicMode` and `config.allowPublicBind` | `false` | Public mode, and the non-loopback bind that public mode, an install with no identity provider, and an install with the `external` type each require. In public mode, layer writes and erasure need `PODIUM_OPERATOR_TOKEN`, supplied in the secret. [Multi-tenant startup refusals](#multi-tenant-startup-refusals) lists the combinations that fail. |
 | `config.auditLogPath` | `stdout` | The audit destination list. [Audit destination values](#audit-destination-values) describes it. |
+| `crypto.profile` and `crypto.exceptions` | Empty | `PODIUM_CRYPTO_PROFILE` and `PODIUM_CRYPTO_EXCEPTIONS` for the registry pods and the migrate Job, as [Cryptography profile](../../reference/configuration#cryptography-profile) describes. An empty value renders no variable, because the registry refuses an empty `PODIUM_CRYPTO_PROFILE`. The chart refuses no value on behalf of the profile. The bundled Postgres connects with `sslmode=disable`, which needs no exception. |
 | `config.migrationObjectReadTimeout` | Empty | The deadline on each object-store read during the stored-row rewrite, as a Go duration. Empty keeps the registry's 30-second default. |
 | `runtimeKeys.enabled` and `runtimeKeys.secretName` | Disabled | Mounts the runtime key set that the `injected-session-token` provider reads, and sets `PODIUM_RUNTIME_KEYS_PATH` to it. |
 | `postgresql.enabled` | `false` | Runs a bundled single-replica Postgres for evaluation, with the password from `postgresql.existingSecret`. |
@@ -81,7 +82,7 @@ The chart runs the migration as a Job, `podium-server sign-stored-rows`, rendere
 |:--|:--|:--|
 | `migration.mode` | `disabled` | `dry-run` lists every row the run would write and ends its log with the plan digest. `run` performs the rewrite and records its completion. `layer-keys` runs `podium-server layer-keys migrate`, the per-layer key migration of an upgrade from 0.7.0, and ignores `migration.includeUnsigned` and `migration.planDigest`. Each mode requires `replicaCount=0` and `migration.previousImage`. |
 | `migration.includeUnsigned` | `true` | Passes `--include-unsigned`, which signs the unsigned rows the run attests. The run uses the setting of the dry run whose digest it passes. `signing.mode=none` requires `false`. |
-| `migration.planDigest` | Empty | The `sha256:` value on the `dry-run: plan digest` line of the reviewed dry run. `run` requires it. |
+| `migration.planDigest` | Empty | The `sha384:` value on the `dry-run: plan digest` line of the reviewed dry run. `run` requires it. A render refuses a `sha256:` value, which is the form a dry run of 0.8.0 or an earlier release prints, with a message to run the dry-run step again with this release's image. |
 | `migration.previousImage` | Empty | The image the store's previous registry ran, such as `ghcr.io/lennylabs/podium-server:v0.4.0`. The render refuses to run the Job on that image. |
 | `migration.activeDeadlineSeconds` | `0` | The Job's deadline. `0` sets none. Pass Helm a `--timeout` larger than this value. |
 | `migration.resources`, `migration.podAnnotations`, and `migration.podLabels` | Empty | Per-key overrides for the Job pod, such as a larger memory limit or a service mesh sidecar opt-out. |
@@ -130,6 +131,7 @@ The container `env:` block takes precedence over `envFrom:`, so any value the ch
 | The filesystem root | Only when set and `config.objectStore.type` is `filesystem` | As the row above. |
 | `config.publicMode` and `config.allowPublicBind` | Only when set to true | None. |
 | `config.auditLogPath` | By default, as `stdout` | See [Audit destination values](#audit-destination-values). |
+| `crypto.profile` and `crypto.exceptions` | Only when set | A value left empty renders nothing, so the secret can supply the variable through `envFrom`. |
 
 Three `config` keys are rendered by no template:
 

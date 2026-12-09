@@ -561,7 +561,7 @@ func TestOpenAuditStream_PassesTransportSettings(t *testing.T) {
 	files := ca.WriteTransportFiles(t, t.TempDir(), "Authorization: Bearer zq7kx\n")
 	files.Setenv(t)
 
-	stream, err := openAuditStream(&Config{auditLogPath: rcv.URL()}, nil)
+	stream, err := openAuditStream(&Config{auditLogPath: rcv.URL()}, nil, 0)
 	if err != nil {
 		t.Fatalf("openAuditStream: %v", err)
 	}
@@ -578,7 +578,7 @@ func TestOpenAuditStream_PassesTransportSettings(t *testing.T) {
 		bare := auditharness.NewTLSReceiver(t, ca.MutualServerTLS(t))
 		t.Setenv("PODIUM_AUDIT_TLS_CERT_FILE", "")
 		t.Setenv("PODIUM_AUDIT_TLS_KEY_FILE", "")
-		stream, err := openAuditStream(&Config{auditLogPath: bare.URL()}, nil)
+		stream, err := openAuditStream(&Config{auditLogPath: bare.URL()}, nil, 0)
 		if err != nil {
 			t.Fatalf("openAuditStream: %v", err)
 		}
@@ -595,7 +595,7 @@ func TestOpenAuditStream_PassesTransportSettings(t *testing.T) {
 		t.Setenv("PODIUM_AUDIT_QUEUE_MAX_BYTES", "64")
 		plain := auditharness.NewReceiver(t)
 		obs := &fakeObserver{}
-		stream, err := openAuditStream(&Config{auditLogPath: plain.URL()}, obs)
+		stream, err := openAuditStream(&Config{auditLogPath: plain.URL()}, obs, 0)
 		if err != nil {
 			t.Fatalf("openAuditStream: %v", err)
 		}

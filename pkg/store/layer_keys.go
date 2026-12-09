@@ -244,12 +244,12 @@ func (s *Memory) MigrateKeys(_ context.Context, allowChanges bool, _ VectorKeyTa
 				s.captureVectorRekeyLocked(t)
 			}
 		}
-		s.migrations[FloorRecord()] = true
+		s.recordFloorLocked(false)
 		s.migrations[KeyMigrationVectorKeys] = true
 		report.Parts = append(report.Parts, part)
 	}
 	if !s.migrations[KeyMigrationLayerCopies] {
-		s.migrations[FloorRecord()] = true
+		s.recordFloorLocked(false)
 		s.migrations[KeyMigrationLayerCopies] = true
 		report.Parts = append(report.Parts, KeyPart{Record: KeyMigrationLayerCopies})
 	}

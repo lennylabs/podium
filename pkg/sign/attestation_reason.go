@@ -28,6 +28,10 @@ const (
 	ReasonSourceBinding        AttestationReason = "source_binding"
 	ReasonRefBinding           AttestationReason = "ref_binding"
 	ReasonPredicateType        AttestationReason = "predicate_type"
+	// ReasonCryptoProfile is a bundle that meets every other condition and
+	// that the cnsa2 profile refuses by its signer or by a subject without
+	// a sha384 member (§4.7.11 Cryptography profile).
+	ReasonCryptoProfile AttestationReason = "crypto_profile"
 )
 
 // attestationReasonOrder is the §4.7.11 list order.
@@ -35,7 +39,7 @@ var attestationReasonOrder = []AttestationReason{
 	ReasonParse, ReasonMediaType, ReasonPayload, ReasonReservedSubject,
 	ReasonTimestampCondition, ReasonTime, ReasonChain, ReasonCertificateTimestamp,
 	ReasonLogEntry, ReasonSignature, ReasonIssuer, ReasonIdentity,
-	ReasonSourceBinding, ReasonRefBinding, ReasonPredicateType,
+	ReasonSourceBinding, ReasonRefBinding, ReasonPredicateType, ReasonCryptoProfile,
 }
 
 // LaterAttestationReason returns whichever of a and b comes later in the

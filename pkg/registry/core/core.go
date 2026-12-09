@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1759,6 +1760,11 @@ func (r *Registry) LoadArtifact(ctx context.Context, id layer.Identity, artifact
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidArgument, err)
 	}
+	// Spec: §4.7.6, §13.12 (Evaluation) — under cnsa2 a sha256: content pin
+	// is refused before anything is resolved, unless content-pin is excepted.
+	if err := refuseContentPin(pin); err != nil {
+		return nil, err
+	}
 	copies, err := r.loadCopies(ctx, id, artifactID, opts)
 	if err != nil {
 		return nil, err
@@ -1897,6 +1903,18 @@ func (r *Registry) LoadArtifact(ctx context.Context, id layer.Identity, artifact
 			return nil, missingArtifact(artifactID)
 		}
 		return nil, fmt.Errorf("%w: no version with content hash %s", ErrNotFound, pin.ContentHash())
+	}
+	if pin.Kind == version.PinContentDigest {
+		c, ok, err := r.contentDigestPinMatch(ctx, serving.rows, pin.ContentDigest())
+		switch {
+		case err != nil:
+			return nil, err
+		case ok:
+			return assemble(c)
+		case opts.Layer != "":
+			return nil, missingArtifact(artifactID)
+		}
+		return nil, fmt.Errorf("%w: no version with content digest %s", ErrNotFound, pin.ContentDigest())
 	}
 	versions := make([]string, 0, len(serving.rows))
 	for _, c := range serving.rows {
@@ -2757,6 +2775,48 @@ func contentPinMatch(candidates []store.ManifestRecord, hash string) (store.Mani
 		}
 	}
 	return best, found
+}
+
+// contentDigestPinMatch returns the candidate a sha384: pin selects: the
+// candidate whose §4.7.10 content digest, computed by stored-row admission
+// from bytes that pass it, equals digest. The registry stores no content
+// digest, so the search admits candidates, most recently ingested first and
+// the higher version on a tie, and stops at the first match; one layer holds
+// no two versions of an ID with one content hash, so it holds no two with one
+// content digest either. A candidate that fails admission is skipped and
+// logged. When no candidate matches, the error is the admission error of the
+// most recently ingested candidate that failed, or nil when none failed, so a
+// tampered version is reported rather than read as not found.
+//
+// Spec: §4.7.6
+func (r *Registry) contentDigestPinMatch(ctx context.Context, candidates []store.ManifestRecord, digest string) (store.ManifestRecord, bool, error) {
+	ordered := slices.Clone(candidates)
+	slices.SortStableFunc(ordered, func(a, b store.ManifestRecord) int {
+		if c := b.IngestedAt.Compare(a.IngestedAt); c != 0 {
+			return c
+		}
+		if higherVersion(a.Version, b.Version) {
+			return -1
+		}
+		// One layer holds each version of an ID once, so two candidates of
+		// one ingest time differ in version and the order is total.
+		return 1
+	})
+	var firstFailure error
+	for _, c := range ordered {
+		_, digests, err := r.admit(ctx, c)
+		if err != nil {
+			log.Printf("content pin: skipped %s@%s in layer %q, which failed admission: %q", c.ArtifactID, c.Version, c.Layer, err.Error())
+			if firstFailure == nil {
+				firstFailure = err
+			}
+			continue
+		}
+		if digests.content == digest {
+			return c, true, nil
+		}
+	}
+	return store.ManifestRecord{}, false, firstFailure
 }
 
 // higherVersion reports whether a orders above b by semver precedence, with

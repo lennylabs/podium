@@ -6,14 +6,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"os"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/lennylabs/podium/pkg/cryptoprofile"
 	"github.com/lennylabs/podium/pkg/identity"
+	"github.com/lennylabs/podium/pkg/outbound"
 )
 
 // deviceFlowMaxWait bounds the device-code poll so a tool call never blocks
@@ -218,7 +219,7 @@ func (s *mcpServer) deviceFlow() identity.DeviceCodeFlow {
 		ClientID:      s.cfg.oauthClientID,
 		Scopes:        splitCSV(s.cfg.oauthScopes),
 		Audience:      s.cfg.oauthAudience,
-		Client:        &http.Client{Timeout: 30 * time.Second},
+		Client:        outbound.Default().Client(cryptoprofile.Identity, outbound.WithTimeout(30*time.Second)),
 	}
 }
 

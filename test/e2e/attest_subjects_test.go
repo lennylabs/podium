@@ -15,6 +15,7 @@ package e2e
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -329,4 +330,66 @@ func TestAttest_PredicateTypeAndSharedOut(t *testing.T) {
 	cliWantExit(t, res, 2, "--predicate-type with the checksums format")
 	res = runPodium(t, "", nil, "attest", layer, "--root", "a", "--out", out, "--format", "statement", "--predicate-type", "subjects/v1")
 	cliWantExit(t, res, 2, "a relative --predicate-type")
+}
+
+// Spec: §7.3.5, §4.7.6 (SHA-384 forms) — through the binary, the statement
+// format writes the /1 form of each digest in the sha256 member and the /2
+// form in the sha384 member of every subject, the layer subject and the
+// signed-time subject included, and the /2 forms are the ones the ingest walk
+// of the same directory computes; the checksums format carries the /1 form
+// alone, one 64-digit digest per line.
+func TestAttest_StatementCarriesBothDigestForms(t *testing.T) {
+	t.Parallel()
+	layer := t.TempDir()
+	writeTree(t, layer, map[string]string{
+		"team/x/ARTIFACT.md": attestRuleArtifact,
+		"team/y/ARTIFACT.md": attestRuleArtifact,
+	})
+	content, err := ingest.LayerContent(os.DirFS(layer))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string][2]string{".podium/layer": {attest.LayerDigest(content), attest.LayerDigest2(content)}}
+	for _, s := range content.Subjects {
+		want[s.Name] = [2]string{s.Digest, s.Digest2}
+	}
+
+	out := t.TempDir()
+	res := runPodium(t, "", nil, "attest", layer, "--out", out, "--format", "statement", "--signed-time")
+	cliWantExit(t, res, 0, "attest --format statement --signed-time")
+	b, err := os.ReadFile(strings.TrimSpace(res.Stdout))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var st struct {
+		Subject []struct {
+			Name   string            `json:"name"`
+			Digest map[string]string `json:"digest"`
+		} `json:"subject"`
+	}
+	if err := json.Unmarshal(b, &st); err != nil || len(st.Subject) != 4 {
+		t.Fatalf("statement = %s (%v), want four subjects", b, err)
+	}
+	for _, s := range st.Subject {
+		w, ok := want[s.Name]
+		if strings.HasPrefix(s.Name, ".podium/signed-at/") {
+			w, ok = want[".podium/layer"], true
+		}
+		if !ok || len(s.Digest) != 2 || "sha256:"+s.Digest["sha256"] != w[0] || "sha384:"+s.Digest["sha384"] != w[1] {
+			t.Errorf("subject %s digest = %v, want %v", s.Name, s.Digest, w)
+		}
+	}
+
+	res = runPodium(t, "", nil, "attest", layer, "--out", t.TempDir())
+	cliWantExit(t, res, 0, "attest --format checksums")
+	sums, err := os.ReadFile(strings.TrimSpace(res.Stdout))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range strings.Split(strings.TrimSuffix(string(sums), "\n"), "\n") {
+		digest, name, ok := strings.Cut(line, "  ")
+		if !ok || len(digest) != 64 || "sha256:"+digest != want[name][0] {
+			t.Errorf("checksums line %q, want the 64-digit /1 form", line)
+		}
+	}
 }

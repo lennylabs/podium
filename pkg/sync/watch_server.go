@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/lennylabs/podium/pkg/audit"
+	"github.com/lennylabs/podium/pkg/outbound"
 )
 
 // serverWatchReconnectDelay is the pause before re-opening a dropped
@@ -104,9 +105,9 @@ func streamServerEvents(ctx context.Context, registry string, client *http.Clien
 	// A streaming subscription must not carry an overall client timeout, or
 	// the long-lived connection would be cut mid-stream. Cancellation runs
 	// through the request context instead.
-	stream := defaultClient(0)
+	stream := ConsumerClient(registry, 0)
 	if client != nil {
-		stream = &http.Client{Transport: client.Transport}
+		stream = outbound.Default().ConsumerClient(registry, outbound.WithTransport(client.Transport))
 	}
 	base := strings.TrimRight(registry, "/")
 	sub := &serverSubscription{

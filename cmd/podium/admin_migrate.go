@@ -303,6 +303,9 @@ type migrationPlan struct {
 	// rescale, copied to the target so the target's start multiplies the
 	// copied orders exactly when the source's start would have.
 	layerOrderScaled bool
+	// auditSchema2 is whether the source holds the §8.6 audit marker, set or
+	// cleared on the target so the target writes the source's audit version.
+	auditSchema2 bool
 }
 
 // planMigration opens the SQLite source and reads every tenant it holds,
@@ -331,6 +334,9 @@ func planMigration(ctx context.Context, sqlitePath string) (*migrationPlan, erro
 	}
 	if plan.layerOrderScaled, err = src.DataMigrationApplied(ctx, store.DataMigrationLayerOrderScale); err != nil {
 		return nil, fmt.Errorf("read layer order scale record: %w", err)
+	}
+	if plan.auditSchema2, err = src.DataMigrationApplied(ctx, store.DeploymentMarkerAuditSchema2); err != nil {
+		return nil, fmt.Errorf("read audit marker: %w", err)
 	}
 	for _, t := range tenants {
 		manifests, err := src.ListManifests(ctx, t.ID)
@@ -388,8 +394,9 @@ func openTargetStore(kind, postgresDSN, sqlitePath string) (store.Store, func(),
 
 // pumpStore writes the plan to the target one tenant at a time, in the
 // ascending ID order the plan holds, after clearing the target's records of the
-// content-hash rewrite and the package digest fill and copying the source's
-// verified-identity record. The
+// content-hash rewrite and the package digest fill, copying the source's
+// verified-identity record, and matching the target's audit marker to the
+// source's. The
 // order is deterministic, so an error names the tenant the run stopped in, and
 // a re-run rewrites every record idempotently.
 //
@@ -426,6 +433,13 @@ func pumpStore(ctx context.Context, plan *migrationPlan, target store.Store) err
 	// first row.
 	if err := target.SetDataMigrationApplied(ctx, store.DataMigrationLayerOrderScale, plan.layerOrderScaled); err != nil {
 		return fmt.Errorf("copy layer order scale record: %w", err)
+	}
+	// §8.6 (Audit schema version): the target holds the source's audit
+	// marker, set or removed. The key migrations above already wrote the
+	// target's floor record, which on a new target carries the marker, so
+	// a source without it removes it here.
+	if err := target.SetDataMigrationApplied(ctx, store.DeploymentMarkerAuditSchema2, plan.auditSchema2); err != nil {
+		return fmt.Errorf("copy audit marker: %w", err)
 	}
 	for _, tp := range plan.tenants {
 		if err := pumpTenant(ctx, tp, target); err != nil {

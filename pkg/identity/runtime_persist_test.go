@@ -3,8 +3,11 @@ package identity_test
 import (
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/x509"
+	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -97,5 +100,50 @@ func TestFilePersistedRuntimeKeyRegistry_AcceptsRSA(t *testing.T) {
 	}
 	if _, ok := reg2.Lookup("x"); !ok {
 		t.Errorf("registry lost x after reload")
+	}
+}
+
+// Spec: §6.3.2 (Runtime key algorithms) — ReplacingIssuer drops the records
+// of its issuer that break the runtime key rule, a key below the minimum
+// and an algorithm outside the list, and keeps every other refusal: a
+// record of another issuer that breaks the rule, and a record of its issuer
+// that does not parse.
+func TestLoadFilePersistedRuntimeKeyRegistry_ReplacingIssuer(t *testing.T) {
+	t.Parallel()
+	weak, err := rsa.GenerateKey(rand.Reader, 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKIXPublicKey(&weak.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	weakPEM := string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))
+	write := func(records ...map[string]string) string {
+		body, _ := json.Marshal(records)
+		path := filepath.Join(t.TempDir(), "keys.json")
+		if err := os.WriteFile(path, body, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	replaced := write(
+		map[string]string{"issuer": "legacy", "algorithm": "RS256", "public_key_pem": weakPEM},
+		map[string]string{"issuer": "legacy", "algorithm": "HS256", "public_key_pem": weakPEM},
+	)
+	if _, err := identity.LoadFilePersistedRuntimeKeyRegistry(replaced); !errors.Is(err, identity.ErrKeyBelowMinimum) {
+		t.Fatalf("plain load = %v, want ErrKeyBelowMinimum", err)
+	}
+	reg, err := identity.LoadFilePersistedRuntimeKeyRegistry(replaced, identity.ReplacingIssuer("legacy"))
+	if err != nil || len(reg.All()) != 0 {
+		t.Fatalf("load replacing legacy = %v, %d records", err, len(reg.All()))
+	}
+	for name, path := range map[string]string{
+		"another issuer": write(map[string]string{"issuer": "other", "algorithm": "RS256", "public_key_pem": weakPEM}),
+		"no PEM block":   write(map[string]string{"issuer": "legacy", "algorithm": "RS256", "public_key_pem": "not a key"}),
+	} {
+		if _, err := identity.LoadFilePersistedRuntimeKeyRegistry(path, identity.ReplacingIssuer("legacy")); err == nil {
+			t.Errorf("%s: the load replacing legacy admitted the file", name)
+		}
 	}
 }

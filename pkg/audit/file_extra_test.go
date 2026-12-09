@@ -62,15 +62,15 @@ func TestNewFileSink_TolerateMalformedTail(t *testing.T) {
 	}
 }
 
-// lastChainHash with a missing file returns "".
+// lastChainHash with a missing file returns "" and no version.
 func TestLastChainHash_MissingFile(t *testing.T) {
 	t.Parallel()
-	got, err := lastChainHash(filepath.Join(t.TempDir(), "absent.log"))
+	got, version, err := lastChainHash(filepath.Join(t.TempDir(), "absent.log"))
 	if err != nil {
 		t.Errorf("err = %v", err)
 	}
-	if got != "" {
-		t.Errorf("got %q, want empty", got)
+	if got != "" || version != 0 {
+		t.Errorf("got %q, %d, want empty and 0", got, version)
 	}
 }
 

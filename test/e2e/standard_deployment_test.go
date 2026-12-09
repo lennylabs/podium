@@ -54,7 +54,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
-	"crypto/sha256"
+	"crypto/sha512"
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
@@ -262,9 +262,9 @@ func auditVerifyChain(t *testing.T, path string) {
 	}
 }
 
-// auditTombstone is the §8.5 redaction value redacted-<sha256(user_id+salt)>.
+// auditTombstone is the §8.5 redaction value redacted-<sha384(user_id+salt)>.
 func auditTombstone(userID, salt string) string {
-	h := sha256.Sum256([]byte(userID + salt))
+	h := sha512.Sum384([]byte(userID + salt))
 	return "redacted-" + hex.EncodeToString(h[:])
 }
 

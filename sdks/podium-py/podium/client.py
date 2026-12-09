@@ -20,6 +20,7 @@ from . import (
     _attest_config,
     _attest_policy,
     _config,
+    _crypto_profile,
     _delivery,
     _oauth,
     _outputs,
@@ -241,9 +242,19 @@ def _open_browser(url: str) -> None:
         pass
 
 
-def _fetch_bytes(url: str, headers: dict[str, str] | None = None) -> bytes:
+def _fetch_bytes(
+    url: str,
+    headers: dict[str, str] | None = None,
+    crypto: _crypto_profile.Settings | None = None,
+    registry: str = "",
+) -> bytes:
+    # Spec: §7.6.3, §13.12 (Surfaces) — a presigned or manifest_body_url
+    # fetch to the registry's origin is the registry-client surface of the
+    # cryptography profile, and a fetch to any other origin the objectstore
+    # surface.
     req = urllib.request.Request(url, headers=headers or {})
-    with urllib.request.urlopen(req) as resp:  # noqa: S310 - registry-issued presigned URL
+    surface = _crypto_profile.fetch_surface(registry, url)
+    with _crypto_profile.urlopen(crypto or _crypto_profile.Settings(), surface, req) as resp:
         return resp.read()
 
 
@@ -304,6 +315,23 @@ class _Owner:
 
     policy: _attest_policy.Policy
     stale_after: float = _attest_config.DEFAULT_STALE_AFTER
+    # The client's cryptography profile, which a presigned fetch applies.
+    crypto: _crypto_profile.Settings = field(default_factory=_crypto_profile.Settings)
+    # The registry URL, whose origin a presigned fetch routes to
+    # registry-client.
+    registry: str = ""
+
+    def fetcher(self, fetch: Callable[[str], bytes] | None) -> Callable[[str], bytes]:
+        """Return the presigned fetch of a materialize call.
+
+        Under cnsa2 a caller-supplied fetch function is refused unless
+        objectstore has an entry, because it can follow redirects the client
+        does not see (§7.6.3).
+        """
+        if fetch is not None:
+            self.crypto.check_fetcher((_crypto_profile.OBJECTSTORE,), "a caller-supplied fetch function")
+            return fetch
+        return lambda url: _fetch_bytes(url, None, self.crypto, self.registry)
 
 
 _NO_OWNER = _Owner(_attest_policy.no_policy())
@@ -351,9 +379,8 @@ class LoadedArtifact:
     # requirement lists, set when the attestation check ran and met one.
     package_digest: str = ""
     # spec: §4.6 (Same-ID copies), §4.7.10, §7.2 — the serving layer and the
-    # delivery record version of the response. A version 3 record frames the
-    # layer, so the delivery check attests it; a version 2 record attests no
-    # layer, and the layer is then the unattested §7.2 member. A §6.4
+    # delivery record version of the response. The record, of version 3 or
+    # version 4, frames the layer, so the delivery check attests it. A §6.4
     # workspace-overlay load carries the layer ``overlay`` (§6.4 Overlay layer
     # label), whatever the overlay directory is called, and the version 0.
     layer: str = ""
@@ -396,7 +423,7 @@ class LoadedArtifact:
             skill_raw=self.skill_raw,
             inline_resources=self.resources,
             large_resources=self.large_resources,
-            fetch=fetch or _fetch_bytes,
+            fetch=self._owner.fetcher(fetch),
             owner=self._owner,
         )
 
@@ -491,7 +518,7 @@ class BatchResult:
             skill_raw=self.skill_raw,
             inline_resources=inline,
             large_resources=large,
-            fetch=fetch or _fetch_bytes,
+            fetch=self._owner.fetcher(fetch),
             owner=self._owner,
         )
 
@@ -688,18 +715,12 @@ def _batch_result_from(
 
 
 def served_layer(served: _delivery.Served) -> str:
-    """Return the serving layer of a verified response or entry.
+    """Return the serving layer of a verified response or entry, the layer its
+    version 3 or version 4 record frames.
 
-    A version 3 record frames the layer. A version 2 record attests none, so
-    the layer is the §7.2 ``layer`` member, returned unattested, and empty
-    when the member is absent or not a string.
-
-    Spec: §4.7.10, §7.2 (Other response members)
+    Spec: §4.7.10, §7.2 (Record fields)
     """
-    if served.record.get("record_version") == _delivery.RECORD_V3:
-        return served.record.get("layer") or ""
-    member = served.members.get("layer")
-    return member if isinstance(member, str) else ""
+    return served.record.get("layer") or ""
 
 
 def served_overrides(served: _delivery.Served) -> list[str]:
@@ -954,17 +975,16 @@ class Client:
     ``PODIUM_SIGNATURE_VERIFY_KEY`` key list) configure the delivery check.
     The constructor resolves the policy and key set once, before any registry
     request, and exposes the policy as ``verify_signatures``. An invalid policy
-    value raises ``ValueError``; ``always`` with no usable key, or without the
-    ``podium-sdk[verify]`` extra, raises ``RegistryError`` with
-    ``config.signature_provider_unavailable``.
+    value raises ``ValueError``; ``always`` with no usable key, without the
+    ``podium-sdk[verify]`` extra, or with an ML-DSA-87 key on a runtime whose
+    ``cryptography`` does not verify ML-DSA-87 under a context string
+    (``cryptography`` 48 or later with OpenSSL 3.5 or later), raises
+    ``RegistryError`` with ``config.signature_provider_unavailable``. A key is
+    an Ed25519 key or an ML-DSA-87 key, told apart by its length.
 
-    ``require_layer_verification`` (a ``bool``) is the §4.7.10 layer
-    verification setting. It resolves before the delivery policy from the
-    argument, ``PODIUM_REQUIRE_LAYER_VERIFICATION``, and
-    ``defaults.require_layer_verification``, in that order, and defaults to
-    ``False``. An invalid value from any source raises ``ValueError``. When
-    it is true, every load refuses a response that carries no version 3
-    delivery record with ``materialize.request_mismatch``.
+    Every load refuses a response that carries a version 2 delivery record,
+    which a registry before 0.8.0 serves, with ``materialize.request_mismatch``
+    and the constraint ``delivery_record`` (§4.7.10).
     """
 
     def __init__(
@@ -981,9 +1001,16 @@ class Client:
         harness: str = "",
         attestation_policy_file: str | list[str] | None = None,
         attestation_policy: str | None = None,
-        require_layer_verification: bool | None = None,
     ) -> None:
         self.registry = registry.rstrip("/")
+        # Spec: §7.6.3 (Cryptography profile in the SDKs) — the profile is
+        # read first, and under cnsa2 an https registry needs a
+        # registry-client entry.
+        self._crypto = _crypto_profile.from_env(os.environ)
+        if self._crypto.strict(_crypto_profile.REGISTRY_CLIENT) and urllib.parse.urlsplit(self.registry).scheme.lower() == "https":
+            raise _crypto_profile.config_violation(
+                _crypto_profile.REGISTRY_CLIENT, f"the registry URL {self.registry} uses TLS, which the SDK cannot restrict"
+            )
         # spec: §7.2.2, §8.7 — the client name and harness the program reports
         # in X-Podium-Client, so the usage report counts its calls under its
         # own name. An empty client_name reports "sdk".
@@ -1015,15 +1042,6 @@ class Client:
                 f"cache_mode must be one of {_CACHE_MODES}, got {cache_mode!r}"
             )
         self.cache_mode = cache_mode
-        # spec: §4.7.10 (Layer verification setting), §7.6.3 — the argument,
-        # PODIUM_REQUIRE_LAYER_VERIFICATION, defaults.require_layer_verification,
-        # then false. An invalid value from any source refuses construction.
-        self.require_layer_verification = _delivery.resolve_layer_verification(
-            require_layer_verification,
-            os.environ,
-            os.getcwd(),
-            os.path.expanduser("~"),
-        )
         # spec: §4.7.9 / §7.6.3 — the argument, PODIUM_VERIFY_SIGNATURES,
         # defaults.verify_signatures, then the SDK default, which is always
         # when a verification key is configured and never otherwise.
@@ -1033,6 +1051,7 @@ class Client:
             os.environ,
             os.getcwd(),
             os.path.expanduser("~"),
+            crypto=self._crypto,
         )
         self.verify_signatures = self._verification.policy
         # spec: §4.7.11, §7.6.3 — the consumer trust policy of every source,
@@ -1044,18 +1063,24 @@ class Client:
             os.environ,
             os.getcwd(),
             os.path.expanduser("~"),
+            crypto=self._crypto,
         )
-        self._owner = _Owner(self._attestation.policy, self._attestation.stale_after)
+        self._owner = _Owner(self._attestation.policy, self._attestation.stale_after, self._crypto, self.registry)
         self._checker = _attest_check.Checker(
             self._attestation.policy,
             _attest_check.http_bundle_fetcher(
-                self.registry, self._api_headers, self._attestation.max_bytes, self._attestation.fetch_timeout
+                self.registry,
+                self._api_headers,
+                self._attestation.max_bytes,
+                self._attestation.fetch_timeout,
+                crypto=self._crypto,
             ),
             self._attestation.max_bytes,
             # Spec: §4.7.11 step 8 — bundles are kept per token, so a bundle
             # fetched before finish_login() or an assignment to ``token``
             # replaced the token does not answer a later check.
             credential=lambda: self.token,
+            crypto=self._crypto,
         )
 
     @classmethod
@@ -1220,9 +1245,7 @@ class Client:
 
         Spec: §4.7.11 (Request binding, Attestation check)
         """
-        res = self._checker.verify(
-            requested_id, pin, served.record, served.members, layer, self.require_layer_verification
-        )
+        res = self._checker.verify(requested_id, pin, served.record, served.members, layer)
         for w in res.warnings:
             warnings.warn(w.warning_text(requested_id), AttestationWarning, stacklevel=3)
         return res
@@ -1260,6 +1283,33 @@ class Client:
             tok_url = self.registry.rstrip("/") + "/oauth2/token"
         return device_url, tok_url, cid, req_scopes, aud
 
+    def _login_opener(self, opener: Callable[[Any], Any] | None) -> Callable[[Any], Any] | None:
+        """Return the opener of a device flow under the cryptography profile.
+
+        Under cnsa2 a caller-supplied opener is refused unless registry-client
+        and identity have entries, and without one the flow goes through the
+        client's own opener: a request to the registry's origin is the
+        registry-client surface, and a request to any other origin, such as
+        a discovered identity endpoint, is the identity surface.
+
+        Spec: §7.6.3 (Cryptography profile in the SDKs)
+        """
+        if not self._crypto.cnsa2:
+            return opener
+        if opener is not None:
+            self._crypto.check_fetcher(
+                (_crypto_profile.REGISTRY_CLIENT, _crypto_profile.IDENTITY), "a caller-supplied opener"
+            )
+            return opener
+        registry = _crypto_profile.origin_key(self.registry)
+
+        def open_url(req: urllib.request.Request, timeout: float | None = None) -> Any:
+            same = _crypto_profile.origin_key(req.full_url) == registry
+            surface = _crypto_profile.REGISTRY_CLIENT if same else _crypto_profile.IDENTITY
+            return _crypto_profile.urlopen(self._crypto, surface, req, timeout)
+
+        return open_url
+
     def start_login(
         self,
         *,
@@ -1282,6 +1332,7 @@ class Client:
         code's lifetime runs from this call. ``clock`` is injectable for tests.
         Failures raise :class:`DeviceCodeError` with reason ``failed``.
         """
+        opener = self._login_opener(opener)
         device_url, tok_url, cid, req_scopes, aud = self._resolve_device_flow(
             client_id, scopes, audience, device_authorization_endpoint, token_endpoint, opener
         )
@@ -1811,8 +1862,8 @@ class Client:
 
         ``layer`` names the layer of the copy to load (§4.6 Same-ID copies);
         an empty value loads the copy of the caller's serving layer. A load
-        that names a layer requires a version 3 delivery record that frames
-        that layer, and refuses any other record with
+        that names a layer requires a version 3 or version 4 delivery record
+        that frames that layer, and refuses any other record with
         ``materialize.request_mismatch``.
 
         Spec: §4.7.10, §4.7.11 (Request binding), §7.2, §7.6
@@ -1847,6 +1898,9 @@ class Client:
                     )
         params = {"id": artifact_id}
         if version:
+            # Spec: §4.7.6, §7.6.3 — under cnsa2 a sha256: content pin is
+            # refused before the request unless content-pin has an entry.
+            _crypto_profile.check_pin(self._crypto, version)
             params["version"] = version
         # spec: §7.6.1 — --session-id maps to load_artifact session_id for
         # consistent latest resolution within a session (§4.7.6).
@@ -1868,9 +1922,12 @@ class Client:
             self._get_raw("/v1/load_artifact", params, {_RECORD_HEADER: str(RECORD_VERSION_IMPLEMENTED)})
         )
         if served.manifest_link is not None:
+            if fetch is not None:
+                self._crypto.check_fetcher((_crypto_profile.OBJECTSTORE,), "a caller-supplied fetch function")
             _apply_manifest_body_url(
                 served,
-                fetch or (lambda u: _fetch_bytes(u, {} if _presigned_sigv4(u) else self._headers())),
+                fetch
+                or (lambda u: _fetch_bytes(u, {} if _presigned_sigv4(u) else self._headers(), self._crypto, self.registry)),
             )
         _delivery.check_delivery(served, self._verification)
         # spec: §4.7.11 — the well-formed rule, the request binding, and the
@@ -1945,6 +2002,10 @@ class Client:
         # before any request is sent.
         for requested_id in ids:
             _wellformed.check_requested_id(requested_id)
+        # Spec: §4.7.6, §7.6.3 — a sha256: content pin is refused under cnsa2
+        # before any request unless content-pin has an entry.
+        for pin in (version_pins or {}).values():
+            _crypto_profile.check_pin(self._crypto, pin)
         # §7.4 offline-only short-circuit before any network request.
         self._guard_offline()
         chunks: list[tuple[list[str], list[_delivery.BatchEntry]]] = []
@@ -1993,7 +2054,6 @@ class Client:
             pins,
             [(k, e.served.record if k else None) for k, e in zip(ok, entries)],
             layers,
-            self.require_layer_verification,
         )
         for i, (entry, failure) in enumerate(zip(entries, bound)):
             if not ok[i]:
@@ -2022,7 +2082,7 @@ class Client:
             method="POST",
         )
         try:
-            with urllib.request.urlopen(req) as resp:
+            with _crypto_profile.urlopen(self._crypto, _crypto_profile.REGISTRY_CLIENT, req) as resp:
                 return resp.read()
         except urllib.error.HTTPError as exc:
             self._raise_from_http_error(exc)
@@ -2093,7 +2153,7 @@ class Client:
             url = url + "?" + urllib.parse.urlencode(params)
         req = urllib.request.Request(url, headers=self._api_headers())
         try:
-            resp = urllib.request.urlopen(req)
+            resp = _crypto_profile.urlopen(self._crypto, _crypto_profile.REGISTRY_CLIENT, req)
         except urllib.error.HTTPError as exc:
             self._raise_from_http_error(exc)
         except urllib.error.URLError as exc:
@@ -2125,7 +2185,7 @@ class Client:
             url = url + "?" + urllib.parse.urlencode(params)
         req = urllib.request.Request(url, headers=self._api_headers(extra))
         try:
-            with urllib.request.urlopen(req) as resp:
+            with _crypto_profile.urlopen(self._crypto, _crypto_profile.REGISTRY_CLIENT, req) as resp:
                 body = resp.read()
         except urllib.error.HTTPError as exc:
             self._raise_from_http_error(exc)

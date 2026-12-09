@@ -207,7 +207,7 @@ func keylessArtifactRegistry(t *testing.T, contentHash string, forge bool) (stri
 		if forge {
 			signed = "sha256:" + strings.Repeat("0", 64)
 		}
-		sig, err := (sign.RegistryManagedKey{PrivateKey: priv}).Sign(r.Context(), signed)
+		sig, err := (sign.RegistryManagedKey{PrivateKey: sign.PrivateKey(priv)}).Sign(r.Context(), signed)
 		if err == nil {
 			resp["delivery_signature"] = sig
 		}

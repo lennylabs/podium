@@ -158,7 +158,7 @@ func ParseLoadResponse(body []byte) (Served, error) {
 	if err := readLoadResources(m, &s); err != nil {
 		return Served{}, err
 	}
-	if s.ManifestLink, err = optionalLink(m, memberManifestBodyURL, s.Record.RecordVersion == DeliveryRecordV3); err != nil {
+	if s.ManifestLink, err = optionalLink(m, memberManifestBodyURL); err != nil {
 		return Served{}, err
 	}
 	return s, nil
@@ -265,39 +265,34 @@ func readRecordMembers(m map[string]json.RawMessage) (Served, error) {
 		*f.dst = v
 	}
 	s.Record.RecordVersion = recordVersion
-	if recordVersion == DeliveryRecordV3 {
-		// Spec: §4.7.10 step 2 — a version 2 body's layer and content_digest
-		// lie outside its record, so only version 3 reads them.
-		if s.Record.Layer, err = optionalString(m, memberLayer); err != nil {
-			return Served{}, err
-		}
-		if s.Record.ContentDigest, err = optionalString(m, memberContentDigest); err != nil {
-			return Served{}, err
-		}
+	if s.Record.Layer, err = optionalString(m, memberLayer); err != nil {
+		return Served{}, err
+	}
+	if s.Record.ContentDigest, err = optionalString(m, memberContentDigest); err != nil {
+		return Served{}, err
 	}
 	return s, nil
 }
 
 // readRecordVersion reads the delivery_record member that §4.7.10 step 2
-// reads first: an absent or null member is a version 2 record, the number 3
-// is a version 3 record, an integer above 3 and at most DeliveryRecordMax is
-// a RecordVersionUnsupportedError, and any other value is refused as
-// malformed. The number is
-// compared by value, so 3.0 and 3e0 are the number 3, as the SDKs read it
-// from their JSON decoders. A version 2 record frames no layer, so the layer
-// member of such a body stays outside the record.
+// reads first: an absent or null member is a version 2 record, which every
+// consumer refuses with a Version2RecordError, the number 3 or 4 is a record
+// of that version, an integer above DeliveryRecordImplemented and at most
+// DeliveryRecordMax is a RecordVersionUnsupportedError, and any other value
+// is refused as malformed. The number is compared by value, so 3.0 and 3e0
+// are the number 3, as the SDKs read it from their JSON decoders.
 //
 // Spec: §4.7.10 (Record version negotiation, Verification procedure step 2)
 func readRecordVersion(m map[string]json.RawMessage) (int, error) {
 	raw := m[memberDeliveryRecord]
 	if isAbsent(raw) {
-		return DeliveryRecordV2, nil
+		return 0, &Version2RecordError{}
 	}
 	t := bytes.TrimSpace(raw)
 	if c := t[0]; c == '-' || (c >= '0' && c <= '9') {
 		f, err := strconv.ParseFloat(string(t), 64)
-		if err == nil && f == DeliveryRecordV3 {
-			return DeliveryRecordV3, nil
+		if err == nil && (f == DeliveryRecordV3 || f == DeliveryRecordV4) {
+			return int(f), nil
 		}
 		// Spec: §4.7.10 step 2 — a later record version is refused as an
 		// upgrade notice rather than as a malformed record.
@@ -305,7 +300,7 @@ func readRecordVersion(m map[string]json.RawMessage) (int, error) {
 			return 0, &RecordVersionUnsupportedError{Served: int(f)}
 		}
 	}
-	return 0, fmt.Errorf("%w: %s holds a value other than the number 3", ErrMalformedRecord, memberDeliveryRecord)
+	return 0, fmt.Errorf("%w: %s holds a value other than the number 3 or 4", ErrMalformedRecord, memberDeliveryRecord)
 }
 
 // readLoadResources reads resources, resources_base64, and large_resources
@@ -319,8 +314,7 @@ func readLoadResources(m map[string]json.RawMessage, s *Served) error {
 	if s.Inline, err = readInlineMap(m, b64); err != nil {
 		return err
 	}
-	v3 := s.Record.RecordVersion == DeliveryRecordV3
-	if s.Links, err = readLinkMap(m, v3); err != nil {
+	if s.Links, err = readLinkMap(m); err != nil {
 		return err
 	}
 	linkHashes := make(map[string]string, len(s.Links))
@@ -333,9 +327,7 @@ func readLoadResources(m map[string]json.RawMessage, s *Served) error {
 		linkDigests[path] = link.ContentDigest
 	}
 	s.Record.Resources = ResourceHashes(s.Inline, linkHashes)
-	if v3 {
-		s.Record.ResourceDigests = ResourceDigests(s.Inline, linkDigests)
-	}
+	s.Record.ResourceDigests = ResourceDigests(s.Inline, linkDigests)
 	return nil
 }
 
@@ -364,9 +356,8 @@ func readInlineMap(m map[string]json.RawMessage, b64 bool) (map[string][]byte, e
 	return out, nil
 }
 
-// readLinkMap reads the large_resources object. v3 reads each link's
-// content_digest.
-func readLinkMap(m map[string]json.RawMessage, v3 bool) (map[string]Link, error) {
+// readLinkMap reads the large_resources object.
+func readLinkMap(m map[string]json.RawMessage) (map[string]Link, error) {
 	obj, err := optionalObject(m, memberLargeResources)
 	if err != nil {
 		return nil, err
@@ -376,7 +367,7 @@ func readLinkMap(m map[string]json.RawMessage, v3 bool) (map[string]Link, error)
 		if isAbsent(raw) {
 			continue
 		}
-		link, err := parseLink(raw, memberLargeResources+"["+strconv.Quote(path)+"]", v3)
+		link, err := parseLink(raw, memberLargeResources+"["+strconv.Quote(path)+"]")
 		if err != nil {
 			return nil, err
 		}
@@ -388,13 +379,12 @@ func readLinkMap(m map[string]json.RawMessage, v3 bool) (map[string]Link, error)
 // readBatchResources reads a batch entry's resources array, classifies each
 // reference by §4.7.10 step 2, refuses a repeated path, checks each inline
 // body by step 6, and fills the record's resource maps from the references'
-// content hashes and, for a version 3 entry, their content digests.
+// content hashes and content digests.
 func readBatchResources(m map[string]json.RawMessage, s *Served) error {
 	refs, err := optionalArray(m, memberResources)
 	if err != nil {
 		return err
 	}
-	v3 := s.Record.RecordVersion == DeliveryRecordV3
 	s.Inline = make(map[string][]byte)
 	s.Links = make(map[string]Link)
 	hashes := make(map[string]string, len(refs))
@@ -404,7 +394,7 @@ func readBatchResources(m map[string]json.RawMessage, s *Served) error {
 		if err != nil {
 			return err
 		}
-		path, values, err := readReference(ref, s, v3)
+		path, values, err := readReference(ref, s)
 		if err != nil {
 			return fmt.Errorf("resources[%d]: %w", i, err)
 		}
@@ -412,16 +402,13 @@ func readBatchResources(m map[string]json.RawMessage, s *Served) error {
 		digests[path] = values.ContentDigest
 	}
 	s.Record.Resources = ResourceHashes(s.Inline, hashes)
-	if v3 {
-		s.Record.ResourceDigests = ResourceDigests(s.Inline, digests)
-	}
+	s.Record.ResourceDigests = ResourceDigests(s.Inline, digests)
 	return nil
 }
 
 // readReference decodes one batch reference into s and returns its path and
-// its link values: the content hash and, for a reference of a version 3
-// entry, the content digest.
-func readReference(ref map[string]json.RawMessage, s *Served, v3 bool) (string, Link, error) {
+// its link values: the content hash and the content digest.
+func readReference(ref map[string]json.RawMessage, s *Served) (string, Link, error) {
 	raw, ok := ref[memberPath]
 	if !ok || isAbsent(raw) {
 		return "", Link{}, fmt.Errorf("%w: reference has no path", ErrMalformedRecord)
@@ -442,7 +429,7 @@ func readReference(ref map[string]json.RawMessage, s *Served, v3 bool) (string, 
 	}
 	link := Link{URL: vals[1], ContentHash: vals[0], Members: ref}
 	inline := vals[2]
-	if link.ContentDigest, err = linkDigest(ref, v3); err != nil {
+	if link.ContentDigest, err = optionalString(ref, memberContentDigest); err != nil {
 		return "", Link{}, err
 	}
 	b64, err := optionalBool(ref, memberInlineBase64)
@@ -464,19 +451,9 @@ func readReference(ref map[string]json.RawMessage, s *Served, v3 bool) (string, 
 	return path, link, nil
 }
 
-// linkDigest reads the content_digest member of a link object or batch
-// reference of a version 3 response. A version 2 response's member lies
-// outside its record, so it is neither read nor type-checked.
-func linkDigest(m map[string]json.RawMessage, v3 bool) (string, error) {
-	if !v3 {
-		return "", nil
-	}
-	return optionalString(m, memberContentDigest)
-}
-
 // parseLink decodes one link object. A link whose presigned_url is absent or
-// empty is refused. v3 reads the link's content_digest.
-func parseLink(raw json.RawMessage, where string, v3 bool) (Link, error) {
+// empty is refused.
+func parseLink(raw json.RawMessage, where string) (Link, error) {
 	m, err := decodeObject(raw, where)
 	if err != nil {
 		return Link{}, err
@@ -488,21 +465,20 @@ func parseLink(raw json.RawMessage, where string, v3 bool) (Link, error) {
 	if vals[0] == "" {
 		return Link{}, fmt.Errorf("%w: %s has no presigned_url", ErrMalformedRecord, where)
 	}
-	digest, err := linkDigest(m, v3)
+	digest, err := optionalString(m, memberContentDigest)
 	if err != nil {
 		return Link{}, fmt.Errorf("%s: %w", where, err)
 	}
 	return Link{URL: vals[0], ContentHash: vals[1], ContentDigest: digest, Members: m}, nil
 }
 
-// optionalLink reads the link object member name, nil when absent. v3 reads
-// the link's content_digest.
-func optionalLink(m map[string]json.RawMessage, name string, v3 bool) (*Link, error) {
+// optionalLink reads the link object member name, nil when absent.
+func optionalLink(m map[string]json.RawMessage, name string) (*Link, error) {
 	raw, ok := m[name]
 	if !ok || isAbsent(raw) {
 		return nil, nil
 	}
-	link, err := parseLink(raw, name, v3)
+	link, err := parseLink(raw, name)
 	if err != nil {
 		return nil, err
 	}

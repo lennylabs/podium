@@ -2081,8 +2081,8 @@ func TestCLI_AdminErase(t *testing.T) {
 	cliWantExit(t, res, 0, "admin erase")
 	body := readFile(t, logPath)
 	cliNotContains(t, body, "alice@acme.com", "caller redacted")
-	// spec §8.5: the tombstone is redacted-<sha256(user_id+salt)>.
-	cliContains(t, body, "redacted-", "tombstone identity")
+	// Spec: §8.5 — the tombstone is redacted-<sha384(user_id+salt)>.
+	cliContains(t, body, auditTombstone("alice@acme.com", "tenant-salt"), "SHA-384 tombstone identity")
 	cliContains(t, body, "user.erased", "erasure audit event")
 }
 
@@ -2273,7 +2273,7 @@ func TestCLI_VerifyKeyOrder(t *testing.T) {
 
 	res = runPodium(t, "", bad, "sign", "--content-hash", hash)
 	cliWantExit(t, res, 0, "sign ignores the verify variable")
-	if err := (sign.RegistryManagedKey{PublicKey: pubA}).Verify(context.Background(), hash, strings.TrimSpace(res.Stdout)); err != nil {
+	if err := (sign.RegistryManagedKey{PublicKey: sign.PublicKey(pubA)}).Verify(context.Background(), hash, strings.TrimSpace(res.Stdout)); err != nil {
 		t.Errorf("the key file's public half does not verify the envelope sign produced: %v", err)
 	}
 }

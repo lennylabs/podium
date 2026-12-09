@@ -16,7 +16,7 @@ from podium import Client, RecordVersionUnsupported, RegistryError
 
 _REVISION = "2025-06-01T12:34:56.789012Z"
 _NOTICE = (
-    "The registry served delivery record version 4, which this release of the "
+    "The registry served delivery record version 5, which this release of the "
     "Podium client does not implement; update the client."
 )
 
@@ -48,9 +48,9 @@ def _v3_body(artifact_id: str = "team/x", **extra) -> dict:
 def _later(body: dict) -> dict:
     """Rewrite a sealed body as a registry of a later release serves it."""
     out = dict(body)
-    out["delivery_record"] = 4
+    out["delivery_record"] = 5
     out["delivery_hash"] = "sha512:" + "ab" * 64
-    out["record_extensions"] = {"signature_algorithm": "ml-dsa-87"}
+    out["record_extensions"] = {"signature_algorithm": "slh-dsa"}
     return out
 
 
@@ -62,23 +62,22 @@ def _assert_notice(err: BaseException) -> None:
     assert isinstance(err, RecordVersionUnsupported)
     assert isinstance(err, RegistryError)
     assert err.code == "materialize.record_version_unsupported"
-    assert err.details == {"served": 4, "implemented": 3}
+    assert err.details == {"served": 5, "implemented": 4}
     assert err.retryable is False
     assert str(err) == _NOTICE
-    assert "delivery record version 4" in err.suggested_action
+    assert "delivery record version 5" in err.suggested_action
 
 
-# Spec: §4.7.10 step 2, §6.10, §7.6 — a single load of a version 4 record
+# Spec: §4.7.10 step 2, §6.10, §7.6 — a single load of a version 5 record
 # raises RecordVersionUnsupported, which a caller that catches RegistryError
-# also catches, under every signature policy and either layer verification
-# setting, for a bare and a layer-qualified load.
+# also catches, under every signature policy, for a bare and a
+# layer-qualified load.
 # Matrix: §6.10 (materialize.record_version_unsupported)
 @pytest.mark.parametrize("policy", ["never", "always"])
-@pytest.mark.parametrize("strict", [False, True])
-def test_load_of_a_later_record_version_raises_the_upgrade_notice(stub_server, policy, strict):
+def test_load_of_a_later_record_version_raises_the_upgrade_notice(stub_server, policy):
     seed = os.urandom(32)
     stub_server.next_response = _later(served(_v3_body(), sign_with=seed))
-    kwargs = {"verify_signatures": policy, "require_layer_verification": strict}
+    kwargs = {"verify_signatures": policy}
     if policy == "always":
         kwargs["verify_keys"] = public_key_of(seed)
     client = _client(stub_server, **kwargs)
@@ -88,7 +87,7 @@ def test_load_of_a_later_record_version_raises_the_upgrade_notice(stub_server, p
         _assert_notice(exc.value)
 
 
-# Spec: §7.6.2, §7.6 — a batch entry of a version 4 record becomes an error
+# Spec: §7.6.2, §7.6 — a batch entry of a version 5 record becomes an error
 # result carrying the refusal, and the other entries are verified as before.
 def test_batch_entry_of_a_later_record_version_is_an_error_result(stub_server):
     stub_server.next_response = [

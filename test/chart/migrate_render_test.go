@@ -35,7 +35,7 @@ const (
 )
 
 // zeroDigest is a well-formed plan digest for a run render.
-var zeroDigest = "sha256:" + strings.Repeat("0", 64)
+var zeroDigest = "sha384:" + strings.Repeat("0", 96)
 
 // upgradeArgs builds `helm template` arguments for a migration render: an
 // upgrade, the signing Secret, zero replicas, the previous image, and for a
@@ -540,13 +540,19 @@ func TestChart_MigrationGuards(t *testing.T) {
 	// --include-unsigned, for which the command itself would accept none.
 	for what, sets := range map[string][]string{
 		"a run without a plan digest":                         nil,
-		"a run with a malformed plan digest":                  {"--set", "migration.planDigest=sha256:XYZ"},
-		"a run with an uppercase plan digest":                 {"--set", "migration.planDigest=sha256:" + strings.Repeat("A", 64)},
+		"a run with a malformed plan digest":                  {"--set", "migration.planDigest=sha384:XYZ"},
+		"a run with an uppercase plan digest":                 {"--set", "migration.planDigest=sha384:" + strings.Repeat("A", 96)},
+		"a run with a 64-digit sha384 plan digest":            {"--set", "migration.planDigest=sha384:" + strings.Repeat("0", 64)},
 		"a run with includeUnsigned=false and no plan digest": {"--set", "migration.includeUnsigned=false"},
 	} {
 		mustFail(t, what, with(append(append(zero, "--set", "migration.mode=run"), sets...)...),
 			"migration.planDigest", "dry-run: plan digest")
 	}
+	// Spec: §13.4 — the sha256: form of an earlier release's dry run is
+	// refused with a message that names it and the new dry run.
+	mustFail(t, "a run with an earlier release's plan digest",
+		with(append(zero, "--set", "migration.mode=run", "--set", "migration.planDigest=sha256:"+strings.Repeat("0", 64))...),
+		"earlier release", "sha384:")
 
 	for _, mode := range []string{"dry-run", "run"} {
 		mustFail(t, mode+" without migration.previousImage",

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/hex"
 	"encoding/json"
 	"io"
@@ -14,7 +15,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lennylabs/podium/pkg/cryptoprofile"
 	"github.com/lennylabs/podium/pkg/notification"
+	"github.com/lennylabs/podium/pkg/outbound"
 )
 
 // Spec: §9 — Noop provider discards notifications.
@@ -24,8 +27,9 @@ func TestNoop_Discards(t *testing.T) {
 	}
 }
 
-// Spec: §9 — Webhook posts JSON and includes an HMAC-SHA256
-// signature when Secret is configured.
+// Spec: §9 — Webhook posts JSON. Spec: §13.12 (Notifications) — with
+// PODIUM_NOTIFICATION_WEBHOOK_SECRET set, the request carries the HMAC-SHA256
+// header and the HMAC-SHA-384 header of a §7.3.2 delivery.
 func TestWebhook_PostsJSONWithHMAC(t *testing.T) {
 	const secret = "shh"
 	hits := atomic.Int64{}
@@ -44,6 +48,12 @@ func TestWebhook_PostsJSONWithHMAC(t *testing.T) {
 		if got := r.Header.Get("X-Podium-Signature"); got != want {
 			t.Errorf("signature = %q, want %q", got, want)
 		}
+		mac384 := hmac.New(sha512.New384, []byte(secret))
+		mac384.Write(body)
+		want384 := "sha384=" + hex.EncodeToString(mac384.Sum(nil))
+		if got := r.Header.Get("X-Podium-Signature-384"); got != want384 {
+			t.Errorf("X-Podium-Signature-384 = %q, want %q", got, want384)
+		}
 		hits.Add(1)
 	}))
 	defer ts.Close()
@@ -60,6 +70,24 @@ func TestWebhook_PostsJSONWithHMAC(t *testing.T) {
 	}
 	if hits.Load() != 1 {
 		t.Errorf("hits = %d, want 1", hits.Load())
+	}
+}
+
+// Spec: §13.12 (Notifications) — while PODIUM_NOTIFICATION_WEBHOOK_SECRET is
+// unset, a notification request carries neither signature header.
+func TestWebhook_NoSecretSendsNoSignature(t *testing.T) {
+	var got http.Header
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header.Clone()
+	}))
+	defer ts.Close()
+	if err := (notification.Webhook{URL: ts.URL}).Notify(context.Background(), notification.Notification{Title: "t"}); err != nil {
+		t.Fatalf("Notify: %v", err)
+	}
+	for _, h := range []string{"X-Podium-Signature", "X-Podium-Signature-384"} {
+		if v := got.Get(h); v != "" {
+			t.Errorf("%s = %q, want absent without a secret", h, v)
+		}
 	}
 }
 
@@ -99,4 +127,35 @@ func (d dummyProvider) Notify(context.Context, notification.Notification) error 
 		d.onNotify()
 	}
 	return nil
+}
+
+// Spec: §13.12 (Notifications, Cryptography profile) — under cnsa2 a
+// notification request carries X-Podium-Signature-384 alone, both headers
+// with a bare webhooks entry, and the SHA-384 header alone with
+// webhooks:cnsa1. The test installs the process policy, so it does not run
+// in parallel.
+func TestWebhook_CNSA2OmitsTheSHA256Header(t *testing.T) {
+	for _, tc := range []struct {
+		entries string
+		with256 bool
+	}{{"", false}, {"webhooks", true}, {"webhooks:cnsa1", false}} {
+		s, err := cryptoprofile.Parse("cnsa2", true, tc.entries)
+		if err != nil {
+			t.Fatal(err)
+		}
+		outbound.SetDefault(outbound.New(s))
+		var got256, got384 string
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			got256, got384 = r.Header.Get("X-Podium-Signature"), r.Header.Get("X-Podium-Signature-384")
+		}))
+		err = notification.Webhook{URL: ts.URL, Secret: "shh"}.Notify(context.Background(), notification.Notification{Title: "t", Time: time.Now()})
+		ts.Close()
+		outbound.SetDefault(nil)
+		if err != nil {
+			t.Fatalf("%q: Notify: %v", tc.entries, err)
+		}
+		if (got256 != "") != tc.with256 || !strings.HasPrefix(got384, "sha384=") {
+			t.Errorf("%q: X-Podium-Signature %q, X-Podium-Signature-384 %q; want the SHA-256 header %v", tc.entries, got256, got384, tc.with256)
+		}
+	}
 }

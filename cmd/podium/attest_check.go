@@ -61,7 +61,8 @@ func runAttestCheck(ctx context.Context, args []string, getenv func(string) stri
 	if code >= 0 {
 		return code
 	}
-	insts := &checkInstances{ctx: ctx, files: opts.roots, settings: opts.rootSettings, stderr: stderr, built: map[string]sign.AttestationInstance{}}
+	insts := &checkInstances{ctx: ctx, files: opts.roots, settings: opts.rootSettings, stderr: stderr, built: map[string]sign.AttestationInstance{},
+		profile: profileFromGetenv(getenv)}
 	reqs, err := loadCheckRequirements(opts.requirements, insts)
 	if err == nil {
 		err = checkLayer(ctx, opts, reqs, insts, &checkReport{out: stdout}, stderr)
@@ -272,7 +273,7 @@ func checkAdditional(records []filesystem.ArtifactRecord, reqs []store.TrustRequ
 		for j := range records {
 			// attestLayerSubjects refused a record with no subject name.
 			name, _ := records[j].SubjectName()
-			if !listedBy(additional[i], attest.Subject{Name: name, Digest: records[j].PackageDigest}) {
+			if !listedBy(additional[i], attest.Subject{Name: name, Digest: records[j].PackageDigest, Digest2: records[j].PackageDigest2}) {
 				r.fail("missing: no bundle of requirement %d lists %s with the package digest %s", i, oneLine(name), records[j].PackageDigest)
 			}
 		}
@@ -313,6 +314,12 @@ func acceptBundle(ctx context.Context, raw []byte, req store.TrustRequirement, i
 		}
 		if req.PredicateType != "" && res.v.Statement.PredicateType != req.PredicateType {
 			reason = sign.LaterAttestationReason(reason, sign.ReasonPredicateType)
+			continue
+		}
+		// Spec: §4.7.11 (Cryptography profile, Refusal reasons) — under the
+		// process's cnsa2 profile, as at ingest.
+		if sign.ProfileRefusal(insts.profile, layer.VerifierSigner(s), res.v.Statement) != "" {
+			reason = sign.LaterAttestationReason(reason, sign.ReasonCryptoProfile)
 			continue
 		}
 		return true, "", nil
@@ -385,7 +392,7 @@ func checkConditions(layerSubject attest.Subject, records []filesystem.ArtifactR
 	for i := range records {
 		// attestLayerSubjects refused a record with no subject name.
 		name, _ := records[i].SubjectName()
-		s := attest.Subject{Name: name, Digest: records[i].PackageDigest}
+		s := attest.Subject{Name: name, Digest: records[i].PackageDigest, Digest2: records[i].PackageDigest2}
 		if listedBy(counted, s) {
 			continue
 		}
@@ -412,11 +419,15 @@ func writeResolution(w io.Writer, rec *filesystem.ArtifactRecord) {
 		f.Type, f.Sensitivity, f.Deprecated, f.ReplacedBy)
 }
 
-// listedBy reports whether a counted bundle lists s.
+// listedBy reports whether a counted bundle lists s under the §4.7.11
+// subject digest rule, which compares a subject's sha256 member with s's
+// digest and its sha384 member with the /2 form.
+//
+// Spec: §7.3.5 (Checking bundles), §4.7.11 (Subject digest)
 func listedBy(counted []countedBundle, s attest.Subject) bool {
-	hex := strings.TrimPrefix(s.Digest, "sha256:")
+	hex := attest.HexOf(s)
 	for _, b := range counted {
-		if b.statement.Lists(s.Name, hex) {
+		if hex.Lists(b.statement, s.Name) {
 			return true
 		}
 	}

@@ -100,8 +100,13 @@ func TestKeyLayerComponent(t *testing.T) {
 	base := Key{Scope: "a-1", Registry: "https://r", ArtifactID: "team/x"}
 	layered := func(layer string) Key { k := base; k.Layer = layer; return k }
 	reserved, empty, named := layered(ReservedLayer), layered(""), layered("team%20finance")
-	seen := map[string]bool{}
-	for _, k := range []Key{reserved, empty, named} {
+	seen := map[string]bool{string(reserved.Encode()): true}
+	// Spec: §6.5 (Revision marks) — a key under the reserved layer, which a
+	// release before 0.9.0 wrote for a version 2 answer, is never decoded.
+	if _, ok := DecodeKey(reserved.Encode()); ok {
+		t.Error("DecodeKey accepted a key under the reserved layer")
+	}
+	for _, k := range []Key{empty, named} {
 		enc := string(k.Encode())
 		if seen[enc] {
 			t.Errorf("two layers share the key %q", enc)

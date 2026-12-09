@@ -165,7 +165,7 @@ func TestAuditScale_SamplingAlwaysRecordedRetentionAndVolume(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GenerateKey: %v", err)
 	}
-	signer := sign.RegistryManagedKey{PrivateKey: priv, PublicKey: pub}
+	signer := sign.RegistryManagedKey{PrivateKey: sign.PrivateKey(priv), PublicKey: sign.PublicKey(pub)}
 
 	now := time.Now().UTC()
 	// 50 over-age artifact.loaded events (older than the 1-year metadata window)

@@ -10,6 +10,9 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/lennylabs/podium/pkg/cryptoprofile"
+	"github.com/lennylabs/podium/pkg/outbound"
 )
 
 // DeviceCodeFlow implements the OAuth 2.0 Device Authorization Grant
@@ -415,7 +418,7 @@ func (f DeviceCodeFlow) client() *http.Client {
 	if f.Client != nil {
 		return f.Client
 	}
-	return http.DefaultClient
+	return outbound.Default().Client(cryptoprofile.Identity)
 }
 
 // errorEnvelope matches the OAuth 2.0 error response (RFC 6749 §5.2).

@@ -24,12 +24,16 @@ import (
 
 // keyedSigner is what the §13.4 rewrite needs from the §4.7.9 registry-managed
 // provider: Sign and Verify, plus the key_id of the key that verified a stored
-// envelope, the key_id Sign embeds, and the key_ids of the verification-only
+// envelope over the message its key covers, whether the set holds a key of an
+// algorithm, the key_id Sign embeds, and the key_ids of the verification-only
 // keys. The §9.1 SignatureProvider stays unchanged, so the interface lives here
 // at its one consumer; sign.RegistryManagedKey satisfies it.
 type keyedSigner interface {
 	sign.Provider
-	VerifiedKeyID(ctx context.Context, contentHash, signature string) (string, error)
+	VerifiedStoredKeyID(ctx context.Context, contentHash, contentDigest, signature string) (string, error)
+	SignStored(ctx context.Context, contentHash, contentDigest string) (string, error)
+	HasAlgorithm(alg sign.Algorithm) bool
+	SigningAlgorithm() sign.Algorithm
 	CurrentKeyID() string
 	VerifyKeyIDs() []string
 }
@@ -170,6 +174,9 @@ type rehashRow struct {
 	rec     store.ManifestRecord
 	class   rehashClass
 	newHash string
+	// newDigest is the §4.7.10 content digest of the stored bytes, which an
+	// ML-DSA-87 signing key signs in place of newHash (§13.4).
+	newDigest string
 	// note names why an unreadable row could not be read, for the log line.
 	note string
 	// unread marks a row classified body_unavailable without an
@@ -180,8 +187,10 @@ type rehashRow struct {
 	sign bool
 	// signedBy is the key_id of the key that verified the stored envelope,
 	// or empty for an unsigned row, a failed verification, or no signer.
-	// It is recorded before the bodies are read, so the per-key count
-	// includes a row whose bytes could not be read.
+	// An Ed25519 key's verdict is recorded before the bodies are read, so
+	// the per-key count includes a row whose bytes could not be read. An
+	// ML-DSA-87 key signs the content digest, which needs the bodies, so a
+	// row whose bytes could not be read counts under no ML-DSA-87 key.
 	signedBy string
 }
 
@@ -289,20 +298,29 @@ type rehashPlanner struct {
 }
 
 // classify decides one row. With a signer, the stored envelope is verified
-// before the bodies are read, because the check needs no body bytes and the
-// per-key count must include a row whose bytes could not be read; the class
-// order is otherwise unchanged, so a body failure is reported first.
+// under the Ed25519 keys before the bodies are read, because that check needs
+// no body bytes and the per-key count must include a row whose bytes could not
+// be read; the class order is otherwise unchanged, so a body failure is
+// reported first. An envelope no Ed25519 key verifies is checked under the
+// ML-DSA-87 keys once the bodies are in hand, because an ML-DSA-87 stored-row
+// signature covers the content digest of those bytes.
 // Spec: §13.4, §4.7.9.
 func (p *rehashPlanner) classify(ctx context.Context, rec store.ManifestRecord) rehashRow {
 	row := rehashRow{rec: rec}
 	var verifyErr error
 	if p.deps.Signer != nil && rec.Signature != "" {
-		row.signedBy, verifyErr = p.deps.Signer.VerifiedKeyID(ctx, rec.ContentHash, rec.Signature)
+		row.signedBy, verifyErr = p.deps.Signer.VerifiedStoredKeyID(ctx, rec.ContentHash, "", rec.Signature)
 	}
 	resources, fail := p.assemble(ctx, rec)
 	if fail != nil {
 		row.class, row.note, row.unread = fail.class, fail.note, fail.unread
 		return row
+	}
+	// The plan digest frames the content digest of every row whose bytes
+	// were read, a row whose envelope fails included (§13.4).
+	_, row.newDigest = version.CanonicalDigests(rec.Frontmatter, rec.SkillRaw, resources)
+	if verifyErr != nil && p.deps.Signer.HasAlgorithm(sign.AlgorithmMLDSA87) {
+		row.signedBy, verifyErr = p.deps.Signer.VerifiedStoredKeyID(ctx, rec.ContentHash, row.newDigest, rec.Signature)
 	}
 
 	// The envelope is the only evidence that the stored bytes are the bytes
@@ -316,7 +334,7 @@ func (p *rehashPlanner) classify(ctx context.Context, rec store.ManifestRecord) 
 		return row
 	}
 
-	row.newHash = "sha256:" + version.CanonicalContentHash(rec.Frontmatter, rec.SkillRaw, resources)
+	row.newHash, row.newDigest = version.CanonicalDigests(rec.Frontmatter, rec.SkillRaw, resources)
 	row.class, row.sign = p.decide(row, resources)
 	return row
 }
@@ -580,7 +598,10 @@ func (a *rehashApplier) apply(ctx context.Context, row rehashRow) bool {
 	}
 	signature := ""
 	if row.sign {
-		env, err := a.deps.Signer.Sign(ctx, row.newHash)
+		// Spec: §13.4, §4.7.9 — the signature covers the message the
+		// signing key's algorithm names: the content hash under Ed25519 and
+		// the content digest of the stored bytes under ML-DSA-87.
+		env, err := a.deps.Signer.SignStored(ctx, row.newHash, row.newDigest)
 		if err != nil {
 			a.counts.errors++
 			a.held = true

@@ -10,14 +10,18 @@
 // SDK stays safe in edge bundles that never call fromEnv.
 
 import {
+  ALGORITHM_MLDSA87,
   CODE_UNAVAILABLE,
+  keyAlgorithm,
+  MldsaRuntimeUnavailable,
   POLICIES,
   parseKeyFile,
+  requireMldsa,
   parseVerifyKeyList,
   type Verification,
   type VerifyPolicy,
 } from "./delivery.js";
-import { holdsAnchor, parseLayerVerification, readLayerVerification } from "./attest/syncyaml.js";
+import { holdsAnchor } from "./attest/syncyaml.js";
 import { RegistryError } from "./errors.js";
 
 const PODIUM_DIR = ".podium";
@@ -152,7 +156,6 @@ export async function resolveRegistry(
 export interface VerificationOptions {
   verifySignatures?: string;
   verifyKeys?: string;
-  requireLayerVerification?: boolean;
 }
 
 type Env = Record<string, string | undefined>;
@@ -231,7 +234,12 @@ async function resolvePolicy(
 
 // resolveKeys resolves the §4.7.9 key set: the verifyKeys option, then
 // PODIUM_SIGNATURE_VERIFY_KEY, then the key file at PODIUM_SIGN_KEY_PATH or
-// the default path. Every failure names the source it tried.
+// the default path. Every failure names the source it tried. A set that holds
+// an ML-DSA-87 key on a runtime whose Web Crypto does not verify ML-DSA-87
+// under a context string is refused with the runtime requirement and without
+// the suggestion to turn verification off that a key failure carries.
+//
+// Spec: §4.7.9, §7.6.3
 async function resolveKeys(
   opts: VerificationOptions,
   env: Env,
@@ -263,9 +271,14 @@ async function resolveKeys(
     };
   }
   try {
-    return await load();
+    const keys = await load();
+    // Spec: §7.6.3 — a key set that holds an ML-DSA-87 key needs a runtime
+    // that verifies ML-DSA-87 under a context string.
+    if (keys.some((k) => keyAlgorithm(k) === ALGORITHM_MLDSA87)) await requireMldsa();
+    return keys;
   } catch (e) {
     const detail = e instanceof RegistryError ? e.message.replace(`${e.code}: `, "") : String(e);
+    if (e instanceof MldsaRuntimeUnavailable) throw new RegistryError(CODE_UNAVAILABLE, `${source}: ${detail}`);
     throw new RegistryError(
       CODE_UNAVAILABLE,
       `${source}: ${detail}; supply the verification material or set PODIUM_VERIFY_SIGNATURES=never`,
@@ -289,40 +302,7 @@ export async function resolveVerification(
 ): Promise<Verification> {
   const node = await loadNodeFs();
   const policy = await resolvePolicy(opts, env, cwd, home, node);
-  const requireLayerVerification = await resolveLayerVerification(opts, env, cwd, home, node);
-  if (policy === "never") return { policy, keys: [], requireLayerVerification };
-  return { policy, keys: await resolveKeys(opts, env, home, node), requireLayerVerification };
+  if (policy === "never") return { policy, keys: [] };
+  return { policy, keys: await resolveKeys(opts, env, home, node) };
 }
 
-// resolveLayerVerification resolves the §4.7.10 layer verification setting in
-// the SDK order: the client's requireLayerVerification, then
-// PODIUM_REQUIRE_LAYER_VERIFICATION, then defaults.require_layer_verification
-// across the §7.5.2 scopes, where the first file that sets the key decides,
-// and then false. An empty value counts as unset, and any other value throws
-// an Error naming the value and its source, never falling through to the
-// next source.
-//
-// Spec: §4.7.10 (Layer verification setting), §7.6.3
-export async function resolveLayerVerification(
-  opts: VerificationOptions,
-  env: Env,
-  cwd: string,
-  home: string | undefined,
-  node: NodeFs | null,
-): Promise<boolean> {
-  if (opts.requireLayerVerification !== undefined) return opts.requireLayerVerification;
-  const fromEnv = parseLayerVerification(env.PODIUM_REQUIRE_LAYER_VERIFICATION ?? "", "PODIUM_REQUIRE_LAYER_VERIFICATION");
-  if (fromEnv.set) return fromEnv.required;
-  if (!node) return false;
-  for (const file of await scopePaths(node.path, cwd, home)) {
-    let text: string;
-    try {
-      text = await node.fs.readFile(file, "utf-8");
-    } catch {
-      continue;
-    }
-    const setting = readLayerVerification(text, file);
-    if (setting.set) return setting.required;
-  }
-  return false;
-}

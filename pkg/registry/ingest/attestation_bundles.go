@@ -10,6 +10,7 @@ import (
 	"sort"
 
 	"github.com/lennylabs/podium/pkg/attest"
+	"github.com/lennylabs/podium/pkg/cryptoprofile"
 	"github.com/lennylabs/podium/pkg/layer"
 	"github.com/lennylabs/podium/pkg/sign"
 	"github.com/lennylabs/podium/pkg/store"
@@ -148,9 +149,10 @@ func (a *AttestationCycle) evaluate(ctx context.Context, b *snapshotBundle, cove
 				return err
 			}
 			if v != nil {
-				reason = signerReason(v, s, req)
+				reason = signerReason(v, s, req, a.cfg.Profile)
 			}
 			if reason == "" {
+				sign.NoteSignedEntryTimeOnly(v)
 				if b.accepted[r] == nil {
 					b.accepted[r] = v
 				}
@@ -228,11 +230,12 @@ func (a *AttestationCycle) verifyUnder(ctx context.Context, b *snapshotBundle, n
 	return v, "", nil
 }
 
-// signerReason applies the identity comparison, the bindings, and the
-// requirement's predicate type to a verified bundle, and returns the refusal
-// reason or "" when the signer accepts it.
-func signerReason(v *sign.VerifiedAttestation, s store.TrustSigner, req store.TrustRequirement) sign.AttestationReason {
-	if err := v.AcceptsSigner(layer.VerifierSigner(s)); err != nil {
+// signerReason applies the identity comparison, the bindings, the
+// requirement's predicate type, and the cryptography profile to a verified
+// bundle, and returns the refusal reason or "" when the signer accepts it.
+func signerReason(v *sign.VerifiedAttestation, s store.TrustSigner, req store.TrustRequirement, profile cryptoprofile.Settings) sign.AttestationReason {
+	signer := layer.VerifierSigner(s)
+	if err := v.AcceptsSigner(signer); err != nil {
 		if reason, ok := sign.AttestationReasonOf(err); ok {
 			return reason
 		}
@@ -241,13 +244,22 @@ func signerReason(v *sign.VerifiedAttestation, s store.TrustSigner, req store.Tr
 	if req.PredicateType != "" && v.Statement.PredicateType != req.PredicateType {
 		return sign.ReasonPredicateType
 	}
+	// Spec: §4.7.11 (Cryptography profile, Refusal reasons) — a bundle that
+	// meets every other condition and that the profile refuses, by its
+	// signer or by a subject without sha384, is refused with crypto_profile.
+	if sign.ProfileRefusal(profile, signer, v.Statement) != "" {
+		return sign.ReasonCryptoProfile
+	}
 	return ""
 }
 
 // lists reports whether the bundle's statement lists name with the digest
-// digest, written sha256:<hex>.
-func lists(v *sign.VerifiedAttestation, name, digest string) bool {
-	return v.Statement.Lists(name, trimDigest(digest))
+// digest, written sha256:<hex>, and its /2 form digest2, written
+// sha384:<hex>, under the §4.7.11 subject digest rule.
+//
+// Spec: §4.7.11 (Subject digest)
+func lists(v *sign.VerifiedAttestation, name, digest, digest2 string) bool {
+	return attest.HexOf(attest.Subject{Digest: digest, Digest2: digest2}).Lists(v.Statement, name)
 }
 
 // trimDigest returns the hexadecimal part of a sha256:<hex> digest.

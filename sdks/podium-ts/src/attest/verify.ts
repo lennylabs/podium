@@ -20,7 +20,7 @@ import type { TrustedRoot } from "./roots.js";
 export const REASONS = [
   "parse", "media_type", "payload", "reserved_subject", "timestamp_condition", "time", "chain",
   "certificate_timestamp", "log_entry", "signature", "issuer", "identity", "source_binding",
-  "ref_binding", "predicate_type",
+  "ref_binding", "predicate_type", "crypto_profile",
 ] as const;
 export type Reason = (typeof REASONS)[number];
 
@@ -158,13 +158,20 @@ export interface Statement {
 }
 
 // lists reports whether the statement lists a subject named name whose
-// sha256 member equals hexDigest, 64 lowercase hex digits. A name that
-// breaks the subject name character rule matches nothing.
+// sha256 member equals hexDigest, 64 lowercase hex digits, and whose sha384
+// member, when it carries one, equals hexDigest2, the /2 form. Every digest
+// the verifier recognizes must match, so a sha384 member of another form or
+// value matches nothing, and so does any sha384 member when hexDigest2 is
+// empty. A name that breaks the subject name character rule matches nothing.
 //
-// Spec: §4.7.6, §4.7.11
-export function lists(st: Statement, name: string, hexDigest: string): boolean {
+// Spec: §4.7.6, §4.7.11 (Subject digest)
+export function lists(st: Statement, name: string, hexDigest: string, hexDigest2 = ""): boolean {
   if (!validSubjectName(name) || !/^[0-9a-f]{64}$/.test(hexDigest)) return false;
-  return st.subjects.some((s) => s.name === name && s.digest.get("sha256") === hexDigest);
+  return st.subjects.some((s) => {
+    if (s.name !== name || s.digest.get("sha256") !== hexDigest) return false;
+    const second = s.digest.get("sha384");
+    return second === undefined || (hexDigest2 !== "" && /^[0-9a-f]{96}$/.test(second) && second === hexDigest2);
+  });
 }
 
 function parseSubject(v: JsonValue): Subject | undefined {
@@ -567,13 +574,14 @@ function trustMaterialOf(lib: SigstoreLibrary, root: TrustedRoot): unknown {
 }
 
 // verifiedTimes returns the times the library verified: the signing time of
-// each RFC 3161 timestamp and, on an instance with a transparency log, the
-// integrated time of an entry that carries a signed entry timestamp.
-function verifiedTimes(entity: any, transparencyLog: boolean): Date[] {
+// each RFC 3161 timestamp and, when integratedTime holds (an instance with a
+// transparency log whose timestamp option is optional), the integrated time
+// of an entry that carries a signed entry timestamp.
+function verifiedTimes(entity: any, integratedTime: boolean): Date[] {
   const out: Date[] = [];
   for (const t of entity.timestamps) {
     if (t.$case === "timestamp-authority") out.push(t.timestamp.signingTime);
-    else if (transparencyLog && t.tlogEntry.inclusionPromise) out.push(new Date(Number(t.tlogEntry.integratedTime) * 1000));
+    else if (integratedTime && t.tlogEntry.inclusionPromise) out.push(new Date(Number(t.tlogEntry.integratedTime) * 1000));
   }
   return out.sort((a, b) => a.getTime() - b.getTime());
 }
@@ -625,7 +633,9 @@ async function verifyCertificateWith(lib: SigstoreLibrary, raw: Uint8Array, inst
   } catch (e) {
     throw refuse(libraryReason(e), "the library refused the bundle");
   }
-  const times = verifiedTimes(entity, inst.transparencyLog);
+  // Spec: §4.7.11 (Timestamp option) — under required the integrated time
+  // of a signed entry timestamp is no verified time.
+  const times = verifiedTimes(entity, inst.transparencyLog && !inst.timestampRequired);
   if (times.length === 0) throw refuse("time", "the bundle carries no verified time");
   for (const entry of bundle.verificationMaterial.tlogEntries) checkLogEntry(entry, inst.root, times);
   const ext = extensionsOf(signer.identity?.oids ?? []);
@@ -655,10 +665,10 @@ function keySignedTime(st: Statement): Date | undefined {
 // verifyKeySignedBundle applies the conditions of a key-based signer: the
 // bundle, envelope, and statement conditions, the signed-time rule, a public
 // key hint and no certificate, no log entry, and a DSSE signature that
-// verifies under the signer's key. The timestamps lie outside the signed
-// bytes and are removed before the library runs, because @sigstore/verify
-// verifies each timestamp present; the key handed to the library is the
-// signer's whatever the hint names.
+// verifies under the signer's key. The library parses the bundle, and Podium
+// code verifies the signature, so a timestamp the bundle carries, which lies
+// outside the signed bytes, is never read, and the key is the signer's
+// whatever the hint names.
 //
 // Spec: §4.7.11 (Key-based signers)
 export async function verifyKeySignedBundle(raw: Uint8Array, key: AttestationPublicKey): Promise<Verified> {
@@ -675,19 +685,38 @@ async function verifyKeyWith(lib: SigstoreLibrary, raw: Uint8Array, key: Attesta
   const statement = parseStatement(new Uint8Array(envelope.payload));
   const signedAt = keySignedTime(statement);
   if ((vm.tlogEntries ?? []).length > 0) throw refuse("log_entry", "the key-signed bundle carries a log entry");
-  vm.timestampVerificationData = undefined;
-  const { createPublicKey } = await import("node:crypto");
-  const publicKey = createPublicKey({ key: Buffer.from(key.der), format: "der", type: "spki" });
-  const material = lib.toTrustMaterial({ certificateAuthorities: [], timestampAuthorities: [], tlogs: [], ctlogs: [] }, () => ({
-    publicKey,
-    validFor: () => true,
-  }));
-  try {
-    new lib.Verifier(material, { tlogThreshold: 0, ctlogThreshold: 0, timestampThreshold: 0 }).verify(lib.toSignedEntity(bundle));
-  } catch {
+  const payload = new Uint8Array(envelope.payload);
+  const pae = Buffer.concat([Buffer.from(`DSSEv1 ${IN_TOTO_PAYLOAD.length} ${IN_TOTO_PAYLOAD} ${payload.length} `), payload]);
+  if (!(await verifyKeySignature(key, new Uint8Array(envelope.signatures[0].sig), pae))) {
     throw refuse("signature", "the signature does not verify under the signer's public key");
   }
   return { statement, instance: "", key: key.id, attestedTime: signedAt };
+}
+
+// verifyKeySignature verifies a DSSE signature over the pre-authentication
+// encoding under the algorithm of the signer's key, in Podium code: ECDSA
+// over the SHA-256 digest under a P-256 key and over the SHA-384 digest under
+// a P-384 key, through node:crypto, and pure ML-DSA-87 with the empty context
+// through Web Crypto. @sigstore/verify refuses a P-384 key with SHA-384, so
+// no key-signed bundle goes through it. The bundle names no algorithm, so a
+// signature of another digest or another context verifies under no key; a
+// key the runtime cannot import verifies nothing.
+//
+// Spec: §4.7.11 (Key-based signers)
+async function verifyKeySignature(key: AttestationPublicKey, sig: Uint8Array, pae: Uint8Array): Promise<boolean> {
+  try {
+    if (key.algorithm === "ML-DSA-87") {
+      const subtle = globalThis.crypto.subtle;
+      const k = await subtle.importKey("spki", key.der as BufferSource, { name: "ML-DSA-87" }, false, ["verify"]);
+      return await subtle.verify({ name: "ML-DSA-87" }, k, sig as BufferSource, pae as BufferSource);
+    }
+    const { createPublicKey, verify } = await import("node:crypto");
+    const publicKey = createPublicKey({ key: Buffer.from(key.der), format: "der", type: "spki" });
+    const hash = key.algorithm === "ECDSA P-384" ? "sha384" : "sha256";
+    return verify(hash, pae, { key: publicKey, dsaEncoding: "der" }, sig);
+  } catch {
+    return false;
+  }
 }
 /* eslint-enable @typescript-eslint/no-explicit-any */
 

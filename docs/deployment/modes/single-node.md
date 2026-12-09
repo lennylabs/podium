@@ -132,6 +132,8 @@ The registry signs every artifact at ingest by default, and `podium-mcp` verifie
 - A client on another machine sets `PODIUM_SIGNATURE_PROVIDER=registry-managed` and `PODIUM_SIGNATURE_VERIFY_KEY` to the registry's public key. Extract the key from the server's key file with the command [Clustered](clustered#2-deploy-the-registry) shows. The key file is `~/.podium/standalone/registry-signing.key` unless `PODIUM_SIGN_KEY_PATH` moves it.
 - A client on the server host, under the same user account, resolves the set from the `public:` line and every `verify:` line of the registry's own key file, and sets neither variable.
 
+The key a registry generates on its first run is an ML-DSA-87 key, and the registry serves delivery record version 4. Every client that reads it runs 0.9.0 or later, and a language SDK client runs on Node 24.15.0 or later or on `cryptography` 48 or later. For clients on earlier releases or runtimes, create an Ed25519 key file before the first start, as [Generate a key](../../signing-and-attestation/registry/delivery-keys#generate-a-key) describes.
+
 Without the key, and without `PODIUM_VERIFY_SIGNATURES=never`, `podium-mcp` refuses to start with `config.signature_provider_unavailable`. [Delivery signing keys](../../signing-and-attestation/registry/delivery-keys) covers distributing the key set during a rotation.
 
 ---

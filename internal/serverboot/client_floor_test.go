@@ -45,7 +45,7 @@ func TestResolveClientFloor_Sources(t *testing.T) {
 	if c.err() != nil {
 		t.Fatalf("file: %v", c.err())
 	}
-	if c.policy.Minimum("cli") != "0.8.0" || c.policy.Minimum("mcp") != "0.9.0" || c.policy.Minimum("sdk") != "" {
+	if c.policy.Minimum("cli") != "0.8.0" || c.policy.Minimum("mcp") != "0.9.0" || c.policy.Minimum("sdk") != builtin["sdk"] {
 		t.Errorf("file minimums = %q %q %q", c.policy.Minimum("cli"), c.policy.Minimum("mcp"), c.policy.Minimum("sdk"))
 	}
 	if r, ok := c.policy.Check("name=cli&version=0.7.0"); !ok || r.Message != "from the file 0.7.0" {
@@ -59,7 +59,7 @@ func TestResolveClientFloor_Sources(t *testing.T) {
 	if c.err() != nil {
 		t.Fatalf("env: %v", c.err())
 	}
-	if c.policy.Minimum("cli") != "" || c.policy.Minimum("sdk") != "1.0.0" {
+	if c.policy.Minimum("cli") != builtin["cli"] || c.policy.Minimum("sdk") != "1.0.0" {
 		t.Errorf("the variable did not replace the key: cli=%q sdk=%q", c.policy.Minimum("cli"), c.policy.Minimum("sdk"))
 	}
 	if r, _ := c.policy.Check("name=sdk&version=0.9.0"); r.Message != "from the env 1.0.0" {
@@ -67,8 +67,8 @@ func TestResolveClientFloor_Sources(t *testing.T) {
 	}
 
 	// With no operator minimum, the policy is active exactly when the
-	// release carries a built-in minimum, as a release from 0.8.0 on does
-	// for mcp.
+	// release carries a built-in minimum, as a release from 0.9.0 on does
+	// for cli, mcp, and sdk.
 	wantActive := false
 	for _, v := range builtin {
 		if v != "" {
@@ -361,7 +361,7 @@ func TestConfigShow_ClientFloorRows(t *testing.T) {
 		{
 			name:    "file keys",
 			cfg:     resolveClientFloor(floorEnv(nil), floorNode(t, "client_min_versions: {mcp: 0.8.0}\n"), "From the file", clientfloor.BuiltinMinimums()),
-			wantMin: Setting{clientMinVersionsKey, "mcp=0.8.0", "registry.yaml:client_min_versions"},
+			wantMin: Setting{clientMinVersionsKey, "cli=0.8.0,mcp=0.8.0,sdk=0.8.0", "registry.yaml:client_min_versions"},
 			wantMsg: Setting{clientUpgradeMessageKey, "From the file", "registry.yaml:client_upgrade_message"},
 		},
 		{

@@ -41,7 +41,11 @@ func ddServer(t *testing.T) (*serverProc, string) {
 		ddID + "/data/small.txt": "tiny\n",
 		ddID + "/data/empty.txt": "",
 	})
-	srv := startServerArgs(t, []string{"HOME=" + t.TempDir(), "PODIUM_LINT_MANIFEST_ERROR_TOKENS=10000000"},
+	// The cases read record versions 3 and 2, which an Ed25519 key serves, and
+	// drive the SDKs on runtimes that may not verify ML-DSA-87.
+	home := t.TempDir()
+	writeEd25519StandaloneKey(t, home)
+	srv := startServerArgs(t, []string{"HOME=" + home, "PODIUM_LINT_MANIFEST_ERROR_TOKENS=10000000"},
 		"serve", "--standalone", "--layer-path", reg)
 	kf, err := sign.ReadKeyFile(homeKeyFile(srv.Home))
 	if err != nil {
@@ -114,15 +118,19 @@ func TestDeliveryDigest_RegistryServesVersion3Digests(t *testing.T) {
 		t.Fatalf("delivery signature over the sha384: hash: %v", err)
 	}
 
-	v2 := ddGet(t, srv.BaseURL+"/v1/load_artifact?id="+ddID)
-	var v2Body struct {
-		DeliveryHash string `json:"delivery_hash"`
+	// Spec: §7.2 (Delivery record version) — a request that names no
+	// version, as a 0.7.0 client sends, receives the same version 3 record.
+	bare := ddGet(t, srv.BaseURL+"/v1/load_artifact?id="+ddID)
+	var bareBody struct {
+		DeliveryRecord int    `json:"delivery_record"`
+		DeliveryHash   string `json:"delivery_hash"`
+		ContentDigest  string `json:"content_digest"`
 	}
-	if err := json.Unmarshal(v2, &v2Body); err != nil {
+	if err := json.Unmarshal(bare, &bareBody); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(v2), `"content_digest"`) || !strings.HasPrefix(v2Body.DeliveryHash, "sha256:") {
-		t.Errorf("version 2 response carries content_digest or no sha256: hash: %.400s", v2)
+	if bareBody.DeliveryRecord != version.DeliveryRecordV3 || bareBody.ContentDigest == "" || bareBody.DeliveryHash != s.Hash {
+		t.Errorf("a request naming no version = %.400s, want the version 3 record", bare)
 	}
 }
 

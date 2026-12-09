@@ -1100,17 +1100,17 @@ func TestHTTPAPI_EventsTypeFilter(t *testing.T) {
 
 // spec: http-api.md § Outbound webhooks. Driven in-process so an event
 // can be published to a configured receiver. The delivered body carries
-// the full §7.3.2 schema {event, trace_id, timestamp, actor, data} and an
-// X-Podium-Signature header.
+// the full §7.3.2 schema {event, trace_id, timestamp, actor, data}, an
+// X-Podium-Signature header, and an X-Podium-Signature-384 header.
 func TestHTTPAPI_OutboundWebhook(t *testing.T) {
 	received := make(chan []byte, 1)
-	sigHeader := make(chan string, 1)
+	sigHeader := make(chan [2]string, 1)
 	recv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b := new(bytes.Buffer)
 		_, _ = b.ReadFrom(r.Body)
 		select {
 		case received <- b.Bytes():
-			sigHeader <- r.Header.Get("X-Podium-Signature")
+			sigHeader <- [2]string{r.Header.Get("X-Podium-Signature"), r.Header.Get("X-Podium-Signature-384")}
 		default:
 		}
 		w.WriteHeader(200)
@@ -1155,8 +1155,12 @@ func TestHTTPAPI_OutboundWebhook(t *testing.T) {
 		if _, ok := m["actor"].(map[string]any); !ok {
 			t.Fatalf("webhook body actor is not an object: %v", m["actor"])
 		}
-		if sig := <-sigHeader; !strings.HasPrefix(sig, "sha256=") {
-			t.Fatalf("X-Podium-Signature=%q, want sha256= prefix", sig)
+		sigs := <-sigHeader
+		if err := webhook.VerifyBody(body, sigs[0], "testsecret"); err != nil || !strings.HasPrefix(sigs[0], "sha256=") {
+			t.Fatalf("X-Podium-Signature=%q, want a sha256= HMAC of the body: %v", sigs[0], err)
+		}
+		if err := webhook.VerifyBody384(body, sigs[1], "testsecret"); err != nil || !strings.HasPrefix(sigs[1], "sha384=") {
+			t.Fatalf("X-Podium-Signature-384=%q, want a sha384= HMAC of the body: %v", sigs[1], err)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatalf("no outbound webhook delivery within deadline")

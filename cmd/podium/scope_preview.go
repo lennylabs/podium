@@ -59,7 +59,7 @@ func fetchScopePreview(registry, clientHeader string) (*scopePreview, error) {
 	if clientHeader != "" {
 		req.Header.Set(audit.ClientHeader, clientHeader)
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := consumerClient(registry).Do(req)
 	if err != nil {
 		return nil, err
 	}

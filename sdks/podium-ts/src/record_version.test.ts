@@ -12,7 +12,7 @@ import { isolateVerification, served, VECTOR_KEY, VECTOR_PUBLIC_KEY } from "./te
 isolateVerification();
 
 const NOTICE =
-  "The registry served delivery record version 4, which this release of the Podium client does not implement; update the client.";
+  "The registry served delivery record version 5, which this release of the Podium client does not implement; update the client.";
 
 // otherSerialization returns a content_hash and a content digest of a
 // serialization other than the one the SDK computes.
@@ -47,9 +47,9 @@ function v3Body(id: string, extra: Record<string, unknown> = {}): Record<string,
 function later(body: Record<string, unknown>): Record<string, unknown> {
   return {
     ...body,
-    delivery_record: 4,
+    delivery_record: 5,
     delivery_hash: "sha512:" + "ab".repeat(64),
-    record_extensions: { signature_algorithm: "ml-dsa-87" },
+    record_extensions: { signature_algorithm: "slh-dsa" },
   };
 }
 
@@ -62,41 +62,37 @@ function expectNotice(err: unknown): void {
   expect(err).toBeInstanceOf(RegistryError);
   const e = err as RecordVersionUnsupported;
   expect(e.code).toBe("materialize.record_version_unsupported");
-  expect(e.details).toEqual({ served: 4, implemented: 3 });
+  expect(e.details).toEqual({ served: 5, implemented: 4 });
   expect(e.retryable).toBe(false);
   expect(e.message).toBe(NOTICE);
-  expect(e.suggestedAction).toContain("delivery record version 4");
+  expect(e.suggestedAction).toContain("delivery record version 5");
 }
 
 describe("a later delivery record version", () => {
   for (const policy of ["never", "always"] as const) {
-    for (const strict of [false, true]) {
-      // Spec: §4.7.10 step 2, §6.10, §7.6 — a single load of a version 4
-      // record throws RecordVersionUnsupported, a RegistryError, under every
-      // signature policy and either layer verification setting, for a bare
-      // and a layer-qualified load.
-      // Matrix: §6.10 (materialize.record_version_unsupported)
-      it(`throws the upgrade notice under ${policy}, layer verification ${strict}`, async () => {
-        const body = later(await served(v3Body("team/x"), { signWith: VECTOR_KEY }));
-        const c = new Client({
-          registry: "http://reg",
-          fetcher: answering(() => body),
-          verifySignatures: policy,
-          verifyKeys: policy === "always" ? VECTOR_PUBLIC_KEY : undefined,
-          requireLayerVerification: strict,
-        });
-        for (const layer of ["", "team-finance"]) {
-          const err = await c.loadArtifact("team/x", undefined, { layer }).then(
-            () => undefined,
-            (e: unknown) => e,
-          );
-          expectNotice(err);
-        }
+    // Spec: §4.7.10 step 2, §6.10, §7.6 — a single load of a version 5
+    // record throws RecordVersionUnsupported, a RegistryError, under every
+    // signature policy, for a bare and a layer-qualified load.
+    // Matrix: §6.10 (materialize.record_version_unsupported)
+    it(`throws the upgrade notice under ${policy}`, async () => {
+      const body = later(await served(v3Body("team/x"), { signWith: VECTOR_KEY }));
+      const c = new Client({
+        registry: "http://reg",
+        fetcher: answering(() => body),
+        verifySignatures: policy,
+        verifyKeys: policy === "always" ? VECTOR_PUBLIC_KEY : undefined,
       });
-    }
+      for (const layer of ["", "team-finance"]) {
+        const err = await c.loadArtifact("team/x", undefined, { layer }).then(
+          () => undefined,
+          (e: unknown) => e,
+        );
+        expectNotice(err);
+      }
+    });
   }
 
-  // Spec: §7.6.2, §7.6 — a batch entry of a version 4 record becomes an
+  // Spec: §7.6.2, §7.6 — a batch entry of a version 5 record becomes an
   // error result carrying the refusal, and the other entries are verified as
   // before.
   it("makes a batch entry an error result", async () => {

@@ -27,6 +27,7 @@ const (
 	ConstraintID              = "id"
 	ConstraintVersion         = "version"
 	ConstraintContentHash     = "content_hash"
+	ConstraintContentDigest   = "content_digest"
 	ConstraintDeliveryRecord  = "delivery_record"
 	ConstraintLayer           = "layer"
 	ConstraintBatchEntry      = "batch_entry"
@@ -150,9 +151,35 @@ func NewFailure(code, constraint, detail string) *Failure {
 // details.served 2 and details.required 3, and detail as the message, which
 // names the cause of the refusal (§6.10).
 //
-// Spec: §4.7.11 (Request binding), §6.10, §7.5 (Record version floor)
+// Spec: §4.7.10 (Verification procedure step 2), §6.10
 func NewVersion2Failure(detail string) *Failure {
+	return NewRecordFloorFailure(version.DeliveryRecordV2, version.DeliveryRecordV3, detail)
+}
+
+// ServedRecordFailure converts a §4.7.10 decoding refusal of a version 2
+// record, a *version.Version2RecordError, to the materialize.request_mismatch
+// Failure with the constraint delivery_record, details.served 2, and
+// details.required 3, and returns every other error unchanged. Every consumer
+// passes its decoding error through it, so the refusal reaches each one as
+// the §4.7.11 failures do.
+//
+// Spec: §4.7.10 (Verification procedure step 2), §6.10
+func ServedRecordFailure(err error) error {
+	var v2 *version.Version2RecordError
+	if errors.As(err, &v2) {
+		return NewVersion2Failure(version.Version2Message)
+	}
+	return err
+}
+
+// NewRecordFloorFailure returns the materialize.request_mismatch Failure of a
+// record refused under a record version floor: the constraint
+// delivery_record with details.served holding the record's version and
+// details.required holding the floor, and detail as the message (§6.10).
+//
+// Spec: §6.10, §7.5 (Record version floor)
+func NewRecordFloorFailure(served, required int, detail string) *Failure {
 	f := fail(CodeRequestMismatch, ConstraintDeliveryRecord, detail, nil)
-	f.details = map[string]any{"served": version.DeliveryRecordV2, "required": version.DeliveryRecordV3}
+	f.details = map[string]any{"served": served, "required": required}
 	return f
 }

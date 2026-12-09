@@ -20,8 +20,10 @@ type LocalPackage struct {
 	// instead when the package has none.
 	SubjectName string
 	SubjectErr  error
-	// PackageDigest is the §4.7.6 package digest of the files the walk read.
-	PackageDigest string
+	// PackageDigest is the §4.7.6 package digest of the files the walk read,
+	// and PackageDigest2 its /2 form over the same bytes.
+	PackageDigest  string
+	PackageDigest2 string
 	// Layer is the attestation material of the package's layer.
 	Layer *LocalLayer
 }
@@ -34,8 +36,9 @@ type LocalLayer struct {
 	// .podium/layer/<root>.
 	SubjectName string
 	// Digest is the §4.7.6 layer digest, empty when the layer has none
-	// because a package of it has no subject name.
-	Digest string
+	// because a package of it has no subject name, and Digest2 its /2 form.
+	Digest  string
+	Digest2 string
 	// Bundles are the bundle files of the attestation directory.
 	Bundles [][]byte
 	// Err is the failure of reading the directory, which fails every
@@ -73,6 +76,7 @@ func (c *Checker) checkLocal(ctx context.Context, p LocalPackage, res *Result) e
 		return fail(CodeAttestationMissing, "", "the package has no subject name", p.SubjectErr)
 	}
 	res.SubjectName, res.Candidates = p.SubjectName, []string{p.PackageDigest}
+	res.pairs = []Candidate{{Digest: p.PackageDigest, Digest2: p.PackageDigest2}}
 	layer := p.Layer
 	if layer == nil {
 		layer = &LocalLayer{}
@@ -104,7 +108,7 @@ func (c *Checker) checkLocal(ctx context.Context, p LocalPackage, res *Result) e
 func (c *Checker) meetLayer(ctx context.Context, m RuleMatch, bundles []fetched, l *LocalLayer) error {
 	if l.Digest != "" && l.SubjectName != "" {
 		for _, req := range m.Rule().Requirements {
-			_, err := c.meetRequirement(ctx, m.File, req, bundles, l.SubjectName, []string{l.Digest})
+			_, err := c.meetRequirement(ctx, m.File, req, bundles, l.SubjectName, []Candidate{{Digest: l.Digest, Digest2: l.Digest2}})
 			if err == nil {
 				return nil
 			}

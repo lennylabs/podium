@@ -58,6 +58,10 @@ pages:
     slug: D-cli
   - path: docs/deployment/services/vector-backends.md
     slug: D-vector-backends
+  - path: docs/deployment/operations/outbound-webhooks.md
+    slug: D-webhook-signature-verification
+  - path: docs/deployment/operations/verifying-releases.md
+    slug: D-release-signatures
   - path: docs/managing/usage.md
     slug: D-usage
   - path: docs/signing-and-attestation/authors/github-actions.md
@@ -72,6 +76,8 @@ pages:
     slug: D-attest-ingest
   - path: docs/signing-and-attestation/registry/delivery-keys.md
     slug: D-attest-sync
+  - path: docs/deployment/operations/observability.md
+    slug: D-audit-anchor
   - path: docs/signing-and-attestation/consumers/deliveries.md
     slug: D-attest-sync
   - path: docs/signing-and-attestation/consumers/attestation-policy.md

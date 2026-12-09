@@ -1,7 +1,7 @@
 ---
 title: Operations
 nav_order: 4
-description: "Day-two operations for a Podium registry: observability, signing keys, backup, upgrades, capacity, security review, outbound webhooks, and troubleshooting."
+description: "Day-two operations for a Podium registry: observability, signing keys, backup, upgrades, capacity, security review, outbound webhooks, troubleshooting, the CNSA 2.0 profile, and release verification."
 ---
 
 # Operations
@@ -19,5 +19,7 @@ The pages in this section cover running a registry after it is deployed: watchin
 | [Security review checklist](security-review) | The checks to run before a sensitive tenant goes live, signature enforcement, tamper checks, and the limits of stored-row admission. |
 | [Outbound webhooks](outbound-webhooks) | The change events the registry sends to receivers, receiver registration and its URL policy, and integrations such as a CI relay. |
 | [Troubleshooting](troubleshooting) | An index of problems by symptom and by error code, operational issues, startup refusals, public-mode misconfiguration, and when to escalate. |
+| [CNSA 2.0 profile](cnsa-2) | Running a deployment under the `cnsa2` cryptography profile: preparation, configuration recipes, the TLS front end and server settings that select the CNSA groups, OpenSSL configuration for SDK processes, and the limits that external parties set. |
+| [Verifying a release](verifying-releases) | The signed `SHA384SUMS` file of each release, the release public keys, and the commands that verify a download. |
 
 The backing services the registry depends on, such as the metadata store, object storage, and the vector index, are covered in [Backing services](../services/).

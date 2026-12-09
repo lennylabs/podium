@@ -318,7 +318,7 @@ def test_manifest_document_failing_its_link_hash_is_refused(stub_server, object_
 # Spec: §4.7.10
 def test_manifest_link_with_empty_hash_is_covered_by_the_delivery_hash(stub_server, object_server):
     doc = b"---\nname: big\n---\nBig body.\n"
-    stub_server.next_response = _manifest_url_response(object_server, doc, content_hash="")
+    stub_server.next_response = _manifest_url_response(object_server, doc, content_hash="", content_digest="")
     art = _client(stub_server).load_artifact("acme/rule")
     assert (art.frontmatter, art.manifest_body) == (doc.decode(), "Big body.\n")
     object_server.objects["/objects/doc.md"] = doc.replace(b"Big", b"Bog")
@@ -454,8 +454,11 @@ def test_batch_references_hold_only_the_members_step_2_reads(stub_server):
     stub_server.next_response = [entry]
     (result,) = _client(stub_server).load_artifacts(["acme/a"])
     assert result.status == "ok"
-    assert set(result.resources[0]) == {"path", "presigned_url", "content_hash"}
-    assert result.resources[1] == {"path": "a.md", "content_hash": digest(b"A"), "inline": "A", "inline_base64": False}
+    assert set(result.resources[0]) == {"path", "presigned_url", "content_hash", "content_digest"}
+    assert result.resources[1] == {
+        "path": "a.md", "content_hash": digest(b"A"), "inline": "A", "inline_base64": False,
+        "content_digest": _delivery.resource_content_digest(b"A"),
+    }
 
 
 # Spec: §7.6.3
@@ -502,7 +505,11 @@ def test_check_delivery_requires_a_hash_and_keys():
     _raises("materialize.signature_invalid", lambda: _delivery.verify_envelope(envelope, "nohash", [b"\0" * 32]))
 
 
-@pytest.mark.parametrize("body", [b"{}", b"[1]", b'[{"status":"ok","resources":{}}]'], ids=["object", "number entry", "resources object"])
+@pytest.mark.parametrize(
+    "body",
+    [b"{}", b"[1]", b'[{"status":"ok","delivery_record":3,"resources":{}}]'],
+    ids=["object", "number entry", "resources object"],
+)
 # Spec: §4.7.10
 def test_parse_batch_response_refuses_malformed_layout(body):
     try:

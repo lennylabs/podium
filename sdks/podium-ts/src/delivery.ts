@@ -17,8 +17,16 @@
 // The module uses only Web Crypto, TextEncoder, TextDecoder, atob, and btoa.
 // It imports no Node module and reads no Node global, so a load that reaches
 // no Node touchpoint today still runs where none exists (the CODE-8 runtime
-// boundary of proposal 0041).
+// boundary of proposal 0041). A key is an Ed25519 key or an ML-DSA-87 key,
+// told apart by its length (§4.7.9 Key formats). Web Crypto verifies
+// ML-DSA-87 under a context string from Node 24.15.0 and in Node 26, and Node
+// 22 has no ML-DSA-87, so a client whose key set holds an ML-DSA-87 key checks
+// the runtime when it resolves its key set (§7.6.3). Node 24 marks the
+// algorithm experimental and prints an ExperimentalWarning once per process
+// on its first use.
 
+import { configViolation, useViolation, type Settings as CryptoSettings } from "./crypto_profile.js";
+import { C, CODE_REQUEST_MISMATCH, fail } from "./attest/failure.js";
 import { RECORD_VERSION_IMPLEMENTED, RECORD_VERSION_MAX, RecordVersionUnsupported, RegistryError } from "./errors.js";
 import type { LargeResourceLink } from "./index.js";
 
@@ -38,11 +46,17 @@ export const POLICIES: readonly VerifyPolicy[] = ["never", "always"];
 // "Record fields" maps it to. A version 3 stream frames the layer after the
 // identity and the content digest after the content hash, frames a resource
 // content digest after each resource content hash, and is hashed with
-// SHA-384.
-export const RECORD_TAG = "podium/delivery-record/2";
+// SHA-384. A version 4 record holds the fields of version 3 under its own tag
+// and carries an ML-DSA-87 delivery signature where version 3 carries an
+// Ed25519 one. RECORD_V2 names the version a registry before 0.9.0 serves to
+// some requests, which every client refuses; it appears only in the details
+// of that refusal.
 export const RECORD_TAG_V3 = "podium/delivery-record/3";
+export const RECORD_TAG_V4 = "podium/delivery-record/4";
 export const RECORD_V2 = 2;
 export const RECORD_V3 = 3;
+export const RECORD_V4 = 4;
+
 export const RECORD_FIELDS = [
   "id",
   "version",
@@ -59,10 +73,9 @@ type RecordField = (typeof RECORD_FIELDS)[number];
 
 // A record field is served text, framed as its UTF-8 encoding, or the bytes
 // of a fetched manifest document, framed as is. record_version is the
-// §4.7.10 record version, 3 or 2, and an absent value is a version 2 record;
+// §4.7.10 record version, 4 or 3, and an absent value hashes as version 3;
 // layer, content_digest, and resource_digests are the serving layer, the
-// content digest, and each resource content digest a version 3 record frames,
-// and a version 2 record frames none of them.
+// content digest, and each resource content digest the record frames.
 export type DeliveryRecord = Record<RecordField, string | Uint8Array> & {
   resources: Map<string, string>;
   record_version?: number;
@@ -77,9 +90,19 @@ const MAX_JSON_DEPTH = 64;
 const SKILL_TYPE = "skill";
 const STATUS_OK = "ok";
 
+// The §4.7.9 key algorithms and the raw lengths a reader tells them apart by.
+export const ALGORITHM_ED25519 = "Ed25519";
+export const ALGORITHM_MLDSA87 = "ML-DSA-87";
+export type KeyAlgorithm = typeof ALGORITHM_ED25519 | typeof ALGORITHM_MLDSA87;
 const ED25519_PUBLIC_KEY_SIZE = 32;
 const ED25519_PRIVATE_KEY_SIZE = 64;
-const ED25519_SIGNATURE_SIZE = 64;
+const MLDSA87_PUBLIC_KEY_SIZE = 2592;
+const MLDSA87_SEED_SIZE = 32;
+
+// The FIPS 204 context strings of §4.7.9. An Ed25519 signature carries none.
+export const CONTEXT_ARTIFACT = "podium/artifact/v1";
+export const CONTEXT_DELIVERY = "podium/delivery/v1";
+export const CONTEXT_AUDIT_ANCHOR = "podium/audit-anchor/v1";
 
 const encoder = new TextEncoder();
 
@@ -329,29 +352,29 @@ function asBytes(value: string | Uint8Array): Uint8Array {
   return typeof value === "string" ? encoder.encode(value) : value;
 }
 
-// deliveryHash returns the §4.7.10 delivery hash of record: sha256:<hex> for a
-// version 2 record and sha384:<hex> for a version 3 record, which also frames
-// the layer after the identity, the content digest after the content hash,
-// and each path's resource content digest after its content hash. A path that
+// deliveryHash returns the §4.7.10 delivery hash of record, sha384:<hex>. The
+// stream frames the tag of version 4 for a version 4 record and of version 3
+// otherwise, the layer after the identity, the content digest after the
+// content hash, and each path's resource content digest after its content
+// hash. A path that
 // only one of the two resource maps names frames an empty value for the
 // other. Paths are sorted by their UTF-8 encodings, because the default string
 // sort orders UTF-16 code units and places a path in U+E000 to U+FFFF after a
 // non-BMP path.
 export async function deliveryHash(record: DeliveryRecord): Promise<string> {
-  const v3 = record.record_version === RECORD_V3;
-  const digests = v3 ? (record.resource_digests ?? new Map<string, string>()) : new Map<string, string>();
-  const parts: Uint8Array[] = [encoder.encode(v3 ? RECORD_TAG_V3 : RECORD_TAG)];
+  const digests = record.resource_digests ?? new Map<string, string>();
+  const tag = record.record_version === RECORD_V4 ? RECORD_TAG_V4 : RECORD_TAG_V3;
+  const parts: Uint8Array[] = [encoder.encode(tag)];
   for (const name of RECORD_FIELDS) {
     parts.push(asBytes(record[name] ?? ""));
-    if (v3 && name === "id") parts.push(encoder.encode(record.layer ?? ""));
-    if (v3 && name === "content_hash") parts.push(encoder.encode(record.content_digest ?? ""));
+    if (name === "id") parts.push(encoder.encode(record.layer ?? ""));
+    if (name === "content_hash") parts.push(encoder.encode(record.content_digest ?? ""));
   }
   const paths = [...new Set([...record.resources.keys(), ...digests.keys()])]
     .map((p) => ({ p, b: encoder.encode(p) }))
     .sort((x, y) => compareBytes(x.b, y.b));
   for (const { p, b } of paths) {
-    parts.push(b, encoder.encode(record.resources.get(p) ?? ""));
-    if (v3) parts.push(encoder.encode(digests.get(p) ?? ""));
+    parts.push(b, encoder.encode(record.resources.get(p) ?? ""), encoder.encode(digests.get(p) ?? ""));
   }
   const size = parts.reduce((n, part) => n + 8 + part.length, 0);
   const stream = new Uint8Array(size);
@@ -362,7 +385,7 @@ export async function deliveryHash(record: DeliveryRecord): Promise<string> {
     stream.set(part, off + 8);
     off += 8 + part.length;
   }
-  return v3 ? "sha384:" + hex(await sha384(stream)) : "sha256:" + hex(await sha256(stream));
+  return "sha384:" + hex(await sha384(stream));
 }
 
 // Lifecycle holds the §4.7.4 members each load and batch entry carries, each
@@ -391,7 +414,6 @@ export interface Served {
 }
 
 // ManifestLink is the manifest_body_url link, read by exact name.
-// content_digest is empty in a version 2 response.
 export interface ManifestLink {
   presigned_url: string;
   content_hash: string;
@@ -412,24 +434,40 @@ export interface ParsedLoad {
   members: Members;
 }
 
+// VERSION2_MESSAGE is the §6.10 message of a refused version 2 record, which
+// names both causes: a registry before 0.8.0, and a party on the network path
+// that removed the request header from a request to a 0.8.0 registry.
+export const VERSION2_MESSAGE =
+  "the registry served a version 2 delivery record, which attests no layer and which this client refuses; a registry serves no version 3 record when it runs a release before 0.8.0 or when a party on the network path removed the request header from a request to a 0.8.0 registry";
+
+// version2Refusal returns the refusal of a version 2 record: the
+// materialize.request_mismatch failure with the constraint delivery_record,
+// details.served 2, and details.required 3.
+//
+// Spec: §4.7.10 (Verification procedure step 2), §6.10
+export function version2Refusal(): RegistryError {
+  return fail(CODE_REQUEST_MISMATCH, C.deliveryRecord, VERSION2_MESSAGE, { served: RECORD_V2, required: RECORD_V3 });
+}
+
 // readRecordVersion reads the delivery_record member that §4.7.10 step 2 reads
 // first, the port of pkg/version readRecordVersion: an absent or null member
-// is a version 2 record, the number 3 is a version 3 record, an integer above
-// 3 and at most 2147483647 is a record version this release does not
-// implement and throws RecordVersionUnsupported, the upgrade notice, and any
-// other value, the string "3" and a boolean included, is refused as
-// malformed. JSON.parse reads 3.0 and 3e0 as the number 3, as Go compares the
+// is a version 2 record, which throws the materialize.request_mismatch
+// refusal of version2Refusal, the number 3 or 4 is a record of that version, an
+// integer above 4 and at most 2147483647 is a record version this release
+// does not implement and throws RecordVersionUnsupported, the upgrade notice,
+// and any other value, the string "4" and a boolean included, is refused as
+// malformed. JSON.parse reads 4.0 and 4e0 as the number 4, as Go compares the
 // number by value.
 //
 // Spec: §4.7.10 (Record version negotiation, Verification procedure step 2)
 function readRecordVersion(m: Members): number {
   const v = m.get("delivery_record");
-  if (v === undefined || v === null) return RECORD_V2;
-  if (typeof v === "number" && v === RECORD_V3) return RECORD_V3;
+  if (v === undefined || v === null) throw version2Refusal();
+  if (v === RECORD_V3 || v === RECORD_V4) return v;
   if (typeof v === "number" && Number.isInteger(v) && v > RECORD_VERSION_IMPLEMENTED && v <= RECORD_VERSION_MAX) {
     throw new RecordVersionUnsupported(v);
   }
-  throw malformed("delivery_record holds a value other than the number 3");
+  throw malformed("delivery_record holds a value other than the number 3 or 4");
 }
 
 function readRecordMembers(m: Members): Served {
@@ -440,52 +478,43 @@ function readRecordMembers(m: Members): Served {
   const record = Object.fromEntries(RECORD_FIELDS.map((name) => [name, optStr(m, name)])) as unknown as DeliveryRecord;
   record.resources = new Map();
   record.record_version = recordVersion;
-  // A version 2 record frames no layer and no digest, so its layer and
-  // content_digest members stay outside the record.
-  const v3 = record.record_version === RECORD_V3;
-  record.layer = v3 ? optStr(m, "layer") : "";
-  record.content_digest = v3 ? optStr(m, "content_digest") : "";
+  record.layer = optStr(m, "layer");
+  record.content_digest = optStr(m, "content_digest");
   record.resource_digests = new Map();
   return { record, hash: optStr(m, "delivery_hash"), signature: optStr(m, "delivery_signature") };
 }
 
-// parseLink decodes one link object; v3 type-checks its content_digest. A
-// version 2 link's content_digest lies outside the record.
-function parseLink(raw: unknown, where: string, v3: boolean): Members {
+// parseLink decodes one link object, type-checking its content_digest.
+function parseLink(raw: unknown, where: string): Members {
   if (!(raw instanceof Map)) throw malformed(`${where} is not an object`);
   const url = optStr(raw, "presigned_url", where + ".");
   optStr(raw, "content_hash", where + ".");
-  if (v3) optStr(raw, "content_digest", where + ".");
+  optStr(raw, "content_digest", where + ".");
   if (!url) throw malformed(`${where} has no presigned_url`);
   return raw;
 }
 
-// linkDigest returns the content_digest of a version 3 link or reference and
-// the empty value for a version 2 one, which carries no attested digest.
-function linkDigest(link: Members, v3: boolean): string {
-  return v3 ? optStr(link, "content_digest") : "";
-}
-
-function publicLink(link: Members, v3: boolean): LargeResourceLink {
+function publicLink(link: Members): LargeResourceLink {
   const out: LargeResourceLink = {
     url: optStr(link, "presigned_url"),
     content_hash: typed<string>(link, "content_hash", "string"),
     size: typed<number>(link, "size", "number"),
     content_type: typed<string>(link, "content_type", "string"),
   };
-  if (v3) out.content_digest = linkDigest(link, v3);
+  out.content_digest = optStr(link, "content_digest");
   return out;
 }
 
 // parseLoadResponse applies §4.7.10 steps 1 to 5 to a load_artifact body, the
 // port of version.ParseLoadResponse. A body that carries manifest_body_url
-// returns with manifestLink set and the document unplaced. Every refusal is a
-// RegistryError with materialize.content_hash_mismatch.
+// returns with manifestLink set and the document unplaced. A version 2 record
+// throws the materialize.request_mismatch refusal of version2Refusal, a
+// record of a later version RecordVersionUnsupported, and every other refusal
+// is a RegistryError with materialize.content_hash_mismatch.
 export async function parseLoadResponse(bytes: Uint8Array): Promise<ParsedLoad> {
   const m = decodeJsonText(bytes);
   if (!(m instanceof Map)) throw malformed("top-level value is not an object");
   const served = readRecordMembers(m);
-  const v3 = served.record.record_version === RECORD_V3;
   const b64 = optBool(m, "resources_base64");
   const hashes = served.record.resources;
   const digests = served.record.resource_digests as Map<string, string>;
@@ -496,18 +525,18 @@ export async function parseLoadResponse(bytes: Uint8Array): Promise<ParsedLoad> 
     resources.push([path, value]);
     const body = bodyOf(value, b64);
     hashes.set(path, await resourceDigest(body));
-    if (v3) digests.set(path, await resourceContentDigest(body));
+    digests.set(path, await resourceContentDigest(body));
   }
   const large: Array<[string, LargeResourceLink]> = [];
   for (const [path, raw] of optObject(m, "large_resources")) {
     if (raw === null) continue;
-    const link = parseLink(raw, `large_resources[${JSON.stringify(path)}]`, v3);
+    const link = parseLink(raw, `large_resources[${JSON.stringify(path)}]`);
     if (hashes.has(path)) {
       throw malformed(`resource ${JSON.stringify(path)} is in both resources and large_resources`);
     }
-    large.push([path, publicLink(link, v3)]);
+    large.push([path, publicLink(link)]);
     hashes.set(path, optStr(link, "content_hash"));
-    if (v3) digests.set(path, linkDigest(link, v3));
+    digests.set(path, optStr(link, "content_digest"));
   }
   const out: ParsedLoad = {
     served,
@@ -519,11 +548,11 @@ export async function parseLoadResponse(bytes: Uint8Array): Promise<ParsedLoad> 
   };
   const mbu = m.get("manifest_body_url");
   if (mbu !== undefined && mbu !== null) {
-    const link = parseLink(mbu, "manifest_body_url", v3);
+    const link = parseLink(mbu, "manifest_body_url");
     out.manifestLink = {
       presigned_url: optStr(link, "presigned_url"),
       content_hash: optStr(link, "content_hash"),
-      content_digest: linkDigest(link, v3),
+      content_digest: optStr(link, "content_digest"),
     };
   }
   return out;
@@ -540,10 +569,10 @@ export function placeManifestDocument(served: Served, doc: Uint8Array, body: Uin
 }
 
 // BatchReference is a batch reference holding only the members step 2 reads
-// for its class. A reference of a version 3 entry also holds content_digest.
+// for its class, content_digest included.
 export type BatchReference =
-  | { path: string; presigned_url: string; content_hash: string; content_digest?: string }
-  | { path: string; content_hash: string; inline: string; inline_base64: boolean; content_digest?: string };
+  | { path: string; presigned_url: string; content_hash: string; content_digest: string }
+  | { path: string; content_hash: string; inline: string; inline_base64: boolean; content_digest: string };
 
 // BatchEntry is one element of a §7.6.2 batch body. served is set for an ok
 // entry that decoded; error is the step 2 to 6 refusal of an ok entry.
@@ -558,14 +587,12 @@ export interface BatchEntry {
 }
 
 // readReference decodes one batch reference into the record's resource maps:
-// seen takes its content hash and, for a version 3 entry, digests takes its
-// content digest.
+// seen takes its content hash and digests its content digest.
 async function readReference(
   ref: unknown,
   i: number,
   seen: Map<string, string>,
   digests: Map<string, string>,
-  v3: boolean,
 ): Promise<BatchReference> {
   const where = `resources[${i}].`;
   if (!(ref instanceof Map)) throw malformed(`resources[${i}] is not an object`);
@@ -577,13 +604,12 @@ async function readReference(
   const url = optStr(ref, "presigned_url", where);
   const inline = optStr(ref, "inline", where);
   const b64 = optBool(ref, "inline_base64", where);
-  const digest = v3 ? optStr(ref, "content_digest", where) : "";
+  const digest = optStr(ref, "content_digest", where);
   seen.set(path, contentHash);
-  if (v3) digests.set(path, digest);
-  const extra = v3 ? { content_digest: digest } : {};
-  if (url) return { path, presigned_url: url, content_hash: contentHash, ...extra };
+  digests.set(path, digest);
+  if (url) return { path, presigned_url: url, content_hash: contentHash, content_digest: digest };
   await checkLinked(bodyOf(inline, b64), contentHash, `resource ${JSON.stringify(path)}`, digest);
-  return { path, content_hash: contentHash, inline, inline_base64: b64, ...extra };
+  return { path, content_hash: contentHash, inline, inline_base64: b64, content_digest: digest };
 }
 
 async function parseBatchEntry(m: Members): Promise<BatchEntry> {
@@ -599,11 +625,10 @@ async function parseBatchEntry(m: Members): Promise<BatchEntry> {
     entry.status = optStr(m, "status");
     if (entry.status !== STATUS_OK) return entry;
     const served = readRecordMembers(m);
-    const v3 = served.record.record_version === RECORD_V3;
     const digests = served.record.resource_digests as Map<string, string>;
     const refs = optArray(m, "resources");
     for (let i = 0; i < refs.length; i++) {
-      entry.references.push(await readReference(refs[i], i, served.record.resources, digests, v3));
+      entry.references.push(await readReference(refs[i], i, served.record.resources, digests));
     }
     entry.served = served;
   } catch (e) {
@@ -669,27 +694,100 @@ function unavailable(message: string): RegistryError {
   return new RegistryError(CODE_UNAVAILABLE, message);
 }
 
-// decodeKey decodes configured key material as pkg/sign does, with
+// MLDSA_REQUIREMENT is the §7.6.3 runtime requirement of ML-DSA-87
+// verification. It names the requirement and no policy, because the remedy is
+// a runtime that verifies.
+export const MLDSA_REQUIREMENT = "ML-DSA-87 verification needs Node 24.15.0 or a later Node 24 release, or Node 26 or later";
+
+// MldsaRuntimeUnavailable is the refusal of a key set that holds an ML-DSA-87
+// key on a runtime whose Web Crypto does not verify ML-DSA-87 under a context
+// string (§7.6.3). Key resolution names its source and, unlike every other key
+// failure, does not suggest turning verification off.
+export class MldsaRuntimeUnavailable extends RegistryError {
+  constructor() {
+    super(
+      CODE_UNAVAILABLE,
+      `the verification key set holds an ML-DSA-87 key, and this runtime's Web Crypto does not verify ML-DSA-87 signatures under a context string; ${MLDSA_REQUIREMENT}`,
+    );
+    this.name = "MldsaRuntimeUnavailable";
+  }
+}
+
+const MLDSA = { name: ALGORITHM_MLDSA87 };
+const PROBE = encoder.encode("podium runtime check");
+
+// mldsaAvailable reports whether Web Crypto verifies ML-DSA-87 under a context
+// string: a signature made under one context verifies under it and not under
+// another. It exercises the primitive rather than a version number, so a
+// runtime that lacks the algorithm (Node 22) or ignores the context reads as
+// unavailable.
+//
+// Spec: §7.6.3
+export async function mldsaAvailable(): Promise<boolean> {
+  try {
+    const subtle = globalThis.crypto.subtle;
+    const pair = (await subtle.generateKey(MLDSA, false, ["sign", "verify"])) as CryptoKeyPair;
+    const sig = await subtle.sign(mldsaParams(CONTEXT_DELIVERY), pair.privateKey, PROBE as BufferSource);
+    const same = await subtle.verify(mldsaParams(CONTEXT_DELIVERY), pair.publicKey, sig, PROBE as BufferSource);
+    const other = await subtle.verify(mldsaParams(CONTEXT_ARTIFACT), pair.publicKey, sig, PROBE as BufferSource);
+    return same && !other;
+  } catch {
+    return false;
+  }
+}
+
+// requireMldsa throws MldsaRuntimeUnavailable when the runtime does not verify
+// ML-DSA-87 under a context string.
+export async function requireMldsa(): Promise<void> {
+  if (!(await mldsaAvailable())) throw new MldsaRuntimeUnavailable();
+}
+
+// mldsaParams returns the Web Crypto parameters of an ML-DSA-87 operation
+// under a FIPS 204 context string. The context member is outside the
+// TypeScript DOM library's Algorithm type, hence the cast.
+function mldsaParams(context: string): Algorithm {
+  return { name: ALGORITHM_MLDSA87, context: encoder.encode(context) } as Algorithm;
+}
+
+// keyAlgorithm returns the §4.7.9 algorithm of a raw public key, told by its
+// length.
+export function keyAlgorithm(key: Uint8Array): KeyAlgorithm {
+  return key.length === MLDSA87_PUBLIC_KEY_SIZE ? ALGORITHM_MLDSA87 : ALGORITHM_ED25519;
+}
+
+// decodeBytes decodes configured key material as pkg/sign does, with
 // base64.StdEncoding, which skips CR and LF. The canonical rule applies only
 // to served values.
-function decodeKey(text: string, size: number, kind: string): Uint8Array {
+function decodeBytes(text: string, kind: string): Uint8Array {
   const cleaned = text.trim().replace(/[\r\n]/g, "");
   if (cleaned.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(cleaned)) {
     throw unavailable(`decode ${kind} key: not standard base64`);
   }
-  const bin = atob(cleaned);
-  if (bin.length !== size) throw unavailable(`${kind} key is ${bin.length} bytes, want ${size}`);
-  return Uint8Array.from(bin, (c) => c.charCodeAt(0));
+  return Uint8Array.from(atob(cleaned), (c) => c.charCodeAt(0));
 }
 
-// parseVerifyKeyList decodes a PODIUM_SIGNATURE_VERIFY_KEY list of Ed25519
-// public keys. An empty entry, a trailing comma included, and an entry that
-// does not decode refuse the whole list with
-// config.signature_provider_unavailable.
+// decodePublicKey decodes a public key of either algorithm, the port of
+// pkg/sign.ParsePublicKey.
+function decodePublicKey(text: string, kind: string): Uint8Array {
+  const raw = decodeBytes(text, kind);
+  if (raw.length !== ED25519_PUBLIC_KEY_SIZE && raw.length !== MLDSA87_PUBLIC_KEY_SIZE) {
+    throw unavailable(
+      `${kind} key is ${raw.length} bytes, want ${ED25519_PUBLIC_KEY_SIZE} (Ed25519) or ${MLDSA87_PUBLIC_KEY_SIZE} (ML-DSA-87)`,
+    );
+  }
+  return raw;
+}
+
+// parseVerifyKeyList decodes a PODIUM_SIGNATURE_VERIFY_KEY list of public
+// keys, each an Ed25519 key of 32 bytes or an ML-DSA-87 key of 2592 bytes. An
+// empty entry, a trailing comma included, and an entry that does not decode to
+// either refuse the whole list with config.signature_provider_unavailable.
+//
+// Spec: §4.7.9 (Key formats)
 export function parseVerifyKeyList(value: string): Uint8Array[] {
   return value.split(",").map((entry, i) => {
     if (!entry.trim()) throw unavailable(`entry ${i + 1} is empty`);
-    return decodeKey(entry, ED25519_PUBLIC_KEY_SIZE, "public");
+    return decodePublicKey(entry, "public");
   });
 }
 
@@ -697,12 +795,30 @@ function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
   return compareBytes(a, b) === 0;
 }
 
+// derives reports whether a private value derives pub. An Ed25519 private key
+// is the seed followed by its public half. An ML-DSA-87 seed derives its key
+// pair by FIPS 204 key generation, which needs the ML-DSA-87 runtime; Web
+// Crypto imports the seed and exports the public key in the JWK pub member.
+async function derives(priv: Uint8Array, pub: Uint8Array): Promise<boolean> {
+  if (priv.length === ED25519_PRIVATE_KEY_SIZE) return bytesEqual(priv.subarray(32), pub);
+  await requireMldsa();
+  const subtle = globalThis.crypto.subtle;
+  const key = await subtle.importKey("raw-seed" as "raw", priv as BufferSource, MLDSA, true, ["sign"]);
+  const jwk = (await subtle.exportKey("jwk", key)) as JsonWebKey & { pub?: string };
+  const derived = Uint8Array.from(atob((jwk.pub ?? "").replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
+  return bytesEqual(derived, pub);
+}
+
 // parseKeyFile parses the registry-managed key file and returns its
-// verification key set: the public: key followed by each verify: key. A
-// missing or repeated public: line, a repeated private: line, and a private:
-// line whose public half differs from public: are refused; unknown prefixes
-// are ignored, as pkg/sign.ParseKeyFile does.
-export function parseKeyFile(text: string): Uint8Array[] {
+// verification key set: the public: key followed by each verify: key, each of
+// either algorithm. A missing or repeated public: line, a repeated private:
+// line, a private: value that is neither a 64-byte Ed25519 private key nor a
+// 32-byte ML-DSA-87 seed, and a private: value that does not derive the
+// public: key are refused; unknown prefixes are ignored, as
+// pkg/sign.ParseKeyFile does.
+//
+// Spec: §4.7.9 (Key formats)
+export async function parseKeyFile(text: string): Promise<Uint8Array[]> {
   let priv: Uint8Array | undefined;
   let pub: Uint8Array | undefined;
   const verify: Uint8Array[] = [];
@@ -710,23 +826,27 @@ export function parseKeyFile(text: string): Uint8Array[] {
     const line = raw.trim();
     if (line.startsWith("private:")) {
       if (priv) throw unavailable('key file carries more than one "private:" line');
-      priv = decodeKey(line.slice("private:".length), ED25519_PRIVATE_KEY_SIZE, "private");
+      priv = decodeBytes(line.slice("private:".length), "private");
+      if (priv.length !== ED25519_PRIVATE_KEY_SIZE && priv.length !== MLDSA87_SEED_SIZE) {
+        throw unavailable(
+          `private key is ${priv.length} bytes, want ${ED25519_PRIVATE_KEY_SIZE} (Ed25519) or ${MLDSA87_SEED_SIZE} (ML-DSA-87 seed)`,
+        );
+      }
     } else if (line.startsWith("public:")) {
       if (pub) throw unavailable('key file carries more than one "public:" line');
-      pub = decodeKey(line.slice("public:".length), ED25519_PUBLIC_KEY_SIZE, "public");
+      pub = decodePublicKey(line.slice("public:".length), "public");
     } else if (line.startsWith("verify:")) {
-      verify.push(decodeKey(line.slice("verify:".length), ED25519_PUBLIC_KEY_SIZE, "verify"));
+      verify.push(decodePublicKey(line.slice("verify:".length), "verify"));
     }
   }
   if (!pub) throw unavailable('key file carries no "public:" line');
-  // An Ed25519 private key is the seed followed by its public half.
-  if (priv && !bytesEqual(priv.subarray(32), pub)) {
-    throw unavailable('the "public:" line is not the public half of the "private:" line');
+  if (priv && !(await derives(priv, pub))) {
+    throw unavailable('the "public:" line is not the public key of the "private:" line');
   }
   return [pub, ...verify];
 }
 
-// keyIdOf returns the §4.7.9 key_id of a 32-byte Ed25519 public key.
+// keyIdOf returns the §4.7.9 key_id of a raw public key of either algorithm.
 export async function keyIdOf(publicKey: Uint8Array): Promise<string> {
   return hex((await sha256(publicKey)).subarray(0, 8));
 }
@@ -738,24 +858,21 @@ function signatureInvalid(message: string): RegistryError {
 // envelopeMembers applies the §4.7.9 envelope rule and returns the key_id and
 // the signature. It reads both members with Map.get by exact name, so a
 // case-variant name is an ignored unknown member, and a null member is absent.
+// No length check runs here: each algorithm's verification fails for a
+// signature that is not its length (64 bytes for Ed25519, 4627 for
+// ML-DSA-87), as pkg/sign decodes the envelope.
 function envelopeMembers(envelope: string): { keyId: string; sig: Uint8Array } {
-  let keyId: string;
-  let sig: Uint8Array;
   try {
     const m = decodeJsonText(encoder.encode(envelope));
     if (!(m instanceof Map)) throw malformed("envelope is not an object");
     const s = m.get("signature");
     if (s === undefined || s === null) throw malformed("envelope has no signature");
     const sigText = optStr(m, "signature", "envelope member ");
-    keyId = optStr(m, "key_id", "envelope member ");
-    sig = decodeBase64(sigText);
+    const keyId = optStr(m, "key_id", "envelope member ");
+    return { keyId, sig: decodeBase64(sigText) };
   } catch (e) {
     throw signatureInvalid(`envelope: ${(e as Error).message}`);
   }
-  if (sig.length !== ED25519_SIGNATURE_SIZE) {
-    throw signatureInvalid(`signature is ${sig.length} bytes, want ${ED25519_SIGNATURE_SIZE}`);
-  }
-  return { keyId, sig };
 }
 
 // SIGNED_DIGEST_DIGITS maps each tag the registry-managed verifier accepts to
@@ -786,10 +903,18 @@ function hashBytes(signedHash: string): Uint8Array {
   throw signatureInvalid(`signed hash ${JSON.stringify(signedHash)} does not start with sha256: or sha384:`);
 }
 
-async function ed25519Verifies(key: Uint8Array, sig: Uint8Array, digest: Uint8Array): Promise<boolean> {
+// verifies verifies sig over digest under key with the key's own algorithm: an
+// ML-DSA-87 key under context, an Ed25519 key with no context. A key the
+// runtime cannot import or verify under verifies nothing.
+async function verifies(key: Uint8Array, sig: Uint8Array, digest: Uint8Array, context: string): Promise<boolean> {
+  const subtle = globalThis.crypto.subtle;
   try {
-    const k = await crypto.subtle.importKey("raw", key as BufferSource, { name: "Ed25519" }, false, ["verify"]);
-    return await crypto.subtle.verify({ name: "Ed25519" }, k, sig as BufferSource, digest as BufferSource);
+    if (keyAlgorithm(key) === ALGORITHM_MLDSA87) {
+      const k = await subtle.importKey("raw-public" as "raw", key as BufferSource, MLDSA, false, ["verify"]);
+      return await subtle.verify(mldsaParams(context), k, sig as BufferSource, digest as BufferSource);
+    }
+    const k = await subtle.importKey("raw", key as BufferSource, { name: ALGORITHM_ED25519 }, false, ["verify"]);
+    return await subtle.verify({ name: ALGORITHM_ED25519 }, k, sig as BufferSource, digest as BufferSource);
   } catch {
     return false;
   }
@@ -797,29 +922,84 @@ async function ed25519Verifies(key: Uint8Array, sig: Uint8Array, digest: Uint8Ar
 
 // verifyEnvelope verifies a registry-managed envelope over signedHash
 // (sha256:<hex> or sha384:<hex>) and returns the key_id of the key that
-// verified it. The signed message is the 32-byte or 48-byte digest. The key the envelope's key_id names is
+// verified it. The signed message is the 32-byte or 48-byte digest. Each key
+// is tried under its own algorithm, an ML-DSA-87 key under the FIPS 204
+// context of the signature's purpose. The key the envelope's key_id names is
 // tried first and then every other key, because the key_id is
 // unauthenticated. Every refusal is a RegistryError with
 // materialize.signature_invalid; an empty key set is
 // config.signature_provider_unavailable.
-export async function verifyEnvelope(envelope: string, signedHash: string, keys: Uint8Array[]): Promise<string> {
+//
+// Spec: §4.7.9
+export async function verifyEnvelope(
+  envelope: string,
+  signedHash: string,
+  keys: Uint8Array[],
+  context = "",
+): Promise<string> {
   if (keys.length === 0) throw unavailable("registry-managed key not configured");
   const { keyId, sig } = envelopeMembers(envelope);
   const digest = hashBytes(signedHash);
   const ids = await Promise.all(keys.map(keyIdOf));
   const order = keys.map((_, i) => i).sort((a, b) => Number(ids[a] !== keyId) - Number(ids[b] !== keyId));
   for (const i of order) {
-    if (await ed25519Verifies(keys[i], sig, digest)) return ids[i];
+    if (await verifies(keys[i], sig, digest, context)) return ids[i];
   }
   throw signatureInvalid("signature does not verify under any trusted key");
 }
 
+// deliveryAlgorithm returns the algorithm of the delivery signature a record
+// version carries: ML-DSA-87 for version 4, and Ed25519 for version 3.
+//
+// Spec: §4.7.10 (Delivery signature envelope)
+export function deliveryAlgorithm(recordVersion: number | undefined): KeyAlgorithm {
+  return recordVersion === RECORD_V4 ? ALGORITHM_MLDSA87 : ALGORITHM_ED25519;
+}
+
+// verifyDeliverySignature verifies the delivery signature of a served record
+// under the keys of its algorithm: a version 4 envelope only under the
+// ML-DSA-87 keys of the set, under the delivery context, and a version 3
+// envelope only under its Ed25519 keys, so a signature that a key of the other
+// algorithm would verify is refused. A set that holds keys but none of the
+// record's algorithm refuses with materialize.signature_invalid; this is the
+// version 4 floor, under which a set with no Ed25519 key refuses version 3.
+//
+// Spec: §4.7.10 (Delivery signature envelope, Record version changes)
+export async function verifyDeliverySignature(served: Served, keys: Uint8Array[]): Promise<string> {
+  const version = served.record.record_version ?? RECORD_V3;
+  const alg = deliveryAlgorithm(version);
+  const narrowed = keys.filter((k) => keyAlgorithm(k) === alg);
+  if (keys.length > 0 && narrowed.length === 0) {
+    throw signatureInvalid(
+      `a delivery record of version ${version} carries an ${alg} signature, and the verification key set holds no ${alg} key`,
+    );
+  }
+  return verifyEnvelope(served.signature, served.hash, narrowed, alg === ALGORITHM_MLDSA87 ? CONTEXT_DELIVERY : "");
+}
+
 // Verification is a client's resolved §4.7.9 policy and verification key set,
-// and its §4.7.10 layer verification setting, false when absent.
+// each key the raw public key (32 bytes for Ed25519, 2592 for ML-DSA-87).
 export interface Verification {
   policy: VerifyPolicy;
   keys: Uint8Array[];
-  requireLayerVerification?: boolean;
+  // requireV4 refuses a record below version 4, whose signature is Ed25519:
+  // the cnsa2 profile without a signing entry (§4.7.9).
+  requireV4?: boolean;
+}
+
+// applyProfile is the cnsa2 rule of a resolved verification: under a policy
+// above never without a signing entry, an Ed25519 key of the set is refused
+// with config.crypto_profile_violation and the check requires version 4.
+//
+// Spec: §4.7.9, §7.6.3
+export async function applyProfile(v: Verification, crypto: CryptoSettings): Promise<Verification> {
+  if (v.policy === "never" || !crypto.strict("signing")) return v;
+  for (const k of v.keys) {
+    if (keyAlgorithm(k) === ALGORITHM_ED25519) {
+      throw configViolation("signing", `the verification key set holds the Ed25519 key ${await keyIdOf(k)}`);
+    }
+  }
+  return { ...v, requireV4: true };
 }
 
 // checkDelivery runs the §4.7.10 step 7 comparison and applies the §4.7.9
@@ -831,8 +1011,16 @@ export async function checkDelivery(served: Served, verification: Verification):
   const got = await deliveryHash(served.record);
   if (got !== served.hash) throw malformed(`recomputed delivery hash ${got} does not match served ${served.hash}`);
   if (verification.policy === "never") return;
+  // Spec: §4.7.9, §7.6.3 — under cnsa2 a client that verifies accepts only
+  // version 4 records, refused before the signature check.
+  if (verification.requireV4 && served.record.record_version !== RECORD_V4) {
+    throw useViolation(
+      "signing",
+      `the cnsa2 profile refuses delivery record version ${served.record.record_version}, whose signature is Ed25519; the registry serves version 4 once its signing key is ML-DSA-87`,
+    );
+  }
   if (!served.signature) {
     throw new RegistryError(CODE_SIGNATURE_MISSING, `policy "${verification.policy}" requires a signature`);
   }
-  await verifyEnvelope(served.signature, served.hash, verification.keys);
+  await verifyDeliverySignature(served, verification.keys);
 }

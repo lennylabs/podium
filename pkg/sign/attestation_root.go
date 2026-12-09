@@ -162,3 +162,47 @@ func checkTimestampAuthorityEntry(chain []*protocommon.X509Certificate) (sha1 bo
 	}
 	return sha1, nil
 }
+
+// KeySet returns a fingerprint of each certificate-authority,
+// timestamp-authority, and log key the root lists, so a refresh can tell
+// whether the set changed.
+//
+// Spec: §13.12 (Posture)
+func (r *AttestationRoot) KeySet() map[string]bool {
+	set := map[string]bool{}
+	add := func(kind string, der []byte) {
+		sum := sha256.Sum256(der)
+		set[kind+":"+hex.EncodeToString(sum[:])] = true
+	}
+	for _, ca := range r.material.FulcioCertificateAuthorities() {
+		if f, ok := ca.(*root.FulcioCertificateAuthority); ok && f.Root != nil {
+			add("ca", f.Root.RawSubjectPublicKeyInfo)
+		}
+	}
+	for _, ta := range r.material.TimestampingAuthorities() {
+		if s, ok := ta.(*root.SigstoreTimestampingAuthority); ok && s.Root != nil {
+			add("tsa", s.Root.RawSubjectPublicKeyInfo)
+		}
+	}
+	for kind, logs := range map[string]map[string]*root.TransparencyLog{"rekor": r.material.RekorLogs(), "ct": r.material.CTLogs()} {
+		for _, l := range logs {
+			if der, err := x509.MarshalPKIXPublicKey(l.PublicKey); err == nil {
+				add(kind, der)
+			}
+		}
+	}
+	return set
+}
+
+// sameKeySet reports whether two key sets hold the same fingerprints.
+func sameKeySet(a, b map[string]bool) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k := range a {
+		if !b[k] {
+			return false
+		}
+	}
+	return true
+}

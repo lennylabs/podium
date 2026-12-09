@@ -327,11 +327,14 @@ func ltrWantEraseBody(t *testing.T, body []byte, daveDefault string) {
 }
 
 // ltrOutOfScopeBodies returns, in log order, every globex-labeled and
-// unlabeled line of the audit log at path with its hash and prev_hash keys
-// removed. A default-tenant erase rewrites the chain, so those two keys change
-// on every record; the rest of an out-of-scope record stays byte-identical
-// under §8.5, including the caller fields a partial redaction would alter
-// without changing whether the record still names the user.
+// unlabeled line of the audit log at path with its hash, prev_hash, and
+// schema_version keys removed. A default-tenant erase rewrites the chain, so
+// the two hash keys change on every record, and it re-chains every record it
+// keeps under the higher of the file's version and the registry's (§8.6
+// Audit schema version), so a v1 record in the file of a registry that writes
+// v2 gains schema_version 2. The rest of an out-of-scope record stays
+// byte-identical under §8.5, including the caller fields a partial redaction
+// would alter without changing whether the record still names the user.
 func ltrOutOfScopeBodies(t *testing.T, path, globexID string) []string {
 	t.Helper()
 	raw, err := os.ReadFile(path)
@@ -355,6 +358,7 @@ func ltrOutOfScopeBodies(t *testing.T, path, globexID string) []string {
 		}
 		delete(rec, "hash")
 		delete(rec, "prev_hash")
+		delete(rec, "schema_version")
 		body, err := json.Marshal(rec)
 		if err != nil {
 			t.Fatalf("encode audit line %q: %v", line, err)

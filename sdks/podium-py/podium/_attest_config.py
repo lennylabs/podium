@@ -23,12 +23,13 @@ from dataclasses import dataclass, field
 
 from . import _attest_bundle as bundles
 from . import _attest_policy as policy
-from . import _config, _public_good, _sync_yaml
+from . import _config, _crypto_profile, _delivery, _public_good, _sync_yaml
 from ._duration import parse_duration
 from ._attest_failure import (
     CODE_CONFIG_INVALID,
     CODE_POLICY_UNAVAILABLE,
     AttestationFailure,
+    fail,
     policy_unavailable,
 )
 
@@ -86,9 +87,9 @@ class Settings:
     notes: list[str] = field(default_factory=list)
 
 
-def production_root(max_age: float):
+def production_root(max_age: float, crypto: _crypto_profile.Settings | None = None):
     """Return the loader of the library's public-good root under max_age seconds."""
-    return _public_good.loader(max_age)
+    return _public_good.loader(max_age, crypto=crypto)
 
 
 def _duration_setting(value: str, name: str) -> float:
@@ -192,6 +193,7 @@ def resolve(
     environ: Mapping[str, str],
     cwd: str,
     home: str | None,
+    crypto: _crypto_profile.Settings | None = None,
 ) -> Settings:
     """Resolve the client's attestation settings and load its policy.
 
@@ -201,7 +203,8 @@ def resolve(
     ``none``, a certificate signer needs the ``podium-sdk[attest]`` extra,
     and a signer on an instance that requires no transparency log is refused
     with the instance named, because the library requires a log entry in
-    every bundle.
+    every bundle. Under the cnsa2 profile a signer that a policy file names
+    and the profile refuses raises ``config.crypto_profile_violation``.
 
     Spec: §4.7.11 (Policy sources, Policy load), §7.6.3
     """
@@ -220,7 +223,7 @@ def resolve(
     env_root = (environ.get("PODIUM_ATTESTATION_TRUSTED_ROOT_FILE") or "").strip()
     env_age = (environ.get("PODIUM_SIGSTORE_ROOT_MAX_AGE") or "").strip()
     max_age = _duration_setting(env_age, "PODIUM_SIGSTORE_ROOT_MAX_AGE") if env_age else DEFAULT_ROOT_MAX_AGE
-    production = policy.PublicGoodRoot(load=production_root(max_age))
+    production = policy.PublicGoodRoot(load=production_root(max_age, crypto))
     shared = policy.PublicGoodRoot(path=os.path.join(cwd, env_root)) if env_root else production
 
     def load(paths: list[str], base: str, pg: policy.PublicGoodRoot) -> list[policy.PolicyFile]:
@@ -267,9 +270,36 @@ def resolve(
         if source is not None:
             sources.append(source)
     s.policy = policy.Policy(sources)
+    # Spec: §4.7.11 (Cryptography profile), §7.6.3 — a policy source that
+    # names a signer the profile refuses fails the client where it loads.
+    _crypto_profile.policy_violations(crypto or _crypto_profile.Settings(), s.policy)
     if s.policy.above_none():
+        _check_mldsa(s.policy)
         _check_library(s.policy)
     return s
+
+
+def _check_mldsa(pol: policy.Policy) -> None:
+    """Refuse an ML-DSA-87 signer of a rule above none on a runtime without ML-DSA-87.
+
+    A rule under none checks nothing, so its signers need no verifier.
+
+    Spec: §7.6.3, §4.7.11 (Key-based signers)
+    """
+    if _delivery.mldsa_available():
+        return
+    for f, rule, mode in pol.rule_modes():
+        if not policy.above_none(mode):
+            continue
+        for req in rule.requirements:
+            for ps in req.signers:
+                if ps.signer.public_key and bundles.parse_public_key(ps.signer.public_key).algorithm == bundles.ALGORITHM_MLDSA87:
+                    raise fail(
+                        _delivery.CODE_UNAVAILABLE,
+                        "",
+                        f"policy file {f.path} names an ML-DSA-87 key-based signer, and this Python runtime does not "
+                        f"verify ML-DSA-87 signatures; {_delivery.MLDSA_REQUIREMENT}",
+                    )
 
 
 def _check_library(pol: policy.Policy) -> None:

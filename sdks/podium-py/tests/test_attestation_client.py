@@ -8,6 +8,7 @@ the stub, and checks what the client returns, raises, or warns.
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import os
 import pathlib
@@ -328,3 +329,33 @@ def test_durations(value, seconds):
 def test_bad_durations(value):
     with pytest.raises(RegistryError):
         acfg.read_stale_after({"PODIUM_LOCK_STALE_AFTER": value})
+
+
+def _signed_digest2(body: dict) -> str:
+    """Return the /2 form of the package digest the signer computes for body."""
+    entries = {p: hashlib.sha384(v.encode()).digest() for p, v in (body.get("resources") or {}).items()}
+    entries["ARTIFACT.md"] = hashlib.sha384(body["frontmatter"].encode()).digest()
+    fields = (body["type"], body.get("sensitivity") or "", bool(body.get("deprecated")), body.get("replaced_by") or "")
+    return ar.package_digest2(True, fields, entries)
+
+
+# Spec: §4.7.11 (Subject digest, Attestation check steps 5 and 10) — a subject
+# that carries the /2 form of a version 3 record's package digest passes; one
+# whose sha384 member names another value, and any sha384 member against a
+# version 2 record, fail with attestation_mismatch (subject).
+def test_subject_digest_rule_compares_the_sha384_member(stub_server, signing_key, tmp_path):
+    v3 = _body(delivery_record=3, layer="team", content_digest="sha384:" + "2" * 96)
+    d2 = _signed_digest2(v3)[len("sha384:") :]
+    policy = _policy_file(tmp_path, key_policy_text(signing_key.pem))
+
+    def load(body: dict, sha384: str):
+        stmt = statement([("team/apply@1.0.0", _signed_digest(body))])
+        if sha384:
+            stmt["subject"][0]["digest"]["sha384"] = sha384
+        d = _serve_bundle(stub_server, key_bundle(signing_key, stmt))
+        stub_server.next_response = served(dict(body, attestations=[{"digest": d}]))
+        return _client(stub_server, attestation_policy_file=policy).load_artifact("team/apply")
+
+    assert load(v3, d2).package_digest == _signed_digest(v3)
+    assert load(v3, "").package_digest == _signed_digest(v3)
+    assert _code(lambda: load(v3, "e" * 96)) == ("materialize.attestation_mismatch", "subject")

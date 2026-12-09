@@ -2,7 +2,11 @@ package ghactions
 
 import (
 	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/x509"
 	_ "embed"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"regexp"
@@ -25,11 +29,14 @@ const (
 )
 
 // MinInstallVersion is the earliest podium release whose binaries carry a
-// build provenance attestation, which the workflow's install step verifies.
-// A workflow written by an older version, such as a source build of main
+// build provenance attestation and whose SHA384SUMS carries the release
+// signatures, both of which the workflow's install step verifies. A
+// workflow written by an older version, such as a source build of main
 // before that release, installs this release, because an older one cannot
 // pass the verification.
-const MinInstallVersion = "v0.8.0"
+//
+// Spec: §7.3.5 (Writing the signing workflow)
+const MinInstallVersion = "v0.9.0"
 
 // installVersion returns version, or MinInstallVersion when version orders
 // before it by its numeric major, minor, and patch parts. A pre-release of
@@ -98,6 +105,40 @@ type Workflow struct {
 	// Shared is the "<owner>/<repo>" of the shared workflow a KindCaller
 	// workflow calls.
 	Shared string
+	// releaseKey replaces the embedded P-384 release key in tests, which
+	// sign their fixture releases with a key of their own.
+	releaseKey []byte
+}
+
+// releaseKeyFile is the ECDSA P-384 public key that signs the SHA384SUMS
+// of each release, a copy of docs/assets/release-keys/podium-release-p384.pem.
+// The workflow carries it, so the key that verifies a release does not come
+// from the release.
+//
+//go:embed release-p384.pem
+var releaseKeyFile []byte
+
+// releaseKeyLines returns the PEM block of a P-384 release key, without any
+// text before it, as lines indented for the workflow's run scripts.
+//
+// Spec: §7.3.5 (Writing the signing workflow)
+func releaseKeyLines(file []byte) (string, error) {
+	block, _ := pem.Decode(file)
+	if block == nil || block.Type != "PUBLIC KEY" {
+		return "", fmt.Errorf("%w: the release key holds no PUBLIC KEY block", ErrWorkflowValue)
+	}
+	pub, err := x509.ParsePKIXPublicKey(block.Bytes)
+	if err != nil {
+		return "", fmt.Errorf("%w: the release key: %v", ErrWorkflowValue, err)
+	}
+	if k, ok := pub.(*ecdsa.PublicKey); !ok || k.Curve != elliptic.P384() {
+		return "", fmt.Errorf("%w: the release key is not an ECDSA P-384 key", ErrWorkflowValue)
+	}
+	lines := strings.Split(strings.TrimSuffix(string(pem.EncodeToMemory(&pem.Block{Type: block.Type, Bytes: block.Bytes})), "\n"), "\n")
+	for i, l := range lines {
+		lines[i] = "          " + l
+	}
+	return strings.Join(lines, "\n"), nil
 }
 
 //go:embed workflow.yml.tmpl
@@ -160,7 +201,16 @@ func (w Workflow) templateData() (map[string]any, error) {
 		return nil, fmt.Errorf("%w: the podium version %q", ErrWorkflowValue, w.Version)
 	}
 	version = installVersion(version)
+	keyFile := w.releaseKey
+	if keyFile == nil {
+		keyFile = releaseKeyFile
+	}
+	releaseKey, err := releaseKeyLines(keyFile)
+	if err != nil {
+		return nil, err
+	}
 	data := map[string]any{
+		"ReleaseKey":   releaseKey,
 		"Kind":         string(w.Kind),
 		"Version":      version,
 		"SignedRef":    SignedRef,

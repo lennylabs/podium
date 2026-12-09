@@ -258,7 +258,7 @@ func TestSourceIngest_SignerThreadsThrough(t *testing.T) {
 		}},
 		reference: "ref-1",
 	}
-	signer := func(_ context.Context, contentHash string) (string, error) {
+	signer := func(_ context.Context, contentHash, _ string) (string, error) {
 		return "test-sig:" + contentHash, nil
 	}
 	res, err := ingest.SourceIngestWithOptions(context.Background(), st, provider, cfg,

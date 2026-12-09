@@ -139,7 +139,7 @@ func (s *mcpServer) resourcesRead(raw json.RawMessage) any {
 	}
 	resp, err := parseLoadArtifact(body)
 	if err != nil {
-		return servedRecordFailure(err)
+		return servedRecordFailure(err, id)
 	}
 	if resp.ID == "" {
 		return errorResult("registry.not_found: " + id)
@@ -150,7 +150,7 @@ func (s *mcpServer) resourcesRead(raw json.RawMessage) any {
 	if err := s.verifyServedArtifact(&resp, deliverOpts{
 		refresh:         s.largeResourceRefresher(loadArgs),
 		manifestRefresh: s.manifestBodyRefresher(loadArgs),
-		request:         &attest.Request{ID: id, Layer: layerID, RequireLayerVerification: s.cfg.requireLayerVerification},
+		request:         &attest.Request{ID: id, Layer: layerID},
 	}); err != nil {
 		return verifyFailureResult(err, id)
 	}
@@ -256,6 +256,9 @@ func artifactFromResourceURI(uri string) (id, layerID string, ok bool) {
 //
 // Spec: §6.1.1 (Resource requests), §6.9
 func resourceFetchFailure(err error) map[string]any {
+	if r := cryptoRefusalResult(err); r != nil {
+		return r
+	}
 	if isRegistryUnreachable(err) {
 		return errorResult("network.registry_unreachable: " + err.Error())
 	}

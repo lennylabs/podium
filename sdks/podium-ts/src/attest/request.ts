@@ -169,6 +169,7 @@ export function checkRecordPaths(paths: Iterable<string>): void {
 export type Pin =
   | { kind: "latest" }
   | { kind: "content"; hash: string }
+  | { kind: "digest"; hash: string }
   | { kind: "auto"; value: string }
   | { kind: "exact" | "minor" | "major"; numbers: bigint[] };
 
@@ -196,15 +197,20 @@ export function isSemver(v: string): boolean {
 }
 
 // parsePin reads a pin as the registry's pin parser reads it, and returns
-// undefined for a pin that names no version a registry can serve.
+// undefined for a pin that names no version a registry can serve. A sha256:
+// pin is a content pin and a sha384: pin a content-digest pin.
 //
-// Spec: §4.7.6
+// Spec: §4.2, §4.7.6
 export function parsePin(s: string): Pin | undefined {
   if (s === "") return { kind: "latest" };
   if (isAutoVersion(s)) return { kind: "auto", value: s };
   if (s.startsWith("sha256:")) {
     const hash = s.slice("sha256:".length);
     return /^[0-9a-fA-F]{64}$/.test(hash) ? { kind: "content", hash } : undefined;
+  }
+  if (s.startsWith("sha384:")) {
+    const hash = s.slice("sha384:".length);
+    return /^[0-9a-fA-F]{96}$/.test(hash) ? { kind: "digest", hash } : undefined;
   }
   const parts = s.split(".");
   if (parts.length === 2) {
@@ -226,54 +232,32 @@ export function parsePin(s: string): Pin | undefined {
 
 // Request is what a client asked a registry for: the requested ID as it sent
 // it, the pin as it sent it, empty for latest, and the raw layer ID it named,
-// empty or absent when it named none. requireLayerVerification is the
-// client's §4.7.10 layer verification setting.
+// empty or absent when it named none.
 export interface Request {
   id: string;
   pin: string;
   layer?: string;
-  requireLayerVerification?: boolean;
 }
 
 // ServedIdentity is what the binding reads from a served record. recordVersion
-// is the §4.7.10 record version, 3 or 2, absent read as 2; layer is the layer
-// a version 3 record frames.
+// is the §4.7.10 record version, 4 or 3; layer is the layer the record
+// frames.
 export interface ServedIdentity {
   id: string;
   version: string;
   contentHash: string;
+  contentDigest?: string;
   recordVersion?: number;
   layer?: string;
 }
 
-// The §4.7.10 delivery record versions.
-export const RECORD_V2 = 2;
-export const RECORD_V3 = 3;
-
-// requiresRecordV3 reports whether the binding refuses a version 2 record for
-// req: the request names a layer, or the client requires layer verification.
+// bindLayer applies the layer condition of the binding: a request that names
+// a layer is answered by a record that frames that layer. Every record here
+// is of version 3 or 4, because the §4.7.10 decoding refuses a version 2
+// record first.
 //
 // Spec: §4.7.10 (Record version negotiation), §4.7.11 (Request binding)
-export function requiresRecordV3(req: Request): boolean {
-  return !!req.layer || !!req.requireLayerVerification;
-}
-
-// bindLayer applies the two layer conditions of the binding. A version 2
-// record attests no layer, so a request that needs one refuses it, and the
-// message names the cause: a registry before 0.8.0, which serves no version
-// 3 record.
-//
-// Spec: §4.7.10 (Record version negotiation, Layer verification setting),
-// §4.7.11 (Request binding)
 function bindLayer(req: Request, served: ServedIdentity): void {
-  if (requiresRecordV3(req) && served.recordVersion !== RECORD_V3) {
-    throw fail(
-      CODE_REQUEST_MISMATCH,
-      C.deliveryRecord,
-      "the registry served a version 2 delivery record, which attests no layer; a registry serves no version 3 record when it runs a release before 0.8.0 or when a party on the network path removed the request header",
-      { served: RECORD_V2, required: RECORD_V3 },
-    );
-  }
   if (req.layer && (served.layer ?? "") !== req.layer) {
     throw fail(CODE_REQUEST_MISMATCH, C.layer, "the served layer differs from the requested layer");
   }
@@ -297,9 +281,8 @@ function bindNumbers(served: string, want: bigint[]): void {
 // bindRequest applies the request binding to a record the §4.7.10 procedure
 // verified: the served ID equals the requested ID byte for byte, the served
 // version or content hash meets the pin as the registry's own pin rule reads
-// it, the record is of version 3 where the request names a layer or the
-// client requires layer verification, and a version 3 record frames the layer
-// the request names. No mode reduces a failure to a warning.
+// it, and the record frames the layer the request names. No mode reduces a
+// failure to a warning.
 //
 // Spec: §4.7.11 (Request binding)
 export function bindRequest(req: Request, served: ServedIdentity): void {
@@ -322,6 +305,11 @@ function bindPin(req: Request, served: ServedIdentity): void {
         throw fail(CODE_REQUEST_MISMATCH, C.contentHash, "the served content hash differs from the content pin");
       }
       return;
+    case "digest":
+      if (served.contentDigest !== "sha384:" + pin.hash.toLowerCase()) {
+        throw fail(CODE_REQUEST_MISMATCH, C.contentDigest, "the served content digest differs from the content pin");
+      }
+      return;
     case "auto":
       if (served.version !== pin.value) refuseVersion("the served version differs from the registry-assigned pin");
       return;
@@ -330,11 +318,9 @@ function bindPin(req: Request, served: ServedIdentity): void {
   }
 }
 
-// BatchOptions are the per-ID layer_pins of a §7.6.2 batch request and the
-// client's §4.7.10 layer verification setting.
+// BatchOptions are the per-ID layer_pins of a §7.6.2 batch request.
 export interface BatchOptions {
   layerPins?: Record<string, string>;
-  requireLayerVerification?: boolean;
 }
 
 // bindBatch applies the rule for batch entries to the ok entries of a §7.6.2
@@ -368,7 +354,6 @@ export function bindBatch(
           id: e.id,
           pin: Object.hasOwn(pins, e.id) ? pins[e.id] : "",
           layer: Object.hasOwn(layerPins, e.id) ? layerPins[e.id] : "",
-          requireLayerVerification: opts.requireLayerVerification,
         },
         e,
       );

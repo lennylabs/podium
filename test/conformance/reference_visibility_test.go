@@ -159,8 +159,8 @@ func TestReferenceRegistry_SignsAndVerifiesAcrossSensitivities(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GenerateKey: %v", err)
 	}
-	provider := sign.RegistryManagedKey{PrivateKey: priv, PublicKey: pub}
-	signer := func(ctx context.Context, contentHash string) (string, error) {
+	provider := sign.RegistryManagedKey{PrivateKey: sign.PrivateKey(priv), PublicKey: sign.PublicKey(pub)}
+	signer := func(ctx context.Context, contentHash, _ string) (string, error) {
 		return provider.Sign(ctx, contentHash)
 	}
 	for _, l := range reg.Layers {

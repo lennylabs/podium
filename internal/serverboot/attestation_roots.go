@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"gopkg.in/yaml.v3"
+
 	"github.com/lennylabs/podium/internal/buildinfo"
 	"github.com/lennylabs/podium/internal/duration"
 	"github.com/lennylabs/podium/pkg/attest"
@@ -23,12 +25,18 @@ const (
 	sigstoreRootMaxAgeEnv    = "PODIUM_SIGSTORE_ROOT_MAX_AGE"
 	signedTimeAllowanceEnv   = "PODIUM_ATTESTATION_SIGNED_TIME_ALLOWANCE"
 	sigstoreInstancesKey     = "sigstore.instances"
+	sigstorePublicGoodKey    = "sigstore.public_good"
 	publicGoodRootDirSegment = "sigstore"
 )
 
 // yamlSigstore mirrors the §13.12 `sigstore:` block of registry.yaml.
 type yamlSigstore struct {
 	Instances []yamlSigstoreInstance `yaml:"instances,omitempty"`
+	// PublicGood is the sigstore.public_good mapping. It is kept as a node
+	// because registry.yaml decoding ignores unknown keys, and a misspelled
+	// member of this mapping would otherwise drop the option without an
+	// error.
+	PublicGood yaml.Node `yaml:"public_good,omitempty"`
 }
 
 // yamlSigstoreInstance is one sigstore.instances entry. The booleans are
@@ -39,6 +47,8 @@ type yamlSigstoreInstance struct {
 	TrustedRoot             string `yaml:"trusted_root"`
 	TransparencyLog         *bool  `yaml:"transparency_log,omitempty"`
 	CertificateTransparency *bool  `yaml:"certificate_transparency,omitempty"`
+	// Timestamp is the §4.7.11 timestamp option, optional or required.
+	Timestamp string `yaml:"timestamp,omitempty"`
 }
 
 // durationSetting is one resolved §13.12 duration: the value, the value as
@@ -66,6 +76,7 @@ type fileInstance struct {
 	name       string
 	file       string
 	tlog, ct   bool
+	tsRequired bool // the timestamp option is required
 	root       *sign.AttestationRoot
 	readAt     time.Time
 	fromConfig bool
@@ -81,6 +92,10 @@ type attestationConfig struct {
 	allowance durationSetting
 	// rootFile is PODIUM_ATTESTATION_TRUSTED_ROOT_FILE as set, trimmed.
 	rootFile string
+	// publicGoodTS is sigstore.public_good.timestamp as set, empty when
+	// unset, and publicGoodRequired holds whether it is required.
+	publicGoodTS       string
+	publicGoodRequired bool
 	// files holds the file-backed instances in configuration order, with
 	// public-good first when rootFile is set.
 	files []fileInstance
@@ -126,6 +141,9 @@ func resolveAttestation(getenv func(string) string, y yamlSigstore, configDir st
 		limits = attest.Limits{MaxBytes: attest.DefaultMaxBundleBytes, MaxBundles: attest.DefaultMaxBundles}
 	}
 	a.limits = limits
+	if err := a.resolvePublicGood(y.PublicGood); err != nil {
+		a.errs = append(a.errs, err)
+	}
 	if a.rootFile != "" {
 		a.addPublicGoodFile(now)
 	}
@@ -214,7 +232,7 @@ func (a *attestationConfig) refreshFloor() error {
 // addPublicGoodFile loads the static public-good root, which must also list
 // the logs the instance requires.
 func (a *attestationConfig) addPublicGoodFile(now time.Time) {
-	fi := fileInstance{name: sign.PublicGoodInstance, file: a.rootFile, tlog: true, ct: true}
+	fi := fileInstance{name: sign.PublicGoodInstance, file: a.rootFile, tlog: true, ct: true, tsRequired: a.publicGoodRequired}
 	err := fi.load(now)
 	if err == nil {
 		if cerr := sign.CheckPublicGoodRoot(fi.root); cerr != nil {
@@ -245,6 +263,11 @@ func resolveInstance(i int, e yamlSigstoreInstance, configDir string, seen map[s
 	}
 	seen[name] = true
 	fi := fileInstance{name: name, file: strings.TrimSpace(e.TrustedRoot), fromConfig: true}
+	required, err := timestampOption(e.Timestamp)
+	if err != nil {
+		return fi, fmt.Errorf("config.invalid: %s: instance %q: %w", where, name, err)
+	}
+	fi.tsRequired = required
 	if fi.file == "" {
 		return fi, fmt.Errorf("config.invalid: %s: instance %q has no trusted_root", where, name)
 	}
@@ -265,6 +288,61 @@ func resolveInstance(i int, e yamlSigstoreInstance, configDir string, seen map[s
 	fi.tlog = *e.TransparencyLog
 	fi.ct = isSet(e.CertificateTransparency)
 	return fi, nil
+}
+
+// The values of the §4.7.11 timestamp option.
+const (
+	timestampOptional = "optional"
+	timestampRequired = "required"
+)
+
+// timestampOption reads a timestamp option: optional or required, with an
+// empty value meaning optional. It reports whether the value is required.
+//
+// Spec: §4.7.11 (Timestamp option), §13.12
+func timestampOption(v string) (bool, error) {
+	switch v {
+	case "", timestampOptional:
+		return false, nil
+	case timestampRequired:
+		return true, nil
+	}
+	return false, fmt.Errorf("timestamp %q is neither %s nor %s", v, timestampOptional, timestampRequired)
+}
+
+// resolvePublicGood applies the §13.12 rules of sigstore.public_good: a
+// mapping whose one member is timestamp, set to optional or required. A
+// value that is not a mapping, a member of another name, a member given
+// twice, and another timestamp value are refused.
+//
+// Spec: §4.7.11 (Timestamp option), §13.12
+func (a *attestationConfig) resolvePublicGood(n yaml.Node) error {
+	if n.Kind == 0 {
+		return nil
+	}
+	if n.Kind != yaml.MappingNode {
+		return fmt.Errorf("config.invalid: %s must be a mapping with the member timestamp", sigstorePublicGoodKey)
+	}
+	seen := false
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		k, v := n.Content[i], n.Content[i+1]
+		if k.Value != "timestamp" {
+			return fmt.Errorf("config.invalid: %s: unknown member %q; the one member is timestamp", sigstorePublicGoodKey, k.Value)
+		}
+		if seen {
+			return fmt.Errorf("config.invalid: %s: timestamp is given twice", sigstorePublicGoodKey)
+		}
+		seen = true
+		if v.Kind != yaml.ScalarNode {
+			return fmt.Errorf("config.invalid: %s.timestamp must be optional or required", sigstorePublicGoodKey)
+		}
+		required, err := timestampOption(v.Value)
+		if err != nil || v.Value == "" {
+			return fmt.Errorf("config.invalid: %s.timestamp %q is neither %s nor %s", sigstorePublicGoodKey, v.Value, timestampOptional, timestampRequired)
+		}
+		a.publicGoodTS, a.publicGoodRequired = v.Value, required
+	}
+	return nil
 }
 
 // isSet reports whether b holds true.
@@ -346,13 +424,14 @@ func (c *Config) loadAttestationRoots() error {
 		a.publicGood = src
 		a.instances[sign.PublicGoodInstance] = sign.AttestationInstance{
 			Name: sign.PublicGoodInstance, Root: src, TransparencyLog: true, CertificateTransparency: true,
+			TimestampRequired: a.publicGoodRequired,
 		}
 		logRootStatus(sign.PublicGoodInstance, "TUF refresh", src.Status())
 	}
 	for _, fi := range a.files {
 		a.instances[fi.name] = sign.AttestationInstance{
 			Name: fi.name, Root: sign.FileAttestationRoot{Root: fi.root, ReadAt: fi.readAt},
-			TransparencyLog: fi.tlog, CertificateTransparency: fi.ct,
+			TransparencyLog: fi.tlog, CertificateTransparency: fi.ct, TimestampRequired: fi.tsRequired,
 		}
 		logRootStatus(fi.name, fi.file, sign.StatusOf(fi.root, fi.readAt))
 	}
@@ -432,12 +511,17 @@ func (c *Config) attestationSettings(source func(name string, envs ...string) st
 		}
 		rows = append(rows, Setting{
 			Name:   sigstoreInstancesKey + "." + fi.name,
-			Value:  fmt.Sprintf("trusted_root=%s transparency_log=%t certificate_transparency=%t", fi.file, fi.tlog, fi.ct),
+			Value:  fmt.Sprintf("trusted_root=%s transparency_log=%t certificate_transparency=%t timestamp=%s", fi.file, fi.tlog, fi.ct, timestampValue(fi.tsRequired)),
 			Source: instanceSource(fi),
 		})
 	}
 	out := []Setting{{Name: sigstoreInstancesKey, Value: strings.Join(names, ","), Source: src}}
 	out = append(out, rows...)
+	pgSource := "default"
+	if a.publicGoodTS != "" {
+		pgSource = fileSource(sigstorePublicGoodKey)
+	}
+	out = append(out, Setting{sigstorePublicGoodKey + ".timestamp", timestampValue(a.publicGoodRequired), pgSource})
 	return append(out,
 		Setting{"attestation.trusted_root_file", a.rootFile, source("attestation.trusted_root_file", attestationRootFileEnv)},
 		Setting{"sigstore.root_refresh", a.refresh.display(), a.refresh.source},
@@ -447,6 +531,14 @@ func (c *Config) attestationSettings(source func(name string, envs ...string) st
 		Setting{"attestation.max_bytes", fmt.Sprint(a.limits.MaxBytes), source("attestation.max_bytes", attest.MaxBytesSetting)},
 		Setting{"attestation.max_bundles", fmt.Sprint(a.limits.MaxBundles), source("attestation.max_bundles", attest.MaxBundlesSetting)},
 	)
+}
+
+// timestampValue writes a timestamp option.
+func timestampValue(required bool) string {
+	if required {
+		return timestampRequired
+	}
+	return timestampOptional
 }
 
 // instanceSource names where a file-backed instance came from.

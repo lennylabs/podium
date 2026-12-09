@@ -24,7 +24,7 @@ func seamRegistry(t *testing.T, id string) (*httptest.Server, *atomic.Int64) {
 	hash := "sha256:" + version.CanonicalContentHash([]byte(fm), nil, nil)
 	rec := version.DeliveryRecord{ID: id, Version: "1.0.0", Type: "agent", ContentHash: hash,
 		ArtifactRevision: epochArtifactRevision, Frontmatter: fm, ManifestBody: "\nBody.\n"}
-	body, err := json.Marshal(map[string]any{"id": id, "type": "agent", "version": "1.0.0", "content_hash": hash,
+	body, err := json.Marshal(map[string]any{"id": id, "type": "agent", "version": "1.0.0", "delivery_record": version.DeliveryRecordV3, "content_hash": hash,
 		"artifact_revision": epochArtifactRevision, "frontmatter": fm, "manifest_body": "\nBody.\n",
 		"delivery_hash": version.DeliveryHash(rec)})
 	if err != nil {

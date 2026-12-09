@@ -135,10 +135,19 @@ func TestLoadRegistrySigner_RefusesUnusableKeyFile(t *testing.T) {
 	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
 	otherPub, _, _ := ed25519.GenerateKey(rand.Reader)
 	b64 := base64.StdEncoding.EncodeToString
+	seed, err := sign.GenerateKey(sign.AlgorithmMLDSA87)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := sign.GenerateKey(sign.AlgorithmMLDSA87)
+	if err != nil {
+		t.Fatal(err)
+	}
 	cases := map[string]string{
-		"public line does not match private": "private: " + b64(priv) + "\npublic: " + b64(otherPub) + "\n",
-		"undecodable verify line":            "private: " + b64(priv) + "\npublic: " + b64(pub) + "\nverify: !!!\n",
-		"no private line":                    "public: " + b64(pub) + "\n",
+		"ML-DSA-87 seed under another public line": "private: " + b64(seed) + "\npublic: " + b64(other.Public()) + "\n",
+		"public line does not match private":       "private: " + b64(priv) + "\npublic: " + b64(otherPub) + "\n",
+		"undecodable verify line":                  "private: " + b64(priv) + "\npublic: " + b64(pub) + "\nverify: !!!\n",
+		"no private line":                          "public: " + b64(pub) + "\n",
 	}
 	for name, text := range cases {
 		for _, generate := range []bool{true, false} {
@@ -169,18 +178,18 @@ func TestLoadRegistrySigner_LoadsVerificationKeySet(t *testing.T) {
 	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
 	retiredPub, retiredPriv, _ := ed25519.GenerateKey(rand.Reader)
 	path := filepath.Join(t.TempDir(), "registry-signing.key")
-	if err := sign.WriteKeyFile(path, sign.KeyFile{Private: priv, Public: pub, Verify: []ed25519.PublicKey{retiredPub}}); err != nil {
+	if err := sign.WriteKeyFile(path, sign.KeyFile{Private: sign.PrivateKey(priv), Public: sign.PublicKey(pub), Verify: []sign.PublicKey{sign.PublicKey(retiredPub)}}); err != nil {
 		t.Fatal(err)
 	}
 	key, err := loadRegistrySigner(path, false)
 	if err != nil {
 		t.Fatalf("loadRegistrySigner: %v", err)
 	}
-	if !key.PublicKey.Equal(pub) || len(key.Trusted) != 1 || !key.Trusted[0].Equal(retiredPub) {
+	if !key.PublicKey.Equal(sign.PublicKey(pub)) || len(key.Trusted) != 1 || !key.Trusted[0].Equal(sign.PublicKey(retiredPub)) {
 		t.Fatalf("loaded key = public %x, trusted %x; want public %x and trusted [%x]", key.PublicKey, key.Trusted, pub, retiredPub)
 	}
 	hash := "sha256:" + strings.Repeat("cd", 32)
-	envelope, err := (sign.RegistryManagedKey{PrivateKey: retiredPriv}).Sign(context.Background(), hash)
+	envelope, err := (sign.RegistryManagedKey{PrivateKey: sign.PrivateKey(retiredPriv)}).Sign(context.Background(), hash)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -319,4 +328,36 @@ func TestUnmigratedStoreGoverned(t *testing.T) {
 			t.Errorf("signing on = %v, want an error wrapped as registry signing key:", err)
 		}
 	})
+}
+
+// Spec: §4.7.9 (Key formats), §13.12 (Signing) — the registry signs under an
+// ML-DSA-87 key file, and only an Ed25519 signing key draws the startup
+// warning that names the rotation to ML-DSA-87.
+func TestLoadRegistrySigner_MLDSA87AndTheEd25519Warning(t *testing.T) {
+	seed, err := sign.GenerateKey(sign.AlgorithmMLDSA87)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b64 := base64.StdEncoding.EncodeToString
+	path := writeKeyText(t, "private: "+b64(seed)+"\npublic: "+b64(seed.Public())+"\n")
+	key, err := loadRegistrySigner(path, false)
+	if err != nil {
+		t.Fatalf("loadRegistrySigner(ML-DSA-87) = %v", err)
+	}
+	if key.SigningAlgorithm() != sign.AlgorithmMLDSA87 || key.CurrentKeyID() != seed.Public().KeyID() {
+		t.Errorf("signer = %s key %s, want the ML-DSA-87 key", key.SigningAlgorithm(), key.CurrentKeyID())
+	}
+	// Spec: §13.12 (Signing, Posture) — the warning is a posture row.
+	if got := strings.Join(registryPosture(&Config{}, postureInputs{signingOn: true, signKey: key}).Lines(), "\n"); strings.Contains(got, "is an Ed25519 key") {
+		t.Errorf("an ML-DSA-87 key drew the warning:\n%s", got)
+	}
+	ed, err := sign.GenerateKey(sign.AlgorithmEd25519)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edKey := sign.RegistryManagedKey{PrivateKey: ed}
+	got := strings.Join(registryPosture(&Config{}, postureInputs{signingOn: true, signKey: edKey}).Lines(), "\n")
+	if !strings.Contains(got, "posture: WARNING: signing: registry signing key "+ed.Public().KeyID()+" is an Ed25519 key") || !strings.Contains(got, "--algorithm ml-dsa-87") {
+		t.Errorf("Ed25519 warning = %q", got)
+	}
 }

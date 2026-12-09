@@ -74,13 +74,18 @@ export function loadConfig(overrides: Partial<SiteConfig> = {}): SiteConfig {
     // across replicas (delivery IDs, retries, windows across replicas, and
     // shutdown) then took the merged index to 328,117 bytes (320.4kB) under
     // Node 22, and the budget became 336kB, which leaves room for the rest
-    // of the 0.8.0 high-availability pages without a raise per page.
+    // of the 0.8.0 high-availability pages without a raise per page. The
+    // 0.9.0 CNSA 2.0 pages (ML-DSA-87 keys, record version 4, SHA-384
+    // digests, audit schema version 2, identity keys, and the author keys
+    // and Sigstore timestamp option) then took the merged index to about
+    // 338kB under Node 22, and the budget became 352kB, which leaves room
+    // for the rest of the 0.9.0 pages.
     // Raising the limit is the remedy for growth: splitting the index per
     // section was tried in #362 and dropped, because MiniSearch scores BM25
     // over statistics of the whole collection, so every query needs every
     // section file, and the split files together were about 11% larger than
     // the single index.
-    searchIndexLimitGzipBytes: 336 * 1024,
+    searchIndexLimitGzipBytes: 352 * 1024,
     ...overrides,
   };
 }

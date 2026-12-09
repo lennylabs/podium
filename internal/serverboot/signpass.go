@@ -9,6 +9,7 @@ import (
 	"os"
 
 	"github.com/lennylabs/podium/pkg/audit"
+	"github.com/lennylabs/podium/pkg/cryptoprofile"
 	"github.com/lennylabs/podium/pkg/sign"
 )
 
@@ -99,7 +100,7 @@ func runSignStoredRows(ctx context.Context, args []string, stdout io.Writer) err
 	if err != nil {
 		return err
 	}
-	d, closeStore, err := openSignPassDeps(cfg, opts)
+	d, closeStore, err := openSignPassDeps(ctx, cfg, opts)
 	if err != nil {
 		return err
 	}
@@ -145,8 +146,10 @@ func checkSignStoredRowsFlags(opts signStoredRowsOptions) error {
 	switch {
 	case opts.planDigest != "" && opts.dryRun:
 		return fmt.Errorf("%w: --plan-digest cannot be combined with --dry-run", ErrSignStoredRowsUsage)
+	case opts.planDigest != "" && earlierPlanDigestPattern.MatchString(opts.planDigest):
+		return fmt.Errorf("%w: --plan-digest %s is the sha256: form that a dry run of an earlier release reports; run sign-stored-rows --dry-run with this release, review it, and pass the sha384: digest on its last line", ErrSignStoredRowsUsage, opts.planDigest)
 	case opts.planDigest != "" && !planDigestPattern.MatchString(opts.planDigest):
-		return fmt.Errorf("%w: --plan-digest must be sha256: followed by 64 lowercase hex digits", ErrSignStoredRowsUsage)
+		return fmt.Errorf("%w: --plan-digest must be sha384: followed by 96 lowercase hex digits", ErrSignStoredRowsUsage)
 	case opts.includeUnsigned && !opts.dryRun && opts.planDigest == "":
 		return fmt.Errorf("%w: --include-unsigned requires --plan-digest from a reviewed --dry-run", ErrSignStoredRowsUsage)
 	}
@@ -165,7 +168,7 @@ func checkSignStoredRowsFlags(opts signStoredRowsOptions) error {
 // releases the store.
 //
 // Spec: §8.3, §13.4, §13.12.
-func openSignPassDeps(cfg *Config, opts signStoredRowsOptions) (rehashDeps, func(), error) {
+func openSignPassDeps(ctx context.Context, cfg *Config, opts signStoredRowsOptions) (rehashDeps, func(), error) {
 	signingOn := registrySigningEnabled(cfg.signMode)
 	if !signingOn && opts.includeUnsigned {
 		return rehashDeps{}, nil, fmt.Errorf("config.signature_provider_unavailable: sign-stored-rows: --include-unsigned attests unsigned rows by signing them, and signing is off (PODIUM_SIGN=none): %w", sign.ErrRegistryManagedUnavailable)
@@ -178,24 +181,42 @@ func openSignPassDeps(cfg *Config, opts signStoredRowsOptions) (rehashDeps, func
 			return rehashDeps{}, nil, err
 		}
 	}
+	if err := refuseSignPassKeys(cfg); err != nil {
+		return rehashDeps{}, nil, err
+	}
 	scrubber, err := cfg.piiRedaction.BuildScrubber()
 	if err != nil {
 		return rehashDeps{}, nil, fmt.Errorf("pii redaction config: %w", err)
 	}
-	stream, err := openAuditStream(cfg, nil)
-	if err != nil {
-		return rehashDeps{}, nil, auditSinkUnavailable(err)
+	// Spec: §8.6 (Audit schema version) — the command opens the store before
+	// its audit stream, so it decides the audit version as a start does. The
+	// audit refusals the configuration alone decides still precede the open.
+	if _, err := auditConfigError(cfg); err != nil {
+		return rehashDeps{}, nil, err
 	}
 	st, err := openStore(cfg)
 	if err != nil {
-		stream.Shutdown()
 		return rehashDeps{}, nil, OpenStoreError(storeLabel(cfg), "open store", err)
 	}
-	cleanup := func() {
-		stream.Shutdown()
+	closeStore := func() {
 		if closer, ok := st.(io.Closer); ok {
 			_ = closer.Close()
 		}
+	}
+	auditVersion, err := auditSchemaAtOpen(ctx, st, cfg)
+	if err != nil {
+		closeStore()
+		return rehashDeps{}, nil, err
+	}
+	stream, err := openAuditStream(cfg, nil, auditVersion)
+	if err != nil {
+		closeStore()
+		return rehashDeps{}, nil, auditSinkUnavailable(err)
+	}
+	auditMarker := auditMarkerWanted(stream)
+	cleanup := func() {
+		stream.Shutdown()
+		closeStore()
 	}
 	d := rehashDeps{
 		Store:   st,
@@ -210,7 +231,7 @@ func openSignPassDeps(cfg *Config, opts signStoredRowsOptions) (rehashDeps, func
 	}
 	// Spec: §13.4 (Rollback floors) — the run records its floor before its
 	// first write, and a dry run or a run that writes nothing records none.
-	d.BeforeFirstWrite = func(ctx context.Context) error { return recordRollbackFloor(ctx, st) }
+	d.BeforeFirstWrite = func(ctx context.Context) error { return recordRollbackFloor(ctx, st, auditMarker) }
 	// Assign the signer only when signing is on: a zero RegistryManagedKey
 	// stored in the interface field is never nil, and the rewrite would then
 	// send unsigned rows to Sign.
@@ -219,6 +240,26 @@ func openSignPassDeps(cfg *Config, opts signStoredRowsOptions) (rehashDeps, func
 		d.MintUnsigned = mintUnsigned
 	}
 	return d, cleanup, nil
+}
+
+// refuseSignPassKeys evaluates the signing key and the verify: keys the
+// command reads as the registry's startup evaluation does, so under cnsa2
+// an Ed25519 key without a signing entry refuses the command with
+// config.crypto_profile_violation before the store opens, rather than
+// re-signing rows under a key the registry would refuse to start with. The
+// command runs no audit anchoring, so the anchor key is not evaluated.
+//
+// Spec: §13.12 (Signing, Evaluation)
+func refuseSignPassKeys(cfg *Config) error {
+	if !cfg.cryptoProfile.CNSA2() {
+		return nil
+	}
+	var v cryptoprofile.Violations
+	signingKeyViolations(cfg, cfg.cryptoProfile, false, &v)
+	if err := v.Err(); err != nil {
+		return fmt.Errorf("sign-stored-rows: %w", err)
+	}
+	return nil
 }
 
 // loadSignPassSigner loads the registry signing key without generating one and

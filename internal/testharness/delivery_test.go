@@ -10,9 +10,10 @@ import (
 	"github.com/lennylabs/podium/pkg/version"
 )
 
-// Spec: §4.7.10 — SealDelivery frames the served fields, decodes base64
-// inline resources, takes each large resource's digest from its link, and
-// writes and frames the epoch revision for a stub that names none.
+// Spec: §4.7.10 — SealDelivery frames the served fields as a version 3
+// record, decodes base64 inline resources, takes each large resource's
+// digests from its link, and writes and frames the epoch revision and the
+// delivery_record member for a stub that names neither.
 func TestSealDelivery_FramesTheServedRecord(t *testing.T) {
 	t.Parallel()
 	blob := []byte{0x00, 0xff}
@@ -29,10 +30,15 @@ func TestSealDelivery_FramesTheServedRecord(t *testing.T) {
 		t.Errorf("artifact_revision = %v, want %s", got["artifact_revision"], epoch)
 	}
 	want := version.DeliveryHash(version.DeliveryRecord{
-		ID: "team/x", Version: "1.0.0", Type: "agent", ContentHash: "sha256:c",
+		RecordVersion: version.DeliveryRecordV3,
+		ID:            "team/x", Version: "1.0.0", Type: "agent", ContentHash: "sha256:c",
 		Sensitivity: "low", ArtifactRevision: epoch, Frontmatter: "fm", ManifestBody: "body",
-		Resources: map[string]string{"bin": "sha256:" + hex.EncodeToString(sum[:]), "big": "sha256:big"},
+		Resources:       map[string]string{"bin": "sha256:" + hex.EncodeToString(sum[:]), "big": "sha256:big"},
+		ResourceDigests: map[string]string{"bin": version.ResourceContentDigest(blob), "big": ""},
 	})
+	if got["delivery_record"] != version.DeliveryRecordV3 {
+		t.Errorf("delivery_record = %v, want 3", got["delivery_record"])
+	}
 	if got["delivery_hash"] != want {
 		t.Errorf("delivery_hash = %v, want %s", got["delivery_hash"], want)
 	}
@@ -62,8 +68,9 @@ func TestSealDelivery_FramesAnExplicitRevision(t *testing.T) {
 
 // Spec: §7.2 (Delivery record version) — the stub negotiates as a 0.8.0
 // registry does: a header from 3 to 2147483647, spaces and tabs around it
-// allowed, selects version 3 and its layer member, and every other value,
-// an absent header included, leaves a version 2 record.
+// allowed, selects version 3, and every other value, an absent header and
+// repeated lines included, leaves a version 2 record, which SealDelivery
+// writes with no delivery_record member and a sha256: placeholder hash.
 func TestNegotiateDelivery_FollowsTheRegistryRule(t *testing.T) {
 	t.Parallel()
 	for value, v3 := range map[string]bool{
@@ -74,18 +81,21 @@ func TestNegotiateDelivery_FollowsTheRegistryRule(t *testing.T) {
 		if value != "" {
 			header.Set("X-Podium-Delivery-Record", value)
 		}
-		got := NegotiateDelivery(header, map[string]any{"id": "team/x"}, "team")
+		got := SealDelivery(NegotiateDelivery(header, map[string]any{"id": "team/x"}, "team"))
 		if _, ok := got["delivery_record"]; ok != v3 {
 			t.Errorf("header %q: delivery_record present = %v, want %v", value, ok, v3)
 		}
-		if _, ok := got["layer"]; ok != v3 {
-			t.Errorf("header %q: layer present = %v, want %v", value, ok, v3)
+		if got["layer"] != "team" {
+			t.Errorf("header %q: layer = %v, want team", value, got["layer"])
+		}
+		if hash, _ := got["delivery_hash"].(string); (hash[:7] == "sha384:") != v3 {
+			t.Errorf("header %q: delivery_hash = %q", value, hash)
 		}
 	}
 	repeated := http.Header{}
 	repeated.Add("X-Podium-Delivery-Record", "3")
 	repeated.Add("X-Podium-Delivery-Record", "4")
-	if got := NegotiateDelivery(repeated, map[string]any{"id": "team/x"}, "team"); got["delivery_record"] != nil {
+	if got := SealDelivery(NegotiateDelivery(repeated, map[string]any{"id": "team/x"}, "team")); got["delivery_record"] != nil {
 		t.Errorf("repeated lines: delivery_record %v, want a version 2 record", got["delivery_record"])
 	}
 }

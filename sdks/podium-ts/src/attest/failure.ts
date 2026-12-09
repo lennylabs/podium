@@ -21,6 +21,7 @@ export const C = {
   id: "id",
   version: "version",
   contentHash: "content_hash",
+  contentDigest: "content_digest",
   deliveryRecord: "delivery_record",
   layer: "layer",
   batchEntry: "batch_entry",

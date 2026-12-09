@@ -192,9 +192,9 @@ func signedServer(t *testing.T) (*mcpServer, sign.RegistryManagedKey, string) {
 	}
 	s, path := orderServer(t, &config{
 		harness: "none", verifyPolicy: sign.PolicyAlways,
-		signatureProvider: "registry-managed", verifier: sign.RegistryManagedKey{PublicKey: pub},
+		signatureProvider: "registry-managed", verifier: sign.RegistryManagedKey{PublicKey: sign.PublicKey(pub)},
 	})
-	return s, sign.RegistryManagedKey{PrivateKey: priv, PublicKey: pub}, path
+	return s, sign.RegistryManagedKey{PrivateKey: sign.PrivateKey(priv), PublicKey: sign.PublicKey(pub)}, path
 }
 
 // signDelivery signs rec's delivery hash with key.
@@ -298,7 +298,7 @@ func TestDeliverLoadArtifact_InvalidDeliverySignatureInvalid(t *testing.T) {
 	if err != nil {
 		t.Fatalf("generate key: %v", err)
 	}
-	rec := signDelivery(t, sign.RegistryManagedKey{PrivateKey: otherPriv}, liveRecord("---\ntype: agent\nversion: 1.0.0\n---\nbody\n"))
+	rec := signDelivery(t, sign.RegistryManagedKey{PrivateKey: sign.PrivateKey(otherPriv)}, liveRecord("---\ntype: agent\nversion: 1.0.0\n---\nbody\n"))
 	wantRefused(t, s.deliverLoadArtifact(rec), "materialize.signature_invalid")
 	if n := loadedEventCount(t, path); n != 0 {
 		t.Errorf("artifact.loaded events = %d, want 0", n)
@@ -320,7 +320,7 @@ func TestLoadArtifact_DeliveryComparisonRunsBeforeTheSignaturePolicy(t *testing.
 		t.Fatalf("generate key: %v", err)
 	}
 	base := liveRecord("---\ntype: agent\nversion: 1.0.0\n---\nbody\n")
-	invalid := signDelivery(t, sign.RegistryManagedKey{PrivateKey: otherPriv}, base)
+	invalid := signDelivery(t, sign.RegistryManagedKey{PrivateKey: sign.PrivateKey(otherPriv)}, base)
 	for name, rec := range map[string]loadArtifactResponse{"invalid signature": invalid, "empty signature": base} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -330,7 +330,7 @@ func TestLoadArtifact_DeliveryComparisonRunsBeforeTheSignaturePolicy(t *testing.
 			s := cacheServer(t, dir, serveRaw(t, fields), "always-revalidate")
 			s.cfg.verifyPolicy = sign.PolicyAlways
 			s.cfg.signatureProvider = "registry-managed"
-			s.cfg.verifier = sign.RegistryManagedKey{PublicKey: pub}
+			s.cfg.verifier = sign.RegistryManagedKey{PublicKey: sign.PublicKey(pub)}
 			path := attachAuditFile(t, s)
 			wantRefused(t, s.loadArtifact(map[string]any{"id": "team/x", "version": "1.0.0"}), "materialize.content_hash_mismatch")
 			wantNothingRecorded(t, s, rec.ContentHash, "1.0.0")
@@ -358,5 +358,44 @@ func TestDeliverLoadArtifact_SandboxRefusalFollowsTheReadEvent(t *testing.T) {
 	}
 	if n := loadedEventCount(t, path); n != 1 {
 		t.Errorf("artifact.loaded events = %d, want 1", n)
+	}
+}
+
+// Spec: §4.7.10 (Delivery signature envelope), §11 (record version 4) — a
+// podium-mcp whose key set holds an Ed25519 key and an ML-DSA-87 key serves
+// a version 4 record under its ML-DSA-87 envelope, and refuses with
+// materialize.signature_invalid one whose envelope carries an Ed25519
+// signature over the same delivery hash, which the set's Ed25519 key would
+// verify.
+func TestLoadArtifact_RefusesAnEd25519Version4Envelope(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	ed, err := sign.GenerateKey(sign.AlgorithmEd25519)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ml, err := sign.GenerateKey(sign.AlgorithmMLDSA87)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verifier := sign.RegistryManagedKey{Trusted: []sign.PublicKey{ed.Public(), ml.Public()}, Context: sign.ContextDelivery}
+	rec := v3Cached()
+	rec.RecordVersion = version.DeliveryRecordV4
+	rec = sealDelivery(rec)
+	for _, tc := range []struct {
+		name string
+		key  sign.PrivateKey
+		code string
+	}{{"ML-DSA-87 envelope", ml, ""}, {"Ed25519 envelope", ed, "materialize.signature_invalid"}} {
+		signed := rec
+		if signed.DeliverySignature, err = (sign.RegistryManagedKey{PrivateKey: tc.key, Context: sign.ContextDelivery}).Sign(ctx, rec.DeliveryHash); err != nil {
+			t.Fatal(err)
+		}
+		s := newTestServer(t, &config{registry: rawRegistry(t, servedJSON(t, signed, nil)), harness: "none",
+			materializeRoot: t.TempDir(), verifyPolicy: sign.PolicyAlways, verifier: verifier})
+		m, _ := s.loadArtifact(map[string]any{"id": "team/x"}).(map[string]any)
+		if code, _ := m["code"].(string); code != tc.code {
+			t.Errorf("%s: result = %v, want code %q", tc.name, m, tc.code)
+		}
 	}
 }

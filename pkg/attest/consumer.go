@@ -6,11 +6,11 @@ import (
 	"fmt"
 	"slices"
 	"sort"
-	"strings"
 	"sync"
 	"time"
 
 	"github.com/lennylabs/podium/pkg/clientfloor"
+	"github.com/lennylabs/podium/pkg/cryptoprofile"
 	"github.com/lennylabs/podium/pkg/sign"
 	"github.com/lennylabs/podium/pkg/version"
 )
@@ -26,6 +26,10 @@ type Checker struct {
 	// MaxBytes is the consumer's PODIUM_ATTESTATION_MAX_BYTES; zero is the
 	// §13.12 default.
 	MaxBytes int64
+	// Profile is the consumer's cryptography profile, which keeps a bundle
+	// of a signer it refuses from meeting a requirement (§4.7.11
+	// Cryptography profile). The zero value is the default profile.
+	Profile cryptoprofile.Settings
 
 	// memo keeps the verification result of a bundle under one trusted
 	// root or one key, so a record delivered again, or another record
@@ -53,15 +57,24 @@ type Result struct {
 	Candidates []string
 	// SubjectName is the expected subject name of step 6.
 	SubjectName string
-	// PackageDigest is the first candidate, in the order of Candidates,
-	// that a bundle meeting the first requirement lists, empty when no
-	// requirement was met.
+	// PackageDigest is the package digest sync records (§7.5.3): the first
+	// candidate, in the order of Candidates, that a bundle meeting the first
+	// requirement lists, in its /2 form when a subject that met a
+	// requirement lists that candidate with a sha384 member, and in its /1
+	// form otherwise. It is empty when no requirement was met.
 	PackageDigest string
 	// Accepted lists, for each requirement met, every bundle that met it,
 	// in the order of the bundle digests.
 	Accepted []AcceptedBundle
 	// Warnings lists the failures that the mode warn reports.
 	Warnings []*Failure
+
+	// pairs are the step 5 candidates in both forms, in the order of
+	// Candidates; chosen is the /1 candidate PackageDigest names, and
+	// chosen2 reports that a subject listed it with a sha384 member.
+	pairs   []Candidate
+	chosen  string
+	chosen2 bool
 }
 
 // AcceptedBundle is a bundle that met a requirement, with the signer the
@@ -187,9 +200,10 @@ func (c *Checker) check(ctx context.Context, d Delivery, res *Result) error {
 	if err != nil {
 		return err
 	}
-	if res.Candidates, err = PackageDigestCandidates(rec, life); err != nil {
+	if res.pairs, err = PackageDigestPairs(rec, life); err != nil {
 		return err
 	}
+	res.Candidates = candidateDigests(res.pairs)
 	if res.SubjectName, err = ExpectedSubjectName(d.Request.ID, rec); err != nil {
 		return err
 	}
@@ -205,14 +219,15 @@ func (c *Checker) check(ctx context.Context, d Delivery, res *Result) error {
 // applyRule runs steps 9 and 10 for one rule and records every bundle that
 // met each of its requirements.
 func (c *Checker) applyRule(ctx context.Context, m RuleMatch, bundles []fetched, res *Result) error {
-	groups, err := c.meetRule(ctx, m, bundles, res.SubjectName, res.Candidates)
+	groups, err := c.meetRule(ctx, m, bundles, res.SubjectName, res.pairs)
 	if err != nil {
 		return err
 	}
 	for _, group := range groups {
-		if res.PackageDigest == "" {
-			res.PackageDigest = firstListed(res.Candidates, group)
+		if res.chosen == "" {
+			res.chosen = firstListed(res.Candidates, group)
 		}
+		res.recordForm(group)
 		n := 1
 		if len(res.Accepted) > 0 {
 			n = res.Accepted[len(res.Accepted)-1].Requirement + 1
@@ -223,6 +238,28 @@ func (c *Checker) applyRule(ctx context.Context, m RuleMatch, bundles []fetched,
 		}
 	}
 	return nil
+}
+
+// recordForm notes whether a subject of group listed the chosen candidate
+// with a sha384 member, and sets PackageDigest to the form sync records: the
+// /2 form once any such subject is seen, and the /1 form otherwise.
+//
+// Spec: §7.5.3 (Attestation members)
+func (res *Result) recordForm(group []acceptedFor) {
+	for _, a := range group {
+		if a.digest == res.chosen && a.carries2 {
+			res.chosen2 = true
+		}
+	}
+	res.PackageDigest = res.chosen
+	if !res.chosen2 {
+		return
+	}
+	for _, p := range res.pairs {
+		if p.Digest == res.chosen && p.Digest2 != "" {
+			res.PackageDigest = p.Digest2
+		}
+	}
 }
 
 // firstListed returns the candidate, earliest in the order of candidates,
@@ -317,17 +354,20 @@ func classifyFetchError(err error) (stop error, reached bool) {
 	return f, true
 }
 
-// acceptedFor is an accepted bundle with the candidate its subject lists.
+// acceptedFor is an accepted bundle with the candidate its subject lists,
+// in its /1 form, and whether the subject carried a sha384 member, which the
+// subject digest rule then matched against the candidate's /2 form.
 type acceptedFor struct {
 	AcceptedBundle
-	digest string
+	digest   string
+	carries2 bool
 }
 
 // meetRule applies steps 9 and 10 to one rule: the public-good root of the
 // rule's file is not past its maximum age when a signer names it, and each
 // requirement is met by a fetched bundle. It returns, for each requirement
 // in order, the bundles that met it.
-func (c *Checker) meetRule(ctx context.Context, m RuleMatch, bundles []fetched, name string, candidates []string) ([][]acceptedFor, error) {
+func (c *Checker) meetRule(ctx context.Context, m RuleMatch, bundles []fetched, name string, candidates []Candidate) ([][]acceptedFor, error) {
 	rule := m.Rule()
 	if err := c.checkRootAge(ctx, m.File, rule); err != nil {
 		return nil, err
@@ -381,7 +421,7 @@ func (c *Checker) checkRootAge(ctx context.Context, f *PolicyFile, rule PolicyRu
 // Spec: §4.7.11 (Attestation check, step 10), §7.5.3 (Attestation members,
 // Signer changes)
 func (c *Checker) meetRequirement(ctx context.Context, f *PolicyFile, req PolicyRequirement,
-	bundles []fetched, name string, candidates []string) ([]acceptedFor, error) {
+	bundles []fetched, name string, candidates []Candidate) ([]acceptedFor, error) {
 	var obs []SignerObservation
 	var met []acceptedFor
 	var hard error
@@ -408,7 +448,44 @@ func (c *Checker) meetRequirement(ctx context.Context, f *PolicyFile, req Policy
 	case hard != nil:
 		return nil, hard
 	}
+	// Spec: §4.7.11 (Cryptography profile) — a failure the profile caused
+	// carries materialize.crypto_profile_violation with the surface.
+	for _, o := range obs {
+		if o.Profile != "" {
+			return nil, ProfileFailure(o.Profile)
+		}
+	}
 	return nil, RequirementFailure(obs)
+}
+
+// ProfileFailure is the failure of an attestation check that the cnsa2
+// profile kept a bundle from meeting a requirement:
+// materialize.crypto_profile_violation with details.surface attestation.
+// Like every failure of the check, it is a warning under warn.
+//
+// Spec: §4.7.11 (Cryptography profile), §6.10
+func ProfileFailure(detail string) *Failure {
+	f := fail(cryptoprofile.CodeMaterializeViolation, "", detail+"; add attestation to PODIUM_CRYPTO_EXCEPTIONS, or sign with an ML-DSA-87 key and sha384 subject digests", nil)
+	f.details = map[string]any{"surface": string(cryptoprofile.Attestation)}
+	return f
+}
+
+// connectionRefusal returns the failure of a bundle fetch whose connection
+// the cnsa2 profile refused, or nil when err is no such refusal. A refused
+// connection is not an unreachable registry: the failure carries
+// materialize.crypto_profile_violation with the refusal's surface, and the
+// check stops on it rather than passing over the reference. Like every
+// failure of the check, it is a warning under warn.
+//
+// Spec: §13.12 (Evaluation: at use), §6.10
+func connectionRefusal(err error) *Failure {
+	surface, ok := cryptoprofile.UseSurface(err)
+	if !ok {
+		return nil
+	}
+	f := fail(cryptoprofile.CodeMaterializeViolation, "", "the cnsa2 profile refused the connection of the bundle fetch", err)
+	f.details = map[string]any{"surface": string(surface)}
+	return f
 }
 
 // observe verifies one fetched bundle for one signer of a requirement and
@@ -416,7 +493,7 @@ func (c *Checker) meetRequirement(ctx context.Context, f *PolicyFile, req Policy
 // meets the requirement. An error is a verification failure other than a
 // refusal reason, which a refusal reason's observation does not carry.
 func (c *Checker) observe(ctx context.Context, f *PolicyFile, req PolicyRequirement, s PolicySigner,
-	b fetched, name string, candidates []string) (SignerObservation, acceptedFor, error) {
+	b fetched, name string, candidates []Candidate) (SignerObservation, acceptedFor, error) {
 	v, err := c.verifyFor(ctx, f, s, b)
 	if err != nil {
 		r, ok := sign.AttestationReasonOf(err)
@@ -430,12 +507,21 @@ func (c *Checker) observe(ctx context.Context, f *PolicyFile, req PolicyRequirem
 	}
 	o := SignerObservation{Verified: true, Accepted: v.AcceptsSigner(s.Signer) == nil}
 	o.PredicateType = o.Accepted && (req.PredicateType == "" || v.Statement.PredicateType == req.PredicateType)
-	d, listed := listedCandidate(v.Statement, name, candidates)
+	d, carries2, listed := listedCandidate(v.Statement, name, candidates)
 	o.Subject = o.PredicateType && listed
+	// Spec: §4.7.11 (Cryptography profile) — under cnsa2 a bundle of a
+	// signer the profile refuses, or of a CNSA key-based signer whose
+	// statement lists a subject without a sha384 member, meets nothing.
+	if o.Subject {
+		if why := sign.ProfileRefusal(c.Profile, s.Signer, v.Statement); why != "" {
+			o.Subject, o.Profile = false, why
+		}
+	}
 	if !o.Subject {
 		return o, acceptedFor{}, nil
 	}
-	return o, acceptedFor{digest: d, AcceptedBundle: AcceptedBundle{
+	sign.NoteSignedEntryTimeOnly(v)
+	return o, acceptedFor{digest: d, carries2: carries2, AcceptedBundle: AcceptedBundle{
 		Digest: b.digest, PredicateType: v.Statement.PredicateType,
 		Instance: v.Instance, Issuer: v.SignerIssuer(), Identity: v.SignerIdentity(),
 		AttestedTime: v.AttestedTime,
@@ -452,6 +538,9 @@ type SignerObservation struct {
 	Reason   sign.AttestationReason
 	// Accepted reports that the signer accepts the verified bundle.
 	Accepted bool
+	// Profile is why the cryptography profile kept a bundle that met the
+	// requirement otherwise from meeting it, and empty otherwise.
+	Profile string
 	// PredicateType reports that the accepted bundle carries the
 	// requirement's predicate type, or that the requirement names none.
 	PredicateType bool
@@ -503,15 +592,33 @@ func RequirementFailure(obs []SignerObservation) error {
 	return fail(CodeAttestationInvalid, string(reason), "no bundle verifies for a signer of the requirement", nil)
 }
 
-// listedCandidate returns the candidate that the statement lists under
-// name.
-func listedCandidate(st sign.AttestationStatement, name string, candidates []string) (string, bool) {
-	for _, d := range candidates {
-		if st.Lists(name, strings.TrimPrefix(d, digestPrefix)) {
-			return d, true
+// listedCandidate returns the candidate, in its /1 form, that the statement
+// lists under name under the §4.7.11 subject digest rule, and whether the
+// matching subject carries a sha384 member. A candidate with no /2 form, such
+// as one of a version 2 record, matches no subject that carries one.
+//
+// Spec: §4.7.11 (Subject digest, Attestation check step 10)
+func listedCandidate(st sign.AttestationStatement, name string, candidates []Candidate) (string, bool, bool) {
+	for _, c := range candidates {
+		hex := HexOf(Subject{Digest: c.Digest, Digest2: c.Digest2})
+		if !hex.Lists(st, name) {
+			continue
+		}
+		return c.Digest, subjectCarries384(st, name, hex.SHA256, hex.SHA384), true
+	}
+	return "", false, false
+}
+
+// subjectCarries384 reports whether a subject of st named name with the
+// sha256 member hex256 carries a sha384 member equal to hex384, the /2 form
+// the subject digest rule matched it against.
+func subjectCarries384(st sign.AttestationStatement, name, hex256, hex384 string) bool {
+	for _, sub := range st.Subjects {
+		if sub.Name == name && sub.Digest["sha256"] == hex256 && hex384 != "" && sub.Digest["sha384"] == hex384 {
+			return true
 		}
 	}
-	return "", false
+	return false
 }
 
 // verifyFor verifies a bundle for one signer: under the signer's key for a

@@ -83,8 +83,8 @@ which podium    # must print $PODIUM_BIN/podium
 otherwise. The block names the parent directory because `mktemp -d` on macOS
 ignores `TMPDIR`.
 
-The registry signs at ingest by default and generates its signing key on first
-run, and a standalone start bootstraps `~/.podium/sync.yaml`, so the block moves
+The registry signs at ingest by default and generates its signing key, an
+ML-DSA-87 key, on first run, and a standalone start bootstraps `~/.podium/sync.yaml`, so the block moves
 `HOME` into `$WORK` and names the key file there. `PODIUM_SIGN_KEY_PATH` also
 keeps a default-mode `podium serve` from being refused for a key that would sit
 outside the directory holding `$PODIUM_SQLITE_PATH`, and a `podium-mcp` in the
@@ -115,9 +115,8 @@ account home is the operator's login home and can differ from the `HOME` the
 shell started with; `dscl . -read "/Users/$(id -un)" NFSHomeDirectory` prints
 it on macOS, and `getent passwd "$(id -u)" | cut -d: -f6` prints it on Linux.
 
-In the account's file, `defaults.registry`, `defaults.verify_signatures`, and
-`defaults.require_layer_verification` give way to `PODIUM_REGISTRY`,
-`PODIUM_VERIFY_SIGNATURES`, and `PODIUM_REQUIRE_LAYER_VERIFICATION`, so each
+In the account's file, `defaults.registry` and `defaults.verify_signatures`
+give way to `PODIUM_REGISTRY` and `PODIUM_VERIFY_SIGNATURES`, so each
 scenario sets `PODIUM_REGISTRY` and `PODIUM_VERIFY_SIGNATURES` on every
 `podium-mcp` it starts, with verification on unless the policy is the
 scenario's subject. S65 step 3 and S68 step 4 read the default policy, and
@@ -130,8 +129,8 @@ key other than `defaults`, `listing_budgets`, `profiles`, and `targets`, or an
 unknown key under `defaults`, refuses every `podium-mcp` start with
 `config.attestation_policy_unavailable`. Run the scenarios under an account
 whose `~/.podium/sync.yaml` sets no `min_server_version`, no
-`defaults.attestation`, no unknown key, and no
-`defaults.require_layer_verification: true`, and read the file under the
+`defaults.attestation`, and no unknown key, the removed
+`defaults.require_layer_verification` included, and read the file under the
 account home to confirm it. The machine file `/etc/podium/sync.yaml` is
 outside the block's reach as well, so run the scenarios on a host that has
 none.
@@ -339,7 +338,7 @@ rm -rf "$WORK"
 | S126 | Layer writes and webhook deliveries disclose no layer the caller cannot see, and Bitbucket signatures verify | standalone | none | none | none |
 | S127 | Visibility follows the subject, the verified email, and the token's `podium:` scopes, and an unparseable `DOMAIN.md` hides its folder | standalone | none | none | none |
 | S128 | An anonymous caller sees public layers alone, visibility entries are non-empty and hold no control character, and a registry that applies no visibility says so | standalone | none | none | none |
-| S130 | A version 3 delivery record carries SHA-384 digests, a sync target keeps a record version floor that refuses a stripped request header before it writes, and `podium verify` refuses a tampered record | standalone | none | none | none |
+| S130 | A version 3 delivery record carries SHA-384 digests whatever the request header names, every consumer refuses a version 2 record before it writes, and `podium verify` refuses a tampered record | standalone | none | none | none |
 | S131 | A later delivery record version and a later lock floor are refused with an upgrade notice | standalone | none | none | Python 3.10+, Node.js 22.22.2+, 24.15.0+, or 26+, package-index access for the SDK dependencies |
 | S132 | The registry refuses an old Podium client release with an upgrade notice before it authenticates, and the clients render the notice | standalone | none | none | none |
 | S133 | The version list, the domain listing, and the catalog read list the caller's serving copies and answer a hidden layer as a missing one | standalone | none | none | none |
@@ -386,6 +385,19 @@ rm -rf "$WORK"
 | S176 | Rate limits apply per replica, and the daily audit-volume cap is shared by every replica and survives restarts | standard, three replicas | none | none | Postgres (Docker) |
 | S177 | Background passes across three replicas: one store retention sweep per interval, one purge deferral per sweep, one outbox lag event per entry, and one purge | standard | backend-side (fails) | Qdrant (local) | Postgres (Docker), Qdrant (Docker) |
 | S179 | Change events reach subscribers on every replica, resume after a reconnect to another replica, and expire after the retention | standard | none | none | Postgres, Docker (`haproxy:3.0` image) |
+| S180 | A rotation from an Ed25519 key to ML-DSA-87 serves delivery record version 4 that every 0.9.0 consumer verifies, and a consumer that keeps only the Ed25519 key is refused | standalone | none | none | `jq`; Python 3.10+, Node.js 22.22.2+, 24.15.0+, or 26+, and package-index access for step 6; OpenSSL 3.5 or later for step 8 |
+| S181 | A generated audit anchor key is ML-DSA-87, an ML-DSA-87 key replaces an Ed25519 anchor key, anchors the chain head under its context, verifies with OpenSSL, and is refused when it is also the registry signing key | standalone | none | none | `jq`, `xxd`; OpenSSL 3.5 or later for steps 5 and 6 |
+| S182 | SHA-384 digests: `podium attest` statements carry both digest forms, a `sha384:` content pin loads by content digest, the plan digest is `sha384:`, and an Ed25519 key refuses a `sha384:` `--content-hash` | standalone | none | none | `jq`, `python3`, `curl` |
+| S183 | Audit schema version 2: a new registry writes SHA-384 chain hashes, an upgraded registry moves to them only by `PODIUM_AUDIT_SCHEMA=2`, a version regression is reported once, `podium-mcp` keeps version 1 by default, and erasure writes SHA-384 tombstones | standalone | none | none | `jq`, `sqlite3`, `curl` |
+| S184 | Runtime keys: `podium admin runtime register` refuses a key below the identity key minimum, a registry refuses to start on such a record, and an ML-DSA-87 runtime key admits ML-DSA-87 tokens | standalone | none | none | `openssl`, `jq`, `curl` |
+| S185 | Author keys: an ML-DSA-87 signature made with OpenSSL over the `.pae` or the `.mu` file becomes a bundle through `podium attest import --statement`, a cosign P-384 bundle imports, a registry verifies both keys, and a P-521 key is refused | standalone | none | none | OpenSSL 3.5 or later, `jq`, `curl`; cosign 3.0 or later for step 6 |
+| S186 | The Sigstore timestamp option: `podium config show --server` reports it, a value other than `optional` or `required` refuses the start, and a consumer policy file takes and refuses its members | standalone | none | none | `jq` |
+| S187 | Notification webhooks carry both signature headers, and `PODIUM_NOTIFICATION_SMTP_TLS=required` sends no email to a relay without STARTTLS | standalone | none | none | `python3`, `openssl` |
+| S188 | The cryptography profile: an invalid value refuses every process, a `cnsa2` registry with Ed25519 keys is refused with one refusal that names every violation, the `signing` entry admits it, the posture table warns under both profiles, and `podium version` reports the profile | standalone | none | none | none |
+| S189 | Outbound TLS under `cnsa2`: an audit destination that selects AES-128-GCM or presents a P-384 chain is refused and logged, `:cnsa1` admits the P-384 chain, and a `default` registry negotiates `SecP384r1MLKEM1024` with a server that accepts only that group | standalone | none | none | OpenSSL 3.5 or later, `curl` |
+| S190 | Refusals at use under `cnsa2`: the registry and `podium artifact show` refuse a `sha256:` content pin and serve a `sha384:` pin, `podium sign` refuses a `sha256:` value and an Ed25519 key, `podium verify` refuses a version 3 record, `podium sync` refuses a P-256 policy signer, the registry writes `audit-event.v2`, refuses a Git fetch over SSH, and `sign-stored-rows` refuses an Ed25519 key | standalone | none | none | `curl`, `openssl` |
+| S191 | The cryptography profile in the SDKs: under `cnsa2` both SDKs refuse an `https` registry without `registry-client` and admit it with the entry, refuse a redirect to `https`, and refuse an `https://` proxy under Node's environment-proxy mode | none | none | none | Python 3.10 or later, Node 24.15 or later, `npm` |
+| S192 | Release signatures: a published release's `SHA384SUMS` verifies under the ML-DSA-87 and P-384 release keys with OpenSSL, lists the downloaded binary and the container image digest, and fails for a changed file | none | none | none | GitHub (`gh`), a published release of 0.9.0 or later, OpenSSL 3.5 or later, Docker |
 
 ---
 
@@ -1686,7 +1698,7 @@ is refused.
 
 - The server signs each artifact at ingest using the registry key. The server
   log reports `ingest signing: registry-managed key`, and the `load_artifact`
-  response carries a `delivery_hash` (`sha256:<hex>`) and, in
+  response carries a `delivery_hash` (`sha384:<hex>`) and, in
   `delivery_signature`, a registry-managed envelope
   (`{"key_id":...,"signature":...}`) over that delivery hash. The third printed
   line is `[]`, because the response carries no `signature`,
@@ -1793,7 +1805,7 @@ registries bind 127.0.0.1:8129 and 127.0.0.1:8117.
    ```bash
    podium serve --strict --bind 127.0.0.1:8117; echo "exit=$?"
    podium admin sign-stored-rows --dry-run | tee "$WORK/dry-run.log"
-   DIGEST=$(sed -n 's/^dry-run: plan digest \(sha256:[0-9a-f]*\) over .*/\1/p' "$WORK/dry-run.log")
+   DIGEST=$(sed -n 's/^dry-run: plan digest \(sha384:[0-9a-f]*\) over .*/\1/p' "$WORK/dry-run.log")
    echo "digest=$DIGEST"
    podium admin sign-stored-rows --plan-digest "$DIGEST"; echo "exit=$?"
    ```
@@ -1802,8 +1814,8 @@ registries bind 127.0.0.1:8129 and 127.0.0.1:8117.
    `sign-stored-rows` and `--plan-digest`, and it serves nothing. The dry run
    lists the `deploy` row with `class=migrated signed_by=<key_id>`, because
    the standalone registry signed it under the same key, and its last line is
-   `dry-run: plan digest sha256:<64 hex> over <n> row(s)`, so `digest=` prints
-   that `sha256:` value. The run binds itself to the reviewed plan with
+   `dry-run: plan digest sha384:<96 hex> over <n> row(s)`, so `digest=` prints
+   that `sha384:` value. The run binds itself to the reviewed plan with
    `--plan-digest`, as the migration procedure directs, and prints `exit=0`.
    Step 5 then serves as written. A start that serves the migrated
    Postgres store before `sign-stored-rows` ran is a defect.
@@ -7083,7 +7095,8 @@ done
 
    **Expect.** `cc delivery_record: fs=0 srv=delivery_record: 3` and the same
    line for `codex`: a server-source sync that writes an artifact from a
-   version 3 delivery record records the top-level `delivery_record: 3`, and a
+   version 3 or version 4 delivery record records the top-level
+   `delivery_record: 3`, and a
    target that only a filesystem source served records none, so the comparison
    leaves that member out. Then `LOCKS IDENTICAL cc` and `LOCKS IDENTICAL
    codex`. Each lock carries four entries in ascending `id` order, and both
@@ -7388,11 +7401,12 @@ one algorithm and read by another, which no in-process test constructs.
 
 **Goal.** Validate that a standalone registry and a `podium-mcp` consumer on
 the same machine sign and verify with no signing configuration at all: the
-registry signs by default, the bridge verifies under its `always` default, and
+registry signs by default under an ML-DSA-87 key it generates and serves
+delivery record version 4, the bridge verifies under its `always` default, and
 both resolve the same key file.
 
 **Covers.** §4.7.9 key resolution, the §6.2 consumer defaults, the §13.10
-signing default, the standalone bootstrap of `~/.podium/sync.yaml`, the
+signing default, the §13.12 algorithm of a generated key, the standalone bootstrap of `~/.podium/sync.yaml`, the
 §4.7.10 delivery check in server-source `podium sync` and the Python SDK, and
 §7.6.3.
 
@@ -7413,7 +7427,8 @@ in Python, for example because the batch entry omits `sensitivity`.
    ```
 
 2. Serve one artifact with no signing flag, read the bootstrapped `sync.yaml`,
-   and read the key file's mode.
+   read the key file's mode and the lengths of its lines, and read the record
+   version the registry serves to a request that names 3.
 
    ```bash
    podium artifact scaffold --type skill --description "First run skill" "$WORK/reg/first-run" > /dev/null
@@ -7423,11 +7438,20 @@ in Python, for example because the batch entry omits `sensitivity`.
    server_alive "$SRV" "$WORK/srv.log"
    cat "$HOME/.podium/sync.yaml"
    ls -l "$HOME/.podium/standalone/registry-signing.key"
+   awk '{print $1, length($2)}' "$HOME/.podium/standalone/registry-signing.key"
+   grep -c 'is an Ed25519 key' "$WORK/srv.log"
+   curl -s -H 'X-Podium-Delivery-Record: 3' "http://127.0.0.1:8165/v1/load_artifact?id=first-run" \
+     | python3 -c 'import sys,json; print("record", json.load(sys.stdin)["delivery_record"])'
    ```
 
    **Expect.** `sync.yaml` names the registry at `http://127.0.0.1:8165`, carries
    no `verify_signatures` key, and carries no `public:` or `private:` line. `ls
-   -l` reads `-rw-------`.
+   -l` reads `-rw-------`. `awk` prints `private: 44` and `public: 3456`: the
+   generated key is an ML-DSA-87 key, a 32-byte seed and a 2592-byte public
+   key. An Ed25519 key would print `private: 88` and `public: 44`. `grep -c`
+   prints `0`, because only an Ed25519 signing key draws the startup warning.
+   `record 4`: a registry whose key is ML-DSA-87 serves version 4 whatever
+   version the request names.
 
 3. Load the artifact through the bridge with no policy, provider, or key in
    its environment. The bridge reads `~/.podium/sync.yaml` from the account's
@@ -7486,7 +7510,10 @@ in Python, for example because the batch entry omits `sensitivity`.
 
    **Expect.** The first run prints `POLICY never`, `LOAD first-run`, and
    `BATCH ['ok', 'ok']`. The second prints `POLICY always`, `LOAD first-run`,
-   and `BATCH ['ok', 'ok']`. A `materialize.content_hash_mismatch` on a batch
+   and `BATCH ['ok', 'ok']`: the venv installs the newest `cryptography`, which
+   verifies the ML-DSA-87 key. Under a `cryptography` earlier than 48 the
+   second run instead raises `config.signature_provider_unavailable` naming
+   the requirement. A `materialize.content_hash_mismatch` on a batch
    entry only means the registry did not serve `sensitivity` on batch entries.
    A `materialize.signature_invalid` in the second run means the SDK's
    envelope verification disagrees with the registry's signing.
@@ -7623,7 +7650,7 @@ column confirms what the registry holds rather than what a load reports.
 
    ```bash
    podium admin sign-stored-rows --dry-run --include-unsigned | tee dry-run.log
-   digest=$(sed -n 's/^dry-run: plan digest \(sha256:[0-9a-f]*\) .*/\1/p' dry-run.log)
+   digest=$(sed -n 's/^dry-run: plan digest \(sha384:[0-9a-f]*\) .*/\1/p' dry-run.log)
    ```
 
    Second, store a second unsigned artifact after the review, then run with
@@ -7648,7 +7675,7 @@ column confirms what the registry holds rather than what a load reports.
 
    ```bash
    podium admin sign-stored-rows --dry-run --include-unsigned | tee dry-run.log
-   digest=$(sed -n 's/^dry-run: plan digest \(sha256:[0-9a-f]*\) .*/\1/p' dry-run.log)
+   digest=$(sed -n 's/^dry-run: plan digest \(sha384:[0-9a-f]*\) .*/\1/p' dry-run.log)
    podium admin sign-stored-rows --include-unsigned --plan-digest="$digest"; echo "exit=$?"
    load_http 0.1.0
    load_mcp 0.1.0
@@ -7659,7 +7686,7 @@ column confirms what the registry holds rather than what a load reports.
    `early@0.1.0` row with `sign=true signed_by=unsigned stored=sha256:...`, a
    `dry-run: plan mode=` line, a `dry-run: 0 unsigned left` line, which
    counts the rows the run would leave unsigned, and a last line `dry-run: plan digest
-   sha256:... over K row(s)` whose `K` equals the number of row lines without
+   sha384:... over K row(s)` whose `K` equals the number of row lines without
    `class=migrated`, and it changes nothing. The run with the reviewed digest
    prints a `plan:` line for `late@0.1.0`, prints `plan changed since the
    reviewed dry run` on stderr, and prints `exit=3`, and its `sqlite3` query
@@ -7987,7 +8014,8 @@ rather than on the text an operator reads.
    load_mcp "$OLD_KEY"
    ```
 
-   **Expect.** `generate` prints one base64 key and a
+   **Expect.** `generate` prints one base64 key of 3456 characters, the
+   ML-DSA-87 public key that `generate` writes without `--algorithm`, and a
    `key_id=<16 hex digits> role=signing` line, and the load prints `loaded`.
 
 3. Stop the registry, rotate the key file, and restart.
@@ -8003,7 +8031,9 @@ rather than on the text an operator reads.
 
    **Expect.** The rotate output's first line holds two comma-separated base64
    keys, the second of which is `$OLD_KEY`, followed by a `role=signing` line
-   and a `role=verify` line whose `key_id` matches step 2's. `grep -c` prints
+   and a `role=verify` line whose `key_id` matches step 2's. The new key is an
+   ML-DSA-87 key of 3456 characters, because `rotate` keeps the algorithm of
+   the key it replaces, and `rotate` writes no warning. `grep -c` prints
    `1`.
 
 4. Load through the bridge with the printed list, then with the old key alone.
@@ -8270,7 +8300,7 @@ The isolation block's `HOME` also keeps the kind cluster's kubeconfig under
    docker build -t podium-live:current "$REPO"
    docker build -t podium-live:v0.4.0 "$WORK/v040"
    go -C "$REPO" build -o "$WORK/podium" ./cmd/podium
-   "$WORK/podium" admin signing-key generate --key-file "$WORK/registry-signing.key"
+   "$WORK/podium" admin signing-key generate --key-file "$WORK/registry-signing.key" --algorithm ed25519
    kind create cluster --name podium-s76 --wait 180s
    kind load docker-image podium-live:current podium-live:v0.4.0 --name podium-s76
    arch="$(docker version --format '{{.Server.Arch}}')"
@@ -8577,7 +8607,7 @@ The isolation block's `HOME` also keeps the kind cluster's kubeconfig under
 
    ```bash
    grep -E '^dry-run: plan digest ' "$WORK/dry-run.log"
-   digest=$(sed -n 's/^dry-run: plan digest \(sha256:[0-9a-f]*\) .*/\1/p' "$WORK/dry-run.log")
+   digest=$(sed -n 's/^dry-run: plan digest \(sha384:[0-9a-f]*\) .*/\1/p' "$WORK/dry-run.log")
    ```
 
    **Expect.** The `helm upgrade` notes name `podium-podium-migrate` and the
@@ -8586,7 +8616,7 @@ The isolation block's `HOME` also keeps the kind cluster's kubeconfig under
    `idx_deps_from` index as additions of the schema. Both seeded skills appear on
    lines carrying `write=true sign=true signed_by=unsigned stored=sha256:...`.
    The log carries a `dry-run: plan mode=` header line, and its last line is
-   `dry-run: plan digest sha256:... over K row(s)`, whose `K` equals the
+   `dry-run: plan digest sha384:... over K row(s)`, whose `K` equals the
    number of row lines without `class=migrated`. The count of `class=` lines
    equals the planned count, and `record` prints `0`.
 
@@ -8701,7 +8731,7 @@ The isolation block's `HOME` also keeps the kind cluster's kubeconfig under
     its fresh digest.
 
     ```bash
-    digest=$(sed -n 's/^dry-run: plan digest \(sha256:[0-9a-f]*\) .*/\1/p' "$WORK/dry-run.log")
+    digest=$(sed -n 's/^dry-run: plan digest \(sha384:[0-9a-f]*\) .*/\1/p' "$WORK/dry-run.log")
     run_step4 "$digest"; echo "exit=$?"
     exit_code; grep 'rehash: 0 unsigned left' "$WORK/run.log"
     record
@@ -8779,7 +8809,7 @@ The isolation block's `HOME` also keeps the kind cluster's kubeconfig under
       sign-stored-rows --include-unsigned --dry-run | tee "$WORK/rerun.log"
     kubectl exec deployment/podium-podium -- /usr/local/bin/podium-server \
       sign-stored-rows --include-unsigned \
-      --plan-digest="$(sed -n 's/^dry-run: plan digest \(sha256:[0-9a-f]*\) .*/\1/p' "$WORK/rerun.log")"
+      --plan-digest="$(sed -n 's/^dry-run: plan digest \(sha384:[0-9a-f]*\) .*/\1/p' "$WORK/rerun.log")"
     ```
 
     **Expect.** The dry run lists no `signed_by=unsigned` row. The second
@@ -10154,6 +10184,7 @@ catches.
        def do_POST(self):
            body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
            print("SIG", self.headers.get("X-Podium-Signature"), flush=True)
+           print("SIG384", self.headers.get("X-Podium-Signature-384"), flush=True)
            print("BODY", body.decode(), flush=True)
            self.send_response(200); self.end_headers()
    srv = http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), H)
@@ -10273,7 +10304,8 @@ catches.
    ```
 
    **Expect.** Each registration returns HTTP 201, and the reorder returns HTTP
-   200. `carol-sink.log` holds a `SIG` line with a non-empty signature and a
+   200. `carol-sink.log` holds a `SIG` line with `sha256=` and 64 hexadecimal
+   digits, a `SIG384` line with `sha384=` and 96 hexadecimal digits, and a
    `BODY` line whose `event` is `layer.config_changed` and whose `data.layer`
    names both layers. `bob-sink.log` is empty.
 
@@ -11620,12 +11652,11 @@ instead of rejected, or a modified source tree is the defect this scenario catch
 refuse an `ARTIFACT.md` that declares `extends:`, that a reingest refuses it
 with `details.constraint: "extends_removed"`, that a child an earlier release
 stored stops serving after the upgrade while its earlier version and the
-lower layer's copy of a same-ID overlay serve, and that a `podium-mcp` in
-`offline-first` that cached the merged child from the earlier registry keeps
-serving it until `podium cache prune` clears the cache, after which the
-registry's version 3 answer for the older version is accepted, because the
-mark that the earlier registry's version 2 answer set does not apply to a
-version 3 answer, and `podium cache reset-revisions` deletes both marks.
+lower layer's copy of a same-ID overlay serve, that the current `podium-mcp`
+refuses the earlier registry's version 2 record of the merged child and
+caches nothing from it, and that it then takes the upgraded registry's
+version 3 answer for the older version, which `podium cache prune` and
+`podium cache reset-revisions` leave in effect.
 
 **Covers.** The §4.6 no-inheritance rule and same-ID copies, §7.3.1 ingest
 outcome, §13.11.3 removed inheritance, §7.2 entity tag, and the §6.5 content
@@ -11712,13 +11743,15 @@ that still serves `extends:`.
 
    **Expect.** The reingest prints no `rejected:` line and `exit=0`. The loads
    print `ops/c 2.0.0 ops/base@1.0.0` and `ops/x 2.0.0 ops/x@1.0.0`: the old
-   release merged both. `mcp_load` prints `version: 2.0.0`, a `tags:` line,
-   and a `- base` entry, the merged body: the old registry writes the merged
-   `tags` as a block sequence, so the tag sits on its own line. The bridge
-   also records a revision mark for `ops/c` at the 2.0.0 row's ingest time.
-   A `rejected:` line here means the old
-   binary already refuses `extends:`, and the later steps prove nothing. A
-   missing `ARTIFACT.md` means the load failed; read `$WORK/out-old.err`.
+   release merged both. `mcp_load` prints nothing and `grep` reports that
+   `$WORK/out-old/ops/c/ARTIFACT.md` does not exist, and `$WORK/out-old.out`
+   carries `materialize.request_mismatch` with
+   `"constraint":"delivery_record"`, `"served":2`, and `"required":3`: the
+   `v0.5.2` registry serves a version 2 delivery record, which the current
+   bridge refuses on every load, so it caches nothing and records no
+   revision mark. A `rejected:` line here means the old binary already
+   refuses `extends:`, and the later steps prove nothing. A `version: 2.0.0`
+   line means the bridge accepted a version 2 record.
 
 4. Lint and sync the directory with the build under test.
 
@@ -11793,11 +11826,12 @@ that still serves `extends:`.
    load prints `1.1.0`. A `rejected:` line or another version here means the
    retired `team` row still affects the lower layer's `ops/x`.
 
-7. Load `ops/c` through the warm `offline-first` cache, prune it, load
-   again, reset the revision mark, and load a third time.
+7. Load `ops/c` through the `offline-first` cache against the upgraded
+   registry, prune the cache, load again, reset the revision mark, and load
+   a third time.
 
    ```bash
-   mcp_load "$WORK/out-warm"
+   mcp_load "$WORK/out-new"
    podium cache prune --dir "$WORK/mcp" --days 0
    mcp_load "$WORK/out-pruned"
    grep -c 'materialize.stale_resolution' "$WORK/out-pruned.out"
@@ -11806,28 +11840,13 @@ that still serves `extends:`.
    mcp_load "$WORK/out-reset"
    ```
 
-   **Expect.** The warm load prints `version: 2.0.0`, a `tags:` line, and a
-   `- base` entry: `offline-first` serves the record it cached in step 3
-   without calling the registry, as proposal 0064 accepts (D-9) and the
-   CHANGELOG states.
-   After the prune the bridge finds no cached content and calls the
-   registry, which serves `ops/c` 1.0.0 at an ingest time below the mark
-   step 3 recorded. The `v0.5.2` registry of step 3 answered with a version
-   2 delivery record, which attests no layer, so the bridge recorded that
-   mark under the reserved layer key. The upgraded registry answers with a
-   version 3 record that frames the layer `team`, and the bridge compares a
-   version 3 answer only with the mark of its own credential scope and
-   layer, which holds none. The pruned load therefore prints
-   `version: 1.0.0` with no `tags:` line and no `- base` entry, the first
-   `grep` prints `0`, and the second prints `"layer":"team"`. The reset
-   prints `cache: reset 2 revision mark(s)`, the reserved-key mark of step
-   3 and the `team` mark of the pruned load, and `exit=0`, and the third
-   load prints `version: 1.0.0`. `version: 2.0.0` after the prune means the
-   prune left the merged record in place. A `materialize.stale_resolution`
-   after the prune means the bridge compared a version 3 answer with the
-   mark of a version 2 answer, which the per-layer marks exclude. A cache
-   filled by a `v0.5.2` bridge is a miss under the current cache layout and
-   does not reproduce the warm load.
+   **Expect.** Each load prints `version: 1.0.0` with no `tags:` line and no
+   `- base` entry: step 3 cached nothing, and the upgraded registry serves
+   `ops/c` 1.0.0 in a version 3 record that frames the layer `team`. The
+   first `grep` prints `0`, and the second prints `"layer":"team"`. The reset
+   prints `cache: reset 1 revision mark(s)`, the `team` mark of the first
+   load, and `exit=0`. `version: 2.0.0` means the bridge cached the `v0.5.2`
+   registry's merged record in step 3.
 
 8. Clean up.
 
@@ -12235,15 +12254,16 @@ start), 8904 (receiver R1), and 8909 (receiver R2).
    done
    sleep 3
    echo "artifact.loaded in the file: $(jq -s '[.[] | select(.type == "artifact.loaded")] | length' "$WORK/audit.log")"
-   echo "lines without schema_version 1: $(grep -vc '"schema_version":1' "$WORK/audit.log")"
+   echo "lines without schema_version 2: $(grep -vc '"schema_version":2' "$WORK/audit.log")"
    [ -s "$WORK/forwarded.jsonl" ] && echo "R1 holds records" || echo "R1 holds nothing"
    ```
 
    **Expect.** `server_alive` prints nothing, each load prints `200`, the file
-   holds `3` `artifact.loaded` records, `0` lines lack `"schema_version":1`, and
+   holds `3` `artifact.loaded` records, `0` lines lack `"schema_version":2`, and
    `R1 holds nothing`. A count other than 3 means the file destination lost or
    duplicated a record. A line without `schema_version` means the record
-   format lacks the member. `R1 holds records` means R1 accepted a request it
+   format lacks the member, and a line with `"schema_version":1` means a
+   registry started on a new store wrote version 1 records. `R1 holds records` means R1 accepted a request it
    should have refused, and the outage check in step 4 then proves nothing.
 
 3. While R1 still refuses, save `/metrics` and search the server log and the
@@ -12853,7 +12873,7 @@ run as the invoking user, so the files they write under `$WORK` are removable.
        ph = ev.get("prev_hash", "")
        if (attrs.get("podium.audit.prev_hash") != {"stringValue": ph}) if ph else ("podium.audit.prev_hash" in attrs):
            bad["prev_hash"] += 1
-       if attrs.get("podium.audit.schema_version") != {"intValue": "1"} or ev.get("schema_version") != 1:
+       if attrs.get("podium.audit.schema_version") != {"intValue": "2"} or ev.get("schema_version") != 2:
            bad["schema_version"] += 1
        tid = ev.get("trace_id") or ""
        if lr.get("traceId", "") != (tid if re.fullmatch(r"[0-9a-f]{32}", tid) else ""):
@@ -12886,9 +12906,10 @@ run as the invoking user, so the files they write under `$WORK` are removable.
      0`. The checks are that `podium.audit.hash` is a string value equal to
      the body's `hash`; that `podium.audit.prev_hash` is a string value equal
      to the body's `prev_hash` when that is non-empty and is absent when it
-     is empty; that `podium.audit.schema_version` is an integer value of 1
-     (OTLP JSON writes an int64 as the string `"1"`) and the body's
-     `schema_version` is 1; and that `traceId` equals the body's `trace_id`
+     is empty; that `podium.audit.schema_version` is an integer value of 2
+     (OTLP JSON writes an int64 as the string `"2"`) and the body's
+     `schema_version` is 2, because the registry starts on a new store; and
+     that `traceId` equals the body's `trace_id`
      when that is 32 hexadecimal characters and is empty otherwise.
    - `collector dangling prev_hash: 0`.
    - `service.name values: ['{"stringValue": "podium-registry"}']`.
@@ -12913,7 +12934,7 @@ run as the invoking user, so the files they write under `$WORK` are removable.
      carries another record's value, or (for `prev_hash`) is present on a
      record with an empty `prev_hash`.
    - A non-zero `schema_version` mismatch means the attribute is absent, is
-     not an integer, or is not 1.
+     not an integer, or is not 2.
    - A non-zero `trace_id` mismatch means the trace id is empty or is not the
      16 bytes the hex decodes to. The collector re-encodes it as hex, so an
      encoding of the ASCII text or of base64 shows here.
@@ -13348,10 +13369,10 @@ scenario catches.
 
 **Goal.** Validate that lint, a filesystem-source sync, and ingest refuse an
 `ARTIFACT.md` of a removed type with `type_removed`, that the current
-registry serves no row of a removed type that 0.6.0 stored, that a cached
-newer `latest` is served until the cache is pruned and the older version 3
-answer is then accepted over the mark of the 0.6.0 registry's version 2
-answer, that
+registry serves no row of a removed type that 0.6.0 stored, that the current
+`podium-mcp` refuses the 0.6.0 registry's version 2 record and caches nothing
+from it, that the current registry's older version 3 answer is then served
+and its revision mark reset, that
 a layer converted by hand as the upgrade notes describe lints clean and
 serves, and that each harness receives the user-only control or the command-file
 fallback for a user-invoked skill.
@@ -13444,10 +13465,14 @@ address for both, because a revision mark is keyed by the registry URL.
    kill "$SRV"; wait "$SRV" 2>/dev/null
    ```
 
-   **Expect.** `type: command` and `version: 2.0.0`: the load returns
-   version 2.0.0, and the bridge records a revision mark for `ops/mixed` at
-   that row's ingest time. A missing `ARTIFACT.md` means the load failed; read
-   `$WORK/out-old.err`.
+   **Expect.** `grep` prints nothing and reports that
+   `$WORK/out-old/ops/mixed/ARTIFACT.md` does not exist, and
+   `$WORK/out-old.out` carries `materialize.request_mismatch` with
+   `"constraint":"delivery_record"`, `"served":2`, and `"required":3`: the
+   0.6.0 registry serves a version 2 delivery record, which the current
+   `podium-mcp` refuses on every load, so it records no revision mark and
+   caches nothing. An `ARTIFACT.md` with `version: 2.0.0` means the bridge
+   accepted a version 2 record.
 
 3. Run the current `podium lint` on the layer directory, once in text form
    and once with `--json`, and a current filesystem-source `podium sync
@@ -13507,12 +13532,12 @@ address for both, because a revision mark is keyed by the registry URL.
    for `ops/cmd` or `ops/ref`, or `2.0.0` for `ops/mixed`, means a retired
    row is still served.
 
-5. Load `ops/mixed` through the warm `offline-first` cache against the
-   current registry. Prune the cache and load again. Reset the revision mark
-   and load a third time.
+5. Load `ops/mixed` through the `offline-first` cache against the current
+   registry. Prune the cache and load again. Reset the revision mark and load
+   a third time.
 
    ```bash
-   mcp_load "$WORK/out-warm"
+   mcp_load "$WORK/out-new"
    podium cache prune --dir "$WORK/mcp-cache" --days 0
    mcp_load "$WORK/out-pruned"
    grep -c 'materialize.stale_resolution' "$WORK/out-pruned.out"
@@ -13520,22 +13545,12 @@ address for both, because a revision mark is keyed by the registry URL.
    mcp_load "$WORK/out-reset"
    ```
 
-   **Expect.** The warm load prints `type: command` and `version: 2.0.0`,
-   the cached command body, because `offline-first` serves a cached record
-   without calling the registry, as the upgrade notes state. After the prune
-   the bridge calls the registry, which serves `ops/mixed` 1.0.0 at an ingest
-   time below the mark step 2 recorded. That mark came from the 0.6.0
-   registry's version 2 delivery record, which attests no layer, so the
-   bridge keeps it under the reserved layer key, and it compares the current
-   registry's version 3 answer, which frames the layer `reg`, only with the
-   mark of that layer, which holds none. The pruned load prints
-   `type: skill` and `version: 1.0.0`, and the `grep` prints `0`. The reset
-   prints `cache: reset 2 revision mark(s)`, the reserved-key mark of step 2
-   and the `reg` mark of the pruned load, and `exit=0`, and the third load
-   prints `type: skill` and `version: 1.0.0`. `type: command` after the
-   prune means the prune left the cached record in place, and a
-   `materialize.stale_resolution` means the bridge compared a version 3
-   answer with the mark of a version 2 answer.
+   **Expect.** Each load prints `type: skill` and `version: 1.0.0`, because
+   step 2 cached nothing and the current registry serves the stored 1.0.0
+   skill row in a version 3 record that frames the layer `reg`. The `grep`
+   prints `0`. The reset prints `cache: reset 1 revision mark(s)`, the `reg`
+   mark of the first load, and `exit=0`. `type: command` means the bridge
+   cached the 0.6.0 registry's record in step 2.
 
 6. Convert `ops/cmd`, `ops/ref`, and `ops/mixed` by hand as the upgrade-notes
    procedure describes. Each `SKILL.md` takes the directory name as `name`,
@@ -16177,30 +16192,33 @@ rm -rf "$WORK"
 
 ---
 
-## S130: A version 3 delivery record carries SHA-384 digests, a sync target keeps a record version floor that refuses a stripped request header before it writes, and `podium verify` refuses a tampered record
+## S130: A version 3 delivery record carries SHA-384 digests whatever the request header names, every consumer refuses a version 2 record before it writes, and `podium verify` refuses a tampered record
 
-**Goal.** Validate that the registry serves a version 3 delivery record, with a
-`sha384:` delivery hash and a `content_digest`, only to a request whose
-`X-Podium-Delivery-Record` header names a version from 3 to 2147483647, that
-`podium-mcp` and a server-source `podium sync` take version 3, that the sync
-lock then records `delivery_record: 3`, that a proxy which removes the request
-header makes the next sync of that target fail with
-`materialize.request_mismatch` and the constraint `delivery_record` before it
-writes anything while a fresh target accepts the version 2 records, that the
-layer verification setting makes `podium-mcp` and `podium verify` refuse the
-version 2 record, and that `podium verify <artifact>` and `podium-mcp` refuse a
-record whose served body a party on the path altered.
+**Goal.** Validate that a registry whose signing key is Ed25519 serves a
+version 3 delivery record, with a `sha384:` delivery hash and a
+`content_digest`, to every request whatever its `X-Podium-Delivery-Record`
+header holds, a request with no header included, that `podium-mcp` and a
+server-source `podium sync` take version 3, that the sync lock then records
+`delivery_record: 3`, that a proxy which removes the request header changes
+nothing, that a proxy which rewrites each answer into a version 2 body makes
+`podium sync` fail with `materialize.request_mismatch` and the constraint
+`delivery_record` before it writes anything, for a floored and a fresh target
+alike, and makes `podium-mcp` and `podium verify` refuse the record whatever
+`PODIUM_REQUIRE_LAYER_VERIFICATION` holds, and that `podium verify <artifact>`
+and `podium-mcp` refuse a record whose served body a party on the path
+altered.
 
-**Covers.** Record version negotiation, the SHA-384 digests of record version
-3, the record version floor of the sync lock, the layer verification setting,
-and the delivery check of `podium verify <artifact>` and `podium-mcp`, through
-the compiled `podium`, `podium-server`, and `podium-mcp` binaries and a local
-HTTP proxy.
+**Covers.** The serving rule of the delivery record version, the SHA-384
+digests of record version 3, the refusal of version 2 by every consumer, the
+record version floor of the sync lock, and the delivery check of
+`podium verify <artifact>` and `podium-mcp`, through the compiled `podium`,
+`podium-server`, and `podium-mcp` binaries and a local HTTP proxy.
 
 **Why by hand.** An operator reads the raw responses, the lock file, the
-refusal line, and the files on disk together. A `sha256:` hash on a version 3
-answer, a lock without `delivery_record: 3`, a sync through the proxy that
-rewrites the target or the lock, or `verify ok` for a tampered record is the
+refusal line, and the files on disk together. A version 2 answer to a request
+with no header, a `sha256:` hash on a version 3 answer, a lock without
+`delivery_record: 3`, a sync through the rewriting proxy that rewrites the
+target or the lock, or `verify ok` for a version 2 or a tampered record is the
 defect this scenario catches. The proxy stands in for an intermediary that
 removes a header or rewrites a body, which no automated suite drives through
 the binaries.
@@ -16213,11 +16231,11 @@ external service. The scenario binds 127.0.0.1:8620 for the registry and
 
 1. Run the isolation block from "Per-scenario isolation" above.
 
-2. Generate the signing key, scaffold skill `ops/rotate` with a bundled
-   script, and serve it.
+2. Generate an Ed25519 signing key, whose registry serves version 3,
+   scaffold skill `ops/rotate` with a bundled script, and serve it.
 
    ```bash
-   podium admin signing-key generate --key-file "$PODIUM_SIGN_KEY_PATH" > /dev/null
+   podium admin signing-key generate --key-file "$PODIUM_SIGN_KEY_PATH" --algorithm ed25519 > /dev/null
    KEY="$(awk '/^public:/{print $2}' "$PODIUM_SIGN_KEY_PATH")"
    podium artifact scaffold --type skill --description "Rotate the staging credentials safely" \
      "$WORK/reg/ops/rotate" > /dev/null
@@ -16245,17 +16263,13 @@ external service. The scenario binds 127.0.0.1:8620 for the registry and
    done
    ```
 
-   **Expect.** Six lines:
-   `none None sha256 64 False`, then `3 3 sha384 96 True sha384:`,
-   `4 3 sha384 96 True sha384:`, `2147483647 3 sha384 96 True sha384:`,
-   `03 None sha256 64 False`, and `2147483648 None sha256 64 False`. A request
-   that names a version from 3 to 2147483647 receives version 3, which carries
-   `delivery_record: 3`, a `sha384:` delivery hash of 96 hexadecimal digits,
-   and a `sha384:` `content_digest`. A request with no header, or with a value
-   that is not such an integer (a leading zero, a value above 2147483647),
-   receives version 2, which carries no `delivery_record` and no
-   `content_digest` and a `sha256:` delivery hash. A version 3 answer to `03`
-   means the registry parses a leading zero.
+   **Expect.** Six lines, each of the form `<header> 3 sha384 96 True sha384:`,
+   with `none`, `3`, `4`, `2147483647`, `03`, and `2147483648` as the header:
+   every request receives version 3, which carries `delivery_record: 3`, a
+   `sha384:` delivery hash of 96 hexadecimal digits, and a `sha384:`
+   `content_digest`, because the registry's Ed25519 signing key decides the
+   version and the header does not. A line with `None` and `sha256` means the
+   registry served version 2.
 
 4. Load `ops/rotate` through `podium-mcp` with signature verification on, and
    read the record the bridge kept in its content cache. `podium-mcp` reads
@@ -16285,8 +16299,9 @@ external service. The scenario binds 127.0.0.1:8620 for the registry and
 
    **Expect.** `loaded 0.1.0 reg`, then `SKILL.md` and `scripts`, then `3`,
    `sha384:`, and `sha384:`: the cached delivery directory holds a version 3
-   record, its `sha384:` delivery hash, and its `sha384:` content digest. A version 2 record or an empty content
-   digest here means `podium-mcp` did not ask for version 3.
+   record, its `sha384:` delivery hash, and its `sha384:` content digest. An
+   empty content digest here means the bridge cached a record that carries
+   none.
 
 5. Sync the registry into a target and read the lock's top-level members.
 
@@ -16302,10 +16317,13 @@ external service. The scenario binds 127.0.0.1:8620 for the registry and
 6. Start a proxy on 127.0.0.1:8621 that forwards every request to the
    registry and, in `strip` mode, removes the `X-Podium-Delivery-Record`
    request header. Publish `ops/rotate` 0.2.0 with a changed body, and sync
-   the floored target through the proxy. Then sync a fresh target through the
-   proxy, load through it with `podium-mcp` and `podium verify` under the
-   default and the strict layer verification setting, and finally sync the
-   floored target from the registry directly.
+   the floored target through the proxy. Then restart the proxy in `v2` mode,
+   which removes the `delivery_record` member from every successful
+   `load_artifact` answer, as a registry before 0.8.0 answers. Publish 0.3.0,
+   sync the floored target and a fresh target through it, load through it
+   with `podium-mcp` and `podium verify` with
+   `PODIUM_REQUIRE_LAYER_VERIFICATION=false`, a variable this release does not
+   read, and finally sync the floored target from the registry directly.
 
    ```bash
    cat > "$WORK/proxy.py" <<'EOF'
@@ -16327,12 +16345,12 @@ external service. The scenario binds 127.0.0.1:8620 for the registry and
            except urllib.error.HTTPError as e:
                r = e
            body = r.read()
-           if self.command == "GET" and self.path.startswith("/v1/load_artifact") and r.status == 200 and mode in ("tamper", "v4"):
+           if self.command == "GET" and self.path.startswith("/v1/load_artifact") and r.status == 200 and mode in ("tamper", "v2"):
                d = json.loads(body)
                if mode == "tamper":
                    d["manifest_body"] = d["manifest_body"].replace("do Y", "do Z")
-               elif d.get("delivery_record") == 3:
-                   d["delivery_record"] = 4
+               else:
+                   d.pop("delivery_record", None)
                body = json.dumps(d).encode()
            self.send_response(r.status)
            for k, v in r.headers.items():
@@ -16350,56 +16368,62 @@ external service. The scenario binds 127.0.0.1:8620 for the registry and
    proxy() { python3 "$WORK/proxy.py" 8621 "$REG" "$1" "$WORK/proxy-$1.log" & PRX=$!
      curl -s --retry 20 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:8621/healthz; }
    unproxy() { kill "$PRX" 2>/dev/null; wait "$PRX" 2>/dev/null; }
+   bump() { sed -i.bak -e "s/$1/$2/" -e "s/version: \"$3\"/version: \"$4\"/" "$WORK/reg/ops/rotate/SKILL.md"
+     rm "$WORK/reg/ops/rotate/SKILL.md.bak"
+     podium layer reingest --registry "$REG" reg > /dev/null; echo "reingest exit=$?"; }
    PROXY=http://127.0.0.1:8621
    proxy strip
-   curl -s -H 'X-Podium-Delivery-Record: 3' "$PROXY/v1/load_artifact?id=ops/rotate" | rec proxied
-   sed -i.bak -e 's/do Y\./do Y now./' -e 's/version: "0.1.0"/version: "0.2.0"/' "$WORK/reg/ops/rotate/SKILL.md"
-   rm "$WORK/reg/ops/rotate/SKILL.md.bak"
-   podium layer reingest --registry "$REG" reg > /dev/null; echo "reingest exit=$?"
-   cp "$WORK/ws/.podium/sync.lock" "$WORK/lock.before"
-   podium sync --registry "$PROXY" --target "$WORK/ws" --harness none > /dev/null; echo "floored exit=$?"
-   cmp -s "$WORK/lock.before" "$WORK/ws/.podium/sync.lock" && echo "lock unchanged"
+   curl -s -H 'X-Podium-Delivery-Record: 3' "$PROXY/v1/load_artifact?id=ops/rotate" | rec stripped
+   bump 'do Y\.' 'do Y now.' 0.1.0 0.2.0
+   podium sync --registry "$PROXY" --target "$WORK/ws" --harness none > /dev/null; echo "stripped exit=$?"
    grep -c 'do Y now' "$WORK/ws/ops/rotate/SKILL.md"
-   podium sync --registry "$PROXY" --target "$WORK/fresh" --harness none > /dev/null; echo "fresh exit=$?"
-   grep -c '^delivery_record:' "$WORK/fresh/.podium/sync.lock"
-   mcp_load "$PROXY" "$WORK/m2"
-   mcp_load "$PROXY" "$WORK/m3" PODIUM_REQUIRE_LAYER_VERIFICATION=true
-   ls "$WORK/m3" 2>&1 | grep -c 'No such file'
-   podium verify --registry "$PROXY" ops/rotate > "$WORK/v2.out" 2>&1; echo "verify exit=$?"
-   tail -n 1 "$WORK/v2.out"
-   PODIUM_REQUIRE_LAYER_VERIFICATION=true podium verify --registry "$PROXY" ops/rotate > "$WORK/v.out" 2>&1
-   echo "strict verify exit=$?"; grep -o 'materialize.request_mismatch' "$WORK/v.out" | sort -u
+   unproxy
+   proxy v2
+   curl -s "$PROXY/v1/load_artifact?id=ops/rotate" | rec rewritten
+   bump 'do Y now\.' 'do Y again.' 0.2.0 0.3.0
+   cp "$WORK/ws/.podium/sync.lock" "$WORK/lock.before"
+   podium sync --registry "$PROXY" --target "$WORK/ws" --harness none > /dev/null 2> "$WORK/floored.err"; echo "floored exit=$?"
+   cat "$WORK/floored.err"
+   cmp -s "$WORK/lock.before" "$WORK/ws/.podium/sync.lock" && echo "lock unchanged"
+   grep -c 'do Y again' "$WORK/ws/ops/rotate/SKILL.md"
+   podium sync --registry "$PROXY" --target "$WORK/fresh" --harness none > /dev/null 2> "$WORK/fresh.err"; echo "fresh exit=$?"
+   grep -c 'materialize.request_mismatch (delivery_record)' "$WORK/fresh.err"
+   ls "$WORK/fresh/ops" 2>&1 | grep -c 'No such file'
+   mcp_load "$PROXY" "$WORK/m2" PODIUM_REQUIRE_LAYER_VERIFICATION=false
+   ls "$WORK/m2" 2>&1 | grep -c 'No such file'
+   PODIUM_REQUIRE_LAYER_VERIFICATION=false podium verify --registry "$PROXY" ops/rotate > "$WORK/v.out" 2>&1
+   echo "verify exit=$?"; grep -o -e 'request binding: refused: materialize.request_mismatch (delivery_record)' -e 'verify ok' "$WORK/v.out"
    unproxy
    podium sync --registry "$REG" --target "$WORK/ws" --harness none > /dev/null; echo "direct exit=$?"
-   grep -c 'do Y now' "$WORK/ws/ops/rotate/SKILL.md"
+   grep -c 'do Y again' "$WORK/ws/ops/rotate/SKILL.md"
    grep '^delivery_record:' "$WORK/ws/.podium/sync.lock"
    ```
 
-   **Expect.** The proxied read prints `proxied None sha256 64 False`, which
-   confirms the proxy removes the header: the registry answers the forwarded
-   request with version 2. `reingest exit=0`. The floored sync prints one
-   standard-error line that begins
+   **Expect.** The stripped read prints `stripped 3 sha384 96 True sha384:`:
+   the proxy removed the header and the registry still served version 3.
+   `reingest exit=0`, then `stripped exit=0` and `1`: the floored target took
+   0.2.0 through the proxy. The rewritten read prints
+   `rewritten None sha384 96 True sha384:`, which confirms the proxy removes
+   `delivery_record`. `reingest exit=0`. The floored sync prints
+   `floored exit=1` and one standard-error line that begins
    `sync failed: load_artifact ops/rotate: materialize.request_mismatch (delivery_record):`
-   and states that the target's lock records a version 3 record floor, that a
-   party on the network path may have removed the request header or the
-   registry was restored to a release before 0.8.0, and which lock member to
-   remove after a deliberate change, as §6.10 states for this refusal,
-   then `floored exit=1`, `lock unchanged`, and `0`: the target still holds
-   the 0.1.0 body and the run wrote nothing. The fresh target, whose lock
-   records no floor, is the negative control: `fresh exit=0` and `0`, because
-   a load that names its layer implicitly accepts a version 2 record and a
-   target that wrote no version 3 record records no floor. `podium-mcp` under
-   the default setting prints `loaded 0.2.0 reg`, and under
-   `PODIUM_REQUIRE_LAYER_VERIFICATION=true` it prints
+   and states that the registry served a version 2 delivery record, which
+   attests no layer, and that a registry serves no version 3 record when it
+   runs a release before 0.8.0 or when a party on the network path removed the
+   request header from a request to a 0.8.0 registry. Then `lock unchanged`
+   and `0`: the target still holds the 0.2.0 body and the run wrote nothing.
+   The fresh target, whose lock records no floor, is refused the same way:
+   `fresh exit=1`, `1`, and `1`, because every consumer refuses version 2
+   whatever the lock records. `podium-mcp` prints
    `{"code": "materialize.request_mismatch", "details": {"artifact_id": "ops/rotate", "constraint": "delivery_record", "required": 3, "served": 2}}`
-   and writes no file, so the `grep` prints `1`. `podium verify` under the
-   default setting prints `verify exit=0` and ends with `verify ok`, and under the
-   strict setting prints `strict verify exit=1` and
-   `materialize.request_mismatch`. The direct sync prints `direct exit=0`,
-   `1`, and `delivery_record: 3`: with the header intact the target takes
-   0.2.0 and keeps its floor. A floored sync that exits 0, rewrites the lock,
-   or writes `do Y now` through the proxy means the floor is not enforced
-   before the write.
+   and writes no file, so the `grep` prints `1`. `podium verify` prints
+   `verify exit=1` and
+   `request binding: refused: materialize.request_mismatch (delivery_record)`
+   and no `verify ok`. The direct sync prints `direct exit=0`, `1`, and
+   `delivery_record: 3`: with the answer intact the target takes 0.3.0 and
+   keeps its floor. A sync through the rewriting proxy that exits 0, rewrites
+   the lock, or writes `do Y again`, and a `loaded` line or `verify ok`
+   through it, mean a consumer accepted a version 2 record.
 
 7. Restart the proxy in `tamper` mode, which rewrites the `manifest_body` of
    every successful `load_artifact` answer, and verify the artifact directly
@@ -16441,10 +16465,10 @@ rm -rf "$WORK"
 
 **Goal.** Validate that `podium-mcp`, a server-source `podium sync`, the
 Python SDK, and the TypeScript SDK refuse a delivery record whose
-`delivery_record` member names version 4 with
-`materialize.record_version_unsupported`, the upgrade-notice message, and
-`details` `served` 4 and `implemented` 3, and write nothing, and that a target
-whose lock records a `delivery_record` above 3 makes `podium sync` from a
+`delivery_record` member names version 5, above the highest version they
+implement, with `materialize.record_version_unsupported`, the upgrade-notice
+message, and `details` `served` 5 and `implemented` 4, and write nothing, and
+that a target whose lock records a `delivery_record` above 4 makes `podium sync` from a
 server and from a filesystem source, `podium sync override`, and a marketplace
 render fail with the same code before they send any request, leaving the lock
 as it was.
@@ -16484,12 +16508,14 @@ and `tsx`). No container. The scenario binds
 
    **Expect.** `True`, `pip exit=0`, and `npm exit=0`.
 
-2. Generate the signing key, scaffold skill `ops/rotate`, serve it, and
-   materialize it into a workspace target and a marketplace render target, so
-   both locks record the record version floor `delivery_record: 3`.
+2. Generate an Ed25519 signing key, whose registry serves version 3 and
+   which the SDKs verify on every runtime they declare, scaffold skill
+   `ops/rotate`, serve it, and materialize it into a workspace target and a
+   marketplace render target, so both locks record the record version floor
+   `delivery_record: 3`.
 
    ```bash
-   podium admin signing-key generate --key-file "$PODIUM_SIGN_KEY_PATH" > /dev/null
+   podium admin signing-key generate --key-file "$PODIUM_SIGN_KEY_PATH" --algorithm ed25519 > /dev/null
    KEY="$(awk '/^public:/{print $2}' "$PODIUM_SIGN_KEY_PATH")"
    podium artifact scaffold --type skill --description "Rotate the staging credentials safely" \
      "$WORK/reg/ops/rotate" > /dev/null
@@ -16524,7 +16550,7 @@ and `tsx`). No container. The scenario binds
    proxy, and `direct.yaml` is the same config pointed at the registry.
 
 3. Start a proxy on 127.0.0.1:8623 that forwards every request to the
-   registry, logs each request it forwards, and, in `v4` mode, rewrites `"delivery_record": 3` to `4` in every
+   registry, logs each request it forwards, and, in `v5` mode, rewrites `"delivery_record": 3` to `5` in every
    successful `load_artifact` answer, as a registry of a later release would
    serve it. Load through it with `podium-mcp`, a fresh `podium sync`, and
    both SDKs.
@@ -16548,10 +16574,10 @@ and `tsx`). No container. The scenario binds
            except urllib.error.HTTPError as e:
                r = e
            body = r.read()
-           if self.command == "GET" and self.path.startswith("/v1/load_artifact") and r.status == 200 and mode == "v4":
+           if self.command == "GET" and self.path.startswith("/v1/load_artifact") and r.status == 200 and mode == "v5":
                d = json.loads(body)
                if d.get("delivery_record") == 3:
-                   d["delivery_record"] = 4
+                   d["delivery_record"] = 5
                body = json.dumps(d).encode()
            self.send_response(r.status)
            for k, v in r.headers.items():
@@ -16570,7 +16596,7 @@ and `tsx`). No container. The scenario binds
      until curl -s -o /dev/null "$PROXY/healthz"; do sleep 1; done
      : > "$WORK/proxy-$1.log"; }
    unproxy() { kill "$PRX" 2>/dev/null; wait "$PRX" 2>/dev/null; }
-   proxy v4
+   proxy v5
    curl -s -H 'X-Podium-Delivery-Record: 3' "$PROXY/v1/load_artifact?id=ops/rotate" \
      | python3 -c 'import json,sys; print(json.load(sys.stdin)["delivery_record"])'
    INIT='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"m","version":"0"}}}'
@@ -16610,20 +16636,20 @@ and `tsx`). No container. The scenario binds
    unproxy
    ```
 
-   **Expect.** The proxied read prints `4`, which confirms the proxy
+   **Expect.** The proxied read prints `5`, which confirms the proxy
    rewrites the member. `podium-mcp` prints
-   `True materialize.record_version_unsupported {"implemented": 3, "served": 4} False`
+   `True materialize.record_version_unsupported {"implemented": 4, "served": 5} False`
    and the message
-   `The registry served delivery record version 4, which this release of the Podium client does not implement; update the client.`,
+   `The registry served delivery record version 5, which this release of the Podium client does not implement; update the client.`,
    and writes no file, so the `grep` prints `1`. The sync prints
-   `sync failed: load_artifact ops/rotate: materialize.record_version_unsupported: The registry served delivery record version 4, which this release of the Podium client does not implement; update the client.`
+   `sync failed: load_artifact ops/rotate: materialize.record_version_unsupported: The registry served delivery record version 5, which this release of the Podium client does not implement; update the client.`
    on standard error, then `sync exit=1` and `1`: the target directory does
    not exist. Each SDK first loads from the registry directly, the negative
    control: Python prints `loaded 0.1.0` and TypeScript prints
    `loaded 0.1.0`. Through the proxy, Python prints
-   `RecordVersionUnsupported True materialize.record_version_unsupported {'served': 4, 'implemented': 3} False`
+   `RecordVersionUnsupported True materialize.record_version_unsupported {'served': 5, 'implemented': 4} False`
    and TypeScript prints
-   `RecordVersionUnsupported true materialize.record_version_unsupported {"served":4,"implemented":3} false`,
+   `RecordVersionUnsupported true materialize.record_version_unsupported {"served":5,"implemented":4} false`,
    each followed by the same message. A loaded artifact or a
    `materialize.content_hash_mismatch` through the proxy means the client read
    the record before it checked the version.
@@ -16680,9 +16706,10 @@ rm -rf "$WORK"
 
 ## S132: The registry refuses an old Podium client release with an upgrade notice before it authenticates, and the clients render the notice
 
-**Goal.** Validate that the registry refuses a request from a `podium-mcp`
-release older than the built-in `mcp` minimum with
-`400 registry.client_version_unsupported`, that an operator minimum and an
+**Goal.** Validate that the registry refuses a request from a `podium` CLI,
+`podium-mcp`, or SDK release older than the built-in minimum of 0.8.0 with
+`400 registry.client_version_unsupported`, that it admits a source tree's
+`0.0.0-dev` version, that an operator minimum and an
 operator message raise and reword the refusal, that the refusal precedes
 authentication, that the health, metrics, and web UI routes are outside the
 floor, that an invalid setting refuses the start with `config.invalid`, and
@@ -16703,16 +16730,9 @@ credential, a refused `/healthz`, or a terminal escape sequence that reaches
 the user's terminal is the defect this scenario catches.
 
 **Prerequisites.** Built binaries on `PATH`, a Go toolchain for
-`tools/minttoken`, and `python3`. The built-in `mcp` minimum is set in the
-release prep commit, because an untagged build reports the previous
-release's version in `X-Podium-Client` and a minimum equal to the release
-being prepared would refuse the `podium-mcp` built from the same source.
-On a build whose `podium version` prints a version below `0.8.0`, such as
-an untagged build of `main` (`0.7.0+<n>.g<commit>`), the built-in `mcp`
-minimum is absent, so the step 2 refusal of `mcp` 0.7.0, the step 5 refusal
-of `mcp=0.7.0`, and the `mcp=0.8.0` entry of the step 5 `config show` line
-do not apply. Record those three checks as skipped for such a build. The
-scenario binds 127.0.0.1:8626 for the registry, 127.0.0.1:8627 for the
+`tools/minttoken`, and `python3`. The built-in minimums of `cli`, `mcp`, and
+`sdk` are 0.8.0, which every build from the 0.8.0 line on meets, so the
+clients built from the same source are admitted. The scenario binds 127.0.0.1:8626 for the registry, 127.0.0.1:8627 for the
 starts step 5 expects to be refused, and 127.0.0.1:8628 for a stub.
 
 **Steps.**
@@ -16724,8 +16744,8 @@ starts step 5 expects to be refused, and 127.0.0.1:8628 for a stub.
    podium version
    ```
 
-   **Expect.** `which podium` prints `$PODIUM_BIN/podium`. A release build
-   prints `podium 0.8.0` or later; see Prerequisites for any other value.
+   **Expect.** `which podium` prints `$PODIUM_BIN/podium`, and the version is
+   `0.8.0` or later, with build metadata on an untagged build.
 
 2. Serve a one-artifact layer with neither client setting, and send search
    requests that report several client names and versions. `probe` prints
@@ -16753,7 +16773,8 @@ starts step 5 expects to be refused, and 127.0.0.1:8628 for a stub.
      python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(json.dumps({k: d[k] for k in ("code","message","details","retryable") if k in d}) if "code" in d else "ok")' "$WORK/p.json"
    }
    serve 1
-   for V in 'name=mcp&version=0.7.0' 'name=mcp&version=0.8.0' 'name=cli&version=0.1.0' 'name=sdk&version=0.1.0'; do
+   for V in 'name=mcp&version=0.7.0' 'name=cli&version=0.7.0' 'name=sdk&version=0.7.0' 'name=sdk&version=0.8.0-rc.1' \
+            'name=mcp&version=0.8.0' 'name=cli&version=0.8.0' 'name=sdk&version=0.8.0' 'name=sdk&version=0.0.0-dev' 'name=sdk'; do
      printf '%s -> ' "$V"; probe "$V"
    done
    stop
@@ -16764,8 +16785,16 @@ starts step 5 expects to be refused, and 127.0.0.1:8628 for a stub.
    `Podium client version 0.7.0 is no longer supported by this registry; update to version 0.8.0 or later.`,
    `"details": {"client": "mcp", "version": "0.7.0", "minimum": "0.8.0"}`,
    and `"retryable": false`: the built-in `mcp` minimum of 0.8.0 applies with
-   no setting. The other three print `200 ok`, because the built-in `cli`
-   and `sdk` minimums are absent and `mcp` 0.8.0 meets its minimum.
+   no setting. `name=cli&version=0.7.0`, `name=sdk&version=0.7.0`, and
+   `name=sdk&version=0.8.0-rc.1` print the same refusal with their own client
+   name and version and the minimum `0.8.0`, because the built-in `cli` and
+   `sdk` minimums are 0.8.0 as well and a pre-release orders below its
+   release. The other five print `200 ok`: each 0.8.0 client meets its
+   minimum, `0.0.0-dev`, whose major, minor, and patch numbers are all zero,
+   is a source tree that the floor admits under every minimum, and an `sdk`
+   value with no version is admitted. A `200` for any 0.7.0 client means the
+   built-in minimum is absent, and a `400` for `0.0.0-dev` means the floor
+   refuses a source tree.
 
 3. Restart the registry with an identity provider that verifies every
    caller, an operator minimum for `cli`, and an operator message. Send the
@@ -16790,7 +16819,7 @@ starts step 5 expects to be refused, and 127.0.0.1:8628 for a stub.
    A1=$(wc -l < "$WORK/audit.log")
    echo "audit lines added by refusals: $((A1 - A0))"
    for V in 'name=cli&version=0.9.0' 'name=cli&version=0.9.0%2Bbuild.7' 'name=cli&version=vv0.1.0' 'name=cli' \
-            'name=sdk&version=0.1.0' 'name=other&version=0.1.0' 'name=CLI&version=0.1.0'; do
+            'name=sdk&version=0.0.0-dev' 'name=other&version=0.1.0' 'name=CLI&version=0.1.0'; do
      printf '%s -> ' "$V"; probe "$V" "$BAD"
    done
    printf 'no header -> '; curl -s -o "$WORK/p.json" -w '%{http_code} ' -H "Authorization: Bearer $BAD" "$URL/v1/search_artifacts?query=example"
@@ -16811,8 +16840,8 @@ starts step 5 expects to be refused, and 127.0.0.1:8628 for a stub.
    runs before the registry verifies the token. The audit line count does
    not move (`audit lines added by refusals: 0`). The seven admitted values,
    which are the minimum itself, the minimum with build metadata, a version
-   with two leading `v` characters (it does not parse), no `version`, a name
-   with no minimum, another name, and `CLI`, which is compared exactly and is
+   with two leading `v` characters (it does not parse), no `version`, a
+   source tree's `0.0.0-dev`, another name, and `CLI`, which is compared exactly and is
    not `cli`, each print
    `401 {"code": "auth.untrusted_runtime", ...}`, as does the request with no
    header: they pass the floor and reach authentication, which refuses the
@@ -16852,6 +16881,7 @@ starts step 5 expects to be refused, and 127.0.0.1:8628 for a stub.
    }
    unset PODIUM_CLIENT_MIN_VERSIONS PODIUM_CLIENT_UPGRADE_MESSAGE
    refused PODIUM_CLIENT_MIN_VERSIONS=mcp=0.7.0
+   refused PODIUM_CLIENT_MIN_VERSIONS=sdk=0.7.0
    refused PODIUM_CLIENT_MIN_VERSIONS=cli=v0.9.0
    refused PODIUM_CLIENT_MIN_VERSIONS=bogus=1.0.0
    refused PODIUM_CLIENT_MIN_VERSIONS=cli=0.9.0,cli=1.0.0
@@ -16862,12 +16892,13 @@ starts step 5 expects to be refused, and 127.0.0.1:8628 for a stub.
 
    **Expect.** No start prints `STARTED`. Each prints `exit=1` and a
    `config.invalid` line naming `PODIUM_CLIENT_MIN_VERSIONS` or
-   `PODIUM_CLIENT_UPGRADE_MESSAGE`: the `mcp=0.7.0` line names both `0.7.0`
-   and the built-in `0.8.0`, the `v0.9.0` line names a version that is not a
+   `PODIUM_CLIENT_UPGRADE_MESSAGE`: the `mcp=0.7.0` and `sdk=0.7.0` lines
+   each name both `0.7.0` and the built-in `0.8.0`, the `v0.9.0` line names a version that is not a
    Semantic Versioning version, the `bogus` line names the unknown client
    name, the repeated `cli` line names the client listed twice, and the
    message line names the control character. The `config show` lines report
-   `client_min_versions` with `cli=0.9.0` and the built-in `mcp=0.8.0`, and
+   `client_min_versions` with `cli=0.9.0` and the built-in `mcp=0.8.0` and
+   `sdk=0.8.0`, and
    `client_upgrade_message` with `Install {minimum}.`, each with its source
    variable.
 
@@ -17666,8 +17697,8 @@ a signing setup, and this scenario does not exercise it.
    resolution answered another's load.
 
 4. Load `team/notes` as `bob`, which records `bob`'s revision mark at the
-   1.0.0 row's ingest time, and capture the registry's version 3 `latest`
-   body of 1.0.0. Record a `session_id` pin for `alice` at 1.0.0.
+   1.0.0 row's ingest time, and capture the registry's `latest` body of
+   1.0.0. Record a `session_id` pin for `alice` at 1.0.0.
 
    ```bash
    printf 'bob latest: '; load "$BOB" always-revalidate team/notes
@@ -17680,8 +17711,9 @@ a signing setup, and this scenario does not exercise it.
    ```
 
    **Expect.** `bob latest: loaded 1.0.0`. The body line prints `1.0.0
-   sha384: <time>`, a version 3 record whose ingest time is an RFC 3339 UTC
-   timestamp. `alice session s-1: 1.0.0`.
+   sha384: <time>`, a version 4 record, which the registry's generated
+   ML-DSA-87 key selects whatever version the request names, whose ingest
+   time is an RFC 3339 UTC timestamp. `alice session s-1: 1.0.0`.
 
 5. Publish 2.0.0 and reingest `shared` as `alice`. Load `team/notes` with
    the session `alice` pinned, as `bob` with the same `session_id`, and as
@@ -18919,7 +18951,7 @@ on `PATH`. The scenario makes no outside call: `attest init` runs with
     verification of the downloaded `podium` binary.
 
     ```bash
-    python3 - .github/workflows/podium-attest.yml <<'PY'
+    python3 - .github/workflows/podium-attest.yml "$PODIUM_REPO/docs/assets/release-keys/podium-release-p384.pem" <<'PY'
     import re, sys
     lines = open(sys.argv[1]).read().split("\n")
     job, in_jobs, perms = None, False, {}
@@ -18938,6 +18970,8 @@ on `PATH`. The scenario makes no outside call: `attest init` runs with
     uses = re.findall(r"uses: ([^@\s]+)@(\S+) # (\S+)", text)
     print("all actions pinned:", bool(uses) and all(re.fullmatch(r"[0-9a-f]{40}", c) for _, c, _ in uses), sorted({a for a, _, _ in uses}))
     print("verify:", "gh attestation verify" in text, "release.yml@refs/tags/$PODIUM_VERSION" in text, "--deny-self-hosted-runners" in text)
+    print("release signature:", text.count('openssl dgst -sha384 -verify "$dir/release-p384.pem" -signature "$dir/SHA384SUMS.p384.sig" "$dir/SHA384SUMS"'), "PLACEHOLDER" in text,
+          open(sys.argv[2]).read().split("-----BEGIN PUBLIC KEY-----")[1].split()[0] in text)
     print("version:", re.findall(r"PODIUM_VERSION: (\S+)", text))
     print("attest/import:", "podium attest --commit HEAD --root" in text, "podium attest import --root" in text)
     PY
@@ -18953,9 +18987,12 @@ on `PATH`. The scenario makes no outside call: `attest init` runs with
     cancel-in-progress: ['false']` or `absent`: no run of the group cancels a
     run in progress. Every `uses:` names a 40-digit commit with
     its tag in a comment (`all actions pinned: True`), among them
-    `actions/attest-build-provenance`. `verify: True True True`. `version:`
-    names the release whose binaries the workflow installs, and `attest/import:
-    True True`.
+    `actions/attest-build-provenance`. `verify: True True True`.
+    `release signature: 2 False True`: both install steps verify the P-384
+    signature over the release's `SHA384SUMS` with the published P-384 release
+    key, which the file carries without its placeholder line. `version:`
+    names the release whose binaries the workflow installs, `v0.9.0` or the
+    version of the build when it is later, and `attest/import: True True`.
 
 11. Run `podium attest init` again, with `--force`, with conflicting flags, below
     the top of the tree, and against a remote that is not on `github.com`.
@@ -19089,7 +19126,8 @@ files on disk after each run, which is what a developer meets in a workspace.
        print(aid, "package_digest" if pd else "no package_digest", ["key A" if i == sys.argv[2] else i for i in ids])
    PY
    [ "$(grep -A9 'id: finance/close-books' "$WORK/ws/.podium/sync.lock" | awk '/package_digest:/{print $2}')" = \
-     "$({ podium artifact show finance/close-books >/dev/null; } 2>&1 | awk '/^package_digest:/{print $2}')" ] && echo "lock digest equals the registry's"
+     "sha384:$(python3 -c 'import json,sys; print([x["digest"]["sha384"] for x in json.load(open(sys.argv[1]))["subject"] if x["name"]=="finance/close-books@0.1.0"][0])' "$WORK/out/podium-statement-1.json")" ] && echo "lock digest equals the statement's sha384 form"
+   { podium artifact show finance/close-books >/dev/null; } 2>&1 | awk '/^package_digest:/{print substr($2, 1, 7)}'
    ```
 
    **Expect.** `exit=0`. The listing names `finance/close-books [finance]`,
@@ -19098,7 +19136,11 @@ files on disk after each run, which is what a developer meets in a workspace.
    ['key A']`, `finance/pay-invoice package_digest ['key A']`, and `team/notes
    no package_digest []`: the lock records the digest and the accepted bundle's
    signer for an artifact whose check accepted a bundle, and nothing for an ID
-   under `none`. `lock digest equals the registry's` follows.
+   under `none`. `lock digest equals the statement's sha384 form` follows: the
+   statements that `podium attest --format statement` wrote carry the SHA-384
+   form of each package digest, so the lock records that form, and `awk`
+   prints `sha256:`, because the registry stores and serves the SHA-256 form
+   alone.
 
 5. Check one artifact of each rule with `podium verify`.
 
@@ -19108,8 +19150,8 @@ files on disk after each run, which is what a developer meets in a workspace.
    ```
 
    **Expect.** For `finance/close-books`: `request binding: ok`, `attestation:
-   mode require`, `attestation: ok`, `package_digest: sha256:<hex>`,
-   `requirement 1: bundle sha256:<hex> signer instance="" issuer=""
+   mode require`, `attestation: ok`, `package_digest: sha384:<hex>`, the
+   SHA-384 form the lock records, `requirement 1: bundle sha256:<hex> signer instance="" issuer=""
    identity="<key A>" attested_time=<time>`, and `verify ok`. For `team/notes`:
    `request binding: ok`, `attestation: mode none`, a line that the check did
    not run because the ID resolves to `none`, and `verify ok`. Read each
@@ -19753,10 +19795,12 @@ warnings under an older Node.
 
    **Expect.** No output.
 
-4. Start the registry, register both layers, and ingest them.
+4. Write an Ed25519 registry key, which both SDKs verify on every runtime
+   they declare, start the registry, register both layers, and ingest them.
 
    ```bash
    export PODIUM_ATTESTATION_TRUSTED_ROOT_FILE="$PODIUM_REPO/pkg/sign/embedded/public-good.trusted_root.json"
+   podium admin signing-key generate --key-file "$PODIUM_SIGN_KEY_PATH" --algorithm ed25519 > /dev/null
    podium serve --standalone --no-embeddings --bind 127.0.0.1:8648 > "$WORK/srv.log" 2>&1 & SRV=$!
    curl -s --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:8648/healthz
    server_alive "$SRV" "$WORK/srv.log"
@@ -22198,10 +22242,11 @@ timestamp, and the keys a published trusted root carries.
 
     **Expect.** `exit=0`, the listing names `finance/close-books [finance]`
     and `finance/pay-invoice [finance]`, and no `rejected:` line follows. The
-    lock entry carries `package_digest: sha256:<hex>`, `instance: staging`,
+    lock entry carries `package_digest: sha384:<hex>`, the SHA-384 form that
+    the signed statements list, `instance: staging`,
     `issuer: <ISSUER>`, and `identity: <IDENT>`. The verify
     prints `request binding: ok`, `attestation: mode require`, `attestation:
-    ok`, `package_digest: sha256:<hex>`, `requirement 1: bundle <D> signer
+    ok`, `package_digest: sha384:<hex>`, `requirement 1: bundle <D> signer
     instance="staging" issuer="<ISSUER>" identity="<IDENT>"
     attested_time=<TSA_TIME>`, and `verify ok`.
 
@@ -22397,12 +22442,16 @@ trusted root that TUF serves.
    **Expect.** `Wrote .github/workflows/podium-attest.yml`, `Commit the file
    and push it to main. Then register the layer:`, and
    `podium layer register --id <id> --repo https://github.com/<owner>/<repo> --root skills --trust-preset github-actions`,
-   then `exit=0`. The settings are `PODIUM_VERSION: v0.8.0` (or the version of
+   then `exit=0`. The settings are `PODIUM_VERSION: v0.9.0` (or the version of
    the build when it is later), `PODIUM_ROOTS: skills`, `PODIUM_MAIN_BRANCH:
    main`, and `PODIUM_SIGNED_REF: podium/signed`. The last line names the
    release or the prerelease and ends in `0`. A line that ends in another
    number means the workflow would fail to install `podium`; stop and run the
-   scenario once the release or a prerelease is published.
+   scenario once the release or a prerelease is published. The install step
+   also verifies the release's P-384 signature with the key the workflow
+   carries, so the build under test must carry the published key: a build
+   whose `pkg/attest/ghactions/release-p384.pem` is still a placeholder writes
+   a workflow whose run fails at that check.
 
 4. Push the workflow, wait for its run, and read the signed branch.
 
@@ -25614,7 +25663,7 @@ checks of a window, and the host-load caveat are as S169 states them.
    kc apply --server-side -f "$WORK/backing.yaml"
    kc rollout status deployment/pg deployment/minio deployment/gitd --timeout=5m
    mc_run 'mc mb -p m/podium'
-   podium admin signing-key generate --key-file "$WORK/argo-signing.key"
+   podium admin signing-key generate --key-file "$WORK/argo-signing.key" --algorithm ed25519
    kc create secret generic podium-signing-key --from-file=registry-signing.key="$WORK/argo-signing.key"
    kc create secret generic podium-secrets \
      --from-literal=PODIUM_POSTGRES_DSN="postgres://podium:podium@pg:5432/podium?sslmode=disable" \
@@ -28180,6 +28229,1834 @@ container `ha-F-s179-haproxy`.
 kill "$SRV" 2>/dev/null; wait "$SRV" 2>/dev/null
 docker stop ha-F-s179-haproxy > /dev/null 2>&1
 docker exec podium-postgres psql -q -U podium -d podium -c "DROP DATABASE IF EXISTS $DB WITH (FORCE)"
+rm -rf "$WORK"
+```
+
+---
+
+## S180: A rotation from an Ed25519 key to ML-DSA-87 serves delivery record version 4 that every 0.9.0 consumer verifies, and a consumer that keeps only the Ed25519 key is refused
+
+**Goal.** Validate the rotation of the registry signing key from Ed25519 to
+ML-DSA-87: the startup warning of an Ed25519 key, `podium admin signing-key
+rotate --algorithm ml-dsa-87`, the switch to delivery record version 4 for
+every request, `podium-mcp`, `podium verify`, `podium sync`, and both
+language SDKs verifying it, the SDKs' refusal of an ML-DSA-87 key on a runtime
+without ML-DSA-87,
+the refusal of a consumer that holds only the Ed25519 key, the lock floor that
+stays 3, `sign-stored-rows` re-signing the stored rows, and an auditor's
+OpenSSL check of the delivery signature.
+
+**Covers.** §4.7.9 key formats and rotation, §4.7.10 record version 4, record
+version negotiation, and the delivery signature envelope, §7.2 delivery record
+version, §7.6.3 the SDK delivery check and its runtime check, §7.5.3 record version floor, §13.4 `sign-stored-rows`, and §13.12
+signing (`--algorithm` and the startup warning).
+
+**Why by hand.** The operator reads the startup warning, the rotate output,
+the served `delivery_record` member, and the per-key summary that decides when
+the Ed25519 key goes. The automated suites assert on parsed values rather than
+on that text, and they do not run the documented OpenSSL commands where
+OpenSSL is older than 3.5. The SDK step reads each runtime's refusal message,
+which names the runtime requirement.
+
+**Prerequisites.** `jq`. Step 6 needs `python3` 3.10 or later, Node.js
+22.22.2 or later in the 22 line, 24.15.0 or later in the 24 line, or 26 or
+later, with `npm`, and network access to the Python and npm package indexes
+for the SDK dependencies; run it once on Node 24.15.0 or later and
+`cryptography` 48 or later, and, where available, once on Node 22. Step 8
+needs OpenSSL 3.5 or later on `PATH` (`openssl version`); record step 8 as
+skipped when it is older.
+
+**Steps.**
+
+1. Run the isolation block.
+
+2. Generate an Ed25519 key file, serve one skill on it, and load it through the
+   bridge under that key.
+
+   ```bash
+   podium admin signing-key generate --key-file "$PODIUM_SIGN_KEY_PATH" --algorithm ed25519
+   OLD_KEY="$(awk '/^public:/{print $2}' "$PODIUM_SIGN_KEY_PATH")"
+   podium artifact scaffold --type skill --description "Rotation skill" "$WORK/reg/rotated" > /dev/null
+   serve() { podium serve --standalone --no-embeddings --layer-path "$WORK/reg" \
+       --bind 127.0.0.1:8180 > "$WORK/srv$1.log" 2>&1 & SRV=$!
+     curl -s --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:8180/healthz
+     server_alive "$SRV" "$WORK/srv$1.log"; }
+   stop() { kill "$SRV" 2>/dev/null; wait "$SRV" 2>/dev/null; }
+   serve 1
+   export PODIUM_REGISTRY=http://127.0.0.1:8180
+   INIT='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"m","version":"0"}}}'
+   LOAD='{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"load_artifact","arguments":{"id":"rotated"}}}'
+   load_mcp() { printf '%s\n%s\n' "$INIT" "$LOAD" \
+     | PODIUM_SIGNATURE_VERIFY_KEY="$1" PODIUM_CACHE_DIR="$(mktemp -d "$WORK/cache.XXXXXX")" PODIUM_VERIFY_SIGNATURES=always PODIUM_MATERIALIZE_ROOT=none podium-mcp 2>/dev/null | tail -1 \
+     | python3 -c 'import sys,json; r=json.load(sys.stdin)["result"]["structuredContent"]; print(r.get("error") or "loaded")'; }
+   record() { curl -s ${1:+-H "X-Podium-Delivery-Record: $1"} "$PODIUM_REGISTRY/v1/load_artifact?id=rotated" > "$WORK/response.json"
+     jq -c '{delivery_record, hash: (.delivery_hash | split(":")[0]), key_id: (.delivery_signature | fromjson | .key_id)}' "$WORK/response.json"; }
+   grep 'is an Ed25519 key' "$WORK/srv1.log"
+   record 4
+   load_mcp "$OLD_KEY"
+   ```
+
+   **Expect.** `generate` prints one base64 key of 44 characters and a
+   `role=signing` line. The log holds one `WARNING: registry signing key
+   <key_id> is an Ed25519 key; rotate it to ML-DSA-87 ...` line naming the
+   `key_id` that `generate` printed. `record 4` prints
+   `{"delivery_record":3,"hash":"sha384","key_id":"<that key_id>"}`: a
+   registry whose key is Ed25519 answers a request that names 4 with version 3.
+   The load prints `loaded`.
+
+3. Stop the registry, rotate to ML-DSA-87, and restart.
+
+   ```bash
+   stop
+   podium admin signing-key rotate --key-file "$PODIUM_SIGN_KEY_PATH" --algorithm ml-dsa-87 > "$WORK/rotate.out" 2> "$WORK/rotate.err"
+   cat "$WORK/rotate.out" "$WORK/rotate.err"
+   awk '/^private:/{print length($2)} /^public:/{print length($2)} /^verify:/{print length($2)}' "$PODIUM_SIGN_KEY_PATH"
+   KEY_SET="$(head -1 "$WORK/rotate.out")"
+   NEW_KEY="$(awk '/^public:/{print $2}' "$PODIUM_SIGN_KEY_PATH")"
+   serve 2
+   grep -c 'is an Ed25519 key' "$WORK/srv2.log"
+   ```
+
+   **Expect.** The rotate output's first line holds two comma-separated base64
+   keys, an ML-DSA-87 key of 3456 characters first and `$OLD_KEY` second,
+   followed by a `role=signing` line and a `role=verify` line. Standard error is
+   empty: a rotation that writes an ML-DSA-87 key prints no warning. `awk`
+   prints `44`, `3456`, and `44`: the 32-byte seed, the 2592-byte public key,
+   and the Ed25519 key on its `verify:` line. `grep -c` prints `0`.
+
+4. Read the served record under three request forms, and load through the
+   bridge with the printed key set and with the Ed25519 key alone.
+
+   ```bash
+   record 3; record 4; record ""
+   load_mcp "$KEY_SET"
+   load_mcp "$OLD_KEY"
+   ```
+
+   **Expect.** Each `record` line prints `"delivery_record":4`, `"hash":"sha384"`,
+   and the new signing key's `key_id` from step 3, whatever the request names.
+   The key-set load prints `loaded`. The Ed25519-only load prints an error that
+   begins with `materialize.signature_invalid` and names a version 4 record and
+   no `ml-dsa-87` key: the negative control that shows the consumer checks the
+   version 4 signature under the ML-DSA-87 keys alone. A `loaded` on that line
+   is a defect.
+
+5. Verify and sync from the CLI with the printed key set.
+
+   ```bash
+   PODIUM_SIGNATURE_VERIFY_KEY="$KEY_SET" podium verify rotated; echo "exit=$?"
+   PODIUM_SIGNATURE_VERIFY_KEY="$OLD_KEY" podium verify rotated; echo "exit=$?"
+   PODIUM_SIGNATURE_VERIFY_KEY="$KEY_SET" podium sync --target "$WORK/target" --harness none > /dev/null; echo "exit=$?"
+   grep '^delivery_record' "$WORK/target/.podium/sync.lock"
+   ```
+
+   **Expect.** The first `podium verify` writes `verify ok` on standard error
+   and prints `exit=0`. The second fails with `materialize.signature_invalid` and
+   prints `exit=1`. The sync prints `exit=0`, and the lock holds
+   `delivery_record: 3`, which keeps it usable by a 0.8.0 `podium sync`.
+
+6. Load through both SDKs, given the printed key set and the Ed25519 key
+   alone. Install them from the checkout first, and note the runtimes, because
+   an ML-DSA-87 key needs Node 24.15.0 or later, or Node 26, and `cryptography`
+   48 or later.
+
+   ```bash
+   python3 -m venv "$WORK/venv"
+   "$WORK/venv/bin/pip" install -q -e "$PODIUM_REPO/sdks/podium-py[verify]"; echo "pip exit=$?"
+   "$WORK/venv/bin/python" -c 'import cryptography; print("cryptography", cryptography.__version__)'
+   mkdir -p "$WORK/node"
+   (cd "$WORK/node" && npm init -y > /dev/null && npm install -s --no-audit --no-fund tsx@4.19.2 "$PODIUM_REPO/sdks/podium-ts"); echo "npm exit=$?"
+   node --version
+   cat > "$WORK/sdk.py" <<'EOF'
+   import sys
+   from podium import Client, RegistryError
+   try:
+       a = Client(registry=sys.argv[1], verify_keys=sys.argv[2]).load_artifact("rotated")
+       print("LOAD", a.delivery_record, a.layer)
+   except RegistryError as e:
+       print("REFUSED", e.code, e.message)
+   EOF
+   cat > "$WORK/node/sdk.mts" <<'EOF'
+   import { Client, RegistryError } from "@lennylabs/podium-sdk";
+   try {
+     const a = await new Client({ registry: process.argv[2], verifyKeys: process.argv[3] }).loadArtifact("rotated");
+     console.log("LOAD", a.deliveryRecord, a.layer);
+   } catch (e) {
+     if (!(e instanceof RegistryError)) throw e;
+     console.log("REFUSED", e.code, e.message);
+   }
+   EOF
+   jq -r .layer "$WORK/response.json"
+   for K in "$KEY_SET" "$OLD_KEY"; do
+     "$WORK/venv/bin/python" -I "$WORK/sdk.py" "$PODIUM_REGISTRY" "$K"
+     (cd "$WORK/node" && npx tsx sdk.mts "$PODIUM_REGISTRY" "$K")
+   done
+   ```
+
+   **Expect.** `pip exit=0` and `npm exit=0`. `jq` prints the serving layer.
+   With the key set, Python on `cryptography` 48 or later prints `LOAD 4`
+   followed by that layer, and TypeScript on Node 24.15.0 or later, or Node 26,
+   prints the same line; Node 24 also writes one `ExperimentalWarning` about
+   ML-DSA-87 on standard error. On Node 22 TypeScript prints `REFUSED
+   config.signature_provider_unavailable` with a message that holds `verifyKeys:
+   the verification key set holds an ML-DSA-87 key` and names Node 24.15.0 and
+   Node 26, and on an earlier `cryptography` Python prints the same code with a
+   message that names `cryptography 48 or later`; neither message mentions
+   `never`. With the Ed25519 key alone, both SDKs print `REFUSED
+   materialize.signature_invalid` with a message that says the key set holds no
+   ML-DSA-87 key, on every runtime. Record the runtimes `node --version` and the
+   `cryptography` line printed. A `LOAD` line under the Ed25519 key alone is a
+   defect.
+
+7. Re-sign the stored rows, remove the Ed25519 `verify:` line, restart, and load
+   with the ML-DSA-87 key alone.
+
+   ```bash
+   podium admin sign-stored-rows; echo "exit=$?"
+   stop
+   sed -i.bak '/^verify:/d' "$PODIUM_SIGN_KEY_PATH"
+   serve 3
+   load_mcp "$NEW_KEY"
+   ```
+
+   **Expect.** `sign-stored-rows` prints `rehash: 0 unsigned left` and
+   `rehash: verify key <Ed25519 key_id>: 0 row(s) still signed under it`,
+   followed by `exit=0`. The load prints `loaded`. A
+   `materialize.signature_invalid` means a row was still signed under the
+   removed key.
+
+8. Check the delivery signature with OpenSSL, as an auditor does. Skip this step
+   when `openssl version` reports a release older than 3.5.
+
+   ```bash
+   record 3 > /dev/null
+   cd "$WORK"
+   printf '%s' "$NEW_KEY" > public.b64
+   { printf '30820a32300b060960864801650304031303820a2100' | xxd -r -p
+     base64 -d < public.b64; } > public.der
+   openssl pkey -pubin -inform DER -in public.der -out public.pem
+   jq -r .delivery_hash response.json | cut -d: -f2 | xxd -r -p > message.bin
+   jq -r .delivery_signature response.json | jq -r .signature | base64 -d > signature.bin
+   openssl pkeyutl -verify -pubin -inkey public.pem -rawin -in message.bin -sigfile signature.bin -pkeyopt context-string:podium/delivery/v1
+   openssl pkeyutl -verify -pubin -inkey public.pem -rawin -in message.bin -sigfile signature.bin -pkeyopt context-string:podium/artifact/v1
+   ```
+
+   **Expect.** The first `pkeyutl` prints `Signature Verified Successfully`.
+   The second, under another purpose's context, prints `Signature Verification
+   Failure`.
+
+**Cleanup.** `stop` then `rm -rf "$WORK"`.
+
+---
+
+## S181: A generated audit anchor key is ML-DSA-87, an ML-DSA-87 key replaces an Ed25519 anchor key, anchors the chain head under its context, verifies with OpenSSL, and is refused when it is also the registry signing key
+
+**Goal.** Validate the audit anchor key under both algorithms: the ML-DSA-87
+key the registry generates when anchoring starts with no key file, an Ed25519
+key written with `--algorithm ed25519`, the documented replacement with `podium admin signing-key generate --algorithm ml-dsa-87` at a
+new path, the anchors the registry then signs, an auditor's OpenSSL check of an
+ML-DSA-87 anchor under the context `podium/audit-anchor/v1` and of an Ed25519
+anchor with no context, and the shared-key refusal for an ML-DSA-87 key.
+
+**Covers.** §4.7.9 key formats, §8.6 local chain-head anchoring, and §13.12
+`PODIUM_AUDIT_SIGNING_KEY_PATH`.
+
+**Why by hand.** The operator follows the replacement procedure of
+`docs/deployment/operations/observability.md` and runs the auditor's OpenSSL
+commands against a real audit file. The automated suite runs those commands
+only where OpenSSL 3.5 or later is installed.
+
+**Prerequisites.** `jq` and `xxd`. Steps 5 and 6 need OpenSSL 3.5 or later on
+`PATH` (`openssl version`); record them as skipped when it is older.
+
+**Steps.**
+
+1. Run the isolation block.
+
+2. Start a registry that anchors every two seconds with no anchor key file,
+   make one audited request, and read the generated key and the anchor.
+
+   ```bash
+   export PODIUM_AUDIT_ANCHOR_INTERVAL_SECONDS=2
+   export PODIUM_AUDIT_SIGNING_KEY_PATH="$WORK/audit-generated.key"
+   podium artifact scaffold --type skill --description "Anchored skill" "$WORK/reg/anchored" > /dev/null
+   serve() { podium serve --standalone --no-embeddings --layer-path "$WORK/reg" \
+       --bind 127.0.0.1:8181 > "$WORK/srv$1.log" 2>&1 & SRV=$!
+     curl -s --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:8181/healthz
+     server_alive "$SRV" "$WORK/srv$1.log"; }
+   stop() { kill "$SRV" 2>/dev/null; wait "$SRV" 2>/dev/null; }
+   anchors() { grep -c '"type":"audit.anchored"' "$PODIUM_AUDIT_LOG_PATH"; }
+   wait_anchor() { n=0; until [ "$(anchors)" -gt "$1" ] || [ $n -ge 30 ]; do sleep 1; n=$((n+1)); done; }
+   serve 1
+   curl -s -o /dev/null "http://127.0.0.1:8181/v1/search_artifacts?query=anchored"
+   wait_anchor 0
+   awk '/^private:/{print length($2)} /^public:/{print length($2)}' "$PODIUM_AUDIT_SIGNING_KEY_PATH"
+   anchors
+   grep '"type":"audit.anchored"' "$PODIUM_AUDIT_LOG_PATH" | tail -n 1 | jq -r '.target | length'
+   stop
+   ```
+
+   **Expect.** `awk` prints `44` and `3456`: the generated key file holds the
+   32-byte seed and the 2592-byte public key of an ML-DSA-87 key. `anchors`
+   prints a number of 1 or more, and `jq` prints `96`, the digit count of the
+   anchored head: the registry started on a new store, so its chain is audit
+   schema version 2.
+
+3. Write an Ed25519 anchor key at a new path with `--algorithm ed25519`, as
+   a deployment that needs one does before anchoring first runs, restart, and
+   make another audited request.
+
+   ```bash
+   podium admin signing-key generate --algorithm ed25519 --key-file "$WORK/audit-ed25519.key" > /dev/null; echo "exit=$?"
+   export PODIUM_AUDIT_SIGNING_KEY_PATH="$WORK/audit-ed25519.key"
+   awk '/^private:/{print length($2)} /^public:/{print length($2)}' "$PODIUM_AUDIT_SIGNING_KEY_PATH"
+   BEFORE="$(anchors)"
+   serve 1b
+   curl -s -o /dev/null "http://127.0.0.1:8181/v1/search_artifacts?query=anchored"
+   wait_anchor "$BEFORE"
+   echo "anchors before=$BEFORE after=$(anchors)"
+   stop
+   ```
+
+   **Expect.** `exit=0`, then `awk` prints `88` and `44`: a 64-byte Ed25519
+   private key and a 32-byte public key. The anchor count rises.
+
+4. Replace the anchor key with an ML-DSA-87 key at a new path, as the
+   documentation describes, restart, and make another audited request.
+
+   ```bash
+   cp "$PODIUM_AUDIT_LOG_PATH" "$WORK/audit-ed25519.log"
+   podium admin signing-key generate --algorithm ml-dsa-87 --key-file "$PODIUM_AUDIT_SIGNING_KEY_PATH"; echo "exit=$?"
+   podium admin signing-key generate --algorithm ml-dsa-87 --key-file "$WORK/audit-mldsa.key" > "$WORK/generate.out"; echo "exit=$?"
+   head -1 "$WORK/generate.out" | awk '{print length($0)}'
+   export PODIUM_AUDIT_SIGNING_KEY_PATH="$WORK/audit-mldsa.key"
+   shasum "$PODIUM_AUDIT_SIGNING_KEY_PATH" > "$WORK/key.sum"
+   BEFORE="$(anchors)"
+   serve 2
+   curl -s -o /dev/null "http://127.0.0.1:8181/v1/search_artifacts?query=anchored"
+   wait_anchor "$BEFORE"
+   echo "anchors before=$BEFORE after=$(anchors)"
+   grep -c 'audit_anchor_key' "$WORK/srv2.log"
+   stop
+   shasum -c "$WORK/key.sum"
+   ```
+
+   **Expect.** The first `generate`, which names the existing Ed25519 key file,
+   writes an error that names the file and `podium admin signing-key rotate`
+   and prints `exit=1`. The second prints `exit=0`, and its first line holds
+   one base64 key of 3456 characters, the 2592-byte ML-DSA-87 public key that
+   auditors receive. The registry starts, the anchor count rises, `grep -c`
+   prints `0`, and `shasum -c` prints `OK`: the registry signs with the key
+   file as written and does not rewrite it.
+
+5. Check the last anchor with OpenSSL as an auditor does, under the anchor
+   context and under another purpose's context. Skip this step when
+   `openssl version` reports a release older than 3.5.
+
+   ```bash
+   mkdir -p "$WORK/auditor" && cd "$WORK/auditor"
+   cp "$PODIUM_AUDIT_LOG_PATH" audit.log
+   awk '/^public:/{printf "%s", $2}' "$PODIUM_AUDIT_SIGNING_KEY_PATH" > public.b64
+   grep '"type":"audit.anchored"' audit.log | tail -n 1 > anchored.json
+   { printf '30820a32300b060960864801650304031303820a2100' | xxd -r -p
+     base64 -d < public.b64; } > public.der
+   openssl pkey -pubin -inform DER -in public.der -out public.pem
+   jq -r .target anchored.json | xxd -r -p > message.bin
+   jq -r .context.envelope anchored.json | jq -r .signature | base64 -d > signature.bin
+   wc -c < message.bin; wc -c < signature.bin
+   openssl pkeyutl -verify -pubin -inkey public.pem -rawin -in message.bin -sigfile signature.bin -pkeyopt context-string:podium/audit-anchor/v1
+   openssl pkeyutl -verify -pubin -inkey public.pem -rawin -in message.bin -sigfile signature.bin -pkeyopt context-string:podium/artifact/v1
+   cd "$WORK"
+   ```
+
+   **Expect.** `wc` prints `48` and `4627`: the 48 bytes of the 96-digit head
+   of a version 2 chain and an ML-DSA-87 signature. The first `pkeyutl` prints `Signature Verified
+   Successfully`. The second prints `Signature Verification Failure`.
+
+6. Check an anchor of the Ed25519 period with the previous public key and no
+   context string. Skip this step when `openssl version` reports a release
+   older than 3.5.
+
+   ```bash
+   mkdir -p "$WORK/auditor-ed" && cd "$WORK/auditor-ed"
+   awk '/^public:/{printf "%s", $2}' "$WORK/audit-ed25519.key" > public.b64
+   grep '"type":"audit.anchored"' "$WORK/audit-ed25519.log" | tail -n 1 > anchored.json
+   { printf '302a300506032b6570032100' | xxd -r -p
+     base64 -d < public.b64; } > public.der
+   openssl pkey -pubin -inform DER -in public.der -out public.pem
+   jq -r .target anchored.json | xxd -r -p > message.bin
+   jq -r .context.envelope anchored.json | jq -r .signature | base64 -d > signature.bin
+   openssl pkeyutl -verify -pubin -inkey public.pem -rawin -in message.bin -sigfile signature.bin
+   cd "$WORK"
+   ```
+
+   **Expect.** `pkeyutl` prints `Signature Verified Successfully`.
+
+7. Make the ML-DSA-87 anchor key the registry signing key as well, and start.
+
+   ```bash
+   mv "$PODIUM_SIGN_KEY_PATH" "$WORK/registry-original.key"
+   cp "$PODIUM_AUDIT_SIGNING_KEY_PATH" "$PODIUM_SIGN_KEY_PATH"
+   KEY_ID="$(sed -n 2p "$WORK/generate.out" | sed 's/^key_id=\([^ ]*\).*/\1/')"
+   podium serve --standalone --no-embeddings --layer-path "$WORK/reg" \
+     --bind 127.0.0.1:8181 > "$WORK/srv3.log" 2>&1; echo "exit=$?"
+   grep -o 'config.audit_anchor_key_shared' "$WORK/srv3.log" | head -1
+   echo "$KEY_ID"
+   grep -c "$KEY_ID" "$WORK/srv3.log"
+   grep -c 'listening on' "$WORK/srv3.log"
+   ```
+
+   **Expect.** The start prints a nonzero `exit=`, the log names
+   `config.audit_anchor_key_shared`, the second `grep -c` prints `1` or more
+   (the refusal names the shared `key_id` that `generate` printed), and the
+   last `grep -c` prints `0`: the registry refuses a shared ML-DSA-87 key
+   before it binds.
+
+**Cleanup.** `stop` then `rm -rf "$WORK"`.
+
+---
+
+## S182: SHA-384 digests: `podium attest` statements carry both digest forms, a `sha384:` content pin loads by content digest, the plan digest is `sha384:`, and an Ed25519 key refuses a `sha384:` `--content-hash`
+
+**Goal.** Validate the SHA-384 forms that a user or an operator reads: the
+`sha256` and `sha384` members of each subject that `podium attest --format
+statement` writes beside the SHA-256-only checksums format, a load by a
+`sha384:` content pin in either case and its `404` for a digest no version
+carries, the `sha384:` plan digest of `sign-stored-rows` with the refusal of a
+0.8.0 `sha256:` plan digest, and the refusal of `podium sign --content-hash
+sha384:` under an Ed25519 registry key.
+
+**Covers.** §4.7.6 SHA-384 forms and content pins, §4.7.9 `--content-hash`
+forms, §4.7.11 subject digest, §7.3.5 output, and §13.4 plan digest.
+
+**Why by hand.** An operator reads the statement and the dry run before signing
+anything, and runs the CLI refusals with the messages a script sees.
+
+**Prerequisites.** `jq`, `python3`, and `curl`.
+
+**Steps.**
+
+1. Run the isolation block.
+
+2. Write an Ed25519 registry key and sign content hashes of both tags.
+
+   ```bash
+   podium admin signing-key generate --algorithm ed25519 --key-file "$PODIUM_SIGN_KEY_PATH" > /dev/null; echo "exit=$?"
+   podium sign --content-hash "sha384:$(printf 'ab%.0s' $(seq 48))"; echo "exit=$?"
+   podium sign --content-hash "sha256:$(printf 'ab%.0s' $(seq 32))" | jq -r 'keys | join(",")'
+   ```
+
+   **Expect.** `exit=0`. The `sha384:` signing prints nothing on standard
+   output, writes a `sign failed:` line that states an Ed25519 key does not
+   sign a `sha384:` value and names a `sha256:` value and
+   `podium admin signing-key rotate --algorithm ml-dsa-87` as remedies, and
+   prints `exit=1`. The `sha256:` signing prints `key_id,signature`.
+
+3. Write a layer with one skill and its subjects in both formats.
+
+   ```bash
+   podium artifact scaffold --type skill --description "Reconcile the ledger at month end" "$WORK/reg/finance/reconcile" > /dev/null
+   podium attest "$WORK/reg" --format statement --out "$WORK/st" > /dev/null; echo "exit=$?"
+   python3 -c 'import json,sys; [print(s["name"], sorted((k, len(v)) for k, v in s["digest"].items())) for s in json.load(open(sys.argv[1]))["subject"]]' "$WORK/st/podium-statement-1.json"
+   podium attest "$WORK/reg" --out "$WORK/ck" > /dev/null; awk '{print length($1), $2}' "$WORK/ck/podium-subjects-1.sha256"
+   ```
+
+   **Expect.** `exit=0`. The statement lists `.podium/layer` and
+   `finance/reconcile@<version>` or `finance/reconcile`, each with
+   `[('sha256', 64), ('sha384', 96)]`. The checksums file lists the same
+   subjects, each with a digest of `64` digits.
+
+4. Start the registry over the layer and load the skill by its content digest.
+
+   ```bash
+   podium serve --standalone --no-embeddings --layer-path "$WORK/reg" --bind 127.0.0.1:8182 > "$WORK/srv.log" 2>&1 & SRV=$!
+   curl -s --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:8182/healthz
+   server_alive "$SRV" "$WORK/srv.log"
+   D=$(curl -s -H 'X-Podium-Delivery-Record: 4' "http://127.0.0.1:8182/v1/load_artifact?id=finance/reconcile" | jq -r .content_digest)
+   echo "${#D} ${D%%:*}"
+   UP="sha384:$(printf '%s' "${D#sha384:}" | tr 'a-f' 'A-F')"
+   curl -s "http://127.0.0.1:8182/v1/load_artifact?id=finance/reconcile&version=$UP" | jq -r '.id + " " + .version'
+   curl -s -o /dev/null -w '%{http_code}\n' "http://127.0.0.1:8182/v1/load_artifact?id=finance/reconcile&version=sha384:$(printf 'e%.0s' $(seq 96))"
+   kill "$SRV"; wait "$SRV" 2>/dev/null
+   ```
+
+   **Expect.** `103 sha384`: the content digest is `sha384:` and 96
+   hexadecimal digits. The load at the uppercase `sha384:` pin prints
+   `finance/reconcile` and the skill's version. The load at a digest no
+   version carries prints `404`.
+
+5. Review the plan digest of `sign-stored-rows` and pass a 0.8.0 form.
+
+   ```bash
+   podium admin sign-stored-rows --dry-run | tail -n 1
+   podium admin sign-stored-rows --plan-digest="sha256:$(printf '0%.0s' $(seq 64))"; echo "exit=$?"
+   ```
+
+   **Expect.** The dry run's last line is `dry-run: plan digest
+   sha384:<96 hex> over <n> row(s)`. The run with a `sha256:` digest writes a
+   message that names the `sha256:` form of an earlier release and tells the
+   operator to run the dry run again, with the usage text, and prints
+   `exit=2`.
+
+**Cleanup.** `rm -rf "$WORK"`.
+
+---
+
+## S183: Audit schema version 2: a new registry writes SHA-384 chain hashes, an upgraded registry moves to them only by `PODIUM_AUDIT_SCHEMA=2`, a version regression is reported once, `podium-mcp` keeps version 1 by default, and erasure writes SHA-384 tombstones
+
+**Goal.** Validate the audit schema version a deployment writes: version 2
+records on a new store with the audit marker in the store, version 1 records
+on an upgraded store until `PODIUM_AUDIT_SCHEMA=2`, which records the marker
+so the setting can be removed, the refusal of any other value, one
+`audit.version_regressed` event and no gap for a version 1 record that chains
+from a version 2 record, the version rules of the `podium-mcp` local stream,
+and the SHA-384 erasure tombstone.
+
+**Covers.** §6.2 `PODIUM_AUDIT_SCHEMA`, §8.1 record format, §8.5 tombstone,
+§8.6 link rules, version regressions, and the audit schema version, §13.4 the
+marker with the first floor record, and §13.12 `PODIUM_AUDIT_SCHEMA`.
+
+**Why by hand.** An operator reads the records a receiver gets, the startup
+line that names the version, and the warning a shared file produces before
+switching a deployment.
+
+**Prerequisites.** `jq`, `sqlite3`, and `curl`.
+
+**Steps.**
+
+1. Run the isolation block, and write a layer with one skill and a helper that
+   prints each record's version and digit counts.
+
+   ```bash
+   podium artifact scaffold --type skill --description "Reconcile the ledger at month end" "$WORK/reg/finance/reconcile" > /dev/null; echo "exit=$?"
+   versions() { jq -r '"\(.schema_version) \(.hash | length) \((.prev_hash // "") | length)"' "$1" | uniq -c | sed 's/^ *//'; }
+   serve_load() {
+     podium serve --standalone --no-embeddings --layer-path "$WORK/reg" --bind 127.0.0.1:8183 > "$1" 2>&1 & SRV=$!
+     curl -s --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:8183/healthz
+     server_alive "$SRV" "$1"
+     curl -s -o /dev/null "http://127.0.0.1:8183/v1/load_artifact?id=finance/reconcile"
+     sleep 1; kill "$SRV"; wait "$SRV" 2>/dev/null
+   }
+   ```
+
+   **Expect.** `exit=0`.
+
+2. Start a new registry and load the skill.
+
+   ```bash
+   serve_load "$WORK/new.log"
+   versions "$PODIUM_AUDIT_LOG_PATH"
+   grep -o 'audit records use schema version [0-9] (audit-event.v[0-9])' "$WORK/new.log"
+   sqlite3 "$PODIUM_SQLITE_PATH" "SELECT name FROM data_migrations WHERE name = 'audit-schema-2'"
+   ```
+
+   **Expect.** Every line of `versions` reads `<count> 2 96 <0 or 96>`: the
+   first record carries no `prev_hash`, and any later one a 96-digit link.
+   The start logged `audit records use schema version 2 (audit-event.v2)`,
+   and the store holds `audit-schema-2`.
+
+3. Start a registry on a store that an earlier release started, which holds a
+   data-migration record and no artifact.
+
+   ```bash
+   sqlite3 "$WORK/up.db" "CREATE TABLE data_migrations (name TEXT PRIMARY KEY, applied_at TEXT NOT NULL); INSERT INTO data_migrations VALUES ('content-hash-framing', '2026-12-01T00:00:00Z');"
+   export PODIUM_SQLITE_PATH="$WORK/up.db" PODIUM_AUDIT_LOG_PATH="$WORK/up.log"
+   serve_load "$WORK/up1.log"
+   versions "$WORK/up.log"
+   grep -o 'audit records use schema version [0-9]' "$WORK/up1.log"
+   sqlite3 "$WORK/up.db" "SELECT count(*) FROM data_migrations WHERE name = 'audit-schema-2'"
+   ```
+
+   **Expect.** Every line of `versions` reads `<count> 1 64 <0 or 64>`. The
+   start logged `audit records use schema version 1`, and the count is `0`.
+
+4. Move the upgraded registry to version 2 with the setting, then start it
+   again without the setting.
+
+   ```bash
+   export PODIUM_AUDIT_SCHEMA=2; serve_load "$WORK/up2.log"
+   unset PODIUM_AUDIT_SCHEMA; serve_load "$WORK/up3.log"
+   versions "$WORK/up.log"
+   grep -ho 'audit records use schema version [0-9]' "$WORK/up2.log" "$WORK/up3.log"
+   grep -c 'audit integrity ALERT' "$WORK/up2.log" "$WORK/up3.log"
+   sqlite3 "$WORK/up.db" "SELECT count(*) FROM data_migrations WHERE name = 'audit-schema-2'"
+   ```
+
+   **Expect.** `versions` prints the version 1 lines of step 3, then a line
+   `1 2 96 64`, the first version 2 record, whose link names the last
+   version 1 record with 64 digits, and then lines `<count> 2 96 96`. Both
+   starts logged `audit records use schema version 2`. Both `audit integrity
+   ALERT` counts are `0`, and the marker count is `1`.
+
+5. Start the registry with a value other than `2`.
+
+   ```bash
+   PODIUM_AUDIT_SCHEMA=1 podium serve --standalone --no-embeddings --layer-path "$WORK/reg" --bind 127.0.0.1:8183; echo "exit=$?"
+   ```
+
+   **Expect.** The process writes `podium serve: config.invalid:
+   PODIUM_AUDIT_SCHEMA takes the value 2 or no value, got "1"`, binds no
+   listener, and prints `exit=1`.
+
+6. Start a registry whose file destination holds a version 1 record that
+   chains from a version 2 record, as a `podium-mcp` of 0.8.0 appends to a
+   shared file, and start it a second time.
+
+   ```bash
+   cp "$PODIUM_REPO/internal/serverboot/testdata/audit-version-regression.log" "$WORK/shared.log"
+   export PODIUM_AUDIT_LOG_PATH="$WORK/shared.log"
+   serve_load "$WORK/reg1.log"; serve_load "$WORK/reg2.log"
+   jq -r 'select(.type == "audit.version_regressed") | .target' "$WORK/shared.log"
+   grep -c '"type":"audit.gap_detected"' "$WORK/shared.log"
+   grep -c 'version regression' "$WORK/reg1.log" "$WORK/reg2.log"
+   ```
+
+   **Expect.** One target,
+   `c9d1a7be2e9554de6c2a50b12ccb2ed6d3482ae54670bf6f227cb6f9a6cf4deb`, the
+   hash of the second fixture record. The gap count is `0`. Each start logged
+   one warning that names the file, the count of regressions, and the remedy
+   of a new file.
+
+7. Start the new registry of step 2 and drive `podium-mcp` against it: once
+   with no setting, once with `PODIUM_AUDIT_SCHEMA=2` on a new file, once
+   without the setting on that file, and once with `PODIUM_AUDIT_SCHEMA=1`.
+
+   ```bash
+   export PODIUM_SQLITE_PATH="$WORK/podium.db" PODIUM_AUDIT_LOG_PATH="$WORK/audit.log"
+   podium serve --standalone --no-embeddings --layer-path "$WORK/reg" --bind 127.0.0.1:8183 > "$WORK/srv.log" 2>&1 & SRV=$!
+   curl -s --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:8183/healthz
+   server_alive "$SRV" "$WORK/srv.log"
+   mcp() {
+     printf '%s\n%s\n' \
+       '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"s183","version":"0"}}}' \
+       '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"search_artifacts","arguments":{"query":"ledger"}}}' \
+       | env PODIUM_REGISTRY=http://127.0.0.1:8183 PODIUM_VERIFY_SIGNATURES=always PODIUM_MATERIALIZE_ROOT=none \
+         PODIUM_AUDIT_SINK="$1" ${2:+"$2"} podium-mcp > /dev/null 2> "$WORK/mcp.err"; echo "exit=$?"
+   }
+   mcp "$WORK/mcp-plain.log"; versions "$WORK/mcp-plain.log"
+   mcp "$WORK/mcp-set.log" PODIUM_AUDIT_SCHEMA=2; mcp "$WORK/mcp-set.log"; versions "$WORK/mcp-set.log"
+   mcp "$WORK/mcp-bad.log" PODIUM_AUDIT_SCHEMA=1; cat "$WORK/mcp.err"
+   kill "$SRV"; wait "$SRV" 2>/dev/null
+   ```
+
+   **Expect.** The first session prints `exit=0` and `1 1 64 0`. The two
+   sessions on `mcp-set.log` print `exit=0` twice and then `1 2 96 0` and
+   `1 2 96 96`: the second session wrote version 2 without the setting,
+   because its file ended with a version 2 record. The last session prints
+   `exit=2` and `config.invalid: PODIUM_AUDIT_SCHEMA takes the value 2 or no
+   value, got "1"`.
+
+8. Erase a user from the version 2 file of step 2 with the offline form, and
+   run the form again with a value other than `2`.
+
+   ```bash
+   podium admin erase --local --audit-path "$WORK/audit.log" --operator admin@acme.com --salt s183-salt alice@acme.com; echo "exit=$?"
+   jq -r 'select(.type == "user.erased") | .target' "$WORK/audit.log" | awk '{print substr($0, 1, 9), length($0) - 9}'
+   versions "$WORK/audit.log"
+   PODIUM_AUDIT_SCHEMA=1 podium admin erase --local --audit-path "$WORK/audit.log" --operator admin@acme.com --salt s183-salt alice@acme.com; echo "exit=$?"
+   ```
+
+   **Expect.** The first erasure prints `erased alice@acme.com in 0 audit
+   events; tombstone written` and `exit=0`. The `user.erased` target prints
+   `redacted- 96`, the SHA-384 tombstone. `versions` prints only lines whose
+   version is `2` and whose hash has `96` digits. The second run writes
+   `open audit log: config.invalid: PODIUM_AUDIT_SCHEMA takes the value 2 or
+   no value, got "1"` and prints `exit=1`.
+
+**Cleanup.** `rm -rf "$WORK"`.
+
+---
+
+## S184: Runtime keys: `podium admin runtime register` refuses a key below the identity key minimum, a registry refuses to start on such a record, and an ML-DSA-87 runtime key admits ML-DSA-87 tokens
+
+**Goal.** Validate the runtime key rule an operator meets when writing the
+`injected-session-token` keys file: `podium admin runtime register` refuses an
+RSA key under 2048 bits and an ECDSA key on another curve than its algorithm
+names, and leaves the file unwritten; its help names the recommended
+algorithms; a registry whose keys file holds such a record refuses to start
+with `config.runtime_keys_unavailable` naming the record's issuer and the
+remedy; and an `ML-DSA-87` record admits a token the runtime signs with
+ML-DSA-87 while an `RS256` token under the same issuer is rejected.
+
+**Covers.** §6.3.2 Runtime key algorithms, §6.3.3 Identity key minimum, and
+§13.12 `PODIUM_RUNTIME_KEYS_PATH`.
+
+**Why by hand.** An operator reads the refusal messages and the help text when
+writing the keys file, and the startup refusal is what a deployment upgraded
+with an old record sees.
+
+**Prerequisites.** `openssl` (OpenSSL 3), `jq`, and `curl`.
+
+**Steps.**
+
+1. Run the isolation block.
+
+2. Write an RSA-1024 key and a P-384 key, register each, and read the help.
+
+   ```bash
+   openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:1024 2>/dev/null | openssl pkey -pubout -out "$WORK/rsa1024.pem"
+   openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-384 2>/dev/null | openssl pkey -pubout -out "$WORK/p384.pem"
+   podium admin runtime register --keys-file "$WORK/runtimes.json" --issuer manual-runtime --algorithm RS256 --public-key-file "$WORK/rsa1024.pem"; echo "exit=$?"
+   podium admin runtime register --keys-file "$WORK/runtimes.json" --issuer manual-runtime --algorithm ES256 --public-key-file "$WORK/p384.pem"; echo "exit=$?"
+   ls "$WORK/runtimes.json" 2>&1 | grep -c 'No such file'
+   podium admin runtime register -h 2>&1 | grep -A2 -- '-algorithm'
+   ```
+
+   **Expect.** The first register writes an error that names
+   `RSA key is 1024 bits, want at least 2048`, then
+   `Use an ES384 key, an RS256 key of at least 2048 bits, or an ML-DSA-87 key, with the matching --algorithm.`,
+   and prints `exit=1`. The second writes an error that names
+   `ES256 needs a P-256 key, got a P-384 key`, the same recommendation, and
+   `exit=1`. The `ls` check prints `1`: no keys file was written. The help
+   lists the algorithms `RS256`, `RS384`, `RS512`, `ES256`, `ES384`, `ES512`,
+   `EdDSA`, and `ML-DSA-87`, and names `ES384`, `RS256` with RSA of at least
+   2048 bits, and `ML-DSA-87` as recommended.
+
+3. Write the RSA-1024 record into a keys file by hand, as an earlier release
+   would have accepted it, and start a registry on it.
+
+   ```bash
+   jq -n --rawfile pem "$WORK/rsa1024.pem" '[{issuer: "legacy-runtime", algorithm: "RS256", public_key_pem: $pem}]' > "$WORK/legacy.json"
+   PODIUM_RUNTIME_KEYS_PATH="$WORK/legacy.json" podium serve --standalone --no-embeddings --bind 127.0.0.1:8184 > "$WORK/legacy.log" 2>&1; echo "exit=$?"
+   grep -o 'config.runtime_keys_unavailable.*' "$WORK/legacy.log"
+   ```
+
+   **Expect.** The registry exits without listening, with a non-zero status.
+   The log holds one `config.runtime_keys_unavailable` line that names
+   `"legacy-runtime"`, `RSA key is 1024 bits, want at least 2048`, and the
+   remedy: replace the record's key with an ES384 key, an RS256 key of at least
+   2048 bits, or an ML-DSA-87 key, or remove the record, then restart the
+   registry.
+
+4. Generate an ML-DSA-87 runtime key, register it, and start an
+   `injected-session-token` registry on it.
+
+   ```bash
+   go -C "$PODIUM_REPO" run ./tools/minttoken --keys "$WORK/keys" --alg ML-DSA-87 >/dev/null 2>&1
+   go -C "$PODIUM_REPO" run ./tools/minttoken --keys "$WORK/keys" >/dev/null 2>&1
+   podium admin runtime register --keys-file "$WORK/runtimes.json" --issuer manual-runtime --algorithm ML-DSA-87 --public-key-file "$WORK/keys/runtime-mldsa87-pub.pem"; echo "exit=$?"
+   jq -r '.[] | .issuer + " " + .algorithm' "$WORK/runtimes.json"
+   podium artifact scaffold --type skill --description "Reconcile the ledger at month end" "$WORK/reg/finance/reconcile" > /dev/null
+   PODIUM_IDENTITY_PROVIDER=injected-session-token PODIUM_RUNTIME_KEYS_PATH="$WORK/runtimes.json" \
+     PODIUM_OAUTH_AUDIENCE=https://podium.manual PODIUM_DEFAULT_LAYER_VISIBILITY=public \
+     podium serve --standalone --no-embeddings --layer-path "$WORK/reg" --bind 127.0.0.1:8184 > "$WORK/srv.log" 2>&1 & SRV=$!
+   curl -s --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:8184/healthz
+   server_alive "$SRV" "$WORK/srv.log"
+   grep -o 'trusts runtime issuers .*' "$WORK/srv.log"
+   ```
+
+   **Expect.** The register prints `Registered runtime manual-runtime
+   (ML-DSA-87) in <path>. Restart the registry to load it.` and `exit=0`, and
+   the file lists `manual-runtime ML-DSA-87`. The registry starts, and its log
+   names `manual-runtime` among the trusted runtime issuers.
+
+5. Search with an ML-DSA-87 token and with an RS256 token from the same
+   issuer.
+
+   ```bash
+   PQ=$(go -C "$PODIUM_REPO" run ./tools/minttoken --keys "$WORK/keys" --alg ML-DSA-87 --sub alice@acme.com)
+   RS=$(go -C "$PODIUM_REPO" run ./tools/minttoken --keys "$WORK/keys" --sub alice@acme.com)
+   printf '%s' "$PQ" | jq -rR 'split(".")[0] | gsub("-"; "+") | gsub("_"; "/") | @base64d | fromjson | .alg'
+   curl -s -H "Authorization: Bearer $PQ" "http://127.0.0.1:8184/v1/search_artifacts?query=ledger" | jq -r '.results[].id'
+   curl -s -o "$WORK/rs.json" -w '%{http_code}\n' -H "Authorization: Bearer $RS" "http://127.0.0.1:8184/v1/search_artifacts?query=ledger"
+   jq -r .code "$WORK/rs.json"
+   kill "$SRV"; wait "$SRV" 2>/dev/null
+   ```
+
+   **Expect.** The token header names `ML-DSA-87`. The ML-DSA-87 token's
+   search lists `finance/reconcile`. The RS256 token is rejected with `401`
+   and the code `auth.untrusted_runtime`, because the registry verifies the
+   runtime's tokens only under the algorithm of its record.
+
+**Cleanup.** `rm -rf "$WORK"`.
+
+---
+
+## S185: Author keys: an ML-DSA-87 signature made with OpenSSL over the `.pae` or the `.mu` file becomes a bundle through `podium attest import --statement`, a cosign P-384 bundle imports, a registry verifies both keys, and a P-521 key is refused
+
+**Goal.** Validate the author keys a signer uses outside Podium: the `.pae`
+and `.mu` files that `podium attest --public-key` writes beside each
+statement, an ML-DSA-87 signature of either file that OpenSSL makes, the
+bundle `podium attest import --statement --signature` builds and checks, a
+P-384 bundle that cosign signs, a registry that serves the layer as verified
+under both keys, and the refusal of a key of another curve.
+
+**Covers.** §4.7.11 Key-based signers, §7.3.5 External signing and Importing
+bundles, and §7.3.1 Layer CLI.
+
+**Why by hand.** The signing happens in tools outside Podium, OpenSSL and
+cosign, whose output an author feeds to the import, and the registry's
+verdict is what the author reads.
+
+**Prerequisites.** OpenSSL 3.5 or later, `jq`, and `curl`. cosign 3.0 or later
+for step 6.
+
+**Steps.**
+
+1. Run the isolation block.
+
+2. Create an ML-DSA-87 key pair, a P-384 key pair, and a P-521 public key, and write a layer with one skill.
+
+   ```bash
+   openssl genpkey -algorithm ML-DSA-87 -out "$WORK/mldsa.pem" && openssl pkey -in "$WORK/mldsa.pem" -pubout -out "$WORK/mldsa.pub"
+   openssl ecparam -name secp384r1 -genkey -noout | openssl pkcs8 -topk8 -nocrypt -out "$WORK/p384.pem"
+   openssl ecparam -name secp521r1 -genkey -noout | openssl ec -pubout -out "$WORK/p521.pub" 2>/dev/null
+   podium artifact scaffold --type skill --description "Reconcile the ledger at month end" "$WORK/reg/finance/reconcile" > /dev/null; echo "exit=$?"
+   ```
+
+   **Expect.** `exit=0`, and `$WORK` holds `mldsa.pem`, `mldsa.pub`,
+   `p384.pem`, and `p521.pub`.
+
+3. Write the statement and the bytes an outside signer signs.
+
+   ```bash
+   podium attest "$WORK/reg" --format statement --public-key "$WORK/mldsa.pub" --out "$WORK/st"; echo "exit=$?"
+   wc -c < "$WORK/st/podium-statement-1.mu"
+   head -c 38 "$WORK/st/podium-statement-1.pae"; echo
+   grep -o '"name":"\.podium/signed-at/[0-9]*"' "$WORK/st/podium-statement-1.json"
+   podium attest "$WORK/reg" --public-key "$WORK/mldsa.pub" --out "$WORK/ck"; echo "exit=$?"
+   ```
+
+   **Expect.** The first command prints the paths of
+   `podium-statement-1.json`, `podium-statement-1.pae`, and
+   `podium-statement-1.mu` under `$WORK/st`, and `exit=0`. The `.mu` file
+   holds `64` bytes. The `.pae` file begins with
+   `DSSEv1 28 application/vnd.in-toto+json`. The statement lists one
+   `.podium/signed-at/<seconds>` subject. The checksums run writes an error
+   that `--public-key` applies to `--format statement`, and prints `exit=2`.
+
+4. Sign the `.pae` file, and the `.mu` file in external-μ mode, with OpenSSL.
+
+   ```bash
+   openssl pkeyutl -sign -rawin -inkey "$WORK/mldsa.pem" -in "$WORK/st/podium-statement-1.pae" -out "$WORK/pae.sig"
+   openssl pkeyutl -sign -inkey "$WORK/mldsa.pem" -in "$WORK/st/podium-statement-1.mu" -pkeyopt mu:1 -out "$WORK/mu.sig"
+   wc -c < "$WORK/mu.sig"
+   openssl pkeyutl -verify -rawin -pubin -inkey "$WORK/mldsa.pub" -in "$WORK/st/podium-statement-1.pae" -sigfile "$WORK/mu.sig"
+   ```
+
+   **Expect.** The `.mu` signature holds `4627` bytes, and OpenSSL prints
+   `Signature Verified Successfully` for it over the `.pae` file.
+
+5. Import the statement with each signature, and check the bundle.
+
+   ```bash
+   podium attest import --dir "$WORK/reg" --statement "$WORK/st/podium-statement-1.json" --signature "$WORK/mu.sig"; echo "exit=$?"
+   podium attest import --dir "$WORK/reg" --statement "$WORK/st/podium-statement-1.json" --signature "$WORK/pae.sig" --public-key "$WORK/p384.pem"; echo "exit=$?"
+   podium attest import --dir "$WORK/reg" --statement "$WORK/st/podium-statement-1.json" --signature "$WORK/mu.sig" --public-key "$WORK/mldsa.pub"; echo "exit=$?"
+   jq -n --rawfile k "$WORK/mldsa.pub" '{trust_requirements: [{signers: [{public_key: $k}]}]}' > "$WORK/req.json"
+   podium attest check "$WORK/reg" --requirements "$WORK/req.json"; echo "exit=$?"
+   ```
+
+   **Expect.** The first import writes an error that `--statement` needs
+   `--public-key` and prints `exit=2`. The second writes an error that names
+   the `--public-key` file, because a private key is no public key, and prints
+   `exit=1`. The third prints one `wrote <path>` line under
+   `$WORK/reg/.podium/attestations/` and `exit=0`. The check prints `exit=0`.
+
+6. Sign a statement with the P-384 key through cosign, and import it.
+
+   ```bash
+   (cd "$WORK" && COSIGN_PASSWORD= cosign import-key-pair --key p384.pem --output-key-prefix cosign > /dev/null 2>&1)
+   podium attest "$WORK/reg" --format statement --signed-time --out "$WORK/st384" > /dev/null
+   COSIGN_PASSWORD= cosign attest-blob --key "$WORK/cosign.key" --statement "$WORK/st384/podium-statement-1.json" \
+     --bundle "$WORK/p384.sigstore.json" --use-signing-config=false --tlog-upload=false --yes < /dev/null > /dev/null 2>&1
+   podium attest import "$WORK/p384.sigstore.json" --dir "$WORK/reg" --public-key "$WORK/cosign.pub"; echo "exit=$?"
+   ls "$WORK/reg/.podium/attestations" | wc -l
+   ```
+
+   **Expect.** The import prints one `wrote <path>` line and `exit=0`. The
+   attestation directory holds `2` bundles, because the bundle of the
+   ML-DSA-87 key, which this import cannot verify, stays.
+
+7. Start the registry, register the layer under both keys, and read the served signers.
+
+   ```bash
+   podium serve --standalone --no-embeddings --bind 127.0.0.1:8185 > "$WORK/srv.log" 2>&1 & SRV=$!
+   server_alive "$SRV" "$WORK/srv.log"
+   export PODIUM_REGISTRY=http://127.0.0.1:8185 PODIUM_VERIFY_SIGNATURES=never
+   podium layer register --id team --local "$WORK/reg" --trust require --trust-public-key "$WORK/mldsa.pub" --trust-public-key "$WORK/cosign.pub" > /dev/null; echo "exit=$?"
+   podium layer reingest team > /dev/null; echo "exit=$?"
+   podium artifact show finance/reconcile --json | jq -r '.attestation_outcome.outcome, (.attestations[].signer.identity)'
+   ```
+
+   **Expect.** `exit=0` twice. The outcome is `verified`, followed by two
+   `sha256:<64 hex>` identities, one for each key.
+
+8. Register a layer with the P-521 key.
+
+   ```bash
+   podium layer register --id other --local "$WORK/reg" --trust require --trust-public-key "$WORK/p521.pub"; echo "exit=$?"
+   kill "$SRV"; wait "$SRV" 2>/dev/null
+   ```
+
+   **Expect.** The registration fails with `registry.invalid_argument` and a
+   message that names the `P-521` curve and states that a key-based signer
+   takes an ECDSA P-256, ECDSA P-384, or ML-DSA-87 key, and prints `exit=1`.
+
+**Cleanup.** `rm -rf "$WORK"`.
+
+---
+
+## S186: The Sigstore timestamp option: `podium config show --server` reports it, a value other than `optional` or `required` refuses the start, and a consumer policy file takes and refuses its members
+
+**Goal.** Validate the operator and consumer surfaces of the timestamp option:
+the `sigstore.public_good.timestamp` and instance `timestamp` values that
+`podium config show --server` reports, the start refusals of an invalid
+value, and a consumer policy file whose `public_good` and instance
+`timestamp` members load in `podium sync` and whose invalid value refuses it.
+
+**Covers.** §4.7.11 Timestamp option and Consumer trust policy, and §13.12
+`sigstore.instances` and `sigstore.public_good`.
+
+**Why by hand.** An operator reads the configuration report and the start
+refusal before turning the option on across replicas.
+
+**Prerequisites.** `jq`. The refusal of a bundle whose only time is a signed
+entry timestamp needs a certificate-signed bundle of a public-good signer and
+is covered by the automated suites.
+
+**Steps.**
+
+1. Run the isolation block.
+
+2. Write a registry configuration with the option on `public-good` and on a `github` instance, and read the report.
+
+   ```bash
+   cp "$PODIUM_REPO/pkg/sign/testdata/attestation/github.trusted_root.json" "$WORK/github.json"
+   printf 'registry:\n  sigstore:\n    public_good:\n      timestamp: required\n    instances:\n      - name: github\n        trusted_root: %s\n        timestamp: required\n' "$WORK/github.json" > "$WORK/registry.yaml"
+   PODIUM_CONFIG_FILE="$WORK/registry.yaml" podium config show --server 2>&1 | grep -E 'sigstore.public_good.timestamp|sigstore.instances.github'
+   ```
+
+   **Expect.** A `sigstore.public_good.timestamp` row with the value
+   `required` from `registry.yaml:sigstore.public_good`, and a
+   `sigstore.instances.github` row whose value ends in `timestamp=required`.
+
+3. Start the registry with an invalid value of each key.
+
+   ```bash
+   printf 'registry:\n  sigstore:\n    public_good:\n      timestamp: always\n' > "$WORK/bad1.yaml"
+   PODIUM_CONFIG_FILE="$WORK/bad1.yaml" podium serve --standalone --no-embeddings --bind 127.0.0.1:8186 2>&1 | grep -o 'config.invalid: sigstore.public_good.timestamp "always" is neither optional nor required'
+   printf 'registry:\n  sigstore:\n    public_good:\n      timestamps: required\n' > "$WORK/bad2.yaml"
+   PODIUM_CONFIG_FILE="$WORK/bad2.yaml" podium serve --standalone --no-embeddings --bind 127.0.0.1:8186 2>&1 | grep -o 'unknown member "timestamps"'
+   ```
+
+   **Expect.** Each start exits, and the first prints the
+   `config.invalid: sigstore.public_good.timestamp "always" is neither
+   optional nor required` refusal and the second prints
+   `unknown member "timestamps"`.
+
+4. Run `podium sync --check` under a policy file with the members, and with an invalid value.
+
+   ```bash
+   printf '{"version":1,"public_good":{"timestamp":"required"},"instances":[{"name":"github","trusted_root_file":"%s","timestamp":"required"}],"rules":[{"ids":["**"],"mode":"none"}]}' "$WORK/github.json" > "$WORK/policy.json"
+   PODIUM_ATTESTATION_POLICY_FILE="$WORK/policy.json" podium sync --check > "$WORK/ok.out" 2>&1; echo "exit=$?"
+   grep -c 'config.attestation_policy_unavailable' "$WORK/ok.out"
+   sed 's/"timestamp":"required"}]/"timestamp":"always"}]/' "$WORK/policy.json" > "$WORK/bad.json"
+   PODIUM_ATTESTATION_POLICY_FILE="$WORK/bad.json" podium sync --check > "$WORK/bad.out" 2>&1; echo "exit=$?"
+   grep -o 'config.attestation_policy_unavailable' "$WORK/bad.out" | head -n 1
+   ```
+
+   **Expect.** The first check loads the policy: it prints `exit=0` and `0`,
+   because its output holds no `config.attestation_policy_unavailable` line.
+   The second prints `exit=2` and `config.attestation_policy_unavailable`.
+
+**Cleanup.** `rm -rf "$WORK"`.
+
+---
+
+## S187: Notification webhooks carry both signature headers, and `PODIUM_NOTIFICATION_SMTP_TLS=required` sends no email to a relay without STARTTLS
+
+**Goal.** Validate the signature headers of a notification webhook request and
+the STARTTLS setting of the email notification provider: with
+`PODIUM_NOTIFICATION_WEBHOOK_SECRET` set, an ingest-failure notification
+carries `X-Podium-Signature` and `X-Podium-Signature-384`, both of which
+verify under the secret; under `required` a relay that offers no STARTTLS
+receives no sender, recipient, or message; under the default the same relay
+receives the message without TLS; a relay certificate that does not verify
+fails the delivery; and a value of the setting that names neither mode refuses
+the start.
+
+**Covers.** §13.12 Notifications (`PODIUM_NOTIFICATION_WEBHOOK_SECRET` and
+`PODIUM_NOTIFICATION_SMTP_TLS`) and Values the registry refuses, §7.3.2
+Delivery guarantee (the signature headers), and §9.1 `NotificationProvider`.
+
+**Why by hand.** An operator reads the SMTP commands a relay received beside
+the registry's `notification (multi):` line before requiring STARTTLS in
+production. A `MAIL` command at the relay without STARTTLS under `required` is
+the defect this scenario catches.
+
+**Prerequisites.** `python3` and `openssl`. The registry binds 127.0.0.1:8211,
+the notification listener 127.0.0.1:9891, the relay without STARTTLS
+127.0.0.1:9892, and the relay with STARTTLS 127.0.0.1:9893. The relay with
+STARTTLS presents a self-signed certificate that the registry does not trust,
+so step 5 runs the same on Linux and on macOS.
+
+**Steps.**
+
+1. Run the isolation block. Write the notification listener, which verifies
+   both signature headers under the secret, and the relay, which prints each
+   SMTP command with whether STARTTLS had upgraded the session and the subject
+   of each message it accepts. Start the listener and both relays, and write a
+   one-artifact registry.
+
+   ```bash
+   cat > "$WORK/listener.py" <<'EOF'
+   import hashlib, hmac, http.server, sys
+   port, secret = int(sys.argv[1]), sys.argv[2].encode()
+   class H(http.server.BaseHTTPRequestHandler):
+       def do_POST(self):
+           body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+           def check(header, algo, name):
+               want = name + "=" + hmac.new(secret, body, algo).hexdigest()
+               return "ok" if hmac.compare_digest(want, self.headers.get(header, "")) else "BAD"
+           print("NOTIFY", "sig256=" + check("X-Podium-Signature", hashlib.sha256, "sha256"),
+                 "sig384=" + check("X-Podium-Signature-384", hashlib.sha384, "sha384"),
+                 self.headers.get("X-Podium-Signature-384", "")[:7], flush=True)
+           self.send_response(200); self.end_headers()
+       def log_message(self, *args):
+           pass
+   http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
+   EOF
+   cat > "$WORK/relay.py" <<'EOF'
+   import socket, ssl, sys
+   port, mode = int(sys.argv[1]), sys.argv[2]
+   ctx = None
+   if mode == "starttls":
+       ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+       ctx.load_cert_chain(sys.argv[3], sys.argv[4])
+   srv = socket.create_server(("127.0.0.1", port))
+   while True:
+       conn, _ = srv.accept()
+       tls, f = False, conn.makefile("rb")
+       conn.sendall(b"220 relay ESMTP\r\n")
+       try:
+           while True:
+               line = f.readline().decode().rstrip("\r\n")
+               if not line:
+                   break
+               verb = line.split(" ")[0].upper()
+               print("CMD", verb, "tls=%s" % tls, flush=True)
+               if verb in ("EHLO", "HELO"):
+                   ext = ["relay"] + (["STARTTLS"] if ctx and not tls else [])
+                   conn.sendall("".join("250%s%s\r\n" % ("-" if i < len(ext) - 1 else " ", e) for i, e in enumerate(ext)).encode())
+               elif verb == "STARTTLS" and ctx and not tls:
+                   conn.sendall(b"220 go ahead\r\n")
+                   conn = ctx.wrap_socket(conn, server_side=True)
+                   tls, f = True, conn.makefile("rb")
+               elif verb == "DATA":
+                   conn.sendall(b"354 send\r\n")
+                   lines = []
+                   while True:
+                       l = f.readline()
+                       if l in (b".\r\n", b""):
+                           break
+                       lines.append(l.decode().rstrip("\r\n"))
+                   print("MESSAGE tls=%s" % tls, [l for l in lines if l.startswith("Subject:")], flush=True)
+                   conn.sendall(b"250 queued\r\n")
+               elif verb == "QUIT":
+                   conn.sendall(b"221 bye\r\n")
+                   break
+               else:
+                   conn.sendall(b"250 ok\r\n")
+       except (ssl.SSLError, OSError) as e:
+           print("ERROR", type(e).__name__, flush=True)
+       conn.close()
+   EOF
+   openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=127.0.0.1" \
+     -addext "subjectAltName=IP:127.0.0.1" -keyout "$WORK/relay.key" -out "$WORK/relay.pem" 2> /dev/null
+   python3 "$WORK/listener.py" 9891 notify-secret > "$WORK/listener.log" 2>&1 &
+   LISTENER=$!
+   python3 "$WORK/relay.py" 9892 plain >> "$WORK/relay-plain.log" 2>&1 &
+   RELAY_PLAIN=$!
+   python3 "$WORK/relay.py" 9893 starttls "$WORK/relay.pem" "$WORK/relay.key" > "$WORK/relay-tls.log" 2>&1 &
+   RELAY_TLS=$!
+   mkdir -p "$WORK/registry/seed"
+   printf -- '---\ntype: context\nversion: 1.0.0\ndescription: Seed artifact for the notification scenario.\n---\n\nSeed body.\n' > "$WORK/registry/seed/ARTIFACT.md"
+   ```
+
+   **Expect.** The three processes are running, and the three log files are
+   empty.
+
+2. Define a helper that starts a standalone registry with the `multi`
+   notification provider, which sends each notification to the listener and to
+   the relay on the port it is given, with `PODIUM_NOTIFICATION_SMTP_TLS` set
+   to its second argument or unset when that argument is empty. Define a second
+   helper that fails an ingest: it registers a local layer, writes an artifact
+   without `type` as its only artifact, and reingests it.
+
+   ```bash
+   boot() {  # boot <relay port> <smtp tls value>
+     env PODIUM_NOTIFICATION_PROVIDER=multi \
+       PODIUM_NOTIFICATION_WEBHOOK_URL=http://127.0.0.1:9891/notify \
+       PODIUM_NOTIFICATION_WEBHOOK_SECRET=notify-secret \
+       PODIUM_NOTIFICATION_SMTP_HOST=127.0.0.1 PODIUM_NOTIFICATION_SMTP_PORT="$1" \
+       PODIUM_NOTIFICATION_SMTP_FROM=podium@acme.com PODIUM_NOTIFICATION_SMTP_TO=ops@acme.com \
+       ${2:+PODIUM_NOTIFICATION_SMTP_TLS=$2} \
+       podium serve --standalone --no-embeddings --layer-path "$WORK/registry" \
+       --bind 127.0.0.1:8211 > "$WORK/srv.log" 2>&1 &
+     SRV=$!
+     server_alive "$SRV" "$WORK/srv.log"
+   }
+   fail_ingest() {  # fail_ingest <layer id>
+     mkdir -p "$WORK/$1/broken"
+     podium layer register --registry http://127.0.0.1:8211 --id "$1" --local "$WORK/$1" > /dev/null
+     printf -- '---\nversion: 1.0.0\n---\n\nbody\n' > "$WORK/$1/broken/ARTIFACT.md"
+     podium layer reingest --registry http://127.0.0.1:8211 "$1" > /dev/null 2>&1; echo "reingest exit=$?"
+     sleep 2
+   }
+   stop() { kill "$SRV"; wait "$SRV" 2>/dev/null; }
+   ```
+
+   **Expect.** Both helpers are defined. `${2:+...}` expands to one word under
+   bash and zsh alike, because the value holds no white space.
+
+3. Start the registry with `required` against the relay without STARTTLS, and
+   fail an ingest.
+
+   ```bash
+   boot 9892 required
+   fail_ingest required-layer
+   cat "$WORK/listener.log"; echo ---; cat "$WORK/relay-plain.log"; echo ---
+   grep 'notification (multi):' "$WORK/srv.log"
+   stop
+   ```
+
+   **Expect.** `reingest exit=` is not 0. The listener prints one line,
+   `NOTIFY sig256=ok sig384=ok sha384=`: the notification carries both headers,
+   and both verify under the secret. The relay prints `CMD EHLO tls=False` and
+   `CMD QUIT tls=False` and no `MAIL`, `RCPT`, `DATA`, or `MESSAGE` line. The
+   registry log holds one `notification (multi):` line, which reports the
+   failure of a provider the `multi` provider wraps, that says the relay does
+   not offer STARTTLS and names `PODIUM_NOTIFICATION_SMTP_TLS=required`.
+
+4. Start the registry with the setting unset against the same relay, and fail
+   an ingest.
+
+   ```bash
+   : > "$WORK/relay-plain.log"
+   boot 9892 ""
+   fail_ingest default-layer
+   cat "$WORK/relay-plain.log"
+   grep -c 'notification (multi):' "$WORK/srv.log"
+   stop
+   ```
+
+   **Expect.** The relay prints `CMD MAIL tls=False`, `CMD RCPT tls=False`, and
+   `MESSAGE tls=False ['Subject: [podium error] ingest failed for layer default-layer']`:
+   the default sends without STARTTLS when the relay offers none. The count of
+   `notification (multi):` lines is `0`.
+
+5. Start the registry with `required` against the relay with STARTTLS, whose
+   certificate the registry does not trust, and fail an ingest.
+
+   ```bash
+   boot 9893 required
+   fail_ingest untrusted-layer
+   cat "$WORK/relay-tls.log"
+   grep 'notification (multi):' "$WORK/srv.log"
+   stop
+   ```
+
+   **Expect.** The relay prints `CMD EHLO tls=False`, `CMD STARTTLS tls=False`,
+   and an `ERROR` line, and no `MAIL` or `MESSAGE` line. The registry log holds
+   one `notification (multi):` line that names STARTTLS and a certificate
+   verification failure.
+
+6. Start the registry with a value that names neither mode, and with a value of
+   white space alone.
+
+   ```bash
+   PODIUM_NOTIFICATION_SMTP_TLS=Required podium serve --standalone --no-embeddings \
+     --layer-path "$WORK/registry" --bind 127.0.0.1:8212 2>&1 | grep -o 'config.invalid: PODIUM_NOTIFICATION_SMTP_TLS.*'
+   PODIUM_NOTIFICATION_SMTP_TLS=' ' podium serve --standalone --no-embeddings \
+     --layer-path "$WORK/registry" --bind 127.0.0.1:8212 2>&1 | grep -o 'config.invalid: PODIUM_NOTIFICATION_SMTP_TLS is set to white space alone'
+   ```
+
+   **Expect.** Each start exits without serving. The first prints
+   `config.invalid: PODIUM_NOTIFICATION_SMTP_TLS takes opportunistic or required, got "Required"`,
+   and the second prints
+   `config.invalid: PODIUM_NOTIFICATION_SMTP_TLS is set to white space alone`.
+   No notification provider is selected in either start, which shows that the
+   value is checked whichever provider is selected.
+
+**Cleanup.**
+
+```bash
+kill "$LISTENER" "$RELAY_PLAIN" "$RELAY_TLS" 2>/dev/null; wait "$LISTENER" "$RELAY_PLAIN" "$RELAY_TLS" 2>/dev/null
+rm -rf "$WORK"
+```
+
+---
+
+## S188: The cryptography profile: an invalid value refuses every process, a `cnsa2` registry with Ed25519 keys is refused with one refusal that names every violation, the `signing` entry admits it, the posture table warns under both profiles, and `podium version` reports the profile
+
+**Goal.** Validate `PODIUM_CRYPTO_PROFILE` and `PODIUM_CRYPTO_EXCEPTIONS` and
+the posture table: an empty profile and an unknown surface refuse the registry,
+`podium-mcp`, and a `podium` command with `config.invalid`; `podium version`
+reports the profile and an invalid value without failing; under `default` a
+registry with an Ed25519 signing key starts and logs a posture warning that
+names the key; under `cnsa2` the same registry, with an Ed25519 anchor key,
+refuses to start with one `config.crypto_profile_violation` that names both
+keys and writes no store; the `signing` entry admits both, and the posture
+marks the state `excepted`; and `podium-mcp` warns about a key set that holds
+an Ed25519 key beside an ML-DSA-87 key and refuses it under `cnsa2`.
+
+**Covers.** §13.12 Cryptography profile (the settings, Evaluation, and
+Posture) and Values the registry refuses, §13.12 Signing (the Ed25519 warning),
+§6.2 (the MCP server's rows and posture), §4.7.9 (the `cnsa2` key set rule),
+and §6.10 `config.crypto_profile_violation`.
+
+**Why by hand.** An operator reads the startup refusal and the posture lines
+before enabling `cnsa2`, and the refusal's list is the input of the exception
+list. A start that refuses one violation at a time, or a posture line that
+names no key, is the defect this scenario catches.
+
+**Prerequisites.** None beyond the build. The registry binds 127.0.0.1:8213.
+
+**Steps.**
+
+1. Run the isolation block. Write a one-artifact registry, an Ed25519 registry
+   key at `PODIUM_SIGN_KEY_PATH`, and an Ed25519 anchor key.
+
+   ```bash
+   mkdir -p "$WORK/registry/seed"
+   printf -- '---\ntype: context\nversion: 1.0.0\ndescription: Seed artifact for the profile scenario.\n---\n\nSeed body.\n' > "$WORK/registry/seed/ARTIFACT.md"
+   podium admin signing-key generate --key-file "$PODIUM_SIGN_KEY_PATH" --algorithm ed25519 | tail -n 1
+   podium admin signing-key generate --key-file "$WORK/audit.key" --algorithm ed25519 > /dev/null
+   ```
+
+   **Expect.** The first command prints the public key of the registry key, and
+   both key files exist.
+
+2. Start the registry, `podium-mcp`, and `podium sync` with an empty profile,
+   then the registry with an unknown surface.
+
+   ```bash
+   PODIUM_CRYPTO_PROFILE= podium serve --standalone --no-embeddings --layer-path "$WORK/registry" \
+     --bind 127.0.0.1:8213 2>&1 | grep -o 'config.invalid: PODIUM_CRYPTO_PROFILE=""[^;]*'
+   PODIUM_CRYPTO_PROFILE= PODIUM_REGISTRY=http://127.0.0.1:8213 PODIUM_VERIFY_SIGNATURES=never \
+     PODIUM_MATERIALIZE_ROOT=none podium-mcp < /dev/null; echo "mcp exit=$?"
+   PODIUM_CRYPTO_PROFILE= podium sync --dry-run; echo "sync exit=$?"
+   PODIUM_CRYPTO_EXCEPTIONS=identty podium serve --standalone --no-embeddings --layer-path "$WORK/registry" \
+     --bind 127.0.0.1:8213 2>&1 | grep -o 'config.invalid: PODIUM_CRYPTO_EXCEPTIONS entry "identty" names no surface'
+   ls "$PODIUM_SQLITE_PATH" 2>&1 | grep -c 'No such file'
+   ```
+
+   **Expect.** The first line prints
+   `config.invalid: PODIUM_CRYPTO_PROFILE="" is not default or cnsa2`.
+   `podium-mcp` writes a `config.invalid` line that names
+   `PODIUM_CRYPTO_PROFILE` and prints `mcp exit=2`. `podium sync` writes the
+   same refusal and prints `sync exit=2`. The registry with the unknown surface
+   prints `config.invalid: PODIUM_CRYPTO_EXCEPTIONS entry "identty" names no surface`.
+   The last command prints `1`: no refused start wrote the store.
+
+3. Run `podium version` with `cnsa2` and two entries, and with an empty profile.
+
+   ```bash
+   PODIUM_CRYPTO_PROFILE=cnsa2 PODIUM_CRYPTO_EXCEPTIONS='registry-client, objectstore' podium version
+   PODIUM_CRYPTO_PROFILE= podium version; echo "version exit=$?"
+   ```
+
+   **Expect.** The first run prints the build line and
+   `cryptography: profile cnsa2, exceptions registry-client,objectstore`. The
+   second prints the build line and a line that begins
+   `cryptography: invalid (config.invalid`, then `version exit=0`.
+
+4. Start the registry under `default` with the Ed25519 key and read its
+   posture lines.
+
+   ```bash
+   podium serve --standalone --no-embeddings --layer-path "$WORK/registry" \
+     --bind 127.0.0.1:8213 > "$WORK/srv.log" 2>&1 &
+   SRV=$!
+   server_alive "$SRV" "$WORK/srv.log"
+   grep 'posture:' "$WORK/srv.log"
+   kill "$SRV"; wait "$SRV" 2>/dev/null
+   ```
+
+   **Expect.** The lines begin with
+   `posture: cryptography profile default, exceptions none`, include a
+   `posture: signing: signing key Ed25519 <key_id>` line and a
+   `posture: inbound: outside Podium; a front end terminates inbound TLS` line,
+   and end with a
+   `posture: WARNING: signing: registry signing key <key_id> is an Ed25519 key; rotate it to ML-DSA-87`
+   line, where `<key_id>` is one 16-digit identifier in both lines. The
+   registry served.
+
+5. Start the registry under `cnsa2` with anchoring on and the Ed25519 anchor
+   key, with no entry and then with `signing`.
+
+   ```bash
+   rm -f "$PODIUM_SQLITE_PATH"
+   export PODIUM_AUDIT_SIGNING_KEY_PATH="$WORK/audit.key" PODIUM_AUDIT_ANCHOR_INTERVAL_SECONDS=60
+   PODIUM_CRYPTO_PROFILE=cnsa2 podium serve --standalone --no-embeddings --layer-path "$WORK/registry" \
+     --bind 127.0.0.1:8213 2>&1 | grep -o 'config.crypto_profile_violation: .*'
+   ls "$PODIUM_SQLITE_PATH" 2>&1 | grep -c 'No such file'
+   PODIUM_CRYPTO_PROFILE=cnsa2 PODIUM_CRYPTO_EXCEPTIONS=signing podium serve --standalone --no-embeddings \
+     --layer-path "$WORK/registry" --bind 127.0.0.1:8213 > "$WORK/srv-cnsa2.log" 2>&1 &
+   SRV=$!
+   server_alive "$SRV" "$WORK/srv-cnsa2.log"
+   grep -E 'posture: (cryptography|signing|audit chain|content-pin)' "$WORK/srv-cnsa2.log"
+   kill "$SRV"; wait "$SRV" 2>/dev/null
+   unset PODIUM_AUDIT_SIGNING_KEY_PATH PODIUM_AUDIT_ANCHOR_INTERVAL_SECONDS
+   ```
+
+   **Expect.** The refused start prints one
+   `config.crypto_profile_violation: the cnsa2 profile refuses this configuration:`
+   line that names `holds an Ed25519 signing key (entry: signing)` and
+   `holds an Ed25519 anchor key (entry: signing)` and ends by naming
+   `PODIUM_CRYPTO_EXCEPTIONS`. The next command prints `1`. The start with the
+   entry serves, and its posture lines name
+   `profile cnsa2, exceptions signing`, a
+   `posture: signing: excepted, signing key Ed25519 <key_id>` line, a
+   `posture: content-pin: cnsa2, sha384: content pins; sha256: content pins refused`
+   line, and a `posture: audit chain: excepted, audit-event.v2, SHA-384 links; anchored by the Ed25519 key`
+   line. The registry and anchor warnings follow as `posture: WARNING:` lines.
+
+6. Start `podium-mcp` with a key set that holds an ML-DSA-87 key and an Ed25519
+   key, under `default` and under `cnsa2`.
+
+   ```bash
+   podium admin signing-key generate --key-file "$WORK/mldsa.key" > /dev/null
+   KEYS="$(sed -n 's/^public: //p' "$WORK/mldsa.key"),$(sed -n 's/^public: //p' "$PODIUM_SIGN_KEY_PATH")"
+   PODIUM_REGISTRY=http://127.0.0.1:8213 PODIUM_VERIFY_SIGNATURES=always PODIUM_SIGNATURE_VERIFY_KEY="$KEYS" \
+     PODIUM_MATERIALIZE_ROOT=none podium-mcp < /dev/null 2>&1 | grep 'posture: WARNING'
+   PODIUM_CRYPTO_PROFILE=cnsa2 PODIUM_REGISTRY=http://127.0.0.1:8213 PODIUM_VERIFY_SIGNATURES=always \
+     PODIUM_SIGNATURE_VERIFY_KEY="$KEYS" PODIUM_MATERIALIZE_ROOT=none podium-mcp < /dev/null 2>&1 | grep -o 'config.crypto_profile_violation: .*'
+   ```
+
+   **Expect.** The first run prints
+   `posture: WARNING: signing: the verification key set holds an Ed25519 key beside an ML-DSA-87 key; remove the Ed25519 key once the registry serves delivery record version 4`
+   and the rest of that sentence, and exits after stdin closes. The second
+   prints a `config.crypto_profile_violation:` line that names
+   `signing: the verification key set holds the Ed25519 key <key_id> (entry: signing)`.
+
+**Cleanup.**
+
+```bash
+rm -rf "$WORK"
+```
+
+---
+
+## S189: Outbound TLS under `cnsa2`: an audit destination that selects AES-128-GCM or presents a P-384 chain is refused and logged, `:cnsa1` admits the P-384 chain, and a `default` registry negotiates `SecP384r1MLKEM1024` with a server that accepts only that group
+
+**Goal.** Validate the outbound TLS checks of the `cnsa2` profile on one
+surface, the HTTP audit destination: a session that negotiates
+`TLS_AES_128_GCM_SHA256` is refused with a `cnsa2: refused` line naming the
+surface, the host, and the check; a session whose leaf an ECDSA P-384
+certificate authority signed is refused with no entry and admitted at
+`audit-export:cnsa1`; and under `default` the registry's client negotiates
+`SecP384r1MLKEM1024` with a server that accepts only that group.
+
+**Covers.** §13.12 Cryptography profile (TLS under default, TLS under cnsa2,
+Exception levels, and Evaluation at use) and the audit-export surface.
+
+**Why by hand.** An operator reads the refusal line before adding an
+exception for a peer, and an OpenSSL front end is how a deployment meets the
+checks. A refused peer with no log line, or a front end the profile refuses
+for a reason the line does not name, is the defect this scenario catches.
+
+**Prerequisites.** OpenSSL 3.5 or later on `PATH`, and `curl`. The registry
+binds 127.0.0.1:8214; the OpenSSL servers listen on 127.0.0.1:9894, which
+selects `TLS_AES_256_GCM_SHA384`, and 127.0.0.1:9895, which selects
+`TLS_AES_128_GCM_SHA256`. Both accept only `SecP384r1MLKEM1024` and present an
+ML-DSA-87 leaf under an ECDSA P-384 certificate authority, whose file the
+registry trusts through `PODIUM_AUDIT_TLS_CA_FILE`.
+
+**Steps.**
+
+1. Run the isolation block. Write a one-artifact registry, the certificate
+   authority, the leaf, and helpers: one starts an OpenSSL server, and one
+   starts the registry with an audit destination, sends one search so the
+   stream has a record to deliver, and stops the registry.
+
+   ```bash
+   mkdir -p "$WORK/registry/seed"
+   printf -- '---\ntype: context\nversion: 1.0.0\ndescription: Seed artifact for the TLS scenario.\n---\n\nSeed body.\n' > "$WORK/registry/seed/ARTIFACT.md"
+   openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-384 -keyout "$WORK/ca.key" -out "$WORK/ca.pem" -nodes -subj /CN=p384-ca -days 1 2>/dev/null
+   openssl req -newkey ML-DSA-87 -keyout "$WORK/leaf.key" -out "$WORK/leaf.csr" -nodes -subj /CN=127.0.0.1 2>/dev/null
+   printf 'subjectAltName=IP:127.0.0.1\n' > "$WORK/ext"
+   openssl x509 -req -in "$WORK/leaf.csr" -CA "$WORK/ca.pem" -CAkey "$WORK/ca.key" -CAcreateserial \
+     -out "$WORK/leaf.pem" -days 1 -sha384 -extfile "$WORK/ext" 2>/dev/null
+   tls_server() {  # tls_server <port> <cipher suite> <trace log>
+     openssl s_server -accept "127.0.0.1:$1" -cert "$WORK/leaf.pem" -key "$WORK/leaf.key" -tls1_3 \
+       -ciphersuites "$2" -groups SecP384r1MLKEM1024 -www -trace > "$3" 2>&1 &
+   }
+   boot_audit() {  # boot_audit <port> <log> [VAR=value ...]
+     port=$1 log=$2; shift 2
+     rm -f "$PODIUM_SQLITE_PATH"
+     env PODIUM_AUDIT_TLS_CA_FILE="$WORK/ca.pem" PODIUM_AUDIT_LOG_PATH="$WORK/audit.log,https://127.0.0.1:$port/ingest" "$@" \
+       podium serve --standalone --no-embeddings --layer-path "$WORK/registry" --bind 127.0.0.1:8214 > "$log" 2>&1 &
+     SRV=$!
+     server_alive "$SRV" "$log"
+     curl -s 'http://127.0.0.1:8214/v1/search_artifacts?query=seed' > /dev/null
+     sleep 4
+     kill "$SRV"; wait "$SRV" 2>/dev/null
+   }
+   tls_server 9894 TLS_AES_256_GCM_SHA384 "$WORK/s256.log"; S256=$!
+   tls_server 9895 TLS_AES_128_GCM_SHA256 "$WORK/s128.log"; S128=$!
+   ```
+
+   **Expect.** The certificate and key files exist, and both servers are
+   running.
+
+2. Start the registry under `cnsa2` against the server that selects
+   AES-128-GCM.
+
+   ```bash
+   boot_audit 9895 "$WORK/srv-a.log" PODIUM_CRYPTO_PROFILE=cnsa2
+   grep -m 1 'cnsa2: refused' "$WORK/srv-a.log"
+   grep -m 1 'audit: delivery to https://127.0.0.1:9895/ingest failed' "$WORK/srv-a.log" | grep -o 'materialize.crypto_profile_violation'
+   ```
+
+   **Expect.** The first line reads
+   `cnsa2: refused the TLS session with 127.0.0.1 on the audit-export surface: the negotiated cipher suite is TLS_AES_128_GCM_SHA256`.
+   The second prints `materialize.crypto_profile_violation`: the delivery
+   attempt failed on the refusal, and the stream retries it.
+
+3. Start the registry under `cnsa2` against the server that selects
+   AES-256-GCM, with no entry and then with `audit-export:cnsa1`.
+
+   ```bash
+   boot_audit 9894 "$WORK/srv-b.log" PODIUM_CRYPTO_PROFILE=cnsa2
+   grep -m 1 'cnsa2: refused' "$WORK/srv-b.log"
+   boot_audit 9894 "$WORK/srv-c.log" PODIUM_CRYPTO_PROFILE=cnsa2 PODIUM_CRYPTO_EXCEPTIONS=audit-export:cnsa1
+   grep -c 'cnsa2: refused' "$WORK/srv-c.log"
+   grep 'posture: audit-export' "$WORK/srv-c.log"
+   ```
+
+   **Expect.** The first start logs
+   `cnsa2: refused the TLS session with 127.0.0.1 on the audit-export surface: the certificate "127.0.0.1" is signed with ECDSA-SHA384`:
+   with no entry, a certificate that ECDSA signed is refused. The second start
+   counts `0` refusals, and its posture line reads
+   `posture: audit-export: excepted:cnsa1, 1 TLS and 0 plain HTTP or OTLP destinations (the entry covers no startup violation)`,
+   because the registry holds no audit client certificate for the startup
+   checks to evaluate.
+
+4. Start the registry under `default` against the same server and read the
+   group that the server's trace records.
+
+   ```bash
+   : > "$WORK/s256.log"
+   boot_audit 9894 "$WORK/srv-d.log"
+   grep -c 'cnsa2: refused' "$WORK/srv-d.log"
+   grep -a -m 1 -o 'NamedGroup: SecP384r1MLKEM1024' "$WORK/s256.log"
+   ```
+
+   **Expect.** The count is `0`, and the trace prints
+   `NamedGroup: SecP384r1MLKEM1024`: the registry's default client offers the
+   group, and a server that accepts only that group selects it.
+
+**Cleanup.**
+
+```bash
+kill "$S256" "$S128" 2>/dev/null; wait "$S256" "$S128" 2>/dev/null
+rm -rf "$WORK"
+```
+
+---
+
+## S190: Refusals at use under `cnsa2`: the registry and `podium artifact show` refuse a `sha256:` content pin and serve a `sha384:` pin, `podium sign` refuses a `sha256:` value and an Ed25519 key, `podium verify` refuses a version 3 record, `podium sync` refuses a P-256 policy signer, the registry writes `audit-event.v2`, refuses a Git fetch over SSH, and `sign-stored-rows` refuses an Ed25519 key
+
+**Goal.** Validate the refusals a `cnsa2` process makes while it runs: a
+registry under `cnsa2` answers a `sha256:` content pin with
+`400 materialize.crypto_profile_violation` (`content-pin`) and serves a
+`sha384:` pin; `podium artifact show` refuses a `sha256:` pin before it sends
+the request; `podium sign --content-hash` refuses a `sha256:` value with exit
+status 1 and an Ed25519 key with exit status 2; `podium verify` refuses the
+version 3 record of a registry that signs under Ed25519 before it checks the
+signature, and verifies it with the `signing` entry; `podium sync` refuses a
+P-256 key-based signer of the user's policy file; the `cnsa2` registry
+writes `audit-event.v2` records; the registry refuses the fetch of a layer
+whose Git source uses SSH before it connects, with
+`ingest.source_unreachable` and a log line; and `sign-stored-rows` refuses an
+Ed25519 signing key unless `signing` has an entry.
+
+**Covers.** §13.12 Cryptography profile (Evaluation, Git over SSH, Signing),
+§4.7.6 (the content pin rule), §4.7.9 (the version 4 rule and `podium sign`
+and `podium verify`),
+§4.7.11 Cryptography profile (policy signers), §8.6 (the audit version), and
+§6.10 `materialize.crypto_profile_violation`.
+
+**Why by hand.** An operator who moves a deployment to `cnsa2` meets these
+refusals through the CLI and the HTTP API, and the message is the instruction
+to act on. A refusal that carries another code, a refusal that comes after a
+request was sent, or a message that names no remedy is the defect this
+scenario catches.
+
+**Prerequisites.** `curl` and `openssl` on `PATH`. The registry binds
+127.0.0.1:8214.
+
+**Steps.**
+
+1. Run the isolation block. Write a one-artifact registry and an Ed25519 key
+   beside the ML-DSA-87 key the registry generates.
+
+   ```bash
+   mkdir -p "$WORK/registry/seed"
+   printf -- '---\ntype: agent\nversion: 1.0.0\ndescription: Seed artifact for the use scenario.\n---\n\nSeed body.\n' > "$WORK/registry/seed/ARTIFACT.md"
+   podium admin signing-key generate --key-file "$WORK/ed.key" --algorithm ed25519 > /dev/null
+   ```
+
+   **Expect.** `$WORK/ed.key` exists.
+
+2. Start the registry under `cnsa2`, read the content hash and the content
+   digest of `seed`, and load it with each pin.
+
+   ```bash
+   PODIUM_CRYPTO_PROFILE=cnsa2 podium serve --standalone --no-embeddings --layer-path "$WORK/registry" \
+     --bind 127.0.0.1:8214 > "$WORK/srv.log" 2>&1 &
+   SRV=$!
+   server_alive "$SRV" "$WORK/srv.log"
+   curl -s 'http://127.0.0.1:8214/v1/load_artifact?id=seed' > "$WORK/seed.json"
+   HASH=$(sed -n 's/.*"content_hash": *"\([^"]*\)".*/\1/p' "$WORK/seed.json")
+   DIGEST=$(sed -n 's/.*"content_digest": *"\([^"]*\)".*/\1/p' "$WORK/seed.json")
+   echo "${HASH%%:*} ${#HASH} ${DIGEST%%:*} ${#DIGEST}"
+   curl -s -w ' %{http_code}\n' "http://127.0.0.1:8214/v1/load_artifact?id=seed&version=$HASH"
+   curl -s -o /dev/null -w '%{http_code}\n' "http://127.0.0.1:8214/v1/load_artifact?id=seed&version=$DIGEST"
+   ```
+
+   **Expect.** The `echo` line prints `sha256 71 sha384 103`.
+   The `sha256:` load prints an envelope whose `code` is
+   `materialize.crypto_profile_violation`, whose `details` is
+   `{"surface":"content-pin"}`, and whose message names the pin and
+   `PODIUM_CRYPTO_EXCEPTIONS`, followed by `400`. The `sha384:` load prints
+   `200`.
+
+3. Show `seed` with the `sha256:` pin from `podium artifact show`, against a
+   registry URL that nothing serves.
+
+   ```bash
+   PODIUM_CRYPTO_PROFILE=cnsa2 podium artifact show --registry http://127.0.0.1:1 --version "$HASH" seed; echo "show exit=$?"
+   ```
+
+   **Expect.** One line
+   `error: materialize.crypto_profile_violation: the cnsa2 profile refuses the sha256: content pin <hash>; pin the version with its sha384: content digest, or add content-pin to PODIUM_CRYPTO_EXCEPTIONS`,
+   then `show exit=1`. No connection error appears, because no request was
+   sent.
+
+4. Sign each value under `cnsa2`, then sign under the Ed25519 key.
+
+   ```bash
+   PODIUM_CRYPTO_PROFILE=cnsa2 podium sign --content-hash "$HASH"; echo "sign sha256 exit=$?"
+   PODIUM_CRYPTO_PROFILE=cnsa2 podium sign --content-hash "$DIGEST" | cut -c1-20; echo "sign sha384 exit=$?"
+   PODIUM_CRYPTO_PROFILE=cnsa2 PODIUM_SIGN_KEY_PATH="$WORK/ed.key" podium sign --content-hash "$DIGEST"; echo "sign ed25519 exit=$?"
+   ```
+
+   **Expect.** The first command prints an
+   `error: materialize.crypto_profile_violation: the cnsa2 profile refuses the sha256: value` line and
+   `sign sha256 exit=1`. The second prints the start of an envelope and
+   `sign sha384 exit=0`. The third prints an
+   `error: config.crypto_profile_violation:` line that names
+   `the registry-managed key is the Ed25519 key <key_id> (entry: signing)`, and
+   `sign ed25519 exit=2`.
+
+5. Stop the registry and read its audit records.
+
+   ```bash
+   kill "$SRV"; wait "$SRV" 2>/dev/null
+   grep -o '"schema_version":[0-9]*' "$PODIUM_AUDIT_LOG_PATH" | sort | uniq -c
+   ```
+
+   **Expect.** Every record counts under `"schema_version":2`.
+
+6. Start a `default` registry under the Ed25519 key, then verify `seed` under
+   `cnsa2` with the ML-DSA-87 public key, and again with the `signing` entry
+   and the Ed25519 public key.
+
+   ```bash
+   rm -f "$PODIUM_SQLITE_PATH"
+   PODIUM_SIGN_KEY_PATH="$WORK/ed.key" podium serve --standalone --no-embeddings --layer-path "$WORK/registry" \
+     --bind 127.0.0.1:8214 > "$WORK/srv-ed.log" 2>&1 &
+   SRV=$!
+   server_alive "$SRV" "$WORK/srv-ed.log"
+   PODIUM_CRYPTO_PROFILE=cnsa2 PODIUM_SIGNATURE_VERIFY_KEY="$(sed -n 's/^public: //p' "$PODIUM_SIGN_KEY_PATH")" \
+     podium verify --registry http://127.0.0.1:8214 seed; echo "verify exit=$?"
+   PODIUM_CRYPTO_PROFILE=cnsa2 PODIUM_CRYPTO_EXCEPTIONS=signing PODIUM_SIGNATURE_VERIFY_KEY="$(sed -n 's/^public: //p' "$WORK/ed.key")" \
+     podium verify --registry http://127.0.0.1:8214 seed 2>&1 | tail -n 1
+   kill "$SRV"; wait "$SRV" 2>/dev/null
+   ```
+
+   **Expect.** The first run prints
+   `request binding: not run: the cryptography profile refuses the record`,
+   then
+   `verify failed: materialize.crypto_profile_violation: the cnsa2 profile refuses delivery record version 3, whose signature is Ed25519; ...`,
+   then `verify exit=1`. The second run ends with `verify ok`.
+
+7. Name a policy file with a P-256 key-based signer in the user's `sync.yaml`,
+   and run `podium sync` under `cnsa2`, then with the `attestation` entry.
+
+   ```bash
+   mkdir -p "$HOME/.podium"
+   PUB=$(openssl ecparam -name prime256v1 -genkey -noout | openssl ec -pubout 2>/dev/null | awk '{printf "%s\\n", $0}')
+   printf '{"version":1,"rules":[{"ids":["finance/**"],"mode":"require","requirements":[{"signers":[{"public_key":"%s"}]}]}]}\n' "$PUB" > "$HOME/.podium/policy.json"
+   printf 'defaults:\n  attestation:\n    policy_file: policy.json\n' > "$HOME/.podium/sync.yaml"
+   PODIUM_CRYPTO_PROFILE=cnsa2 podium sync --registry "$WORK/registry" --harness claude-code --target "$WORK/out"; echo "sync exit=$?"
+   PODIUM_CRYPTO_PROFILE=cnsa2 PODIUM_CRYPTO_EXCEPTIONS=attestation podium sync --registry "$WORK/registry" \
+     --harness claude-code --target "$WORK/out" > /dev/null; echo "sync excepted exit=$?"
+   ```
+
+   **Expect.** The first run prints an `error: config.crypto_profile_violation:`
+   line that names `the policy file` and
+   `names the ECDSA P-256 key-based signer sha256:<hex> (entry: attestation)`,
+   and `sync exit=2`. The second prints `sync excepted exit=0`.
+
+8. Start a `cnsa2` registry on a new store, register a layer whose Git source
+   uses SSH, and reingest it. Nothing listens at the remote's address, and the
+   refusal comes before any connection.
+
+   ```bash
+   rm -f "$PODIUM_SQLITE_PATH"
+   PODIUM_CRYPTO_PROFILE=cnsa2 podium serve --standalone --no-embeddings --bind 127.0.0.1:8214 > "$WORK/srv-ssh.log" 2>&1 &
+   SRV=$!
+   server_alive "$SRV" "$WORK/srv-ssh.log"
+   podium layer register --registry http://127.0.0.1:8214 --id acme-ssh --repo ssh://git@127.0.0.1:2222/acme/layer.git --ref main > /dev/null; echo "register exit=$?"
+   podium layer reingest --registry http://127.0.0.1:8214 acme-ssh; echo "reingest exit=$?"
+   grep -m 1 'refused the SSH connection' "$WORK/srv-ssh.log"
+   kill "$SRV"; wait "$SRV" 2>/dev/null
+   ```
+
+   **Expect.** `register exit=0`. The reingest prints `reingest failed: HTTP 502`
+   and an envelope whose `code` is `ingest.source_unreachable` and whose
+   message is
+   `source: unreachable: the cnsa2 profile refused the Git fetch over SSH from 127.0.0.1: a connection over SSH needs a bare git-transport entry, because no SSH implementation offers an ML-KEM-1024 key exchange`,
+   then `reingest exit=1`. The `grep` prints a log line that ends
+   `cnsa2: refused the SSH connection to 127.0.0.1 on the git-transport surface: a connection over SSH needs a bare git-transport entry, because no SSH implementation offers an ML-KEM-1024 key exchange`.
+
+9. Run a `sign-stored-rows` dry run under `cnsa2` with the Ed25519 key, then
+   with the `signing` entry.
+
+   ```bash
+   PODIUM_CRYPTO_PROFILE=cnsa2 PODIUM_SIGN_KEY_PATH="$WORK/ed.key" podium admin sign-stored-rows --dry-run; echo "sign-stored-rows exit=$?"
+   PODIUM_CRYPTO_PROFILE=cnsa2 PODIUM_CRYPTO_EXCEPTIONS=signing PODIUM_SIGN_KEY_PATH="$WORK/ed.key" \
+     podium admin sign-stored-rows --dry-run | tail -n 1; echo "sign-stored-rows excepted exit=$?"
+   ```
+
+   **Expect.** The first run prints
+   `sign-stored-rows: config.crypto_profile_violation: the cnsa2 profile refuses this configuration: signing: PODIUM_SIGN_KEY_PATH (<path>/ed.key) holds an Ed25519 signing key (entry: signing); ...`
+   and `sign-stored-rows exit=1`. The second prints a
+   `dry-run: plan digest sha384:` line and `sign-stored-rows excepted exit=0`.
+
+**Cleanup.**
+
+```bash
+rm -rf "$WORK"
+```
+
+---
+
+## S191: The cryptography profile in the SDKs: under `cnsa2` both SDKs refuse an `https` registry without `registry-client` and admit it with the entry, refuse a redirect to `https`, and refuse an `https://` proxy under Node's environment-proxy mode
+
+**Goal.** Validate the §7.6.3 profile rules of `podium-py` and `podium-ts`
+from a program's point of view: under `cnsa2`, constructing a client for an
+`https` registry fails with `config.crypto_profile_violation` naming
+`registry-client`, and the `registry-client` entry admits it; a plain-HTTP
+request whose response redirects to an `https` URL fails with
+`materialize.crypto_profile_violation` before the `https` request is sent; and
+the TypeScript client refuses construction when `NODE_USE_ENV_PROXY=1` and
+`HTTPS_PROXY` names an `https://` proxy.
+
+**Covers.** §7.6.3 (Cryptography profile in the SDKs) and §6.10
+`config.crypto_profile_violation` and `materialize.crypto_profile_violation`.
+
+**Why by hand.** A program that inherits `PODIUM_CRYPTO_PROFILE=cnsa2` from a
+shell that exports it for `podium-mcp` meets these refusals first, and the
+message is what tells its author which entry to add. A refusal that reaches
+the program as a connection error, or a redirect the SDK follows into TLS, is
+the defect this scenario catches.
+
+**Prerequisites.** Python 3.10 or later, Node 24.15 or later, and `npm` with
+access to the npm registry. A local server binds 127.0.0.1:8215.
+
+**Steps.**
+
+1. Run the isolation block. Install the TypeScript SDK with `tsx` into a Node
+   project under `$WORK`, and start a plain-HTTP server that redirects every
+   request to an `https` URL.
+
+   ```bash
+   export PYTHONPATH="$PODIUM_REPO/sdks/podium-py"
+   mkdir -p "$WORK/node"
+   (cd "$WORK/node" && npm init -y > /dev/null && npm install -s --no-audit --no-fund tsx@4.19.2 "$PODIUM_REPO/sdks/podium-ts"); echo "npm exit=$?"
+   python3 - > "$WORK/redirect.log" 2>&1 <<'PY' &
+   import http.server
+   class H(http.server.BaseHTTPRequestHandler):
+       def do_GET(self):
+           self.send_response(302)
+           self.send_header("Location", "https://podium.acme.com/v1/load_domain")
+           self.send_header("Content-Length", "0")
+           self.end_headers()
+   http.server.HTTPServer(("127.0.0.1", 8215), H).serve_forever()
+   PY
+   REDIR=$!
+   sleep 1
+   ```
+
+   **Expect.** `npm exit=0`.
+
+2. Construct a Python client for an `https` registry under `cnsa2`, without
+   and with the `registry-client` entry, and load a domain from the
+   redirecting server.
+
+   ```bash
+   cat > "$WORK/profile.py" <<'PY'
+   from podium import Client, RegistryError
+   def attempt(label, fn):
+       try:
+           fn()
+           print(label, "ok")
+       except RegistryError as e:
+           print(label, e.code, e.details)
+   import sys
+   attempt("https", lambda: Client("https://podium.acme.com", verify_signatures="never"))
+   if sys.argv[1:] != ["https"]:
+       attempt("redirect", lambda: Client("http://127.0.0.1:8215", cache_mode="offline-first", verify_signatures="never").load_domain())
+   PY
+   PODIUM_CRYPTO_PROFILE=cnsa2 python3 "$WORK/profile.py"
+   PODIUM_CRYPTO_PROFILE=cnsa2 PODIUM_CRYPTO_EXCEPTIONS=registry-client python3 "$WORK/profile.py" https
+   ```
+
+   **Expect.** The first run prints
+   `https config.crypto_profile_violation {'surfaces': ['registry-client']}`
+   and `redirect materialize.crypto_profile_violation {'surface': 'registry-client'}`.
+   The second run prints `https ok`.
+
+3. Do the same with the TypeScript client, then construct it with Node's
+   environment-proxy mode on and an `https://` proxy.
+
+   ```bash
+   cat > "$WORK/node/profile.mts" <<'TS'
+   import { Client } from "@lennylabs/podium-sdk";
+   async function attempt(label: string, fn: () => unknown) {
+     try {
+       await fn();
+       console.log(label, "ok");
+     } catch (e: any) {
+       console.log(label, e.code, JSON.stringify(e.details));
+     }
+   }
+   await attempt("https", () => new Client({ registry: "https://podium.acme.com", verifySignatures: "never" }));
+   if (process.argv[2] !== "https") {
+     await attempt("redirect", () => new Client({ registry: "http://127.0.0.1:8215", cacheMode: "offline-first", verifySignatures: "never" }).loadDomain());
+   }
+   TS
+   (cd "$WORK/node" && PODIUM_CRYPTO_PROFILE=cnsa2 npx tsx profile.mts)
+   (cd "$WORK/node" && PODIUM_CRYPTO_PROFILE=cnsa2 PODIUM_CRYPTO_EXCEPTIONS=registry-client npx tsx profile.mts https)
+   (cd "$WORK/node" && PODIUM_CRYPTO_PROFILE=cnsa2 PODIUM_CRYPTO_EXCEPTIONS=registry-client \
+     NODE_USE_ENV_PROXY=1 HTTPS_PROXY=https://proxy.acme.com:3128 npx tsx profile.mts https)
+   (cd "$WORK/node" && PODIUM_CRYPTO_PROFILE=cnsa2 PODIUM_CRYPTO_EXCEPTIONS=registry-client \
+     NODE_USE_ENV_PROXY=true HTTPS_PROXY=https://proxy.acme.com:3128 npx tsx profile.mts https)
+   (cd "$WORK/node" && PODIUM_CRYPTO_PROFILE=cnsa2 PODIUM_CRYPTO_EXCEPTIONS=registry-client \
+     NODE_OPTIONS=--use_env_proxy HTTPS_PROXY=https://proxy.acme.com:3128 npx tsx profile.mts https)
+   kill "$REDIR"
+   ```
+
+   **Expect.** The first run prints
+   `https config.crypto_profile_violation {"surfaces":["registry-client"]}` and
+   `redirect materialize.crypto_profile_violation {"surface":"registry-client"}`.
+   The second prints `https ok`. The third prints
+   `https config.crypto_profile_violation {"surfaces":["registry-client"]}`,
+   because the environment-proxy mode with an `https://` proxy is refused
+   whatever the entries. The fourth prints the same line, because a
+   `NODE_USE_ENV_PROXY` value other than empty and `0` counts as the mode
+   being on. The fifth prints the same line, because Node reads
+   `--use_env_proxy` as `--use-env-proxy`.
+
+**Cleanup.**
+
+```bash
+rm -rf "$WORK"
+```
+
+---
+
+## S192: Release signatures: a published release's `SHA384SUMS` verifies under the ML-DSA-87 and P-384 release keys with OpenSSL, lists the downloaded binary and the container image digest, and fails for a changed file
+
+**Goal.** Validate the release signature files that the release workflow
+publishes, from a user's point of view: the `SHA384SUMS` file of a published
+release verifies under the ML-DSA-87 and ECDSA P-384 public keys committed in
+the repository, with the commands that
+`docs/deployment/operations/verifying-releases.md` gives; it lists the
+downloaded binary with its SHA-384 digest; `podium-server-image.txt` names the
+image that the release's tag points at; and a changed binary or a changed
+`SHA384SUMS` fails the check.
+
+**Covers.** §7.3.5 (Writing the signing workflow): the `SHA384SUMS` file, its
+two signatures, and the container image file that it lists.
+
+**Why by hand.** The release workflow signs through AWS KMS, which no
+automated suite reaches, and the tests sign their fixtures with local keys. A
+release whose KMS keys differ from the committed keys, or whose signature
+files are missing from the GitHub Release, passes every automated test and
+fails here.
+
+**Prerequisites.** `gh` signed in to GitHub, OpenSSL 3.5 or later as
+`openssl`, `sha384sum` (or `shasum` on macOS), Docker with `buildx`, and a
+published release of 0.9.0 or later, a prerelease included. Set
+`PODIUM_RELEASE` to its tag, for example `v0.9.0`.
+
+**Steps.**
+
+1. Run the isolation block. Download the release's Linux binary, its signature
+   files, and its image file, and copy the committed release keys next to them.
+
+   ```bash
+   V="${PODIUM_RELEASE:-v0.9.0}"; mkdir -p "$WORK/rel" && cd "$WORK/rel"
+   gh release download "$V" --repo lennylabs/podium \
+     --pattern 'podium-linux-amd64' --pattern 'SHA384SUMS*' --pattern podium-server-image.txt; echo "exit=$?"
+   cp "$PODIUM_REPO"/docs/assets/release-keys/podium-release-*.pem .
+   grep -c PLACEHOLDER podium-release-*.pem
+   ls
+   ```
+
+   **Expect.** `exit=0`. Both key files report `0`: a key file that reports
+   `1` is a placeholder, and the branch under test cannot have published the
+   release. `ls` lists `SHA384SUMS`, `SHA384SUMS.ml-dsa-87.sig`,
+   `SHA384SUMS.p384.sig`, `podium-linux-amd64`, `podium-release-ml-dsa-87.pem`,
+   `podium-release-p384.pem`, and `podium-server-image.txt`.
+
+2. Run the verification commands of the documentation page.
+
+   ```bash
+   openssl pkeyutl -verify -pubin -inkey podium-release-ml-dsa-87.pem -rawin -in SHA384SUMS -sigfile SHA384SUMS.ml-dsa-87.sig
+   openssl dgst -sha384 -verify podium-release-p384.pem -signature SHA384SUMS.p384.sig SHA384SUMS
+   sha384sum --check --ignore-missing SHA384SUMS 2>/dev/null || shasum -a 384 --check --ignore-missing SHA384SUMS
+   grep -c -E '  podium-(server-image\.txt|linux-amd64|linux-arm64|darwin-arm64|windows-amd64\.exe)$' SHA384SUMS
+   ```
+
+   **Expect.** `Signature Verified Successfully`, `Verified OK`,
+   `podium-linux-amd64: OK`, `podium-server-image.txt: OK`, and `5`: the file
+   lists the image file and the `podium` binary of each platform.
+
+3. Compare the image file with the digest the release's tag points at.
+
+   ```bash
+   cat podium-server-image.txt
+   docker buildx imagetools inspect "ghcr.io/lennylabs/podium-server:$V" --format '{{json .Manifest.Digest}}'
+   ```
+
+   **Expect.** The file holds one line,
+   `ghcr.io/lennylabs/podium-server@sha256:<digest>`, and the second command
+   prints the same `sha256:<digest>` in quotes.
+
+4. Negative controls: change the binary, then change `SHA384SUMS`, and run the
+   checks again.
+
+   ```bash
+   printf 'x' >> podium-linux-amd64
+   { sha384sum --check --ignore-missing SHA384SUMS 2>/dev/null || shasum -a 384 --check --ignore-missing SHA384SUMS; } | grep amd64
+   printf '\n' >> SHA384SUMS
+   openssl dgst -sha384 -verify podium-release-p384.pem -signature SHA384SUMS.p384.sig SHA384SUMS; echo "p384 exit=$?"
+   openssl pkeyutl -verify -pubin -inkey podium-release-ml-dsa-87.pem -rawin -in SHA384SUMS -sigfile SHA384SUMS.ml-dsa-87.sig; echo "ml-dsa exit=$?"
+   ```
+
+   **Expect.** `podium-linux-amd64: FAILED`, then `Verification failure` with
+   `p384 exit=1`, and `Signature Verification Failure` with `ml-dsa exit=1`.
+
+**Cleanup.**
+
+```bash
 rm -rf "$WORK"
 ```
 

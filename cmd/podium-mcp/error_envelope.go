@@ -134,16 +134,18 @@ func errorResultFrom(err error) map[string]any {
 // servedRecordFailure converts a refusal of a served load_artifact body to
 // the §6.10 result. A record of a version this build does not implement
 // carries the served and implemented versions in details and the upgrade
-// notice as its message; every other refusal keeps the code its message
-// leads with.
+// notice as its message. A version 2 record is a request binding refusal
+// of requestedID, with the constraint delivery_record and details.served
+// and details.required, as every other binding refusal names the artifact;
+// every other refusal keeps the code its message leads with.
 //
 // Spec: §4.7.10 (Verification procedure step 2), §6.10
-func servedRecordFailure(err error) map[string]any {
+func servedRecordFailure(err error, requestedID string) map[string]any {
 	var rv *version.RecordVersionUnsupportedError
 	if errors.As(err, &rv) {
 		return errorEnvelope(version.CodeRecordVersionUnsupported, rv.Message(), rv.Details(), rv.Retryable(), rv.SuggestedAction())
 	}
-	return errorResult(err.Error())
+	return verifyFailureResult(err, requestedID)
 }
 
 // errorResultWithStatus surfaces a non-200 HTTP status alongside the error

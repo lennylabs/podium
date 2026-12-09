@@ -180,8 +180,8 @@ type Refusal struct {
 // Check applies the floor to an X-Podium-Client value. It refuses only a
 // value §7.2.2 neither ignores nor treats as absent, whose normalized name is
 // a covered client name with an effective minimum, and whose normalized
-// version parses as a semantic version lower than that minimum. Every other
-// value is admitted, because the value is self-reported and the floor
+// version parses as a semantic version lower than that minimum and whose
+// release part is not 0.0.0. Every other value is admitted, because the value is self-reported and the floor
 // admits when in doubt.
 //
 // Spec: §7.2.2, §7.2.3
@@ -198,7 +198,7 @@ func (p *Policy) Check(header string) (Refusal, bool) {
 		return Refusal{}, false
 	}
 	v, err := version.ParseSemver(reportedVersion(c.Version))
-	if err != nil || version.ComparePrecedence(v, m.parsed) >= 0 {
+	if err != nil || sourceTreeVersion(v) || version.ComparePrecedence(v, m.parsed) >= 0 {
 		return Refusal{}, false
 	}
 	return Refusal{
@@ -221,6 +221,17 @@ func reportedVersion(v string) string {
 		return v[1:]
 	}
 	return v
+}
+
+// sourceTreeVersion reports whether v's release part is 0.0.0. Only a
+// source tree reports such a version, as the TypeScript SDK reports the
+// 0.0.0-dev of its package.json, so the floor admits it under every built-in
+// and operator minimum, as it admits a version that does not parse; without
+// this the built-in sdk minimum would refuse the SDK run from a checkout.
+//
+// Spec: §7.2.3
+func sourceTreeVersion(v version.Semver) bool {
+	return v.Major == "0" && v.Minor == "0" && v.Patch == "0"
 }
 
 // render substitutes the reported version and the effective minimum into

@@ -61,13 +61,28 @@ func CheckKnownKeys(data []byte) error {
 	return nil
 }
 
-// checkMappingKeys refuses a key of m outside known.
+// removedKeys gives the remedy for a key that an earlier release read and
+// this release does not, so the refusal of such a key tells the user to
+// delete it rather than leaving them to guess at a misspelling.
+var removedKeys = map[string]string{
+	// Spec: §4.7.10 — every consumer refuses a version 2 delivery record,
+	// so the layer verification setting that chose between accepting and
+	// refusing one no longer exists.
+	"defaults.require_layer_verification": "it was removed in 0.9.0, which refuses every delivery record of version 2 whatever the setting held; delete the key",
+}
+
+// checkMappingKeys refuses a key of m outside known, naming the remedy of a
+// removed key.
 func checkMappingKeys(m *yaml.Node, prefix string, known []string) error {
 	for i := 0; i+1 < len(m.Content); i += 2 {
 		k := m.Content[i]
-		if k.Kind != yaml.ScalarNode || !slices.Contains(known, k.Value) {
-			return fmt.Errorf("unknown key %q; the keys %sare %s", prefix+k.Value, prefixWord(prefix), strings.Join(known, ", "))
+		if k.Kind == yaml.ScalarNode && slices.Contains(known, k.Value) {
+			continue
 		}
+		if remedy, ok := removedKeys[prefix+k.Value]; ok && k.Kind == yaml.ScalarNode {
+			return fmt.Errorf("unknown key %q: %s", prefix+k.Value, remedy)
+		}
+		return fmt.Errorf("unknown key %q; the keys %sare %s", prefix+k.Value, prefixWord(prefix), strings.Join(known, ", "))
 	}
 	return nil
 }

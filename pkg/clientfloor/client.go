@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"github.com/lennylabs/podium/pkg/audit"
+	"github.com/lennylabs/podium/pkg/cryptoprofile"
+	"github.com/lennylabs/podium/pkg/outbound"
 )
 
 // MaxRenderedCodePoints is the number of code points a client keeps of a
@@ -111,7 +113,7 @@ type Transport struct {
 func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	base := t.Base
 	if base == nil {
-		base = http.DefaultTransport
+		base = outbound.Default().Transport(cryptoprofile.RegistryClient)
 	}
 	resp, err := base.RoundTrip(req)
 	if err != nil || resp.StatusCode != http.StatusBadRequest || t.OnRefusal == nil || req.Header.Get(audit.ClientHeader) == "" {

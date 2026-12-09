@@ -30,6 +30,11 @@ type AttestationInstance struct {
 	// logs requires the SCT whatever this flag holds: the flag can add the
 	// requirement and cannot remove it, so the zero value fails closed.
 	CertificateTransparency bool
+	// TimestampRequired is the §4.7.11 timestamp option required: the
+	// integrated time of a log entry is no verified time, so a bundle needs
+	// an RFC 3161 timestamp. It changes nothing on an instance with no
+	// transparency log, whose only accepted time is already a timestamp.
+	TimestampRequired bool
 }
 
 // VerifiedAttestation is a bundle that met every §4.7.11 acceptance
@@ -63,6 +68,10 @@ type VerifiedAttestation struct {
 	// signature uses a digest other than SHA-256, which TypeScript
 	// consumers refuse.
 	RSATimestampWithoutSHA256 bool
+	// SignedEntryTimeOnly marks a bundle whose only verified time is the
+	// integrated time of a signed entry timestamp, which the timestamp
+	// option required refuses and which the posture reports.
+	SignedEntryTimeOnly bool
 }
 
 // AcceptsSigner applies the §4.7.11 identity comparison and the source
@@ -146,7 +155,9 @@ func VerifyAttestationBundle(ctx context.Context, raw []byte, inst AttestationIn
 	}
 	v := &bundleVerification{
 		bundle: b, root: ar.material, inst: inst, sig: pb.GetDsseEnvelope().GetSignatures()[0].GetSig(),
-		integratedTime: inst.TransparencyLog,
+		// Spec: §4.7.11 (Timestamp option) — under required a signed
+		// entry timestamp is no verified time.
+		integratedTime: inst.TransparencyLog && !inst.TimestampRequired,
 	}
 	if err := v.run(v.attestationSteps()...); err != nil {
 		return nil, err
@@ -158,6 +169,7 @@ func VerifyAttestationBundle(ctx context.Context, raw []byte, inst AttestationIn
 		AttestedTime:              v.times[0],
 		Certificate:               v.fields,
 		RSATimestampWithoutSHA256: v.rsaNonSHA256,
+		SignedEntryTimeOnly:       v.setOnly,
 	}, nil
 }
 
@@ -180,6 +192,7 @@ type bundleVerification struct {
 	leaf           *x509.Certificate
 	times          []time.Time
 	rsaNonSHA256   bool
+	setOnly        bool // the only verified time is a signed entry timestamp
 	fields         CertificateFields
 }
 
@@ -213,6 +226,7 @@ func (v *bundleVerification) checkTimes() error {
 	times := ev.times
 	if v.integratedTime {
 		if t, ok := signedEntryTime(v.bundle, v.root); ok {
+			v.setOnly = len(times) == 0
 			times = append(times, t)
 		}
 	}

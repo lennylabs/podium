@@ -33,7 +33,7 @@ func TestAuditRetention_ReanchorsNewHeadAfterDrop(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GenerateKey: %v", err)
 	}
-	signer := sign.RegistryManagedKey{PrivateKey: priv, PublicKey: pub}
+	signer := sign.RegistryManagedKey{PrivateKey: sign.PrivateKey(priv), PublicKey: sign.PublicKey(pub)}
 
 	ctx := context.Background()
 	now := time.Now().UTC()

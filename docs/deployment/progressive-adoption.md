@@ -101,7 +101,7 @@ Under `always`, loading an unsigned artifact through the MCP server fails with `
 - A filesystem-source sync runs no delivery check.
 - An SDK client with no verification key configured defaults to `never`.
 
-The registry signs at ingest with its registry-managed key. That key is one Ed25519 keypair per registry deployment at `PODIUM_SIGN_KEY_PATH`, shared by every process serving the store and across every tenant it serves.
+The registry signs at ingest with its registry-managed key. That key is one keypair per registry deployment at `PODIUM_SIGN_KEY_PATH`, an ML-DSA-87 key when the registry generates it, shared by every process serving the store and across every tenant it serves.
 
 ### Rows stored unsigned
 
@@ -175,7 +175,7 @@ Give each of these a planned rollout: read the relevant spec section, run a cont
 
 ### Audit chain anchoring
 
-The registry periodically signs the chain head with a dedicated anchor key (`PODIUM_AUDIT_SIGNING_KEY_PATH`) and appends an `audit.anchored` event. An auditor verifies the anchor with the key's public half. [Audit and observability → Hash chain](operations/observability#hash-chain) lists the settings.
+The registry periodically signs the chain head with a dedicated anchor key (`PODIUM_AUDIT_SIGNING_KEY_PATH`) and appends an `audit.anchored` event. An auditor verifies the anchor with the key's public half, as [Verify an anchor with OpenSSL](operations/observability#verify-an-anchor-with-openssl) describes. [Audit and observability → Hash chain](operations/observability#hash-chain) lists the settings.
 
 - Anchoring runs only when `PODIUM_AUDIT_LOG_PATH` lists a file destination. A registry whose list names no file destination, such as one that ships its stream only to `stdout` or to an HTTP or OTLP receiver, logs that anchoring is disabled. The receiving system then checks the shipped stream as [Audit events](../reference/audit-events#receiver-checks) describes.
 - The signature covers the chain-head digest alone, and the operator holds the anchor key. The evidence therefore stays within the operator's trust domain and does not establish when an anchor was made.

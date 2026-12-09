@@ -70,7 +70,7 @@ func admEnvKey(t *testing.T) sign.RegistryManagedKey {
 	if err != nil {
 		t.Fatalf("GenerateKey: %v", err)
 	}
-	return sign.RegistryManagedKey{PrivateKey: priv}
+	return sign.RegistryManagedKey{PrivateKey: sign.PrivateKey(priv)}
 }
 
 func newAdmEnv(t *testing.T, signing bool) *admEnv {
@@ -309,7 +309,7 @@ func admIngested(t *testing.T, e *admEnv) store.ManifestRecord {
 		},
 		Linter:      lint.NewIngestLinter(true),
 		ResourcePut: e.objects.Put,
-		Signer:      e.key.Sign,
+		Signer:      e.key.SignStored,
 	}); err != nil {
 		t.Fatalf("Ingest: %v", err)
 	}

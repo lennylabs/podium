@@ -257,7 +257,7 @@ func (s *SQLite) runLayerKeysPart(ctx context.Context, allowChanges bool) (KeyPa
 	if err != nil || !claimed {
 		return part, false, err
 	}
-	if err := recordFloor(ctx, ex, `?`); err != nil {
+	if err := recordFloor(ctx, ex, `?`, s.newAtOpen); err != nil {
 		return part, false, err
 	}
 	if part.Changes, err = sqliteLayerKeysChanges(ctx, ex); err != nil {

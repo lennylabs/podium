@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -63,7 +64,7 @@ func (c *copyStub) answer(t *testing.T, r *http.Request) (loadArtifactResponse, 
 	if r.URL.Query().Get("layer") == "" && len(c.overrides) > 0 {
 		members["overrides"] = c.overrides
 	}
-	if !c.legacy && r.Header.Get(deliveryRecordHeader) == "3" {
+	if !c.legacy && r.Header.Get(deliveryRecordHeader) == version.DeliveryRecordHeaderValue() {
 		rec.RecordVersion, rec.Layer = version.DeliveryRecordV3, layer
 		rec.ContentDigest = stubContentDigest(rec)
 		if c.forceLayer != "" {
@@ -72,7 +73,10 @@ func (c *copyStub) answer(t *testing.T, r *http.Request) (loadArtifactResponse, 
 		rec = sealDelivery(rec)
 		members["delivery_record"] = 3
 	} else {
+		// A registry before 0.8.0 serves a version 2 record, which carries
+		// no delivery_record member.
 		rec = sealDelivery(rec)
+		members["delivery_record"] = nil
 	}
 	return rec, servedJSON(t, rec, members), true
 }
@@ -169,8 +173,8 @@ func TestLoadArtifact_LayerArgument(t *testing.T) {
 		t.Errorf("layer parameter = %q, want team-finance", got)
 	}
 	for _, r := range reqs {
-		if r.Header.Get(deliveryRecordHeader) != "3" {
-			t.Errorf("%s %s did not ask for a version 3 record", r.Method, r.URL)
+		if r.Header.Get(deliveryRecordHeader) != version.DeliveryRecordHeaderValue() {
+			t.Errorf("%s %s did not name the highest record version this build implements", r.Method, r.URL)
 		}
 		if r.URL.Query().Get("layer") == "" && r.URL.Query().Has("layer") {
 			t.Errorf("%s sent an empty layer parameter", r.URL)
@@ -329,24 +333,17 @@ func TestLoadArtifact_NonStringLayerRefused(t *testing.T) {
 	}
 }
 
-// Spec: §4.7.10 (Record version negotiation, Layer verification setting),
-// §4.7.11 (Request binding) — against a registry before 0.8.0, a bare load
-// accepts the version 2 record under the default setting and refuses it when
-// the setting is true; a load that names a layer refuses it under either
-// setting. The refusal carries served 2 and required 3. A version 3 record
-// of another layer than the one named is refused with the constraint layer.
+// Spec: §4.7.10 (Record version negotiation, Verification procedure step
+// 2), §4.7.11 (Request binding) — against a registry before 0.8.0, a bare
+// load and a load that names a layer refuse the version 2 record with served
+// 2 and required 3. A version 3 record of another layer than the one named
+// is refused with the constraint layer.
 // Matrix: §6.10 (materialize.request_mismatch)
 func TestLoadArtifact_Version2AndLayerRefusals(t *testing.T) {
 	t.Parallel()
-	stub := twoCopies()
-	stub.legacy = true
-	s := newCopyBridge(t, stub, "")
-	wantServed(t, s.loadArtifact(loadArgs("team/x", "")), "body of alice-personal\n")
+	s := newCopyBridge(t, twoCopiesLegacy(), "")
+	wantVersion2Refusal(t, s.loadArtifact(loadArgs("team/x", "")))
 	wantVersion2Refusal(t, s.loadArtifact(map[string]any{"id": "team/x", "layer": "team-finance"}))
-
-	strict := newCopyBridge(t, twoCopiesLegacy(), "")
-	strict.cfg.requireLayerVerification = true
-	wantVersion2Refusal(t, strict.loadArtifact(loadArgs("team/x", "")))
 
 	moved := twoCopies()
 	moved.forceLayer = "alice-personal"
@@ -361,14 +358,15 @@ func twoCopiesLegacy() *copyStub {
 	return c
 }
 
-// wantVersion2Refusal fails unless out refuses a version 2 record with the
-// delivery_record constraint and its details.
+// wantVersion2Refusal fails unless out refuses a version 2 record of team/x
+// with the delivery_record constraint and its details, which name the
+// requested artifact as every other binding refusal does.
 func wantVersion2Refusal(t *testing.T, out any) {
 	t.Helper()
 	wantRefusal(t, out, "materialize.request_mismatch", "delivery_record")
 	d, _ := envelope(t, out)["details"].(map[string]any)
-	if d["served"] != 2 || d["required"] != 3 {
-		t.Errorf("details = %v, want served 2 and required 3", d)
+	if d["served"] != 2 || d["required"] != 3 || d["artifact_id"] != "team/x" {
+		t.Errorf("details = %v, want served 2, required 3, and artifact_id team/x", d)
 	}
 	if msg, _ := envelope(t, out)["message"].(string); !strings.Contains(msg, "before 0.8.0") || !strings.Contains(msg, "removed the request header") {
 		t.Errorf("message %q does not name both causes of a version 2 record", msg)
@@ -416,8 +414,8 @@ func TestCache_DeliveryDirectoryPerCopy(t *testing.T) {
 
 // Spec: §6.5 (Revision marks) — a mark is kept per layer, so after the
 // serving layer moves to a lower layer's older copy the version 3 answer is
-// accepted; a version 2 answer attests no layer and is compared with the
-// greatest mark of every layer, so an older version 2 record is refused.
+// accepted; a later version 2 answer is refused before the mark check and
+// advances no mark.
 func TestRevisionMarks_PerLayer(t *testing.T) {
 	t.Parallel()
 	stub := twoCopies()
@@ -432,28 +430,12 @@ func TestRevisionMarks_PerLayer(t *testing.T) {
 	}
 	stub.set(func(c *copyStub) {
 		c.legacy = true
-		c.copies["team-finance"] = layerCopy("team-finance", "1.2.0", 200)
+		c.copies["team-finance"] = layerCopy("team-finance", "1.4.0", 400)
 	})
-	wantStale(t, s.loadArtifact(loadArgs("team/x", "")), 300)
-	stub.set(func(c *copyStub) { c.copies["team-finance"] = layerCopy("team-finance", "1.4.0", 400) })
-	wantServed(t, s.loadArtifact(loadArgs("team/x", "")), "body of team-finance\n")
-	if got, ok := s.resolutions.Reference(s.markKey("", revmark.ReservedLayer, "team/x"), noSession); !ok || got != 400 {
-		t.Errorf("reserved mark = %d, %v; want 400", got, ok)
+	wantVersion2Refusal(t, s.loadArtifact(loadArgs("team/x", "")))
+	if got, ok := s.resolutions.Reference(s.markKey("", "team-finance", "team/x"), noSession); !ok || got != 100 {
+		t.Errorf("mark of team-finance after a version 2 answer = %d, %v; want 100", got, ok)
 	}
-}
-
-// Spec: §6.5 (Revision marks) — within a session, a version 2 answer is
-// compared with the greatest session reference of every layer.
-func TestRevisionMarks_Version2SessionAcrossLayers(t *testing.T) {
-	t.Parallel()
-	stub := twoCopies()
-	s := newCopyBridge(t, stub, "")
-	wantServed(t, s.loadArtifact(loadArgs("team/x", "S")), "body of alice-personal\n")
-	stub.set(func(c *copyStub) {
-		c.legacy = true
-		c.copies["alice-personal"] = layerCopy("alice-personal", "1.3.0", 250)
-	})
-	wantStale(t, s.loadArtifact(loadArgs("team/x", "S")), 300)
 }
 
 // Spec: §6.5 (Revision marks) — the server logs a line when the serving
@@ -549,8 +531,35 @@ func TestRevisionMarks_CapAcrossScopesAndLayers(t *testing.T) {
 	if got, ok := r.Reference(key(revmark.MaxMarksPerArtifact), ""); !ok || got != uint64(100+revmark.MaxMarksPerArtifact) {
 		t.Errorf("newest mark = %d, %v", got, ok)
 	}
-	if _, ok := r.ReferenceAnyLayer(revmark.Key{Registry: "https://r", ArtifactID: "team/x", Scope: "a-a"}, ""); !ok {
-		t.Error("ReferenceAnyLayer found no mark of the scope")
+}
+
+// Spec: §6.5 (Revision marks) — a mark that a release before 0.9.0 recorded
+// for a version 2 answer under the reserved layer component does not count
+// toward the 64-mark cap, and podium cache reset-revisions deletes it with
+// the other marks of the artifact. No load reads it: every record frames a
+// layer, whose reference is never the reserved component.
+func TestRevisionMarks_ReservedLayerMarkIsNotRead(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	r := newResolutionCache(dir)
+	now := time.Now()
+	reserved := revmark.Key{Registry: "https://r", ArtifactID: "team/x", Scope: "a-a", Layer: revmark.ReservedLayer}
+	if err := r.db.Update(func(tx *bolt.Tx) error {
+		return tx.Bucket(revmark.Bucket()).Put(reserved.Encode(), []byte("900 0"))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < revmark.MaxMarksPerArtifact; i++ {
+		k := revmark.Key{Registry: "https://r", ArtifactID: "team/x", Scope: "a-" + string(rune('a'+i%8)), Layer: "layer-" + string(rune('a'+i/8))}
+		r.PutLatestAdvancingIn("", k, "", "team/x", "1.0.0", "sha256:x", uint64(100+i), now.Add(time.Duration(i)*time.Minute))
+	}
+	first := revmark.Key{Registry: "https://r", ArtifactID: "team/x", Scope: "a-a", Layer: "layer-a"}
+	if _, ok := r.Reference(first, ""); !ok {
+		t.Error("the reserved-layer mark counted toward the cap and evicted a mark")
+	}
+	_ = r.Close()
+	if n, _, err := revmark.Reset(context.Background(), dir, []string{"team/x"}); err != nil || n != revmark.MaxMarksPerArtifact+1 {
+		t.Errorf("Reset = %d, %v; want every mark of the artifact, the reserved one included", n, err)
 	}
 }
 
@@ -656,61 +665,23 @@ func TestLoadDomain_OverlayRecordShadowsNotable(t *testing.T) {
 	}
 }
 
-// Spec: §6.2, §4.7.10 (Layer verification setting) — the flag and the
-// configuration file take precedence over PODIUM_REQUIRE_LAYER_VERIFICATION,
-// which takes precedence over defaults.require_layer_verification; an empty
-// value counts as unset; any other value refuses startup.
-func TestLoadConfig_RequireLayerVerification(t *testing.T) {
-	for _, c := range []struct {
-		name, env, file, syncYAML string
-		want                      bool
-		refused                   bool
-	}{
-		{name: "default", want: false},
-		{name: "env", env: "true", want: true},
-		{name: "sync.yaml", syncYAML: "true", want: true},
-		{name: "env beats sync.yaml", env: "false", syncYAML: "true", want: false},
-		{name: "config file beats env", file: "true", env: "false", want: true},
-		{name: "empty config file value is unset", file: `""`, env: "true", want: true},
-		{name: "invalid env", env: "1", refused: true},
-		{name: "invalid config file", file: "maybe", refused: true},
-		{name: "invalid sync.yaml", syncYAML: "on", refused: true},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			hermetic(t)
-			t.Setenv("PODIUM_REGISTRY", "http://127.0.0.1:1")
-			t.Setenv("PODIUM_REQUIRE_LAYER_VERIFICATION", c.env)
-			if c.file != "" {
-				cfgPath := filepath.Join(t.TempDir(), "podium-mcp.yaml")
-				writeSyncFile(t, cfgPath, "require-layer-verification: "+c.file+"\n")
-				t.Setenv("PODIUM_CONFIG", cfgPath)
-			}
-			if c.syncYAML != "" {
-				writeSyncFile(t, filepath.Join(os.Getenv("HOME"), ".podium", "sync.yaml"), "defaults:\n  require_layer_verification: "+c.syncYAML+"\n")
-			}
-			cfg, err := loadConfig(testPaths(t))
-			if c.refused {
-				if err == nil || !strings.Contains(err.Error(), "layer verification setting must be true | false") {
-					t.Fatalf("err = %v, want a refusal of the setting", err)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("loadConfig: %v", err)
-			}
-			if cfg.requireLayerVerification != c.want {
-				t.Errorf("requireLayerVerification = %v, want %v", cfg.requireLayerVerification, c.want)
-			}
-		})
+// Spec: §6.2, §4.7.10 — the MCP server reads no layer verification setting:
+// PODIUM_REQUIRE_LAYER_VERIFICATION, the --require-layer-verification flag,
+// and its configuration-file key are ignored, and a version 2 record is
+// refused whatever they hold.
+func TestLoadConfig_IgnoresTheRemovedLayerVerificationSetting(t *testing.T) {
+	hermetic(t)
+	t.Setenv("PODIUM_REGISTRY", "http://127.0.0.1:1")
+	t.Setenv("PODIUM_REQUIRE_LAYER_VERIFICATION", "maybe")
+	cfgPath := filepath.Join(t.TempDir(), "podium-mcp.yaml")
+	writeSyncFile(t, cfgPath, "require-layer-verification: maybe\n")
+	t.Setenv("PODIUM_CONFIG", cfgPath)
+	if _, err := loadConfig(testPaths(t)); err != nil {
+		t.Fatalf("loadConfig: %v", err)
 	}
-	c := &config{requireLayerVerificationValue: "true"}
-	applyConfigKV(c, "require-layer-verification", "")
-	if c.requireLayerVerificationValue != "true" {
-		t.Error("an empty flag value cleared the setting")
-	}
-	applyConfigKV(c, "require-layer-verification", "false")
-	if c.requireLayerVerificationValue != "false" {
-		t.Error("the flag did not set the setting")
+	c := &config{}
+	if err := applyFlagsAndConfig(c, []string{"--require-layer-verification", "--registry", "http://r"}); err != nil || c.registry != "http://r" {
+		t.Errorf("flags = %+v, %v; want the flag ignored and the next one applied", c, err)
 	}
 }
 
@@ -753,22 +724,12 @@ func TestQualifiedRevalidation(t *testing.T) {
 	}
 }
 
-// Spec: §6.5 (Revision marks) — with the index DB unavailable, the marks are
-// held in memory and a version 2 answer is still compared with the greatest
-// mark of every layer; the move log works on a cache built directly.
-func TestRevisionMarks_InMemoryAnyLayer(t *testing.T) {
+// Spec: §6.5 (Revision marks) — the move log works on a cache built
+// directly, and a nil cache reports no move.
+func TestRevisionMarks_NoteServingLayer(t *testing.T) {
 	t.Parallel()
-	r := newResolutionCache("")
 	now := time.Now()
 	k := revmark.Key{Registry: "https://r", ArtifactID: "team/x", Scope: "a-x"}
-	for i, layer := range []string{"alice-personal", "team-finance"} {
-		lk := k
-		lk.Layer = layer
-		r.PutLatestAdvancing(lk, "", "team/x", "1.0.0", "sha256:x", uint64(300-200*i), now)
-	}
-	if got, ok := r.ReferenceAnyLayer(k, ""); !ok || got != 300 {
-		t.Errorf("ReferenceAnyLayer = %d, %v; want 300", got, ok)
-	}
 	var zero resolutionCache
 	if _, changed := zero.noteServingLayer(k, "a"); changed {
 		t.Error("a first answer was reported as a move")
@@ -777,9 +738,6 @@ func TestRevisionMarks_InMemoryAnyLayer(t *testing.T) {
 		t.Errorf("move = %q, %v", prev, changed)
 	}
 	var nilCache *resolutionCache
-	if _, ok := nilCache.ReferenceAnyLayer(k, ""); ok {
-		t.Error("a nil cache held a reference")
-	}
 	if _, changed := nilCache.noteServingLayer(k, "a"); changed {
 		t.Error("a nil cache reported a move")
 	}
@@ -805,7 +763,10 @@ func TestCache_CopyEntriesThatDoNotRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	ddir := deliveryDir(s.cfg.cacheDir, rec)
-	for file, body := range map[string]string{"record_version": "4"} {
+	// Spec: §6.5 (Content cache) — a version 2 record, which a release
+	// before 0.9.0 cached, is a miss, as is a version the build does not
+	// cache.
+	for file, body := range map[string]string{"record_version": "2"} {
 		orig, _ := os.ReadFile(filepath.Join(ddir, file))
 		if err := os.WriteFile(filepath.Join(ddir, file), []byte(body), 0o644); err != nil {
 			t.Fatal(err)
@@ -814,35 +775,6 @@ func TestCache_CopyEntriesThatDoNotRead(t *testing.T) {
 			t.Errorf("a %s file of %q read", file, body)
 		}
 		_ = os.WriteFile(filepath.Join(ddir, file), orig, 0o644)
-	}
-}
-
-// Spec: §6.2 (PODIUM_REQUIRE_LAYER_VERIFICATION), §4.7.10 (Layer
-// verification setting) — a bare --require-layer-verification switch turns
-// the setting on, alone or followed by another flag, and an explicit value
-// keeps its meaning.
-func TestParseFlags_BareRequireLayerVerification(t *testing.T) {
-	for _, c := range []struct {
-		args []string
-		want string
-	}{
-		{[]string{"--require-layer-verification"}, "true"},
-		{[]string{"--require-layer-verification", "--registry", "http://r"}, "true"},
-		{[]string{"-require-layer-verification"}, "true"},
-		{[]string{"--require-layer-verification=false"}, "false"},
-		{[]string{"--require-layer-verification", "false"}, "false"},
-		{[]string{"--registry", "http://r"}, ""},
-	} {
-		c2 := &config{}
-		if err := applyFlagsAndConfig(c2, c.args); err != nil {
-			t.Fatalf("%v: %v", c.args, err)
-		}
-		if c2.requireLayerVerificationValue != c.want {
-			t.Errorf("%v: value = %q, want %q", c.args, c2.requireLayerVerificationValue, c.want)
-		}
-	}
-	if out, _ := parseFlags([]string{"--metrics-addr"}); len(out) != 0 {
-		t.Errorf("a bare flag that is not a switch set %v", out)
 	}
 }
 

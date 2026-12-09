@@ -165,7 +165,7 @@ func (a *AttestationCycle) artifactStep(bundles []*snapshotBundle, kept []filesy
 		name, _ := rec.SubjectName()
 		out := AttestationOutcome{Outcome: OutcomeVerified}
 		for r, req := range a.layer.TrustRequirements {
-			if req.Optional || coveredBy(bundles, r, name, rec.PackageDigest) {
+			if req.Optional || coveredBy(bundles, r, name, rec.PackageDigest, rec.PackageDigest2) {
 				continue
 			}
 			f := artifactFailure(bundles, r, rec.ID, name)

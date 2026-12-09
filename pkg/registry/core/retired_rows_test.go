@@ -413,7 +413,7 @@ func rtHTTP(t *testing.T, method, url, ifNoneMatch string, body []byte) (int, st
 // rtETag is the entity tag a version 2 load_artifact response that serves rec
 // carries (§7.2): the fixtures carry no attestation member.
 func rtETag(rec store.ManifestRecord) string {
-	return testharness.EntityTag(rec.ContentHash, rec.Layer, version.FormatArtifactRevision(rec.IngestedAt), version.DeliveryRecordV2)
+	return testharness.EntityTag(rec.ContentHash, rec.Layer, version.FormatArtifactRevision(rec.IngestedAt), version.DeliveryRecordV3)
 }
 
 // rtServer serves a registry over every fixture, retired by cause, through

@@ -37,7 +37,12 @@ func signCmd(args []string) int {
 		return parseExit(err)
 	}
 
-	hash := *contentHash
+	hash, digest := *contentHash, ""
+	// Spec: §4.7.9, §13.12 (Evaluation) — under cnsa2 the key and the value
+	// are evaluated before the command signs or sends a request.
+	if code := signProfileCheck(os.Stderr, *providerName, *contentHash, keyForSign); code != 0 {
+		return code
+	}
 	if artifact != "" {
 		if *contentHash != "" {
 			fmt.Fprintln(os.Stderr, "error: pass either <artifact> or --content-hash, not both")
@@ -51,7 +56,7 @@ func signCmd(args []string) int {
 		if code != 0 {
 			return code
 		}
-		hash = served.ContentHash
+		hash, digest = served.ContentHash, served.ContentDigest
 	}
 	if hash == "" {
 		fmt.Fprintln(os.Stderr, "error: provide <artifact> or --content-hash sha256:<hex>")
@@ -63,7 +68,7 @@ func signCmd(args []string) int {
 		fmt.Fprintf(os.Stderr, "error: %v\n", err)
 		return 1
 	}
-	envelope, err := provider.Sign(context.Background(), hash)
+	envelope, err := signArtifact(context.Background(), provider, artifact != "", hash, digest)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "sign failed: %v\n", err)
 		return 1
@@ -98,6 +103,15 @@ func verifyCmd(args []string) int {
 
 	hash := *contentHash
 	sig := *signature
+	// Spec: §4.7.9, §13.12 (Evaluation) — under cnsa2 the key set and the
+	// value are evaluated before the command verifies or sends a request.
+	uses := []keyUse{keyForVerify}
+	if artifact != "" {
+		uses = []keyUse{keyForDelivery}
+	}
+	if code := signProfileCheck(os.Stderr, *providerName, *contentHash, uses...); code != 0 {
+		return code
+	}
 	if artifact != "" {
 		if *contentHash != "" {
 			fmt.Fprintln(os.Stderr, "error: pass either <artifact> or --content-hash, not both")
@@ -115,20 +129,11 @@ func verifyCmd(args []string) int {
 			fmt.Fprintf(os.Stderr, "error: %v\n", err)
 			return 2
 		}
-		// Spec: §4.7.10 (Layer verification setting) — resolved from the
-		// variable and defaults.require_layer_verification as podium sync
-		// resolves it; an invalid value exits 2 before the request.
-		requireV3, err := newSyncLayerVerification(workingDir())()
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "error: %v\n", err)
-			return 2
-		}
 		request, err := verifyRequest(artifact)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "verify failed: %v\n", err)
 			return 1
 		}
-		request.RequireLayerVerification = requireV3
 		body, code := resolveCopy(*registry, request.ID, request.Layer)
 		if code != 0 {
 			return code
@@ -149,14 +154,68 @@ func verifyCmd(args []string) int {
 		fmt.Fprintf(os.Stderr, "verify failed: %v\n", err)
 		return 1
 	}
+	if ed25519OverSHA384(context.Background(), provider, hash, sig) {
+		fmt.Fprintln(os.Stderr, "warning: an Ed25519 key verified this signature over a sha384: value; such a signature cannot be told apart from a version 3 delivery signature over the same bytes")
+	}
 	fmt.Fprintln(os.Stderr, "verify ok")
 	return 0
 }
 
+// errEd25519SHA384 refuses the --content-hash form of podium sign over a
+// sha384: value under an Ed25519 key.
+var errEd25519SHA384 = errors.New("an Ed25519 key does not sign a sha384: value, because the signature cannot be told apart from a version 3 delivery signature over the same bytes; pass a sha256: value, or rotate the registry key to ML-DSA-87 (podium admin signing-key rotate --algorithm ml-dsa-87)")
+
+// isSHA384Value reports whether a --content-hash value carries the sha384:
+// tag; the signer and verifier check the rest of its form.
+func isSHA384Value(value string) bool {
+	return strings.HasPrefix(value, "sha384:")
+}
+
+// ed25519OverSHA384 reports whether an Ed25519 key of a registry-managed
+// verifier verifies signature over a sha384: value, which an earlier release
+// signed and which podium verify still accepts with a warning.
+//
+// Spec: §4.7.9.
+func ed25519OverSHA384(ctx context.Context, provider sign.Provider, value, signature string) bool {
+	key, ok := provider.(sign.RegistryManagedKey)
+	if !ok || !isSHA384Value(value) {
+		return false
+	}
+	return key.OnlyAlgorithm(sign.AlgorithmEd25519).Verify(ctx, value, signature) == nil
+}
+
+// signArtifact signs for podium sign. The <artifact> form under the
+// registry-managed provider signs the message a stored-row signature of the
+// key covers, the content hash under Ed25519 and the served record's content
+// digest under ML-DSA-87, and the --content-hash form, like every other
+// provider, signs the value it is given, apart from a sha384: value under an
+// Ed25519 key, which it refuses.
+//
+// Spec: §4.7.9.
+func signArtifact(ctx context.Context, provider sign.Provider, artifactForm bool, hash, digest string) (string, error) {
+	key, ok := provider.(sign.RegistryManagedKey)
+	if ok && artifactForm {
+		if key.SigningAlgorithm() == sign.AlgorithmMLDSA87 && digest == "" {
+			return "", errors.New("the registry served no content digest for the artifact, such as for a version 2 delivery record, and an ML-DSA-87 key signs the content digest")
+		}
+		return key.SignStored(ctx, hash, digest)
+	}
+	// An Ed25519 signature over the 48 bytes of a sha384: value would also be
+	// a valid version 3 delivery signature over those bytes. The refusal sits
+	// here rather than in the signer, which keeps signing delivery hashes.
+	if ok && key.SigningAlgorithm() == sign.AlgorithmEd25519 && isSHA384Value(hash) {
+		return "", errEd25519SHA384
+	}
+	return provider.Sign(ctx, hash)
+}
+
 // servedAttestation is the integrity material `podium sign <artifact>` reads
-// from a load_artifact response: the §4.7.6 content hash it signs.
+// from a load_artifact response: the §4.7.6 content hash, and the §4.7.10
+// content digest that a version 3 or version 4 record carries, one of which
+// it signs.
 type servedAttestation struct {
-	ContentHash string `json:"content_hash"`
+	ContentHash   string `json:"content_hash"`
+	ContentDigest string `json:"content_digest"`
 }
 
 // resolveArtifactSignature fetches an artifact's content hash via the
@@ -246,8 +305,13 @@ type keyUse int
 const (
 	// keyForSign resolves the private half, for podium sign.
 	keyForSign keyUse = iota
-	// keyForVerify resolves the verification key set, for podium verify.
+	// keyForVerify resolves the verification key set to check an envelope
+	// over a content hash, for podium verify.
 	keyForVerify
+	// keyForDelivery resolves the verification key set to check a §4.7.10
+	// delivery signature, for podium verify <artifact>. It differs from
+	// keyForVerify only in the ML-DSA-87 context the verifier applies.
+	keyForDelivery
 )
 
 // loadSignatureProvider builds the named provider. The noop arm ignores use.
@@ -272,10 +336,13 @@ func loadSignatureProvider(name string, use keyUse) (sign.Provider, error) {
 	case "sigstore-keyless":
 		return sigstoreKeylessProvider(use)
 	case "registry-managed":
-		if use == keyForSign {
+		switch use {
+		case keyForSign:
 			return registryManagedSigner()
+		case keyForDelivery:
+			return registryManagedVerifier(sign.ContextDelivery)
 		}
-		return registryManagedVerifier()
+		return registryManagedVerifier(sign.ContextArtifact)
 	}
 	return nil, fmt.Errorf("unknown signature provider: %s", name)
 }
@@ -360,23 +427,24 @@ func registryManagedSigner() (sign.Provider, error) {
 	if err == nil {
 		var kf sign.KeyFile
 		if kf, err = sign.ReadKeyFile(path); err == nil {
-			if kf.Private != nil {
-				return sign.RegistryManagedKey{PrivateKey: kf.Private}, nil
+			var priv sign.PrivateKey
+			if priv, err = sign.SigningKey(kf, path); err == nil {
+				return sign.RegistryManagedKey{PrivateKey: priv, Context: sign.ContextArtifact}, nil
 			}
-			err = fmt.Errorf("key file %s carries no \"private:\" line", path)
 		}
 	}
 	return nil, fmt.Errorf("config.signature_provider_unavailable: the registry key file (PODIUM_SIGN_KEY_PATH) yields no private key to sign with: %w", err)
 }
 
 // registryManagedVerifier resolves the verification key set in the §4.7.9
-// order through sign.VerificationKeys, the resolver podium-mcp also uses.
+// order through sign.VerificationKeys, the resolver podium-mcp also uses, and
+// verifies under purpose, the ML-DSA-87 context of the signature it checks.
 //
 // Spec: §4.7.9, §6.2.
-func registryManagedVerifier() (sign.Provider, error) {
+func registryManagedVerifier(purpose string) (sign.Provider, error) {
 	keys, err := sign.VerificationKeys(os.Getenv("PODIUM_SIGNATURE_VERIFY_KEY"), os.Getenv("PODIUM_SIGN_KEY_PATH"))
 	if err != nil {
 		return nil, fmt.Errorf("config.signature_provider_unavailable: %w", err)
 	}
-	return sign.RegistryManagedKey{Trusted: keys}, nil
+	return sign.RegistryManagedKey{Trusted: keys, Context: purpose}, nil
 }

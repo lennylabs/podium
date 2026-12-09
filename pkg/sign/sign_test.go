@@ -20,7 +20,7 @@ func newTestKey(t *testing.T) RegistryManagedKey {
 	if err != nil {
 		t.Fatalf("GenerateKey: %v", err)
 	}
-	return RegistryManagedKey{PrivateKey: priv, PublicKey: pub}
+	return RegistryManagedKey{PrivateKey: PrivateKey(priv), PublicKey: PublicKey(pub)}
 }
 
 // Spec: §4.7.9 — the noop provider refuses the placeholder its own Sign

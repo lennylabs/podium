@@ -11,6 +11,7 @@ import (
 	"github.com/lennylabs/podium/pkg/registry/ingest"
 	"github.com/lennylabs/podium/pkg/sign"
 	"github.com/lennylabs/podium/pkg/store"
+	"github.com/lennylabs/podium/pkg/version"
 )
 
 // Spec: §4.7.9 — when ingest is configured with a Signer, the
@@ -25,7 +26,7 @@ func TestIngest_AttachesSignatureWhenSignerConfigured(t *testing.T) {
 	signer := sign.Noop{}
 	res, err := ingest.Ingest(context.Background(), st, ingest.Request{
 		TenantID: "t", LayerID: "L",
-		Signer: signer.Sign,
+		Signer: func(ctx context.Context, contentHash, _ string) (string, error) { return signer.Sign(ctx, contentHash) },
 		Files: fstest.MapFS{
 			"x/ARTIFACT.md": &fstest.MapFile{
 				Data: []byte("---\ntype: agent\nversion: 1.0.0\ndescription: x\nsensitivity: medium\n---\n\nbody\n"),
@@ -63,7 +64,7 @@ func TestIngest_SignFailureRejectsArtifact(t *testing.T) {
 	// The signer fails its first call alone, so exactly one artifact of the
 	// batch is refused whatever order ingest walks the files in.
 	var calls atomic.Int32
-	failFirst := func(_ context.Context, hash string) (string, error) {
+	failFirst := func(_ context.Context, hash, _ string) (string, error) {
 		if calls.Add(1) == 1 {
 			return "", errors.New("provider offline")
 		}
@@ -128,5 +129,50 @@ func TestIngest_NoSignerProducesEmptySignature(t *testing.T) {
 	stored, _ := st.GetManifest(context.Background(), "t", "L", "x", "1.0.0")
 	if stored.Signature != "" {
 		t.Errorf("Signature = %q, want empty (no signer wired)", stored.Signature)
+	}
+}
+
+// Spec: §4.7.9, §13.4 — an ML-DSA-87 registry key signs a freshly ingested
+// row over its content digest under the artifact context, and an Ed25519 key
+// over its content hash; stored-row admission's check verifies each.
+func TestIngest_SignatureFollowsTheKey(t *testing.T) {
+	t.Parallel()
+	for _, alg := range []sign.Algorithm{sign.AlgorithmEd25519, sign.AlgorithmMLDSA87} {
+		priv, err := sign.GenerateKey(alg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		key := sign.RegistryManagedKey{PrivateKey: priv, Context: sign.ContextArtifact}
+		st := store.NewMemory()
+		if err := st.CreateTenant(context.Background(), store.Tenant{ID: "t"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ingest.Ingest(context.Background(), st, ingest.Request{
+			TenantID: "t", LayerID: "L", Signer: key.SignStored,
+			Files: fstest.MapFS{"x/ARTIFACT.md": &fstest.MapFile{
+				Data: []byte("---\ntype: agent\nversion: 1.0.0\ndescription: x\nsensitivity: medium\n---\n\nbody\n"),
+			}},
+		}); err != nil {
+			t.Fatalf("%s Ingest: %v", alg, err)
+		}
+		rec, err := st.GetManifest(context.Background(), "t", "L", "x", "1.0.0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		hash, digest := version.CanonicalDigests(rec.Frontmatter, rec.SkillRaw, nil)
+		if hash != rec.ContentHash {
+			t.Fatalf("%s: recomputed content hash %s, stored %s", alg, hash, rec.ContentHash)
+		}
+		verifier := sign.RegistryManagedKey{Trusted: []sign.PublicKey{priv.Public()}, Context: sign.ContextArtifact}
+		if _, err := verifier.VerifiedStoredKeyID(context.Background(), hash, digest, rec.Signature); err != nil {
+			t.Errorf("%s: stored signature does not verify: %v", alg, err)
+		}
+		message := hash
+		if alg == sign.AlgorithmMLDSA87 {
+			message = digest
+		}
+		if err := verifier.Verify(context.Background(), message, rec.Signature); err != nil {
+			t.Errorf("%s: stored signature does not cover %s: %v", alg, message, err)
+		}
 	}
 }

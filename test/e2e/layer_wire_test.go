@@ -71,6 +71,8 @@ func lwE2EServer(t *testing.T) (base string, bob, carol string) {
 	if err := os.WriteFile(cfgPath, []byte(cfg), 0o644); err != nil {
 		t.Fatalf("write registry.yaml: %v", err)
 	}
+	// The case reads record versions 3 and 2, which an Ed25519 key serves.
+	writeEd25519StandaloneKey(t, home)
 	srv := startServerArgs(t, []string{
 		"HOME=" + home,
 		"PODIUM_CONFIG_FILE=" + cfgPath,
@@ -137,8 +139,10 @@ func TestLayerWire_E2E(t *testing.T) {
 		t.Errorf("version 3 load: delivery_record %s layer %q hash %s, want 3, restricted, and %s",
 			served.Members["delivery_record"], layerID, served.Hash, version.DeliveryHash(rec))
 	}
-	if get2.status != http.StatusOK || strings.Contains(string(get2.body), `"delivery_record"`) || get2.header.Get("ETag") == get3.header.Get("ETag") {
-		t.Errorf("version 2 load = %d with tag %s beside the version 3 tag %s, want 200 without delivery_record and another tag",
+	// Spec: §7.2 (Delivery record version) — a request that names no
+	// version receives the same version 3 record under the same tag.
+	if get2.status != http.StatusOK || !strings.Contains(string(get2.body), `"delivery_record"`) || get2.header.Get("ETag") != get3.header.Get("ETag") {
+		t.Errorf("load naming no version = %d with tag %s beside the tag %s, want 200 with delivery_record and the same tag",
 			get2.status, get2.header.Get("ETag"), get3.header.Get("ETag"))
 	}
 	for k, want := range map[string]string{

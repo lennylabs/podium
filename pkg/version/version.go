@@ -36,10 +36,14 @@ const (
 	PinMajor
 	PinContentHash
 	PinLatest
+	// PinContentDigest is a sha384: pin, which selects by the §4.7.10
+	// content digest.
+	PinContentDigest
 )
 
 // Pin is a parsed reference. Major / Minor / Patch are populated when
-// applicable; Hash is the sha256 hex content hash for PinContentHash. Auto
+// applicable; Hash is the hex digits of a content pin as written: 64 for a
+// PinContentHash and 96 for a PinContentDigest. Auto
 // marks the registry-assigned 0.0.0-auto.<N> form of a PinExact, and AutoN
 // carries its N.
 type Pin struct {
@@ -59,6 +63,7 @@ type Pin struct {
 //	"1.2.x"         -> PinMinor
 //	"1.x"           -> PinMajor
 //	"sha256:<hex>"  -> PinContentHash
+//	"sha384:<hex>"  -> PinContentDigest
 //	"0.0.0-auto.N"  -> PinExact (registry-assigned)
 //
 // The registry-assigned form is the only suffix accepted. Every other
@@ -73,20 +78,11 @@ func ParsePin(s string) (Pin, error) {
 	if n, ok := manifest.IsAutoVersion(s); ok {
 		return Pin{Kind: PinExact, Auto: true, AutoN: n}, nil
 	}
-	if strings.HasPrefix(s, "sha256:") {
-		hash := strings.TrimPrefix(s, "sha256:")
-		if len(hash) != 64 {
-			return Pin{}, fmt.Errorf("%w: sha256 must be 64 hex chars", ErrInvalidPin)
-		}
-		for i := 0; i < len(hash); i++ {
-			c := hash[i]
-			isHex := (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
-			if !isHex {
-				return Pin{}, fmt.Errorf("%w: sha256 must be hex; non-hex %q at offset %d",
-					ErrInvalidPin, c, i)
-			}
-		}
-		return Pin{Kind: PinContentHash, Hash: hash}, nil
+	if hash, ok := strings.CutPrefix(s, "sha256:"); ok {
+		return contentPin(PinContentHash, "sha256", hash, 64)
+	}
+	if hash, ok := strings.CutPrefix(s, "sha384:"); ok {
+		return contentPin(PinContentDigest, "sha384", hash, 96)
 	}
 	parts := strings.Split(s, ".")
 	switch len(parts) {
@@ -121,6 +117,33 @@ func ParsePin(s string) (Pin, error) {
 	return Pin{}, fmt.Errorf("%w: %q", ErrInvalidPin, s)
 }
 
+// contentPin parses the digits of a content pin of kind, which carry n
+// hexadecimal digits in either case.
+//
+// Spec: §4.2, §4.7.6
+func contentPin(kind PinKind, tag, hash string, n int) (Pin, error) {
+	if len(hash) != n {
+		return Pin{}, fmt.Errorf("%w: %s must be %d hex chars", ErrInvalidPin, tag, n)
+	}
+	for i := 0; i < len(hash); i++ {
+		c := hash[i]
+		isHex := (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+		if !isHex {
+			return Pin{}, fmt.Errorf("%w: %s must be hex; non-hex %q at offset %d",
+				ErrInvalidPin, tag, c, i)
+		}
+	}
+	return Pin{Kind: kind, Hash: hash}, nil
+}
+
+// ContentDigest returns the §4.7.10 content digest a sha384: pin selects:
+// "sha384:" followed by the pin's digits in lowercase.
+//
+// Spec: §4.7.6
+func (p Pin) ContentDigest() string {
+	return "sha384:" + strings.ToLower(p.Hash)
+}
+
 // ContentHash returns the stored content_hash form a content pin selects:
 // "sha256:" followed by the pin's digits in lowercase. ParsePin keeps the
 // digits as written, so a pin in uppercase compares with a stored hash only
@@ -138,14 +161,20 @@ func (p Pin) ContentHash() string {
 // Spec: §4.7.6
 func CanonicalPin(s string) string {
 	p, err := ParsePin(s)
-	if err != nil || p.Kind != PinContentHash {
+	switch {
+	case err != nil:
 		return s
+	case p.Kind == PinContentHash:
+		return p.ContentHash()
+	case p.Kind == PinContentDigest:
+		return p.ContentDigest()
 	}
-	return p.ContentHash()
+	return s
 }
 
 // StripPin returns the canonical ID portion of a §4.7.6 reference by
-// dropping a trailing @<semver>, @<semver>.x, or @sha256:<hash> pin. It cuts
+// dropping a trailing @<semver>, @<semver>.x, @sha256:<hash>, or
+// @sha384:<hash> pin. It cuts
 // at the first "@" because canonical-ID segments cannot contain "@"
 // (filesystem.ValidateCanonicalID), so the pin always begins there.
 //
@@ -440,19 +469,25 @@ func WriteFramed(w io.Writer, v []byte) {
 }
 
 // The §4.7.10 delivery record versions. A record of version 3 frames the
-// serving layer and the SHA-384 digests and is hashed with SHA-384, and a
-// record of version 2 frames neither and is hashed with SHA-256. A client
-// selects the version per request (§7.2 Delivery record version).
+// serving layer and the SHA-384 digests and is hashed with SHA-384. Version 4
+// holds the fields of version 3 and differs only in its tag and in the
+// envelope of its delivery signature, an ML-DSA-87 signature where version 3
+// carries an Ed25519 one. A client names the highest version it implements,
+// and the registry's signing key decides between 3 and 4 (§7.2 Delivery
+// record version). DeliveryRecordV2 names the version that a registry before
+// 0.9.0 serves to some requests and that every consumer refuses; it appears
+// only in the details of that refusal.
 const (
 	DeliveryRecordV2 = 2
 	DeliveryRecordV3 = 3
+	DeliveryRecordV4 = 4
 )
 
-// deliveryRecordTagV2 and deliveryRecordTagV3 are the framed leading values of
-// the §4.7.10 delivery streams of each record version.
+// deliveryRecordTagV3 and deliveryRecordTagV4 are the framed leading values
+// of the §4.7.10 delivery streams of each record version.
 const (
-	deliveryRecordTagV2 = "podium/delivery-record/2"
 	deliveryRecordTagV3 = "podium/delivery-record/3"
+	deliveryRecordTagV4 = "podium/delivery-record/4"
 )
 
 // DeliveryRecord is the §4.7.10 delivery record: the values one load response
@@ -461,15 +496,13 @@ const (
 // Frontmatter is the §4.3.4 synthesized document rather than the stored
 // zero-length ARTIFACT.md.
 type DeliveryRecord struct {
-	// RecordVersion is the record version the response carries:
-	// DeliveryRecordV3 frames Layer, ContentDigest, and ResourceDigests, and
-	// every other value, the zero value included, is a version 2 record,
-	// which frames none of them.
+	// RecordVersion is the record version the response carries.
+	// DeliveryRecordV4 hashes under the version 4 tag, and every other value,
+	// the zero value included, hashes as a version 3 record.
 	RecordVersion int
 	// ID is the canonical artifact ID the response carries.
 	ID string
-	// Layer is the ID of the serving layer, framed by a version 3 record only.
-	// A row that an earlier release stored with no layer frames a zero-length
+	// Layer is the ID of the serving layer. A row that an earlier release stored with no layer frames a zero-length
 	// value.
 	Layer string
 	// Version is the resolved semver the response carries.
@@ -504,79 +537,45 @@ type DeliveryRecord struct {
 	ResourceDigests map[string]string
 }
 
-// DeliveryHash returns the §4.7.10 delivery hash of rec. A version 2 record
-// is "sha256:<hex>", the SHA-256 digest over the framed tag
-// "podium/delivery-record/2", the framed ID, version, type, content hash,
-// sensitivity, and ingest time, the framed ARTIFACT.md document, manifest
-// body, and SKILL.md, and then each bundled resource's framed path and framed
-// content hash in ascending byte-wise path order. A version 3 record is
-// "sha384:<hex>", the SHA-384 digest over the framed tag
-// "podium/delivery-record/3", the framed ID, layer, version, type, content
-// hash, content digest, sensitivity, and ingest time, the same three
-// documents, and then each bundled resource's framed path, framed content
-// hash, and framed resource content digest in the same order. An absent
-// SKILL.md frames a zero-length value.
+// DeliveryHash returns the §4.7.10 delivery hash of rec: "sha384:<hex>", the
+// SHA-384 digest over the framed tag "podium/delivery-record/3", or
+// "podium/delivery-record/4" for a version 4 record, the framed ID, layer,
+// version, type, content hash, content digest, sensitivity, and ingest time,
+// the framed ARTIFACT.md document, manifest body, and SKILL.md, and then each
+// bundled resource's framed path, framed content hash, and framed resource
+// content digest in ascending byte-wise path order. An absent SKILL.md frames
+// a zero-length value. A path that only one of the two resource maps names
+// frames a zero-length value for the other, so a consumer that dropped a
+// digest cannot reproduce the registry's hash.
 //
 // The delivery digest and the §4.7.6 content hash use the same framing and the
 // same hex encoding, and both are signed under the same registry-managed key,
 // so a stream that framed to the bytes of a stored package would give one
-// signature two meanings. Two arguments keep them apart.
+// signature two meanings. The delivery hash is a SHA-384 digest, and the
+// §4.7.9 envelope signs the decoded digest, so its signed message is 48 bytes
+// against the 32 bytes of an Ed25519 content-hash signature, and the leading
+// tag separates the stream from a §4.7.6 stream on its own, which matters
+// where a SHA-384 value is signed for stored content as well.
 //
-// A version 3 delivery hash is a SHA-384 digest, and the §4.7.9 envelope signs
-// the decoded digest, so its signed message is 48 bytes against the 32 bytes
-// of a content-hash signature, and a signature over one never verifies for the
-// other.
-//
-// A version 2 stream is hashed with SHA-256, as the content hash is. Equal
-// framed streams frame the same number of values, and a §4.7.6 stream frames
-// an even count. The tagged version 2 stream frames an even count too, and it
-// reproduces only the content hash of a package whose ARTIFACT.md bytes equal
-// the tag. Ingest refuses that package, because the tag carries no frontmatter
-// and manifest.ParseArtifact returns manifest.ErrNoFrontmatter, so no stored
-// version has that content hash. The same tag argument also separates a
-// version 3 stream from a §4.7.6 stream on its own, which matters once a
-// SHA-384 value is signed for stored content as well. The two record versions
-// start with different tags and use different digests, so a record of one
-// version never reproduces the digest of a record of the other.
-//
-// Resources contribute their content hash, and in version 3 their resource
-// content digest, rather than their body. The consumer checks every resource
-// body it fetches or decodes against the values the verified record carries,
-// which binds the body to the attestation.
+// Resources contribute their content hash and their resource content digest
+// rather than their body. The consumer checks every resource body it fetches
+// or decodes against the values the verified record carries, which binds the
+// body to the attestation.
 //
 // The lifecycle fields are absent from the record: the digest must not depend
 // on when the record is read, so the single-load path, the batch path, and
-// every consumer agree on it. The serving layer is framed by version 3 only,
-// and the overrides member, which depends on the caller's view, by neither.
+// every consumer agree on it. The overrides member, which depends on the
+// caller's view, is absent as well.
 //
 // Spec: §4.7.10
 func DeliveryHash(rec DeliveryRecord) string {
-	if rec.RecordVersion == DeliveryRecordV3 {
-		return deliveryHashV3(rec)
+	tag := deliveryRecordTagV3
+	if rec.RecordVersion == DeliveryRecordV4 {
+		tag = deliveryRecordTagV4
 	}
-	h := sha256.New()
-	for _, v := range []string{
-		deliveryRecordTagV2, rec.ID,
-		rec.Version, rec.Type, rec.ContentHash, rec.Sensitivity,
-		rec.ArtifactRevision,
-		rec.Frontmatter, rec.ManifestBody, rec.SkillRaw,
-	} {
-		WriteFramed(h, []byte(v))
-	}
-	for _, p := range sortedPaths(rec.Resources, nil) {
-		WriteFramed(h, []byte(p))
-		WriteFramed(h, []byte(rec.Resources[p]))
-	}
-	return "sha256:" + hex.EncodeToString(h.Sum(nil))
-}
-
-// deliveryHashV3 is DeliveryHash for a version 3 record. A path that only one
-// of the two resource maps names frames a zero-length value for the other, so
-// a consumer that dropped a digest cannot reproduce the registry's hash.
-func deliveryHashV3(rec DeliveryRecord) string {
 	h := sha512.New384()
 	for _, v := range []string{
-		deliveryRecordTagV3, rec.ID, rec.Layer,
+		tag, rec.ID, rec.Layer,
 		rec.Version, rec.Type, rec.ContentHash, rec.ContentDigest, rec.Sensitivity,
 		rec.ArtifactRevision,
 		rec.Frontmatter, rec.ManifestBody, rec.SkillRaw,

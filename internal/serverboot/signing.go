@@ -1,7 +1,6 @@
 package serverboot
 
 import (
-	"crypto/ed25519"
 	"fmt"
 	"log"
 	"path/filepath"
@@ -87,6 +86,9 @@ func registrySignerFor(mode string) (sign.RegistryManagedKey, bool, error) {
 	if err != nil {
 		return sign.RegistryManagedKey{}, false, err
 	}
+	// Spec: §13.12 (Signing) — the warning for an Ed25519 signing key is
+	// a row of the posture table, which logPosture writes once the start
+	// has loaded every key.
 	return key, true, nil
 }
 
@@ -114,8 +116,9 @@ func loadRegistrySigner(env string, generate bool) (sign.RegistryManagedKey, err
 	}
 	key := sign.RegistryManagedKey{
 		PrivateKey: kf.Private,
-		PublicKey:  kf.Private.Public().(ed25519.PublicKey),
+		PublicKey:  kf.Private.Public(),
 		Trusted:    kf.Verify,
+		Context:    sign.ContextArtifact,
 	}
 	log.Printf("registry signing key: key_id %s signs; verification-only key_ids %v", key.CurrentKeyID(), key.VerifyKeyIDs())
 	return key, nil
@@ -131,8 +134,8 @@ func readRegistryKeyFile(path string, generate bool) (sign.KeyFile, error) {
 	if err != nil {
 		return sign.KeyFile{}, err
 	}
-	if kf.Private == nil {
-		return sign.KeyFile{}, fmt.Errorf("sign: key file %s carries no \"private:\" line", path)
+	if _, err := sign.SigningKey(kf, path); err != nil {
+		return sign.KeyFile{}, err
 	}
 	return kf, nil
 }

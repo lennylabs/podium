@@ -16,8 +16,9 @@ on:
 
 # Each job reads the repository; a job that writes holds its permission
 # itself: release (contents), container (packages), publish-py and
-# publish-ts (id-token for trusted publishing and provenance), and build
-# (id-token and attestations for the binary attestations).
+# publish-ts (id-token for trusted publishing and provenance), build
+# (id-token and attestations for the binary attestations), and release-keys
+# and sign (id-token for the AWS role that holds the release signing keys).
 permissions:
   contents: read
 
@@ -95,9 +96,18 @@ jobs:
       - working-directory: sdks/podium-py
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -e '.[verify]'
+          python -m pip install -e '.[verify]' 'cryptography>=48'
           python -m pip install pytest
           pytest
+      # cryptography 47 has no ML-DSA-87, so on it the ML-DSA-87 tests skip
+      # with their reason and the construction refusal runs against a real
+      # incapable runtime (§7.6.3). The steps above run them on cryptography
+      # 48 or later.
+      - name: delivery check on cryptography 47 (no ML-DSA-87)
+        working-directory: sdks/podium-py
+        run: |
+          python -m pip install 'cryptography==47.*'
+          pytest tests/test_mldsa.py tests/test_delivery_vectors.py tests/test_delivery_verification.py
 
   typescript:
     name: podium-ts
@@ -108,6 +118,26 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: '^22.22.2'
+          cache: npm
+          cache-dependency-path: sdks/podium-ts/package.json
+      - working-directory: sdks/podium-ts
+        run: |
+          npm install
+          npm test
+
+  # Node 22 has no Web Crypto ML-DSA-87, so the podium-ts job skips the
+  # ML-DSA-87 tests and exercises the construction refusal on a real
+  # incapable runtime. This job runs the same suite on a runtime that
+  # verifies ML-DSA-87 under a context string (§7.6.3).
+  typescript-mldsa:
+    name: podium-ts (Node 24, ML-DSA-87)
+    needs: validate-tag
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '^24.15.0'
           cache: npm
           cache-dependency-path: sdks/podium-ts/package.json
       - working-directory: sdks/podium-ts
@@ -207,7 +237,7 @@ jobs:
   # the resulting binary doesn't depend on a particular system libc
   # at runtime.
   build:
-    needs: [go, python, typescript, postgres, s3]
+    needs: [go, python, typescript, typescript-mldsa, postgres, s3]
     runs-on: ${{ matrix.os }}
     # The attestation step below is the step of this job that needs
     # id-token and attestations. No other job holds attestations: write;
@@ -429,16 +459,94 @@ jobs:
               podium podium-server podium-mcp
           fi
           ls -la dist/
-      # The release and publish-tap-bucket jobs download artifacts named
+      # The sign, release, and publish-tap-bucket jobs download artifacts named
       # binaries-*, so a rename here needs the same change to their pattern.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: binaries-${{ matrix.goos }}-${{ matrix.goarch }}
           path: dist/
 
-  # Collect every per-platform artifact and create the GitHub Release.
+  # Release signing preflight. Every publish job waits on this job, so a
+  # release whose KMS signing keys are not configured, whose committed public
+  # keys under docs/assets/release-keys are placeholders, or whose KMS keys
+  # differ from the committed keys stops before anything is published.
+  # RELEASING.md describes the keys and the repository variables.
+  release-keys:
+    needs: validate-tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write   # GitHub OIDC federation to the AWS signing role
+    env:
+      RELEASE_SIGNING_AWS_ROLE_ARN: ${{ vars.RELEASE_SIGNING_AWS_ROLE_ARN }}
+      RELEASE_SIGNING_AWS_REGION: ${{ vars.RELEASE_SIGNING_AWS_REGION }}
+      RELEASE_SIGNING_ML_DSA_KEY_ID: ${{ vars.RELEASE_SIGNING_ML_DSA_KEY_ID }}
+      RELEASE_SIGNING_P384_KEY_ID: ${{ vars.RELEASE_SIGNING_P384_KEY_ID }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - name: Compare the KMS public keys with the committed keys
+        run: scripts/release-sign.sh check-keys
+
+  # Write SHA384SUMS over the binaries, the archives, and a file that names
+  # the container image by its manifest digest, and sign it with the
+  # ML-DSA-87 and ECDSA P-384 keys that AWS KMS holds. The script verifies
+  # both signatures against the committed public keys before the upload.
+  # The container image is pushed before this job, because SHA384SUMS names
+  # its digest; every other publish job waits on this one, so a signing
+  # failure leaves only the image published (RELEASING.md).
+  sign:
+    needs: [build, container, release-keys]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write   # GitHub OIDC federation to the AWS signing role
+    env:
+      RELEASE_SIGNING_AWS_ROLE_ARN: ${{ vars.RELEASE_SIGNING_AWS_ROLE_ARN }}
+      RELEASE_SIGNING_AWS_REGION: ${{ vars.RELEASE_SIGNING_AWS_REGION }}
+      RELEASE_SIGNING_ML_DSA_KEY_ID: ${{ vars.RELEASE_SIGNING_ML_DSA_KEY_ID }}
+      RELEASE_SIGNING_P384_KEY_ID: ${{ vars.RELEASE_SIGNING_P384_KEY_ID }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: binaries-*
+          path: dist
+          merge-multiple: true
+      - name: Name the container image by its digest
+        env:
+          DIGEST: ${{ needs.container.outputs.digest }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -eu
+          case "${DIGEST}" in
+            sha256:*) ;;
+            *) echo "::error::the container job reported no image digest"; exit 1 ;;
+          esac
+          echo "ghcr.io/${OWNER}/podium-server@${DIGEST}" > dist/podium-server-image.txt
+      - name: Sign SHA384SUMS
+        run: scripts/release-sign.sh sign dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-signatures
+          if-no-files-found: error
+          path: |
+            dist/SHA384SUMS
+            dist/SHA384SUMS.ml-dsa-87.sig
+            dist/SHA384SUMS.p384.sig
+            dist/podium-server-image.txt
+
+  # Collect every per-platform artifact and the signature files, and create
+  # the GitHub Release.
   release:
-    needs: [build, go, python, typescript, postgres, s3]
+    needs: [build, sign, go, python, typescript, typescript-mldsa, postgres, s3]
     runs-on: ubuntu-latest
     permissions:
       contents: write   # create the GitHub Release
@@ -454,6 +562,10 @@ jobs:
           pattern: binaries-*
           path: dist
           merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-signatures
+          path: dist
       - name: Extract CHANGELOG section
         id: notes
         run: |
@@ -490,7 +602,7 @@ jobs:
   # repository + this workflow file + the publish-py job. No API token
   # is stored as a secret.
   publish-py:
-    needs: [go, python, typescript, postgres, s3]
+    needs: [go, python, typescript, typescript-mldsa, postgres, s3, release-keys, sign]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -520,7 +632,7 @@ jobs:
   # lennylabs/podium and this workflow file, release.yml; OPERATIONS.md has
   # the setup.
   publish-ts:
-    needs: [go, python, typescript, postgres, s3]
+    needs: [go, python, typescript, typescript-mldsa, postgres, s3, release-keys, sign]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -584,8 +696,11 @@ jobs:
   # Build + push multi-arch container images for podium-server.
   # Requires a Dockerfile at repo root.
   container:
-    needs: [go, python, typescript, postgres, s3]
+    needs: [go, python, typescript, typescript-mldsa, postgres, s3, release-keys]
     runs-on: ubuntu-latest
+    # The sign job lists the image's manifest digest in SHA384SUMS.
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
     permissions:
       contents: read
       packages: write   # push container images to ghcr.io
@@ -617,6 +732,7 @@ jobs:
           echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
           echo "date=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
       - if: steps.dockerfile.outputs.exists == 'true'
+        id: push
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .

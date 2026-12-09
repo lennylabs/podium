@@ -43,7 +43,7 @@ From 0.8.0, a replica records its release's rollback floor in the store before i
 
 ## Retiring an old client version
 
-A registry can refuse requests from releases of the `podium` CLI, the MCP server, and the SDKs that are older than a minimum version, so the users of an old client read an upgrade notice instead of failures they cannot explain. Each registry release carries a built-in minimum for each client, stated in its [upgrade notes](upgrade-notes), and an operator can raise it. [Client versions](../../reference/configuration#client-versions) lists the settings.
+A registry can refuse requests from releases of the `podium` CLI, the MCP server, and the SDKs that are older than a minimum version, so the users of an old client read an upgrade notice instead of failures they cannot explain. Each registry release carries a built-in minimum for each client, stated in its [upgrade notes](upgrade-notes), and an operator can raise it. The built-in minimum of the `podium` CLI, the MCP server, and the SDKs is 0.8.0, so a registry refuses their releases before 0.8.0 with no setting. [Client versions](../../reference/configuration#client-versions) lists the settings.
 
 To retire a client version:
 
@@ -58,7 +58,7 @@ To retire a client version:
 4. Set the minimum of each client name to retire, and restart every replica with the same values:
 
    ```bash
-   export PODIUM_CLIENT_MIN_VERSIONS='cli=0.8.0,mcp=0.8.0'
+   export PODIUM_CLIENT_MIN_VERSIONS='cli=0.9.0,mcp=0.9.0'
    ```
 
    A minimum below the built-in minimum of the release refuses the start with `config.invalid`, which names both versions. Raise the value, or leave that client name out to keep the built-in minimum.
@@ -66,12 +66,12 @@ To retire a client version:
 5. Confirm the refusal with a request that reports an old version:
 
    ```bash
-   curl -s -H 'X-Podium-Client: name=cli&version=0.7.0' "https://podium.acme.com/v1/search_artifacts?query=x"
+   curl -s -H 'X-Podium-Client: name=cli&version=0.8.0' "https://podium.acme.com/v1/search_artifacts?query=x"
    ```
 
    The response is `400` with the code `registry.client_version_unsupported` and the message. The registry writes a log line that starts with `client floor: refused` for each refusal, which shows the clients that still need an update.
 
-The check reads the version that the client reports about itself. It is an upgrade notice and does not keep a caller out: a caller that reports a newer version, or another client name, is served. Health and readiness checks, `/metrics`, and the web UI are never refused.
+The check reads the version that the client reports about itself. It is an upgrade notice and does not keep a caller out: a caller that reports a newer version, or another client name, is served, and so is a client that reports a version whose major, minor, and patch numbers are all zero, such as the `0.0.0-dev` of a TypeScript SDK run from a source checkout. Health and readiness checks, `/metrics`, and the web UI are never refused.
 
 A client released before 0.8.0 does not recognize the refusal and reports it as it reports any other error. The 0.7.0 `podium` CLI prints the HTTP status and the response body, which carries the message. The 0.7.0 MCP server and SDKs report the code and the message.
 

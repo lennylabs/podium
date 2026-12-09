@@ -28,10 +28,25 @@ import (
 
 // lcE2EServer starts the registry binary with the two layers of
 // lwE2EServer and returns its URL, its home directory, which holds the
-// registry signing key, and bob's token.
+// registry signing key, and bob's token. The registry generates its key, an
+// ML-DSA-87 key, and serves record version 4.
 func lcE2EServer(t *testing.T) (base, home, bob string) {
 	t.Helper()
+	return lcE2EServerIn(t, t.TempDir())
+}
+
+// lcE2EEd25519Server is lcE2EServer on an Ed25519 registry key, for a case
+// about record version 3 or 2 or about an envelope over the content hash.
+func lcE2EEd25519Server(t *testing.T) (base, home, bob string) {
+	t.Helper()
 	home = t.TempDir()
+	writeEd25519StandaloneKey(t, home)
+	return lcE2EServerIn(t, home)
+}
+
+// lcE2EServerIn is lcE2EServer on the given home directory.
+func lcE2EServerIn(t *testing.T, home string) (string, string, string) {
+	t.Helper()
 	priv, pemPath := injKeyPair(t)
 	shared := writeRegistry(t, map[string]string{
 		"finance/ap/pay-invoice/ARTIFACT.md": "---\ntype: agent\nversion: 1.0.0\ndescription: Pay an invoice.\n---\n\nbody\n",
@@ -90,9 +105,9 @@ func lcLegacyRegistry(t *testing.T) (string, string) {
 			resp := testharness.SealDelivery(map[string]any{
 				"id": "team/glossary", "type": "agent", "version": "1.0.0", "layer": "team",
 				"content_hash": "sha256:" + version.CanonicalContentHash([]byte(fm), nil, nil),
-				"frontmatter":  fm, "manifest_body": "glossary body\n",
+				"frontmatter":  fm, "manifest_body": "glossary body\n", "delivery_record": nil,
 			})
-			if sig, err := (sign.RegistryManagedKey{PrivateKey: priv}).Sign(r.Context(), resp["delivery_hash"].(string)); err == nil {
+			if sig, err := (sign.RegistryManagedKey{PrivateKey: sign.PrivateKey(priv)}).Sign(r.Context(), resp["delivery_hash"].(string)); err == nil {
 				resp["delivery_signature"] = sig
 			}
 			_ = json.NewEncoder(w).Encode(resp)
@@ -104,10 +119,12 @@ func lcLegacyRegistry(t *testing.T) (string, string) {
 	return srv.URL, base64.StdEncoding.EncodeToString(pub)
 }
 
-// Spec: §7.5, §7.5.1, §7.5.3, §4.7.10 — podium sync loads each manifest entry
-// by its layer and records the layer in the lock; a qualified include selects
-// the named layer's copy; a qualified exclude and an invalid layer
-// verification setting exit 2 before the run writes anything.
+// Spec: §7.5, §7.5.1, §7.5.3, §4.7.10, §4.7.11 (Known keys) — podium sync
+// loads each manifest entry by its layer and records the layer in the lock; a
+// qualified include selects the named layer's copy; a qualified exclude, and
+// a user sync.yaml that still sets defaults.require_layer_verification, exit
+// 2 before the run writes anything; PODIUM_REQUIRE_LAYER_VERIFICATION is not
+// read.
 func TestLayerConsumers_Sync_E2E(t *testing.T) {
 	t.Parallel()
 	base, home, bob := lcE2EServer(t)
@@ -134,19 +151,22 @@ func TestLayerConsumers_Sync_E2E(t *testing.T) {
 	if res.Exit != 2 || !strings.Contains(res.Stderr, "config.invalid") {
 		t.Errorf("qualified exclude exit=%d stderr=%s, want 2 and config.invalid", res.Exit, res.Stderr)
 	}
-	bad := t.TempDir()
 	res = runPodium(t, "", lcClientEnv(t, home, bob, "PODIUM_REQUIRE_LAYER_VERIFICATION=sometimes"),
-		"sync", "--registry", base, "--target", bad, "--harness", "none")
-	if res.Exit != 2 || !strings.Contains(res.Stderr, "PODIUM_REQUIRE_LAYER_VERIFICATION") {
-		t.Errorf("invalid setting exit=%d stderr=%s, want 2 naming the variable", res.Exit, res.Stderr)
-	}
-	if _, err := os.Stat(filepath.Join(bad, ".podium", "sync.lock")); err == nil {
-		t.Error("a sync with an invalid setting wrote a lock")
-	}
-	res = runPodium(t, "", lcClientEnv(t, home, bob, "PODIUM_REQUIRE_LAYER_VERIFICATION=true"),
 		"sync", "--registry", base, "--target", t.TempDir(), "--harness", "none")
 	if res.Exit != 0 {
-		t.Errorf("sync under true against a 0.8.0 registry exit=%d stderr=%s", res.Exit, res.Stderr)
+		t.Errorf("sync with the removed variable set exit=%d stderr=%s, want the variable ignored", res.Exit, res.Stderr)
+	}
+	userHome := t.TempDir()
+	writeTree(t, filepath.Join(userHome, ".podium"), map[string]string{"sync.yaml": "defaults:\n  require_layer_verification: true\n"})
+	bad := t.TempDir()
+	keyEnv := append(lcClientEnv(t, home, bob), "HOME="+userHome)
+	res = runPodium(t, "", keyEnv, "sync", "--registry", base, "--target", bad, "--harness", "none")
+	if res.Exit != 2 || !strings.Contains(res.Stderr, "config.attestation_policy_unavailable") ||
+		!strings.Contains(res.Stderr, "defaults.require_layer_verification") || !strings.Contains(res.Stderr, "delete the key") {
+		t.Errorf("removed sync.yaml key exit=%d stderr=%s, want 2 naming the key and the remedy", res.Exit, res.Stderr)
+	}
+	if _, err := os.Stat(filepath.Join(bad, ".podium", "sync.lock")); err == nil {
+		t.Error("a sync refused for the removed key wrote a lock")
 	}
 }
 
@@ -187,9 +207,9 @@ func TestLayerConsumers_OverrideAndLayerChange_E2E(t *testing.T) {
 }
 
 // Spec: §7.6.1, §4.7.9, §4.7.10 — podium artifact show --layer loads that
-// layer's copy and prints the layer line; podium verify asks for a version 3
-// record, binds it under require_layer_verification true, and exits 2 on an
-// invalid value before the request.
+// layer's copy and prints the layer line; podium verify names version 4,
+// binds the version 3 record, and does not read
+// PODIUM_REQUIRE_LAYER_VERIFICATION.
 func TestLayerConsumers_ShowAndVerify_E2E(t *testing.T) {
 	t.Parallel()
 	base, home, bob := lcE2EServer(t)
@@ -198,24 +218,18 @@ func TestLayerConsumers_ShowAndVerify_E2E(t *testing.T) {
 	if res.Exit != 0 || !strings.Contains(res.Stderr, "layer: restricted") {
 		t.Errorf("show exit=%d stderr=%s, want the layer line", res.Exit, res.Stderr)
 	}
-	res = runPodium(t, "", lcClientEnv(t, home, bob, "PODIUM_REQUIRE_LAYER_VERIFICATION=true"),
-		"verify", "--registry", base, "finance/secret/ledger")
-	if res.Exit != 0 || !strings.Contains(res.Stdout, "request binding: ok") {
-		t.Errorf("verify under true exit=%d stdout=%s stderr=%s", res.Exit, res.Stdout, res.Stderr)
-	}
 	res = runPodium(t, "", lcClientEnv(t, home, bob, "PODIUM_REQUIRE_LAYER_VERIFICATION=1"),
 		"verify", "--registry", base, "finance/secret/ledger")
-	if res.Exit != 2 {
-		t.Errorf("verify with an invalid setting exit=%d stderr=%s, want 2", res.Exit, res.Stderr)
+	if res.Exit != 0 || !strings.Contains(res.Stdout, "request binding: ok") {
+		t.Errorf("verify with the removed variable set exit=%d stdout=%s stderr=%s", res.Exit, res.Stdout, res.Stderr)
 	}
 }
 
 // Spec: §5 (Layer in load_artifact), §6.2, §6.4, §4.7.10 — podium-mcp
 // forwards the layer argument, refuses one that is not a string, answers a
 // named load from that layer rather than the workspace overlay, and returns
-// the serving layer; with
-// --require-layer-verification set to a value other than true or false it
-// refuses to start.
+// the serving layer; PODIUM_REQUIRE_LAYER_VERIFICATION and the
+// --require-layer-verification flag are not read.
 func TestLayerConsumers_MCP_E2E(t *testing.T) {
 	t.Parallel()
 	base, home, bob := lcE2EServer(t)
@@ -258,62 +272,61 @@ func TestLayerConsumers_MCP_E2E(t *testing.T) {
 	if got := rpcResult(t, withOverlay.Stdout, 2); got["layer"] != "restricted" {
 		t.Errorf("named load with the overlay = %v, want the restricted copy", got)
 	}
-	bad := mcpExec(t, append(env, "PODIUM_REQUIRE_LAYER_VERIFICATION=yes"), toolCall(1, "load_artifact", map[string]any{"id": "x"}))
-	if bad.Exit != 2 || !strings.Contains(bad.Stderr, "layer verification setting must be true | false") {
-		t.Errorf("invalid setting exit=%d stderr=%s, want a refused start", bad.Exit, bad.Stderr)
+	ignored := mcpExec(t, append(env, "PODIUM_REQUIRE_LAYER_VERIFICATION=yes"),
+		toolCall(1, "load_artifact", map[string]any{"id": "finance/ap/pay-invoice"}))
+	if got := rpcResult(t, ignored.Stdout, 1); ignored.Exit != 0 || got["layer"] != "shared" {
+		t.Errorf("removed variable set exit=%d result=%v stderr=%s, want the variable ignored", ignored.Exit, got, ignored.Stderr)
 	}
 }
 
-// Spec: §4.7.10 (Record version negotiation, Layer verification setting),
-// §7.5 — against a registry before 0.8.0, podium-mcp accepts the version 2
-// record of a bare load under the default setting and refuses it under true,
-// podium verify binds it under the default, and podium sync, which names the
-// manifest entry's layer implicitly, writes it under the manifest's layer and
-// records no record version floor.
+// Spec: §4.7.10 (Record version negotiation, Verification procedure step
+// 2), §7.5 — against a registry before 0.8.0, which serves version 2 records,
+// podium-mcp refuses a bare load with materialize.request_mismatch and the
+// constraint delivery_record, podium sync fails with status 1 and writes no
+// lock, and podium verify of a bare argument exits 1 with the same refusal.
+// Matrix: §6.10 (materialize.request_mismatch)
 func TestLayerConsumers_AgainstPre080Registry_E2E(t *testing.T) {
 	t.Parallel()
 	legacy, legacyKey := lcLegacyRegistry(t)
 	base := []string{"HOME=" + t.TempDir(), "PODIUM_REGISTRY=" + legacy, "PODIUM_VERIFY_SIGNATURES=never", "PODIUM_HARNESS=none"}
-	ok := mcpExec(t, append(base, "PODIUM_CACHE_DIR="+t.TempDir()), toolCall(1, "load_artifact", map[string]any{"id": "team/glossary"}))
-	if got := rpcResult(t, ok.Stdout, 1); got["manifest_body"] != "glossary body\n" {
-		t.Errorf("default setting = %v, want the version 2 record", got)
-	}
-	strict := mcpExec(t, append(base, "PODIUM_CACHE_DIR="+t.TempDir(), "PODIUM_REQUIRE_LAYER_VERIFICATION=true"),
-		toolCall(1, "load_artifact", map[string]any{"id": "team/glossary"}))
-	got := rpcResult(t, strict.Stdout, 1)
+	refused := mcpExec(t, append(base, "PODIUM_CACHE_DIR="+t.TempDir()), toolCall(1, "load_artifact", map[string]any{"id": "team/glossary"}))
+	got := rpcResult(t, refused.Stdout, 1)
 	details, _ := got["details"].(map[string]any)
-	if got["code"] != "materialize.request_mismatch" || details["constraint"] != "delivery_record" || details["served"] != float64(2) {
-		t.Errorf("true = %v, want request_mismatch (delivery_record) served 2", got)
+	if got["code"] != "materialize.request_mismatch" || details["constraint"] != "delivery_record" || details["served"] != float64(2) || details["required"] != float64(3) {
+		t.Errorf("bare load = %v, want request_mismatch (delivery_record) served 2 required 3", got)
 	}
 	target := t.TempDir()
 	res := runPodium(t, "", []string{"HOME=" + t.TempDir(), "PODIUM_VERIFY_SIGNATURES=never"},
 		"sync", "--registry", legacy, "--target", target, "--harness", "none")
-	if res.Exit != 0 {
-		t.Errorf("sync exit=%d stderr=%s, want the version 2 record written", res.Exit, res.Stderr)
+	if res.Exit != 1 || !strings.Contains(res.Stderr, "materialize.request_mismatch") || !strings.Contains(res.Stderr, "before 0.8.0") {
+		t.Errorf("sync exit=%d stderr=%s, want 1 with the version 2 refusal", res.Exit, res.Stderr)
 	}
-	lock := readFile(t, filepath.Join(target, ".podium", "sync.lock"))
-	if !strings.Contains(lock, "layer: team") || strings.Contains(lock, "delivery_record") {
-		t.Errorf("lock = %s, want the manifest's layer and no floor", lock)
+	if _, err := os.Stat(filepath.Join(target, ".podium", "sync.lock")); err == nil {
+		t.Error("the refused sync wrote a lock")
 	}
 	res = runPodium(t, "", []string{"HOME=" + t.TempDir(), "PODIUM_SIGNATURE_VERIFY_KEY=" + legacyKey}, "verify", "--registry", legacy, "team/glossary")
-	if res.Exit != 0 || !strings.Contains(res.Stdout, "request binding: ok") {
-		t.Errorf("verify stdout=%s stderr=%s, want the binding to pass under the default", res.Stdout, res.Stderr)
+	if res.Exit != 1 || !strings.Contains(res.Stdout, "materialize.request_mismatch (delivery_record)") {
+		t.Errorf("verify exit=%d stdout=%s stderr=%s, want 1 with the version 2 refusal", res.Exit, res.Stdout, res.Stderr)
 	}
 }
 
-// Spec: §4.7.10 (Record version negotiation) — a client of a release before
-// 0.8.0 sends no X-Podium-Delivery-Record header, and this registry answers it
-// with a version 2 record that the version 2 serialization verifies.
-func TestLayerConsumers_Pre080ClientAgainstRegistry_E2E(t *testing.T) {
+// Spec: §4.7.10 (Record version negotiation), §7.2 (Delivery record version)
+// — a registry whose signing key is Ed25519 serves version 3 to a request
+// that names no record version, as a 0.7.0 client sends, and to one that
+// names 2 or repeats the header, and the version 3 serialization verifies
+// each answer.
+func TestLayerConsumers_RegistryServesVersion3WhateverTheRequestNames_E2E(t *testing.T) {
 	t.Parallel()
-	base, _, bob := lcE2EServer(t)
-	resp := lwE2EDo(t, http.MethodGet, lwE2ELoad(base, "id", "finance/ap/pay-invoice"), bob, nil)
-	served, err := version.ParseLoadResponse(resp.body)
-	if err != nil || resp.status != http.StatusOK {
-		t.Fatalf("load = %d %s (%v)", resp.status, resp.body, err)
-	}
-	if served.Record.RecordVersion != version.DeliveryRecordV2 || version.DeliveryHash(served.Record) != served.Hash {
-		t.Errorf("record version %d, hash %s; want a version 2 record whose hash verifies", served.Record.RecordVersion, served.Hash)
+	base, _, bob := lcE2EEd25519Server(t)
+	for _, header := range []map[string]string{nil, {"X-Podium-Delivery-Record": "2"}, {"X-Podium-Delivery-Record": "3, 4"}} {
+		resp := lwE2EDo(t, http.MethodGet, lwE2ELoad(base, "id", "finance/ap/pay-invoice"), bob, header)
+		served, err := version.ParseLoadResponse(resp.body)
+		if err != nil || resp.status != http.StatusOK {
+			t.Fatalf("load %v = %d %s (%v)", header, resp.status, resp.body, err)
+		}
+		if served.Record.RecordVersion != version.DeliveryRecordV3 || version.DeliveryHash(served.Record) != served.Hash {
+			t.Errorf("header %v: record version %d, hash %s; want a version 3 record whose hash verifies", header, served.Record.RecordVersion, served.Hash)
+		}
 	}
 }
 
@@ -344,6 +357,8 @@ func lcMixedRegistry(t *testing.T, v3 func(id string, manifests int) bool) strin
 			}
 			if v3(id, manifests) {
 				testharness.NegotiateDelivery(r.Header, resp, "team")
+			} else {
+				resp["delivery_record"] = nil
 			}
 			_ = json.NewEncoder(w).Encode(testharness.SealDelivery(resp))
 		default:
@@ -354,14 +369,12 @@ func lcMixedRegistry(t *testing.T, v3 func(id string, manifests int) bool) strin
 	return srv.URL
 }
 
-// Spec: §7.5 (Record version floor), §7.5.3, §6.10 — through the podium
-// binary: a materialization that loads a version 3 record refuses the
-// version 2 record it also loads and writes nothing; a --config run whose
-// earlier target receives only version 2 writes it, and its later target
-// writes its version 3 record and records the floor; that target then
-// refuses a version 2 record of an ID it does not hold, until the operator
-// removes the top-level member, after which the entries are unchanged and
-// the version 2 record is written.
+// Spec: §4.7.10 (Verification procedure step 2), §7.5 (Record version
+// floor), §7.5.3, §6.10 — through the podium binary: a materialization that
+// loads a version 2 record among version 3 records fails and writes nothing;
+// a target whose lock records the floor refuses a version 2 record of an ID
+// it does not hold and leaves its lock unchanged; and after the operator
+// removes the top-level member the version 2 record is still refused.
 // Matrix: §6.10 (materialize.request_mismatch)
 func TestLayerConsumers_RecordVersionFloor_E2E(t *testing.T) {
 	t.Parallel()
@@ -371,51 +384,38 @@ func TestLayerConsumers_RecordVersionFloor_E2E(t *testing.T) {
 	perID := lcMixedRegistry(t, func(id string, _ int) bool { return id == "modern/b" })
 	fresh := t.TempDir()
 	res := runPodium(t, "", env, "sync", "--registry", perID, "--target", fresh, "--harness", "none")
-	if res.Exit != 1 || !strings.Contains(res.Stderr, "served version 3 to other requests of this materialization") {
-		t.Errorf("mixed sync exit=%d stderr=%s, want 1 with the in-materialization message", res.Exit, res.Stderr)
+	if res.Exit != 1 || !strings.Contains(res.Stderr, "removed the request header") {
+		t.Errorf("mixed sync exit=%d stderr=%s, want 1 with the version 2 refusal", res.Exit, res.Stderr)
 	}
 	if entries, _ := os.ReadDir(fresh); len(entries) != 0 {
 		t.Errorf("the refused sync wrote %v", entries)
 	}
 
-	// The first materialization's requests all lose the header; every later
-	// one is answered with version 3.
-	mixed := lcMixedRegistry(t, func(_ string, manifests int) bool { return manifests > 1 })
-	ws := t.TempDir()
-	early, late := filepath.Join(ws, "early"), filepath.Join(ws, "late")
-	cfg := writeWorkspaceConfig(t, ws, "defaults:\n  registry: "+mixed+"\ntargets:\n"+
-		"  - id: early\n    kind: workspace\n    harness: none\n    target: "+early+"\n    include: [legacy/a]\n"+
-		"  - id: late\n    kind: workspace\n    harness: none\n    target: "+late+"\n    include: [modern/b]\n")
-	res = runPodium(t, "", env, "sync", "--config", cfg)
+	late := t.TempDir()
+	modern := lcMixedRegistry(t, func(string, int) bool { return true })
+	res = runPodium(t, "", env, "sync", "--registry", modern, "--target", late, "--harness", "none", "--include", "modern/b")
 	if res.Exit != 0 {
-		t.Fatalf("--config exit=%d stderr=%s", res.Exit, res.Stderr)
-	}
-	if lock := readFile(t, filepath.Join(early, ".podium", "sync.lock")); !strings.Contains(lock, "legacy/a") || strings.Contains(lock, "delivery_record") {
-		t.Errorf("early lock = %s, want legacy/a and no floor", lock)
+		t.Fatalf("version 3 sync exit=%d stderr=%s", res.Exit, res.Stderr)
 	}
 	lateLock := filepath.Join(late, ".podium", "sync.lock")
-	if lock := readFile(t, lateLock); !strings.Contains(lock, "modern/b") || !strings.Contains(lock, "delivery_record: 3") || strings.Contains(lock, "legacy/a") {
-		t.Errorf("late lock = %s, want modern/b and the floor", lock)
+	held := readFile(t, lateLock)
+	if !strings.Contains(held, "modern/b") || !strings.Contains(held, "delivery_record: 3") {
+		t.Errorf("lock = %s, want modern/b and the floor", held)
 	}
-
-	// Against a registry that answers every load with version 2, the floor
-	// refuses legacy/a, which the target does not hold.
 	legacyOnly := lcMixedRegistry(t, func(string, int) bool { return false })
 	res = runPodium(t, "", env, "sync", "--registry", legacyOnly, "--target", late, "--harness", "none", "--include", "legacy/a")
-	if res.Exit != 1 || !strings.Contains(res.Stderr, "version 3 record floor") || !strings.Contains(res.Stderr, "delivery_record") {
-		t.Errorf("floor sync exit=%d stderr=%s, want 1 with the floor message", res.Exit, res.Stderr)
+	if res.Exit != 1 || !strings.Contains(res.Stderr, "delivery_record") {
+		t.Errorf("version 2 sync exit=%d stderr=%s, want 1 with the delivery_record refusal", res.Exit, res.Stderr)
 	}
-	held := readFile(t, lateLock)
-	removed := strings.Replace(held, "delivery_record: 3\n", "", 1)
-	if err := os.WriteFile(lateLock, []byte(removed), 0o644); err != nil {
+	if lock := readFile(t, lateLock); lock != held {
+		t.Errorf("the refused sync rewrote the lock:\n%s", lock)
+	}
+	if err := os.WriteFile(lateLock, []byte(strings.Replace(held, "delivery_record: 3\n", "", 1)), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	res = runPodium(t, "", env, "sync", "--registry", legacyOnly, "--target", late, "--harness", "none", "--include", "legacy/a")
-	if res.Exit != 0 {
-		t.Errorf("sync after removing the floor exit=%d stderr=%s", res.Exit, res.Stderr)
-	}
-	if lock := readFile(t, lateLock); !strings.Contains(lock, "legacy/a") || strings.Contains(lock, "delivery_record") {
-		t.Errorf("lock after the recovery = %s, want legacy/a and no floor", lock)
+	if res.Exit != 1 || !strings.Contains(res.Stderr, "delivery_record") {
+		t.Errorf("sync after removing the floor exit=%d stderr=%s, want the version 2 record still refused", res.Exit, res.Stderr)
 	}
 }
 
@@ -424,8 +424,7 @@ func TestLayerConsumers_RecordVersionFloor_E2E(t *testing.T) {
 // and binds the record to that layer: the restricted layer's copy passes, an
 // ID the named layer does not hold fails, a pin is refused before the request
 // with materialize.request_mismatch, and against a registry before 0.8.0 the
-// version 2 record of a qualified argument is refused although the default
-// setting accepts it for a bare one.
+// version 2 record of a qualified argument is refused.
 // Matrix: §6.10 (materialize.request_mismatch)
 func TestLayerConsumers_VerifyLayerQualified_E2E(t *testing.T) {
 	t.Parallel()

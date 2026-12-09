@@ -18,7 +18,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lennylabs/podium/pkg/cryptoprofile"
 	"github.com/lennylabs/podium/pkg/manifest"
+	"github.com/lennylabs/podium/pkg/outbound"
 	"github.com/lennylabs/podium/pkg/registry/filesystem"
 	"github.com/lennylabs/podium/pkg/typeprovider"
 )
@@ -166,7 +168,7 @@ func rulesWith(client *http.Client, th Thresholds) []Rule {
 // checks. The 10s overall timeout bounds a slow or unreachable host; the
 // per-request context in the prose rule adds a 5s ceiling per probe.
 func DefaultHTTPClient() *http.Client {
-	return &http.Client{Timeout: 10 * time.Second}
+	return outbound.Default().Client(cryptoprofile.URLProbes, outbound.WithTimeout(10*time.Second))
 }
 
 // NewIngestLinter returns a Linter for an ingest pass. When offline is

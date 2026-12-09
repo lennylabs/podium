@@ -44,10 +44,10 @@ func b64(b []byte) string { return base64.StdEncoding.EncodeToString(b) }
 func keyB64(pub ed25519.PublicKey) string { return b64(pub) }
 
 // keysB64 encodes each key of a key set.
-func keysB64(keys []ed25519.PublicKey) []string {
+func keysB64(keys []sign.PublicKey) []string {
 	out := make([]string, len(keys))
 	for i, k := range keys {
-		out[i] = keyB64(k)
+		out[i] = b64(k)
 	}
 	return out
 }
@@ -61,7 +61,7 @@ func digest384(body string) string { return version.ResourceContentDigest([]byte
 // signHash signs a delivery hash with the seedA key and returns the envelope.
 func signHash(t testing.TB, hash string) string {
 	t.Helper()
-	env, err := sign.RegistryManagedKey{PrivateKey: privateKey(seedAHex)}.Sign(context.Background(), hash)
+	env, err := sign.RegistryManagedKey{PrivateKey: sign.PrivateKey(privateKey(seedAHex))}.Sign(context.Background(), hash)
 	if err != nil {
 		t.Fatalf("sign %s: %v", hash, err)
 	}

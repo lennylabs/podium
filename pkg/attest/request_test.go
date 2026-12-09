@@ -1,6 +1,7 @@
 package attest_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/lennylabs/podium/pkg/attest"
@@ -114,6 +115,41 @@ func TestBindRequest(t *testing.T) {
 	}
 	err := attest.BindRequest(attest.Request{ID: "finance/close-books"}, version.DeliveryRecord{ID: "personal/x", Version: "1.0.0"})
 	wantFailure(t, err, attest.CodeRequestMismatch, attest.ConstraintID)
+}
+
+// Spec: §4.7.11 (Request binding) — a sha384: content pin binds the served
+// content digest of a version 3 or version 4 record, compared with the pin's
+// digits in lowercase; a sha384: pin is never compared with the content hash.
+func TestBindRequest_ContentDigestPin(t *testing.T) {
+	t.Parallel()
+	digest := "sha384:" + strings.Repeat("0", 94) + "ab"
+	upper := "sha384:" + strings.Repeat("0", 94) + "AB"
+	other := "sha384:" + strings.Repeat("0", 94) + "ac"
+	for _, c := range []struct {
+		name, pin  string
+		recVersion int
+		served     string
+		constraint string
+	}{
+		{"v3 match", digest, version.DeliveryRecordV3, digest, ""},
+		{"v4 match in uppercase", upper, version.DeliveryRecordV4, digest, ""},
+		{"v3 other", other, version.DeliveryRecordV3, digest, attest.ConstraintContentDigest},
+		{"v3 absent", digest, version.DeliveryRecordV3, "", attest.ConstraintContentDigest},
+		{"short digits", "sha384:" + strings.Repeat("a", 64), version.DeliveryRecordV3, digest, attest.ConstraintVersion},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			rec := version.DeliveryRecord{ID: "a/b", Version: "1.0.0", RecordVersion: c.recVersion, ContentDigest: c.served,
+				ContentHash: "sha256:" + strings.Repeat("0", 62) + "ab"}
+			err := attest.BindRequest(attest.Request{ID: "a/b", Pin: c.pin}, rec)
+			if c.constraint == "" {
+				if err != nil {
+					t.Fatalf("BindRequest = %v, want nil", err)
+				}
+				return
+			}
+			wantFailure(t, err, attest.CodeRequestMismatch, c.constraint)
+		})
+	}
 }
 
 // Spec: §4.7.11 (Batch entries), §7.6.2 — an ok entry is matched by its ID;

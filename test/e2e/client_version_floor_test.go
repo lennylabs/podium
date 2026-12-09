@@ -73,6 +73,10 @@ func TestClientFloor_InvalidSettingsRefuseStart(t *testing.T) {
 		{"unknown client", []string{"PODIUM_CLIENT_MIN_VERSIONS=web=1.0.0"}, "config.invalid: PODIUM_CLIENT_MIN_VERSIONS"},
 		{"file key", []string{"PODIUM_CONFIG_FILE=" + cfg}, "config.invalid: registry.yaml client_min_versions"},
 		{"message", []string{"PODIUM_CLIENT_UPGRADE_MESSAGE=" + strings.Repeat("x", 513)}, "config.invalid: PODIUM_CLIENT_UPGRADE_MESSAGE"},
+		// Spec: §7.2.3 — the built-in minimums of cli and sdk are 0.8.0, so
+		// an operator minimum below them refuses the start.
+		{"cli below the built-in minimum", []string{"PODIUM_CLIENT_MIN_VERSIONS=cli=0.7.0"}, "built-in minimum 0.8.0"},
+		{"sdk below the built-in minimum", []string{"PODIUM_CLIENT_MIN_VERSIONS=sdk=0.8.0-rc.1"}, "built-in minimum 0.8.0"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -258,7 +262,7 @@ func TestClientFloor_StandaloneAndStandardAgree(t *testing.T) {
 	t.Parallel()
 	layerRoot := writeRegistry(t, map[string]string{"welcome/ARTIFACT.md": agentArtifact("public welcome")})
 	floorEnv := []string{
-		"PODIUM_CLIENT_MIN_VERSIONS=cli=0.8.0,sdk=0.8.0-rc.2",
+		"PODIUM_CLIENT_MIN_VERSIONS=cli=0.8.0,sdk=0.9.0-rc.2",
 		"PODIUM_CLIENT_UPGRADE_MESSAGE=" + floorMessage,
 		"PODIUM_SIGN=none",
 	}
@@ -281,8 +285,9 @@ func TestClientFloor_StandaloneAndStandardAgree(t *testing.T) {
 
 	requests := []struct{ path, client string }{
 		{"/v1/search_artifacts?query=welcome", "name=cli&version=0.7.0"},
-		{"/v1/search_artifacts?query=welcome", "name=sdk&version=0.8.0-rc.1"},
-		{"/v1/search_artifacts?query=welcome", "name=sdk&version=0.8.0-rc.2"},
+		{"/v1/search_artifacts?query=welcome", "name=sdk&version=0.9.0-rc.1"},
+		{"/v1/search_artifacts?query=welcome", "name=sdk&version=0.9.0-rc.2"},
+		{"/v1/search_artifacts?query=welcome", "name=sdk&version=0.0.0-dev"},
 		{"/v1/search_artifacts?query=welcome", "name=cli&version=0.8.0"},
 		{"/v1/search_artifacts?query=welcome", "name=mcp&version=0.1.0"},
 		{"/v1/search_artifacts?query=welcome", "name=mcp&version=v0.7.0"},
@@ -304,10 +309,11 @@ func TestClientFloor_StandaloneAndStandardAgree(t *testing.T) {
 		}
 		_ = json.Unmarshal([]byte(b1), &env)
 		refused := env.Code == "registry.client_version_unsupported"
-		// A release from 0.8.0 on carries a built-in mcp minimum, which
-		// refuses the 0.1.0 MCP server on both registries.
+		// The built-in mcp minimum of 0.8.0 refuses the 0.1.0 and 0.7.0 MCP
+		// server on both registries, and the 0.0.0 rule admits a source
+		// tree's SDK.
 		builtinMCP := clientfloor.BuiltinMinimums()["mcp"] != ""
-		wantRefused := r.client == "name=cli&version=0.7.0" || r.client == "name=sdk&version=0.8.0-rc.1" || (r.path == "/v1/load_domain") || (builtinMCP && (r.client == "name=mcp&version=0.1.0" || r.client == "name=mcp&version=v0.7.0"))
+		wantRefused := r.client == "name=cli&version=0.7.0" || r.client == "name=sdk&version=0.9.0-rc.1" || (r.path == "/v1/load_domain") || (builtinMCP && (r.client == "name=mcp&version=0.1.0" || r.client == "name=mcp&version=v0.7.0"))
 		if refused != wantRefused {
 			t.Errorf("%s %q: refused = %v, want %v (%d %s)", r.path, r.client, refused, wantRefused, s1, b1)
 		}
@@ -324,27 +330,57 @@ func TestClientFloor_RetireAClientVersion(t *testing.T) {
 	srv := startServerArgs(t, []string{
 		"HOME=" + t.TempDir(),
 		"PODIUM_CLIENT_UPGRADE_MESSAGE=Your current version ({version}) is no longer supported. Please update podium to {minimum} or later. More info: https://wiki.acme.com/podium",
-		"PODIUM_CLIENT_MIN_VERSIONS=cli=0.8.0,mcp=0.8.0",
+		"PODIUM_CLIENT_MIN_VERSIONS=cli=0.9.0,mcp=0.9.0",
 	}, "serve", "--standalone", "--layer-path", reg)
 
-	status, body := floorRequest(t, srv.BaseURL, "/v1/search_artifacts?query=x", "name=cli&version=0.7.0", "")
+	status, body := floorRequest(t, srv.BaseURL, "/v1/search_artifacts?query=x", "name=cli&version=0.8.0", "")
 	var env struct {
 		Code    string `json:"code"`
 		Message string `json:"message"`
 	}
 	_ = json.Unmarshal([]byte(body), &env)
-	want := "Your current version (0.7.0) is no longer supported. Please update podium to 0.8.0 or later. More info: https://wiki.acme.com/podium"
+	want := "Your current version (0.8.0) is no longer supported. Please update podium to 0.9.0 or later. More info: https://wiki.acme.com/podium"
 	if status != http.StatusBadRequest || env.Code != "registry.client_version_unsupported" || env.Message != want {
 		t.Errorf("refusal = %d %s", status, body)
 	}
-	if !strings.Contains(srv.log(), "client floor: refused cli version 0.7.0") {
+	if !strings.Contains(srv.log(), "client floor: refused cli version 0.8.0") {
 		t.Errorf("no refusal log line in:\n%s", srv.log())
 	}
-	if status, _ := floorRequest(t, srv.BaseURL, "/healthz", "name=cli&version=0.7.0", ""); status != http.StatusOK {
+	if status, _ := floorRequest(t, srv.BaseURL, "/healthz", "name=cli&version=0.8.0", ""); status != http.StatusOK {
 		t.Errorf("/healthz = %d, want 200", status)
 	}
-	if status, _ := floorRequest(t, srv.BaseURL, "/v1/search_artifacts?query=x", "name=sdk&version=0.7.0", ""); status != http.StatusOK {
+	if status, _ := floorRequest(t, srv.BaseURL, "/v1/search_artifacts?query=x", "name=sdk&version=0.8.0", ""); status != http.StatusOK {
 		t.Errorf("an sdk request = %d, want 200 because the procedure retires cli and mcp only", status)
+	}
+}
+
+// Spec: §7.2.3, §4.7.10 (Record version changes) — with no operator minimum
+// a registry refuses a 0.7.0 podium CLI and SDK under the built-in minimum of
+// 0.8.0, because it serves no delivery record version 2, and admits 0.8.0, a
+// source tree's 0.0.0-dev SDK, and an SDK that reports no version.
+func TestClientFloor_BuiltinMinimumsRefuse070Clients(t *testing.T) {
+	t.Parallel()
+	reg := writeRegistry(t, map[string]string{"welcome/ARTIFACT.md": agentArtifact("public welcome")})
+	srv := startServerArgs(t, []string{"HOME=" + t.TempDir()}, "serve", "--standalone", "--layer-path", reg)
+	for client, wantRefused := range map[string]bool{
+		"name=cli&version=0.7.0":     true,
+		"name=cli&version=v0.7.0":    true,
+		"name=sdk&version=0.7.0":     true,
+		"name=mcp&version=0.7.0":     true,
+		"name=cli&version=0.8.0":     false,
+		"name=sdk&version=0.8.0":     false,
+		"name=sdk&version=0.0.0-dev": false,
+		"name=sdk":                   false,
+		"name=my-app&version=0.7.0":  false,
+	} {
+		status, body := floorRequest(t, srv.BaseURL, "/v1/search_artifacts?query=welcome", client, "")
+		refused := status == http.StatusBadRequest && strings.Contains(body, `"registry.client_version_unsupported"`)
+		if refused != wantRefused {
+			t.Errorf("%s: %d %s, want refused %v", client, status, body, wantRefused)
+		}
+		if refused && !strings.Contains(body, `"minimum":"0.8.0"`) {
+			t.Errorf("%s: refusal %s does not name the minimum 0.8.0", client, body)
+		}
 	}
 }
 
@@ -363,7 +399,7 @@ func TestClientFloor_ConfigShowServer(t *testing.T) {
 	if res.Exit != 0 {
 		t.Fatalf("config show exit=%d stderr=%s", res.Exit, res.Stderr)
 	}
-	if v, src := settingRow(t, res.Stdout, "client_min_versions"); v != "cli=0.8.0,mcp=0.8.0" || src != "PODIUM_CLIENT_MIN_VERSIONS" {
+	if v, src := settingRow(t, res.Stdout, "client_min_versions"); v != "cli=0.8.0,mcp=0.8.0,sdk=0.8.0" || src != "PODIUM_CLIENT_MIN_VERSIONS" {
 		t.Errorf("client_min_versions = (%q, %q)\n%s", v, src, res.Stdout)
 	}
 	if v, src := settingRow(t, res.Stdout, "client_upgrade_message"); v != "Update" || src != "PODIUM_CLIENT_UPGRADE_MESSAGE" {

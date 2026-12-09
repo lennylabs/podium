@@ -75,6 +75,10 @@ func (m Mode) orNone() Mode {
 type PolicyDocument struct {
 	Instances []PolicyInstance
 	Rules     []PolicyRule
+	// PublicGoodTimestampRequired is the file's public_good.timestamp set to
+	// required, which raises the timestamp option of the public-good
+	// instance for every rule of every file the consumer loads.
+	PublicGoodTimestampRequired bool
 }
 
 // PolicyInstance is an instance object of a policy file: a Sigstore
@@ -85,6 +89,8 @@ type PolicyInstance struct {
 	TrustedRootFile         string
 	TransparencyLog         bool
 	CertificateTransparency bool
+	// TimestampRequired is the instance's timestamp option set to required.
+	TimestampRequired bool
 }
 
 // PolicyRule is a rule object of a policy file. Mode is unset when the
@@ -145,7 +151,7 @@ func ParsePolicyDocument(raw []byte) (*PolicyDocument, error) {
 	if bytes.HasPrefix(raw, []byte("\xef\xbb\xbf")) {
 		return nil, policyUnavailable("the policy file begins with a byte order mark")
 	}
-	top, err := strictObject(raw, "the policy file", "version", "instances", "rules")
+	top, err := strictObject(raw, "the policy file", "version", "instances", "rules", "public_good")
 	if err != nil {
 		return nil, err
 	}
@@ -153,6 +159,11 @@ func ParsePolicyDocument(raw []byte) (*PolicyDocument, error) {
 		return nil, policyUnavailable("the policy file's version is not 1")
 	}
 	doc := &PolicyDocument{}
+	if raw, ok := top["public_good"]; ok {
+		if doc.PublicGoodTimestampRequired, err = parsePublicGood(raw); err != nil {
+			return nil, err
+		}
+	}
 	names := map[string]bool{}
 	if raw, ok := top["instances"]; ok {
 		elems, err := strictArray(raw, "instances")
@@ -189,9 +200,51 @@ func ParsePolicyDocument(raw []byte) (*PolicyDocument, error) {
 	return doc, nil
 }
 
+// parsePublicGood reads the public_good object, whose one member,
+// timestamp, sets the timestamp option of the public-good instance. It
+// reports whether the option is required.
+//
+// Spec: §4.7.11 (Consumer trust policy, Policy sources)
+func parsePublicGood(raw json.RawMessage) (bool, error) {
+	m, err := strictObject(raw, "public_good", "timestamp")
+	if err != nil {
+		return false, err
+	}
+	return timestampValue(m, "public_good")
+}
+
+// The values of the §4.7.11 timestamp option.
+const (
+	timestampOptional = "optional"
+	timestampRequired = "required"
+)
+
+// timestampValue reads the timestamp member of m, optional or required,
+// with an absent member meaning optional, and reports whether it is
+// required.
+//
+// Spec: §4.7.11 (Timestamp option)
+func timestampValue(m map[string]json.RawMessage, where string) (bool, error) {
+	raw, ok := m["timestamp"]
+	if !ok {
+		return false, nil
+	}
+	s, err := strictString(raw, where+".timestamp")
+	if err != nil {
+		return false, err
+	}
+	switch s {
+	case timestampRequired:
+		return true, nil
+	case timestampOptional:
+		return false, nil
+	}
+	return false, policyUnavailable("%s.timestamp is %q, not optional or required", where, s)
+}
+
 // parseInstance reads one instance object.
 func parseInstance(raw json.RawMessage, where string) (PolicyInstance, error) {
-	m, err := strictObject(raw, where, "name", "trusted_root_file", "transparency_log", "certificate_transparency")
+	m, err := strictObject(raw, where, "name", "trusted_root_file", "transparency_log", "certificate_transparency", "timestamp")
 	if err != nil {
 		return PolicyInstance{}, err
 	}
@@ -206,6 +259,9 @@ func parseInstance(raw json.RawMessage, where string) (PolicyInstance, error) {
 		return PolicyInstance{}, policyUnavailable("%s: instance name %q must be 1 to 64 characters from a-z, 0-9, '.', '_', and '-', beginning with a letter or a digit", where, inst.Name)
 	}
 	if inst.TrustedRootFile, err = requiredString(m, "trusted_root_file", where); err != nil {
+		return PolicyInstance{}, err
+	}
+	if inst.TimestampRequired, err = timestampValue(m, where); err != nil {
 		return PolicyInstance{}, err
 	}
 	tlog, tlogSet, err := logValue(m, "transparency_log", where)
@@ -667,6 +723,9 @@ func NewPolicyFile(path string, doc *PolicyDocument, publicGood sign.Attestation
 	f := &PolicyFile{Path: path, Document: doc, instances: map[string]sign.AttestationInstance{}}
 	if publicGood.Root != nil {
 		publicGood.Name = sign.PublicGoodInstance
+		// NewPolicy raises the option across files; a file alone raises it
+		// for its own rules.
+		publicGood.TimestampRequired = publicGood.TimestampRequired || doc.PublicGoodTimestampRequired
 		f.instances[sign.PublicGoodInstance] = publicGood
 	}
 	for _, pi := range doc.Instances {
@@ -684,6 +743,7 @@ func NewPolicyFile(path string, doc *PolicyDocument, publicGood sign.Attestation
 		f.instances[pi.Name] = sign.AttestationInstance{
 			Name: pi.Name, Root: sign.FileAttestationRoot{Root: root, ReadAt: now},
 			TransparencyLog: pi.TransparencyLog, CertificateTransparency: pi.CertificateTransparency,
+			TimestampRequired: pi.TimestampRequired,
 		}
 	}
 	for _, r := range doc.Rules {
@@ -720,6 +780,15 @@ func wrapPolicyFile(path string, err error) error {
 		return policyUnavailable("policy file %s: %v", path, err)
 	}
 	return &Failure{Code: f.Code, Constraint: f.Constraint, detail: "policy file " + path + ": " + f.detail, cause: f.cause}
+}
+
+// requirePublicGoodTimestamp sets the timestamp option of the file's
+// public-good instance to required.
+func (f *PolicyFile) requirePublicGoodTimestamp() {
+	if inst, ok := f.instances[sign.PublicGoodInstance]; ok {
+		inst.TimestampRequired = true
+		f.instances[sign.PublicGoodInstance] = inst
+	}
 }
 
 // Instance returns the instance of the file that a signer names.

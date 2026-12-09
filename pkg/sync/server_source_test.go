@@ -49,6 +49,9 @@ type stubArtifact struct {
 	// legacy, when set, ignores the X-Podium-Delivery-Record request header
 	// and serves a version 2 record, as a registry before 0.8.0 does.
 	legacy bool
+	// v4 serves a version 4 record to every request, as a registry whose
+	// signing key is ML-DSA-87 does (§4.7.10).
+	v4 bool
 }
 
 // newStubRegistry serves the §7.5 server-source endpoints podium sync reads:
@@ -226,12 +229,18 @@ func stubLoadResponse(t *testing.T, base, id string, a stubArtifact, signer *del
 		}
 		resp["manifest_body"] = body
 	}
-	if !a.legacy {
+	switch {
+	case a.v4:
+		resp["delivery_record"], resp["layer"] = version.DeliveryRecordV4, a.layer
+	case a.legacy:
+		// A registry before 0.8.0 serves version 2 to every request.
+		resp["delivery_record"] = nil
+	default:
 		testharness.NegotiateDelivery(header, resp, a.layer)
 	}
-	// Spec: §7.2 (Record fields) — a version 3 response carries the content
-	// digest and each link's content_digest, which the record frames.
-	v3 := resp["delivery_record"] == version.DeliveryRecordV3
+	// Spec: §7.2 (Record fields) — a version 3 or 4 response carries the
+	// content digest and each link's content_digest, which the record frames.
+	v3 := resp["delivery_record"] == version.DeliveryRecordV3 || resp["delivery_record"] == version.DeliveryRecordV4
 	if v3 {
 		resp["content_digest"] = version.ResourceContentDigest([]byte(id + " stored package"))
 		for path, body := range a.largeResource {

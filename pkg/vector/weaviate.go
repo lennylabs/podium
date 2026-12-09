@@ -9,6 +9,9 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+
+	"github.com/lennylabs/podium/pkg/cryptoprofile"
+	"github.com/lennylabs/podium/pkg/outbound"
 )
 
 // Weaviate is the §4.7 Weaviate Cloud vector backend. Talks to the
@@ -81,7 +84,7 @@ func (w *Weaviate) client() *http.Client {
 	if w.Client != nil {
 		return w.Client
 	}
-	return http.DefaultClient
+	return outbound.Default().Client(cryptoprofile.Vector)
 }
 
 func (w *Weaviate) doJSON(ctx context.Context, method, path string, body any) ([]byte, error) {

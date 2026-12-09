@@ -66,11 +66,18 @@ type responseCase struct {
 	// unsupported is the served record version of a case refused with
 	// codeRecordVersion rather than codeMismatch.
 	unsupported int
+	// version2 marks a case refused as a version 2 record, with
+	// codeRequestMismatch rather than codeMismatch.
+	version2 bool
 }
 
-// rule returns a rule record with no resources, the base most cases edit.
+// rule returns a version 3 rule record with no resources and no layer, the
+// base most cases edit; its content digest is that of the stored package the
+// content hash names.
 func rule(name string) version.DeliveryRecord {
 	return version.DeliveryRecord{
+		RecordVersion:    version.DeliveryRecordV3,
+		ContentDigest:    digest384("stored package " + name),
 		ID:               "acme/" + name,
 		Version:          "1.0.0",
 		Type:             "rule",
@@ -83,37 +90,27 @@ func rule(name string) version.DeliveryRecord {
 }
 
 // withInline returns a spec whose resources member serves bodies as text,
-// with the record's resource map holding each body's digest and, for a
-// version 3 record, its resource digest map each body's SHA-384 digest.
+// with the record's resource map holding each body's digest and its resource
+// digest map each body's SHA-384 digest.
 func withInline(rec version.DeliveryRecord, bodies map[string]string) loadSpec {
 	rec.Resources = map[string]string{}
-	v3 := rec.RecordVersion == version.DeliveryRecordV3
-	if v3 {
-		rec.ResourceDigests = map[string]string{}
-	}
+	rec.ResourceDigests = map[string]string{}
 	for path, body := range bodies {
 		rec.Resources[path] = digest(body)
-		if v3 {
-			rec.ResourceDigests[path] = digest384(body)
-		}
+		rec.ResourceDigests[path] = digest384(body)
 	}
 	return loadSpec{rec: rec, inline: bodies}
 }
 
 // withLinks returns a spec whose large_resources member serves links, with
-// the record's resource map holding each link's content_hash and, for a
-// version 3 record, its resource digest map each link's content_digest.
+// the record's resource map holding each link's content_hash and its resource
+// digest map each link's content_digest.
 func withLinks(rec version.DeliveryRecord, links map[string]link) loadSpec {
 	rec.Resources = map[string]string{}
-	v3 := rec.RecordVersion == version.DeliveryRecordV3
-	if v3 {
-		rec.ResourceDigests = map[string]string{}
-	}
+	rec.ResourceDigests = map[string]string{}
 	for path, l := range links {
 		rec.Resources[path] = l.hash
-		if v3 {
-			rec.ResourceDigests[path] = l.digest
-		}
+		rec.ResourceDigests[path] = l.digest
 	}
 	return loadSpec{rec: rec, links: links}
 }
@@ -128,14 +125,12 @@ func (s loadSpec) object(t testing.TB) object {
 		set("content_hash", str(r.ContentHash)).
 		set("sensitivity", str(r.Sensitivity)).
 		set("artifact_revision", str(r.ArtifactRevision))
-	if r.RecordVersion == version.DeliveryRecordV3 {
-		o = o.set("delivery_record", "3")
-		if r.Layer != "" {
-			o = o.set("layer", str(r.Layer))
-		}
-		if r.ContentDigest != "" {
-			o = o.set("content_digest", str(r.ContentDigest))
-		}
+	o = o.set("delivery_record", strconv.Itoa(r.RecordVersion))
+	if r.Layer != "" {
+		o = o.set("layer", str(r.Layer))
+	}
+	if r.ContentDigest != "" {
+		o = o.set("content_digest", str(r.ContentDigest))
 	}
 	o = s.manifestMembers(o)
 	if s.inline != nil {
@@ -155,7 +150,7 @@ func (s loadSpec) object(t testing.TB) object {
 		o = o.set("manifest_body_url", s.manifest.object())
 	}
 	hash := version.DeliveryHash(r)
-	return o.set("delivery_hash", str(hash)).set("delivery_signature", str(signHash(t, hash)))
+	return o.set("delivery_hash", str(hash)).set("delivery_signature", str(signDelivery(t, r.RecordVersion, hash)))
 }
 
 // manifestMembers adds the manifest-document members. A body that carries
@@ -237,7 +232,7 @@ func (c responseCase) vector(t *testing.T) responseVector {
 	}
 	v := responseVector{Name: c.name, BodyBase64: b64(body), Fetched: c.spec.fetched(), Outcome: codeMismatch}
 	rec, hash, err := verifyResponse(body, v.Fetched)
-	v.Outcome, v.Served = refusalOutcome(t, "responses/"+c.name, err, c.unsupported)
+	v.Outcome, v.Served = refusalOutcome(t, "responses/"+c.name, err, c.unsupported, c.version2)
 	switch {
 	case c.refuse && err == nil:
 		t.Errorf("responses/%s: Go accepted a body the case declares refused", c.name)
@@ -312,29 +307,35 @@ func fetch(fetched map[string]string, url string) ([]byte, error) {
 }
 
 // refusalOutcome returns the outcome and served version a refused case
-// carries, and asserts that Go refuses a case declared unsupported with a
-// RecordVersionUnsupportedError naming that version and refuses no other case
-// with one.
-func refusalOutcome(t *testing.T, where string, err error, unsupported int) (string, int) {
+// carries. It asserts that Go refuses a case declared unsupported with a
+// RecordVersionUnsupportedError naming that version, and a case declared a
+// version 2 record with a Version2RecordError, and refuses no other case with
+// either.
+func refusalOutcome(t *testing.T, where string, err error, unsupported int, version2 bool) (string, int) {
 	var rv *version.RecordVersionUnsupportedError
 	isRV := errors.As(err, &rv)
+	var v2 *version.Version2RecordError
+	isV2 := errors.As(err, &v2)
 	switch {
 	case unsupported != 0 && (!isRV || rv.Served != unsupported):
 		t.Errorf("%s: Go refused with %v, want a record version %d refusal", where, err, unsupported)
 	case unsupported == 0 && isRV:
 		t.Errorf("%s: Go refused a malformed record as a record version refusal: %v", where, err)
+	case version2 && !isV2:
+		t.Errorf("%s: Go refused with %v, want a version 2 refusal", where, err)
+	case !version2 && isV2:
+		t.Errorf("%s: Go refused a record as a version 2 record: %v", where, err)
 	}
-	if unsupported != 0 {
+	switch {
+	case unsupported != 0:
 		return codeRecordVersion, unsupported
+	case version2:
+		return codeRequestMismatch, 0
 	}
 	return codeMismatch, 0
 }
 
-// recordVersionOf returns the record version a verified record carries, 2
-// for every record that is not of version 3.
+// recordVersionOf returns the record version a verified record carries.
 func recordVersionOf(rec version.DeliveryRecord) int {
-	if rec.RecordVersion == version.DeliveryRecordV3 {
-		return version.DeliveryRecordV3
-	}
-	return version.DeliveryRecordV2
+	return rec.RecordVersion
 }

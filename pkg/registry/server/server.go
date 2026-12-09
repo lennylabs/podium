@@ -1199,7 +1199,8 @@ func (s *Server) handleScopePreview(w http.ResponseWriter, r *http.Request) {
 const DeprecationWarningHeader = "X-Podium-Deprecation-Warning"
 
 // The §7.2 load_artifact headers. DeliveryRecordHeader is the request header
-// that selects the delivery record version; the others report, on a HEAD, the
+// that names the highest delivery record version the client implements, which
+// the registry does not read; the others report, on a HEAD, the
 // serving layer and the served version's ingest time beside
 // X-Podium-Content-Hash and X-Podium-Version.
 const (
@@ -1244,7 +1245,12 @@ func (s *Server) handleLoadArtifact(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	recordVersion := version.RequestedRecordVersionLines(r.Header.Values(DeliveryRecordHeader))
+	// Spec: §7.2 (Delivery record version), §7.2 (Response caching) — the
+	// served version follows the registry's signing key alone, whatever the
+	// request header holds, and the entity tag below covers the served
+	// version, so a cached version 3 record never revalidates against a
+	// version 4 registry.
+	recordVersion := s.servedRecordVersion()
 	ifNoneMatch := r.Header.Get("If-None-Match")
 	res, err := s.core.LoadArtifact(r.Context(), s.identity(r), id, core.LoadArtifactOptions{
 		Version: q.Get("version"),
@@ -1336,14 +1342,11 @@ func (s *Server) handleLoadArtifact(w http.ResponseWriter, r *http.Request) {
 		Attestations:       res.Attestations,
 		AttestationOutcome: res.AttestationOutcome,
 	}
-	// Spec: §7.2 (Delivery record version) — a version 3 response says so.
-	if recordVersion == version.DeliveryRecordV3 {
-		resp.DeliveryRecord = recordVersion
-	}
-	// Spec: §7.2 (Record fields) — only a version 3 response serves the
-	// digests its record frames.
-	contentDigest, resourceDigests := servedDigests(res, recordVersion)
-	resp.ContentDigest = contentDigest
+	// Spec: §7.2 (Delivery record version, Record fields) — every response
+	// names its record version and serves the digests its record frames.
+	resp.DeliveryRecord = recordVersion
+	resp.ContentDigest = res.ContentDigest
+	resourceDigests := res.ResourceDigests
 	// Spec: §4.7.10 — attest the record before the manifest-body channel
 	// clears the inline document, because the record frames the served
 	// document whichever channel carries it.
@@ -1571,11 +1574,9 @@ func (s *Server) attachManifestBody(ctx context.Context, resp *LoadArtifactRespo
 		Size:        int64(len(doc)),
 		ContentType: "text/markdown",
 	}
-	// Spec: §7.2 (Record fields) — the link of a version 3 response carries
-	// the linked bytes' resource content digest.
-	if resp.DeliveryRecord == version.DeliveryRecordV3 {
-		resp.ManifestBodyURL.ContentDigest = version.ResourceContentDigest(doc)
-	}
+	// Spec: §7.2 (Record fields) — the link carries the linked bytes'
+	// resource content digest.
+	resp.ManifestBodyURL.ContentDigest = version.ResourceContentDigest(doc)
 	// §6.6: clear the inline copies so the large body does not also travel
 	// inline. ManifestBody is a substring of the canonical document the URL
 	// now carries, so leaving either inline would defeat the cutoff.
@@ -1776,6 +1777,11 @@ func (s *Server) writeCoreError(w http.ResponseWriter, r *http.Request, err erro
 		writeError(w, http.StatusForbidden, "auth.forbidden", err.Error())
 	case errors.Is(err, core.ErrInvalidArgument):
 		writeError(w, http.StatusBadRequest, "registry.invalid_argument", err.Error())
+	case isProfileRefusal(err):
+		// Spec: §4.7.6, §13.12 (Evaluation) — a request the cnsa2 profile
+		// refuses is answered with 400 and the surface.
+		e := profileRefusalEnvelope(err)
+		writeErrorDetails(w, http.StatusBadRequest, e.Code, e.Message, e.Details)
 	case errors.Is(err, core.ErrDomainNotFound):
 		writeError(w, http.StatusNotFound, "domain.not_found", err.Error())
 	case errors.Is(err, core.ErrNotFound):

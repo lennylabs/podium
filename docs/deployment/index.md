@@ -77,6 +77,8 @@ This section is for operators who run Podium. It covers choosing and installing 
 | [Security review checklist](operations/security-review) | The checks to run before a security review. |
 | [Outbound webhooks](operations/outbound-webhooks) | Sending registry events to webhook receivers. |
 | [Troubleshooting](operations/troubleshooting) | Symptoms and error codes, with the page that resolves each. |
+| [CNSA 2.0 profile](operations/cnsa-2) | Running a deployment under the `cnsa2` cryptography profile. |
+| [Verifying a release](operations/verifying-releases) | Checking a download against the release's signed `SHA384SUMS` file. |
 
 ### Backing services
 

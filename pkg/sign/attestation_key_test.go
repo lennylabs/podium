@@ -5,6 +5,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -204,7 +205,7 @@ func TestParseAttestationPublicKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p384, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	p521, err := ecdsa.GenerateKey(elliptic.P521(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -214,7 +215,9 @@ func TestParseAttestationPublicKey(t *testing.T) {
 		"empty":                "",
 		"RSA":                  sh.PublicKeyPEM(t, rsaKey.Public()),
 		"Ed25519":              sh.PublicKeyPEM(t, edPub),
-		"P-384":                sh.PublicKeyPEM(t, p384.Public()),
+		"P-521":                sh.PublicKeyPEM(t, p521.Public()),
+		"ML-DSA-44":            sh.PublicKeyPEM(t, sh.NewMLDSASigningKey(t, mldsa.MLDSA44()).Public()),
+		"ML-DSA-65":            sh.PublicKeyPEM(t, sh.NewMLDSASigningKey(t, mldsa.MLDSA65()).Public()),
 		"second block":         good + good,
 		"trailing text":        good + "trailing\n",
 		"leading text":         "cosign.pub:\n" + good,
@@ -295,6 +298,11 @@ func TestAttestationSigner_ValidateKey(t *testing.T) {
 	if err := s.Validate(); err != nil {
 		t.Fatalf("Validate = %v", err)
 	}
+	for _, pub := range []any{sh.NewP384SigningKey(t).Public(), sh.NewMLDSASigningKey(t, mldsa.MLDSA87()).Public()} {
+		if err := (sign.AttestationSigner{PublicKey: sh.PublicKeyPEM(t, pub)}).Validate(); err != nil {
+			t.Fatalf("Validate(%T) = %v", pub, err)
+		}
+	}
 	for name, mut := range map[string]func(*sign.AttestationSigner){
 		"issuer":   func(s *sign.AttestationSigner) { s.Issuer = sh.DefaultIssuer },
 		"identity": func(s *sign.AttestationSigner) { s.Identity = sh.DefaultSAN },
@@ -303,6 +311,9 @@ func TestAttestationSigner_ValidateKey(t *testing.T) {
 		"ref":      func(s *sign.AttestationSigner) { s.SourceRepositoryRef = mainRef },
 		"any_ref":  func(s *sign.AttestationSigner) { s.AnyRef = true },
 		"bad key":  func(s *sign.AttestationSigner) { s.PublicKey = "x" },
+		"ML-DSA-65 key": func(s *sign.AttestationSigner) {
+			s.PublicKey = sh.PublicKeyPEM(t, sh.NewMLDSASigningKey(t, mldsa.MLDSA65()).Public())
+		},
 	} {
 		c := s
 		mut(&c)

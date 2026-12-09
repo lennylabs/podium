@@ -3,6 +3,7 @@
 // check, after the §4.7.10 delivery check and before the client returns,
 // caches, or writes any byte of the record. Mirrors pkg/attest/consumer.go.
 
+import { CODE_USE_VIOLATION, Settings as CryptoSettings, profileRefusal } from "../crypto_profile.js";
 import {
   AttestationFailure,
   C,
@@ -19,7 +20,8 @@ import {
   checkManifestBody,
   expectedSubjectName,
   fileDigest,
-  packageDigestCandidates,
+  packageDigestPairs,
+  type Candidate,
   readLifecycle,
   readReferences,
   type CheckedRecord,
@@ -89,6 +91,9 @@ export interface Observation {
   accepted: boolean;
   predicateType: boolean;
   subject: boolean;
+  // profile is why the cryptography profile kept a bundle that met the
+  // requirement otherwise from meeting it.
+  profile?: string;
 }
 
 // requirementFailure chooses the outcome of a requirement from its
@@ -112,6 +117,20 @@ export function requirementFailure(obs: Observation[]): AttestationFailure | und
   return fail(CODE_ATTESTATION_INVALID, reason || "signature", "no bundle verifies for a signer of the requirement");
 }
 
+// profileFailure is the failure of a check that the cnsa2 profile kept a
+// bundle from meeting: materialize.crypto_profile_violation with
+// details.surface attestation, a warning under warn as every failure is.
+//
+// Spec: §4.7.11 (Cryptography profile), §6.10
+export function profileFailure(detail: string): AttestationFailure {
+  return new AttestationFailure(
+    CODE_USE_VIOLATION,
+    "",
+    `${detail}; add attestation to PODIUM_CRYPTO_EXCEPTIONS, or sign with an ML-DSA-87 key and sha384 subject digests`,
+    { surface: "attestation" },
+  );
+}
+
 interface Fetched {
   digest: string;
   raw: Uint8Array;
@@ -131,6 +150,7 @@ export class Checker {
     readonly policy: Policy | undefined,
     readonly bundles: BundleSource | undefined,
     readonly maxBytes = DEFAULT_MAX_BUNDLE_BYTES,
+    readonly crypto: CryptoSettings = new CryptoSettings(),
   ) {}
 
   // resolve returns the resolution of an ID, none when the checker holds no
@@ -154,6 +174,7 @@ export class Checker {
       id: d.record.id,
       version: d.record.version,
       contentHash: d.record.content_hash,
+      contentDigest: d.record.content_digest,
       recordVersion: d.record.record_version,
       layer: d.record.layer,
     });
@@ -188,20 +209,21 @@ export class Checker {
     checkDocumentSlots(d.record);
     checkManifestBody(d.record);
     const life = readLifecycle(d.members);
-    res.candidates = await packageDigestCandidates(d.record, life);
+    const pairs = await packageDigestPairs(d.record, life);
+    res.candidates = pairs.map((c) => c.digest);
     res.subjectName = expectedSubjectName(d.request.id, d.record);
     const bundles = await this.fetch(d.members);
-    for (const m of p.plan.enforced) await this.applyRule(m, bundles, res);
+    for (const m of p.plan.enforced) await this.applyRule(m, bundles, res, pairs);
     for (const m of p.plan.reported) {
       try {
-        await this.applyRule(m, bundles, res);
+        await this.applyRule(m, bundles, res, pairs);
       } catch (err) {
         res.warnings.push(asFailure(err));
       }
     }
   }
 
-  private async applyRule(m: RuleMatch, bundles: Fetched[], res: CheckResult): Promise<void> {
+  private async applyRule(m: RuleMatch, bundles: Fetched[], res: CheckResult, pairs: Candidate[]): Promise<void> {
     // Step 9: a rule whose signer names public-good fails while that root is
     // past its maximum age.
     const pg = m.file.instance(PUBLIC_GOOD);
@@ -216,7 +238,7 @@ export class Checker {
     //
     // Spec: §4.7.11 (Attestation check, step 10), §7.5.3 (Attestation members)
     for (const req of ruleOf(m).requirements) {
-      const met = await this.meetRequirement(m.file, req, bundles, res.subjectName, res.candidates);
+      const met = await this.meetRequirement(m.file, req, bundles, res.subjectName, pairs);
       if (res.packageDigest === "") {
         res.packageDigest = res.candidates.find((c) => met.some((a) => a.candidate === c)) ?? "";
       }
@@ -275,7 +297,7 @@ export class Checker {
     req: Requirement,
     bundles: Fetched[],
     name: string,
-    candidates: string[],
+    candidates: Candidate[],
   ): Promise<Array<{ candidate: string; bundle: AcceptedBundle }>> {
     const obs: Observation[] = [];
     const met: Array<{ candidate: string; bundle: AcceptedBundle }> = [];
@@ -298,6 +320,10 @@ export class Checker {
     }
     if (met.length > 0) return met.sort((x, y) => (x.bundle.digest < y.bundle.digest ? -1 : x.bundle.digest > y.bundle.digest ? 1 : 0));
     if (hard !== undefined) throw hard;
+    // Spec: §4.7.11 (Cryptography profile) — a failure the profile caused
+    // carries materialize.crypto_profile_violation with the surface.
+    const kept = obs.find((o) => o.profile);
+    if (kept?.profile) throw profileFailure(kept.profile);
     throw requirementFailure(obs);
   }
 
@@ -310,7 +336,7 @@ export class Checker {
     s: Signer,
     b: Fetched,
     name: string,
-    candidates: string[],
+    candidates: Candidate[],
   ): Promise<{ obs: Observation; met?: { candidate: string; bundle: AcceptedBundle } }> {
     let v: Verified;
     try {
@@ -326,9 +352,16 @@ export class Checker {
       accepted = false;
     }
     const predicateType = accepted && (req.predicateType === "" || v.statement.predicateType === req.predicateType);
-    const candidate = candidates.find((c) => lists(v.statement, name, c.slice("sha256:".length)));
+    // Spec: §4.7.11 (Subject digest) — the sha256 member is compared with
+    // the /1 form and a sha384 member with the /2 form.
+    const candidate = candidates.find((c) => lists(v.statement, name, c.digest.slice("sha256:".length), c.digest2.slice("sha384:".length)))?.digest;
     const obs: Observation = { verified: true, accepted, predicateType, subject: Boolean(predicateType && candidate) };
     if (!predicateType || !candidate) return { obs };
+    // Spec: §4.7.11 (Cryptography profile) — under cnsa2 a bundle of a signer
+    // the profile refuses, or of a CNSA key-based signer whose statement
+    // lists a subject without sha384, meets nothing.
+    const why = profileRefusal(this.crypto, s, v.statement.subjects);
+    if (why) return { obs: { ...obs, subject: false, profile: why } };
     return {
       obs,
       met: {
@@ -357,7 +390,7 @@ export class Checker {
     } else {
       const inst = file.instance(s.instance);
       if (!inst) return Promise.reject(new AttestationRefusal("chain", "the signer's instance has no trusted root"));
-      key = `${b.digest}|${inst.name}|${inst.root.digest}|${inst.transparencyLog},${inst.certificateTransparency}`;
+      key = `${b.digest}|${inst.name}|${inst.root.digest}|${inst.transparencyLog},${inst.certificateTransparency},${inst.timestampRequired === true}`;
       run = () => verifyCertificateBundle(b.raw, inst);
     }
     let p = this.memo.get(key);

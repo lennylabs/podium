@@ -127,6 +127,7 @@ func newSignedArtifactFixture(t *testing.T, spec signedArtifactSpec) *signedArti
 		f.mu.Lock()
 		f.loadHits++
 		resp := map[string]any{
+			"delivery_record":    version.DeliveryRecordV3,
 			"id":                 f.id,
 			"type":               f.typ,
 			"version":            f.version,
@@ -187,7 +188,7 @@ func (f *signedArtifactFixture) recompose(t *testing.T, ver, revision string) {
 		ID: f.id, Version: ver, Type: f.typ, ContentHash: contentHash, Sensitivity: f.sensitivity,
 		ArtifactRevision: revision, Frontmatter: fm, ManifestBody: fm,
 	})
-	envelope, err := sign.RegistryManagedKey{PrivateKey: f.priv, PublicKey: f.pub}.
+	envelope, err := sign.RegistryManagedKey{PrivateKey: sign.PrivateKey(f.priv), PublicKey: sign.PublicKey(f.pub)}.
 		Sign(context.Background(), deliveryHash)
 	if err != nil {
 		t.Fatalf("sign delivery hash: %v", err)
@@ -293,7 +294,7 @@ func (f *signedArtifactFixture) ForgeManifestBody() {
 func (f *signedArtifactFixture) TamperDeliverySignature() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	envelope, err := sign.RegistryManagedKey{PrivateKey: f.priv, PublicKey: f.pub}.
+	envelope, err := sign.RegistryManagedKey{PrivateKey: sign.PrivateKey(f.priv), PublicKey: sign.PublicKey(f.pub)}.
 		Sign(context.Background(), flipLastHexNibble(f.deliveryHash))
 	if err == nil {
 		f.deliverySignature = envelope
@@ -369,7 +370,7 @@ func writeHomeKeyFile(t testing.TB, home string) (ed25519.PrivateKey, ed25519.Pu
 // registryEnvelope returns a registry-managed envelope over hash under priv.
 func registryEnvelope(t testing.TB, priv ed25519.PrivateKey, hash string) string {
 	t.Helper()
-	env, err := sign.RegistryManagedKey{PrivateKey: priv}.Sign(context.Background(), hash)
+	env, err := sign.RegistryManagedKey{PrivateKey: sign.PrivateKey(priv)}.Sign(context.Background(), hash)
 	if err != nil {
 		t.Fatalf("sign: %v", err)
 	}

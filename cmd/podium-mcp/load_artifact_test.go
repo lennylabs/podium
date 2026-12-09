@@ -34,7 +34,15 @@ func loadArtifactJSON(t *testing.T, fields map[string]any) string {
 	if _, set := fields["content_hash"]; !set {
 		fields["content_hash"] = "sha256:" + version.CanonicalContentHash([]byte(fm), nil, resources)
 	}
+	// Spec: §4.7.10, §7.2 (Record fields) — a registry serves the content
+	// digest on every record, and a cached record without one is a miss.
+	if _, set := fields["content_digest"]; !set {
+		_, fields["content_digest"] = version.CanonicalDigests([]byte(fm), nil, resources)
+	}
 	withEpochRevision(fields)
+	if _, set := fields["delivery_record"]; !set {
+		fields["delivery_record"] = version.DeliveryRecordV3
+	}
 	if _, set := fields["delivery_hash"]; !set {
 		b, err := json.Marshal(fields)
 		if err != nil {

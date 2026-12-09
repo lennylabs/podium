@@ -14,9 +14,13 @@ package tracing
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
+	"time"
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -26,6 +30,9 @@ import (
 	"go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/trace"
+
+	"github.com/lennylabs/podium/pkg/cryptoprofile"
+	"github.com/lennylabs/podium/pkg/outbound"
 )
 
 // scopeName is the instrumentation scope every Podium span is created under.
@@ -117,6 +124,25 @@ func CheckConfig() error {
 	return err
 }
 
+// UsesOTLP reports whether the environment selects the OTLP/HTTP exporter.
+// The registry's cryptography profile reads it to decide whether the OTLP
+// client certificate is in use.
+//
+// Spec: §13.12 (Client certificates)
+func UsesOTLP() bool {
+	kind, err := selectExporter()
+	return err == nil && kind == exporterOTLP
+}
+
+// OTLPEndpoint returns the OTLP trace endpoint the environment names, the
+// traces-specific variable first, or "" when neither is set.
+func OTLPEndpoint() string {
+	if v := os.Getenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"); v != "" {
+		return v
+	}
+	return os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT")
+}
+
 // newExporter builds the span exporter selectExporter names, or nil when
 // tracing is off.
 func newExporter(ctx context.Context) (sdktrace.SpanExporter, error) {
@@ -128,8 +154,74 @@ func newExporter(ctx context.Context) (sdktrace.SpanExporter, error) {
 	case exporterStdout:
 		return stdouttrace.New()
 	case exporterOTLP:
-		return otlptracehttp.New(ctx)
+		return newOTLPExporter(ctx)
 	default:
 		return nil, nil
 	}
+}
+
+// newOTLPExporter builds the OTLP/HTTP exporter. Under default the exporter
+// builds its own client from the OTEL_ environment. Under cnsa2 the tracing
+// surface's client of the outbound policy carries the exporter's TLS, and
+// because an exporter given a client ignores the TLS and timeout variables,
+// the client reads them: the CA file, the client certificate and key, and
+// the timeout, each in its traces-specific form first.
+//
+// Spec: §13.12 (TLS under cnsa2, Client certificates)
+func newOTLPExporter(ctx context.Context) (sdktrace.SpanExporter, error) {
+	p := outbound.Default()
+	if p.TLSConfig(cryptoprofile.Tracing) == nil {
+		return otlptracehttp.New(ctx)
+	}
+	material, err := otlpTLSMaterial()
+	if err != nil {
+		return nil, err
+	}
+	client := p.Client(cryptoprofile.Tracing,
+		outbound.WithTransport(p.TransportWith(cryptoprofile.Tracing, material)),
+		outbound.WithTimeout(otlpTimeout()))
+	return otlptracehttp.New(ctx, otlptracehttp.WithHTTPClient(client))
+}
+
+// otlpEnv returns the traces-specific form of an OTEL_EXPORTER_OTLP_
+// variable, or its general form.
+func otlpEnv(suffix string) string {
+	if v := os.Getenv("OTEL_EXPORTER_OTLP_TRACES_" + suffix); v != "" {
+		return v
+	}
+	return os.Getenv("OTEL_EXPORTER_OTLP_" + suffix)
+}
+
+// otlpTLSMaterial reads the CA file and the client certificate pair the
+// OTEL_ environment names.
+func otlpTLSMaterial() (outbound.TLSMaterial, error) {
+	var m outbound.TLSMaterial
+	if path := otlpEnv("CERTIFICATE"); path != "" {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return m, fmt.Errorf("tracing: read the OTLP CA file %s: %w", path, err)
+		}
+		m.RootCAs = x509.NewCertPool()
+		if !m.RootCAs.AppendCertsFromPEM(data) {
+			return m, fmt.Errorf("tracing: the OTLP CA file %s holds no certificate", path)
+		}
+	}
+	cert, key := otlpEnv("CLIENT_CERTIFICATE"), otlpEnv("CLIENT_KEY")
+	if cert != "" || key != "" {
+		pair, err := tls.LoadX509KeyPair(cert, key)
+		if err != nil {
+			return m, fmt.Errorf("tracing: load the OTLP client certificate: %w", err)
+		}
+		m.Certificates = []tls.Certificate{pair}
+	}
+	return m, nil
+}
+
+// otlpTimeout is the exporter timeout the OTEL_ environment names, in
+// milliseconds, or the exporter's 10-second default.
+func otlpTimeout() time.Duration {
+	if ms, err := strconv.Atoi(otlpEnv("TIMEOUT")); err == nil && ms > 0 {
+		return time.Duration(ms) * time.Millisecond
+	}
+	return 10 * time.Second
 }

@@ -156,7 +156,7 @@ func TestClientHeader_SyncPreview(t *testing.T) {
 // so fetchManifestDocument sends no client value.
 func TestClientHeader_ManifestLinkSendsNone(t *testing.T) {
 	s := newCLIClientServer(t)
-	if _, err := fetchManifestDocument(context.Background(), s.srv.URL+"/objects/manifest", "tok"); err != nil {
+	if _, err := fetchManifestDocument(context.Background(), s.srv.URL, s.srv.URL+"/objects/manifest", "tok"); err != nil {
 		t.Fatalf("fetchManifestDocument: %v", err)
 	}
 	if got := s.clientOn(t, "/objects/manifest"); got != "" {

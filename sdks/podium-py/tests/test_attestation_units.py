@@ -105,6 +105,12 @@ def test_statement_lists_only_well_formed_subjects():
     assert ab.later_reason("", "time") == "time"
 
 
+# Spec: §4.7.11 (Refusal reasons)
+def test_refusal_reasons_end_with_crypto_profile():
+    assert ab.REASONS[-2:] == ("predicate_type", "crypto_profile")
+    assert ab.later_reason("predicate_type", "crypto_profile") == "crypto_profile"
+
+
 # Spec: §4.7.11 (Key-based signers)
 def test_public_key_rules():
     key = SigningKey()
@@ -115,7 +121,7 @@ def test_public_key_rules():
 
     der = key.key.public_key().public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
     compressed = key.key.public_key().public_bytes(serialization.Encoding.X962, serialization.PublicFormat.CompressedPoint)
-    p384 = ec.generate_private_key(ec.SECP384R1()).public_key().public_bytes(
+    p521 = ec.generate_private_key(ec.SECP521R1()).public_key().public_bytes(
         serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
     ).decode()
     ed = ed25519.Ed25519PrivateKey.generate().public_key().public_bytes(
@@ -131,7 +137,7 @@ def test_public_key_rules():
         key.pem.replace("-----\n", "-----\nProc-Type: 4\n", 1),
         "-----BEGIN PUBLIC KEY-----\n@@@@\n-----END PUBLIC KEY-----",
         "-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----",
-        p384,
+        p521,
         ed,
     ):
         with pytest.raises(ValueError):

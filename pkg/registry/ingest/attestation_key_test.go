@@ -2,7 +2,9 @@ package ingest_test
 
 import (
 	"context"
+	"crypto"
 	"crypto/ecdsa"
+	"crypto/mldsa"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -16,7 +18,7 @@ import (
 )
 
 // keySigner returns the key-based signer of key.
-func keySigner(t *testing.T, key *ecdsa.PrivateKey) store.TrustSigner {
+func keySigner(t *testing.T, key crypto.Signer) store.TrustSigner {
 	t.Helper()
 	return store.TrustSigner{PublicKey: sh.PublicKeyPEM(t, key.Public())}
 }
@@ -35,7 +37,7 @@ func newKeyFixture(t *testing.T, mode string) (*attestFixture, *ecdsa.PrivateKey
 // signKey returns a bundle signed with key over the layer's subjects and the
 // signed-time subject of at, which follows the layer subject as `podium
 // attest --signed-time` writes it.
-func (f *attestFixture) signKey(key *ecdsa.PrivateKey, at time.Time, opts ...sh.BundleOpt) []byte {
+func (f *attestFixture) signKey(key crypto.Signer, at time.Time, opts ...sh.BundleOpt) []byte {
 	f.t.Helper()
 	subs := f.subjects()
 	all := append([]sh.Subject{subs[0], sh.SignedTimeSubject(at, subs[0].SHA256)}, subs[1:]...)
@@ -363,5 +365,37 @@ func TestKeySignedAttestation_PredicateTypeReportsTheKey(t *testing.T) {
 	}
 	if _, ok := bundles[0]["instance"]; ok {
 		t.Errorf("a key-signed entry names an instance: %v", bundles[0])
+	}
+}
+
+// Spec: §4.7.11 (Key-based signers, Layer step, Attestation storage) — a
+// layer signed with an ECDSA P-384 key over SHA-384, or with an ML-DSA-87
+// key under the empty context, passes the layer step under a key-based
+// signer of that key, and its links carry the key's identifier; a P-384
+// signature over SHA-256 passes nothing.
+func TestKeySignedAttestation_P384AndMLDSA87(t *testing.T) {
+	for name, key := range map[string]crypto.Signer{
+		"P-384":     sh.NewP384SigningKey(t),
+		"ML-DSA-87": sh.NewMLDSASigningKey(t, mldsa.MLDSA87()),
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, _ := newKeyFixture(t, "require")
+			f.setPolicy("require", keySigner(t, key))
+			raw := f.signKey(key, f.now().Add(-time.Minute))
+			f.place(raw)
+			f.mustCycle()
+			id := sh.KeyIdentifier(t, key.Public())
+			d := short(attest.AttestationDigest(raw))
+			want(t, "links", f.links(),
+				"finance/close /"+id+" "+d+" verified keyed=true",
+				"finance/pay /"+id+" "+d+" verified keyed=true")
+		})
+	}
+	f, _ := newKeyFixture(t, "require")
+	key := sh.NewP384SigningKey(t)
+	f.setPolicy("require", keySigner(t, key))
+	f.place(f.signKey(key, f.now(), sh.WithSigningHash(crypto.SHA256)))
+	if _, err := f.cycle(); err == nil {
+		t.Fatal("a P-384 signature over SHA-256 passed the layer step")
 	}
 }

@@ -70,6 +70,10 @@ type OpenOptions struct {
 	// Rand is the randomness source of service.instance.id and of the
 	// network destinations' retry delays; nil uses crypto/rand.Reader.
 	Rand io.Reader
+	// SchemaVersion is the §8.1 record version the stream writes at the
+	// least: SchemaVersion2, or SchemaVersion for any lower value. A file
+	// destination whose last record is v2 raises it (§8.6).
+	SchemaVersion int
 }
 
 // withDefaults returns opts with every nil or non-positive field resolved.
@@ -85,6 +89,9 @@ func (opts OpenOptions) withDefaults() OpenOptions {
 	}
 	if opts.Rand == nil {
 		opts.Rand = rand.Reader
+	}
+	if opts.SchemaVersion < SchemaVersion2 {
+		opts.SchemaVersion = SchemaVersion
 	}
 	return opts
 }
@@ -200,6 +207,9 @@ func CheckConfig(value string, opts OpenOptions) (fileDest bool, err error) {
 // Spec: §8.3, §13.12
 func Open(ctx context.Context, value string, opts OpenOptions) (*Stream, error) {
 	opts = opts.withDefaults()
+	if err := checkSchemaVersion(opts.SchemaVersion); err != nil {
+		return nil, err
+	}
 	specs, err := parseDestinations(value, opts)
 	if err != nil {
 		return nil, err
@@ -291,13 +301,45 @@ func (s *Stream) startQueues(ctx context.Context) {
 //
 // Spec: §8.4, §8.5
 func OpenFile(path string, opts OpenOptions) (*Stream, error) {
+	opts = opts.withDefaults()
+	if err := checkSchemaVersion(opts.SchemaVersion); err != nil {
+		return nil, err
+	}
 	file, err := NewFileSink(path)
 	if err != nil {
 		return nil, fmt.Errorf("audit: open %s: %w", path, err)
 	}
-	s := newStream(opts.withDefaults())
+	s := newStream(opts)
 	s.file = file
 	return s, nil
+}
+
+// checkSchemaVersion refuses a version this build does not write.
+func checkSchemaVersion(v int) error {
+	if v > SchemaVersion2 {
+		return fmt.Errorf("%w: audit schema version %d is not a version this build writes", ErrConfig, v)
+	}
+	return nil
+}
+
+// Version returns the §8.1 record version the stream writes: the version it
+// was opened with, raised to SchemaVersion2 when its file destination ends
+// with a v2 record. A nil stream writes nothing and reports 0.
+//
+// Spec: §8.6 (Audit schema version)
+func (s *Stream) Version() int {
+	if s == nil {
+		return 0
+	}
+	v := s.opts.SchemaVersion
+	if s.file != nil {
+		s.file.mu.Lock()
+		defer s.file.mu.Unlock()
+		if s.file.lastVersion > v {
+			v = s.file.lastVersion
+		}
+	}
+	return v
 }
 
 // AsSink converts s to a Sink, returning a nil interface for a nil s so the
@@ -333,7 +375,7 @@ func (s *Stream) Append(_ context.Context, e Event) error {
 	if s.sealed {
 		return ErrSealed
 	}
-	e.SchemaVersion = SchemaVersion
+	e.SchemaVersion = s.opts.SchemaVersion
 	if e.Timestamp.IsZero() {
 		e.Timestamp = s.opts.Clock.Now().UTC()
 	}
@@ -431,7 +473,7 @@ func (s *Stream) rewrite(_ context.Context, fn rewriteFunc) error {
 	if s.sealed {
 		return ErrSealed
 	}
-	closing, err := rewriteFile(file, fn)
+	closing, err := rewriteFile(file, fn, s.opts.SchemaVersion)
 	if err != nil || closing == nil {
 		return err
 	}
@@ -440,12 +482,17 @@ func (s *Stream) rewrite(_ context.Context, fn rewriteFunc) error {
 }
 
 // rewriteFile runs one rewrite pass over file under file.mu and returns the
-// closing record to forward, or nil when the pass changed nothing. The
-// caller holds s.mu.
-func rewriteFile(file *FileSink, fn rewriteFunc) (*record, error) {
+// closing record to forward, or nil when the pass changed nothing. The pass
+// re-chains under the higher of the file's highest version and version, the
+// version of the process that runs it (§8.6). The caller holds s.mu.
+func rewriteFile(file *FileSink, fn rewriteFunc, version int) (*record, error) {
 	file.mu.Lock()
 	defer file.mu.Unlock()
 	events, err := readAllEvents(file.path)
+	if err != nil {
+		return nil, err
+	}
+	version, err = rewriteVersion(events, version)
 	if err != nil {
 		return nil, err
 	}
@@ -456,13 +503,12 @@ func rewriteFile(file *FileSink, fn rewriteFunc) (*record, error) {
 	if closing == nil {
 		return nil, errNoClosingEvent
 	}
-	closing.SchemaVersion = SchemaVersion
 	out = append(out, *closing)
-	if err := rewriteWithChain(file.path, out); err != nil {
+	if err := rewriteWithChain(file.path, out, version); err != nil {
 		return nil, err
 	}
 	last := out[len(out)-1]
-	file.lastHash = last.Hash
+	file.lastHash, file.lastVersion = last.Hash, version
 	line, err := encodeLine(last)
 	// rewriteWithChain has already encoded this event, so encoding it again
 	// cannot fail; the error is kept rather than discarded.
@@ -481,6 +527,18 @@ func (s *Stream) Verify(ctx context.Context) error {
 		return nil
 	}
 	return s.file.Verify(ctx)
+}
+
+// Check verifies the file destination's chain and returns its version
+// regressions with the first broken link (§8.6). A stream whose list names no
+// file reports nothing.
+//
+// Spec: §8.6
+func (s *Stream) Check(ctx context.Context) (Report, error) {
+	if s.file == nil {
+		return Report{}, nil
+	}
+	return s.file.Check(ctx)
 }
 
 // Close flushes every network destination concurrently, each on ctx, so a

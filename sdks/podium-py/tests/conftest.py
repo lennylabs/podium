@@ -32,6 +32,25 @@ VECTOR_PUBLIC_KEY = VECTORS["public_key"]
 # A second seed whose key no test configures.
 UNRELATED_SEED = hashlib.sha256(b"podium unrelated test key").digest()
 
+# The fixed ML-DSA-87 seed of the version 4 vectors and its public key.
+MLDSA_VECTOR_SEED = bytes.fromhex(VECTORS["mldsa_signing_seed_hex"])
+MLDSA_VECTOR_PUBLIC_KEY = VECTORS["mldsa_public_key"]
+
+# Spec: §7.6.3 — a test that verifies or makes an ML-DSA-87 signature needs a
+# runtime that provides ML-DSA-87 under a context string. On any other
+# runtime it is skipped, and the reason names the requirement and what the
+# runtime holds, so a lane that skips them says so in its summary.
+try:
+    import cryptography as _cryptography
+
+    _CRYPTOGRAPHY = f"cryptography {_cryptography.__version__}"
+except ImportError:
+    _CRYPTOGRAPHY = "no cryptography package"
+requires_mldsa = pytest.mark.skipif(
+    not _delivery.mldsa_available(),
+    reason=f"ML-DSA-87 needs cryptography 48 or later with OpenSSL 3.5 or later; this runtime has {_CRYPTOGRAPHY}",
+)
+
 _VERIFY_VARIABLES = (
     "PODIUM_SIGNATURE_VERIFY_KEY",
     "PODIUM_SIGN_KEY_PATH",
@@ -44,6 +63,8 @@ _VERIFY_VARIABLES = (
     "PODIUM_ATTESTATION_FETCH_TIMEOUT",
     "PODIUM_LOCK_STALE_AFTER",
     "PODIUM_OVERLAY_PATH",
+    "PODIUM_CRYPTO_PROFILE",
+    "PODIUM_CRYPTO_EXCEPTIONS",
 )
 
 
@@ -95,6 +116,30 @@ def sign_envelope(seed: bytes, delivery_hash: str) -> str:
     )
 
 
+def mldsa_sign_envelope(seed: bytes, signed_hash: str, context: bytes = _delivery.CONTEXT_DELIVERY) -> str:
+    """Return the registry-managed envelope an ML-DSA-87 seed makes over a hash."""
+    from cryptography.hazmat.primitives.asymmetric import mldsa
+
+    key = mldsa.MLDSA87PrivateKey.from_seed_bytes(seed)
+    public = base64.b64decode(mldsa_public_key_of(seed))
+    sig = key.sign(bytes.fromhex(signed_hash.split(":", 1)[1]), context)
+    return json.dumps(
+        {"key_id": _delivery.key_id_of(public), "signature": base64.b64encode(sig).decode()},
+        separators=(",", ":"),
+    )
+
+
+def mldsa_public_key_of(seed: bytes) -> str:
+    """Return the base64 ML-DSA-87 public key of ``seed`` in the key-list syntax."""
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import mldsa
+
+    public = mldsa.MLDSA87PrivateKey.from_seed_bytes(seed).public_key().public_bytes(
+        serialization.Encoding.Raw, serialization.PublicFormat.Raw
+    )
+    return base64.b64encode(public).decode()
+
+
 def public_key_of(seed: bytes) -> str:
     """Return the base64 public key of ``seed`` in the key-list syntax."""
     from cryptography.hazmat.primitives import serialization
@@ -108,17 +153,15 @@ def public_key_of(seed: bytes) -> str:
 
 def _record_of(body: dict[str, Any]) -> dict[str, Any]:
     rec = {name: body.get(name, "") for name in _delivery._RECORD_FIELDS}
-    # A body that carries delivery_record 3 frames its layer and its content
-    # digest (§4.7.10).
-    if body.get("delivery_record") == _delivery.RECORD_V3:
-        rec["record_version"] = _delivery.RECORD_V3
-        rec["layer"] = body.get("layer", "")
-        rec["content_digest"] = body.get("content_digest", "")
+    # Spec: §4.7.10 — the record frames its layer and its content digest.
+    rec["record_version"] = body.get("delivery_record")
+    rec["layer"] = body.get("layer", "")
+    rec["content_digest"] = body.get("content_digest", "")
     return rec
 
 
 def _v3(body: dict[str, Any]) -> bool:
-    return body.get("delivery_record") == _delivery.RECORD_V3
+    return body.get("delivery_record") in (_delivery.RECORD_V3, _delivery.RECORD_V4)
 
 
 def _fill_link(link: dict[str, Any], fetched: dict[str, bytes], v3: bool = False) -> str:
@@ -184,6 +227,7 @@ def served(
     *,
     fetched: dict[str, bytes] | None = None,
     sign_with: bytes | None = None,
+    sign_with_mldsa: bytes | None = None,
 ) -> dict[str, Any]:
     """Complete a stub response with its delivery hash and link hashes.
 
@@ -191,16 +235,28 @@ def served(
     ``status``. A link or reference without a ``content_hash`` gets the digest
     of its body: the bytes ``fetched`` serves at its URL, or its inline value.
     In a version 3 body, one without a ``content_digest`` gets the SHA-384
-    digest of the same bytes.
+    digest of the same bytes. A body that names no ``delivery_record`` is a
+    version 3 body, the version a registry of this release serves under an
+    Ed25519 key, and one whose ``delivery_record`` is ``None`` is served as
+    a version 2 body with no ``delivery_record`` member, which a registry
+    before 0.9.0 serves and every client refuses.
     A ``manifest_body_url`` document is taken from ``fetched`` and framed as
-    §4.7.10 frames it. ``sign_with`` signs the delivery hash with that seed.
+    §4.7.10 frames it. ``sign_with`` signs the delivery hash with that
+    Ed25519 seed, and ``sign_with_mldsa`` with that ML-DSA-87 seed under the
+    delivery context.
     """
     out = copy.deepcopy(body)
     fetched = fetched or {}
+    if "delivery_record" not in out:
+        out["delivery_record"] = _delivery.RECORD_V3
+    elif out["delivery_record"] is None:
+        del out["delivery_record"]
     rec = _entry_record(out, fetched) if "status" in out else _load_record(out, fetched)
     out["delivery_hash"] = _delivery.delivery_hash(rec)
     if sign_with is not None:
         out["delivery_signature"] = sign_envelope(sign_with, out["delivery_hash"])
+    if sign_with_mldsa is not None:
+        out["delivery_signature"] = mldsa_sign_envelope(sign_with_mldsa, out["delivery_hash"])
     return out
 
 

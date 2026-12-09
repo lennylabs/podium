@@ -206,6 +206,9 @@ func (c *Config) ingestAttestation(ctx context.Context) (*ingest.AttestationConf
 		// deployment default a .layer-config that declares none resolves to
 		// in a cycle, as at the start.
 		DefaultVisibility: defaultBootstrapVisibility(c),
+		// Spec: §4.7.11 (Cryptography profile) — a stored policy that names
+		// a signer the profile refuses fails each cycle.
+		Profile: c.cryptoProfile,
 	}
 	return att, refresh.stop
 }

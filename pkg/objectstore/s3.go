@@ -5,13 +5,15 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"net/http"
 	"net/url"
 	"strings"
 	"time"
 
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
+
+	"github.com/lennylabs/podium/pkg/cryptoprofile"
+	"github.com/lennylabs/podium/pkg/outbound"
 )
 
 // S3 stores objects in an S3-compatible bucket via the minio-go
@@ -61,6 +63,17 @@ func NewS3(cfg S3Config) (*S3, error) {
 		// services that do not serve virtual-host-style buckets resolve.
 		opts.BucketLookup = minio.BucketLookupPath
 	}
+	// Spec: §13.12 (TLS under cnsa2) — under cnsa2 the object store's TLS
+	// takes the policy's configuration on minio's own transport; under
+	// default minio builds its client as before.
+	if tlsCfg := outbound.Default().TLSConfig(cryptoprofile.ObjectStore); tlsCfg != nil {
+		t, err := minio.DefaultTransport(cfg.UseSSL)
+		if err != nil {
+			return nil, fmt.Errorf("objectstore.s3: transport: %w", err)
+		}
+		t.TLSClientConfig = tlsCfg
+		opts.Transport = t
+	}
 	client, err := minio.New(cfg.Endpoint, opts)
 	if err != nil {
 		return nil, fmt.Errorf("objectstore.s3: client: %w", err)
@@ -84,7 +97,7 @@ func s3Credentials(cfg S3Config) *credentials.Credentials {
 	return credentials.NewChainCredentials([]credentials.Provider{
 		&credentials.EnvAWS{},
 		&credentials.FileAWSCredentials{},
-		&credentials.IAM{Client: &http.Client{Timeout: 10 * time.Second}},
+		&credentials.IAM{Client: outbound.Default().Client(cryptoprofile.ObjectStore, outbound.WithTimeout(10*time.Second))},
 	})
 }
 

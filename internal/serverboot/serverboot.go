@@ -37,6 +37,7 @@ import (
 	"github.com/lennylabs/podium/internal/duration"
 	"github.com/lennylabs/podium/internal/repourl"
 	"github.com/lennylabs/podium/pkg/audit"
+	"github.com/lennylabs/podium/pkg/cryptoprofile"
 	"github.com/lennylabs/podium/pkg/embedding"
 	"github.com/lennylabs/podium/pkg/identity"
 	"github.com/lennylabs/podium/pkg/layer"
@@ -47,6 +48,7 @@ import (
 	"github.com/lennylabs/podium/pkg/metrics"
 	"github.com/lennylabs/podium/pkg/notification"
 	"github.com/lennylabs/podium/pkg/objectstore"
+	"github.com/lennylabs/podium/pkg/outbound"
 	"github.com/lennylabs/podium/pkg/registry/core"
 	"github.com/lennylabs/podium/pkg/registry/filesystem"
 	"github.com/lennylabs/podium/pkg/registry/ingest"
@@ -103,8 +105,9 @@ func scimResolvesGroups(identityProvider string) bool {
 
 // openNotifier returns the §9 notification provider per
 // PODIUM_NOTIFICATION_PROVIDER. Returns nil when unset or when the
-// provider name resolves to "noop".
-func openNotifier() notification.Provider {
+// provider name resolves to "noop". smtpTLS is the validated
+// PODIUM_NOTIFICATION_SMTP_TLS mode of the email provider.
+func openNotifier(smtpTLS notification.SMTPTLSMode) notification.Provider {
 	switch envValue("PODIUM_NOTIFICATION_PROVIDER") {
 	case "", "noop":
 		return nil
@@ -122,7 +125,7 @@ func openNotifier() notification.Provider {
 		}
 	case "email", "smtp":
 		// §9.1 NotificationProvider email delivery over SMTP.
-		smtp, ok := smtpNotifierFromEnv()
+		smtp, ok := smtpNotifierFromEnv(smtpTLS)
 		if !ok {
 			log.Printf("warning: PODIUM_NOTIFICATION_SMTP_HOST and PODIUM_NOTIFICATION_SMTP_FROM are required for the email notifier")
 			return nil
@@ -139,7 +142,7 @@ func openNotifier() notification.Provider {
 				Secret: envValue("PODIUM_NOTIFICATION_WEBHOOK_SECRET"),
 			})
 		}
-		if smtp, ok := smtpNotifierFromEnv(); ok {
+		if smtp, ok := smtpNotifierFromEnv(smtpTLS); ok {
 			out = append(out, smtp)
 		}
 		return notification.MultiProvider{Providers: out}
@@ -149,12 +152,29 @@ func openNotifier() notification.Provider {
 	return nil
 }
 
+// parseNotificationSMTPTLS reads PODIUM_NOTIFICATION_SMTP_TLS. The variable
+// is in the white-space class (securityEnvs), so a white-space value is
+// refused by whiteSpaceErrors and read here, through envValue, as unset; the
+// empty string selects the default.
+//
+// Spec: §13.12 (Notifications, PODIUM_NOTIFICATION_SMTP_TLS)
+func parseNotificationSMTPTLS() (notification.SMTPTLSMode, error) {
+	mode, err := notification.ParseSMTPTLSMode(envValue("PODIUM_NOTIFICATION_SMTP_TLS"))
+	if err != nil {
+		return notification.SMTPTLSOpportunistic, fmt.Errorf("config.invalid: PODIUM_NOTIFICATION_SMTP_TLS takes %s or %s, got %q",
+			notification.SMTPTLSOpportunistic, notification.SMTPTLSRequired, os.Getenv("PODIUM_NOTIFICATION_SMTP_TLS"))
+	}
+	return mode, nil
+}
+
 // smtpNotifierFromEnv builds the §9.1 email NotificationProvider from
 // the PODIUM_NOTIFICATION_SMTP_* environment. Reports false when the
 // required host or sender address is absent so the caller can warn and
 // fall back. Per-notification Recipients override the configured
 // PODIUM_NOTIFICATION_SMTP_TO list.
-func smtpNotifierFromEnv() (notification.SMTP, bool) {
+//
+// Spec: §13.12 (Notifications, PODIUM_NOTIFICATION_SMTP_TLS)
+func smtpNotifierFromEnv(tlsMode notification.SMTPTLSMode) (notification.SMTP, bool) {
 	host := envValue("PODIUM_NOTIFICATION_SMTP_HOST")
 	from := envValue("PODIUM_NOTIFICATION_SMTP_FROM")
 	if host == "" || from == "" {
@@ -167,6 +187,11 @@ func smtpNotifierFromEnv() (notification.SMTP, bool) {
 		To:       splitCSVTrim(envValue("PODIUM_NOTIFICATION_SMTP_TO")),
 		Username: envValue("PODIUM_NOTIFICATION_SMTP_USERNAME"),
 		Password: envValue("PODIUM_NOTIFICATION_SMTP_PASSWORD"),
+		TLS:      tlsMode,
+		// Spec: §13.12 (Notification email) — under cnsa2 the STARTTLS
+		// session takes the smtp surface's configuration; nil keeps the
+		// default.
+		TLSConfig: outbound.Default().TLSConfig(cryptoprofile.SMTP),
 	}, true
 }
 
@@ -1059,7 +1084,23 @@ func loadConfigWith(adjust func(*Config)) (*Config, error) {
 	if err := cfg.validate(); err != nil {
 		return nil, err
 	}
+	installOutboundPolicy(cfg)
 	return cfg, nil
+}
+
+// installOutboundPolicy installs the process's outbound policy (§13.12) from
+// the validated settings, before the start builds any client. A TLS
+// session the profile refuses takes its surface's own failure path, so the
+// registry logs each refusal with its surface, host, and check. Under cnsa2
+// go-git fetches http and https remotes with the git-transport client.
+//
+// Spec: §13.12 (TLS under cnsa2, Evaluation)
+func installOutboundPolicy(cfg *Config) {
+	p := outbound.New(cfg.cryptoProfile, outbound.WithRefusalLog(log.Printf))
+	outbound.SetDefault(p)
+	if p.TLSConfig(cryptoprofile.GitTransport) != nil {
+		source.InstallHTTPClient(p.Client(cryptoprofile.GitTransport))
+	}
 }
 
 // run is Run's body with the lifecycle context injected. ctx is cancelled on a
@@ -1142,6 +1183,12 @@ func run(ctx context.Context, stop func()) error {
 	st, err := openStore(cfg)
 	if err != nil {
 		return OpenStoreError(storeLabel(cfg), "open store", err)
+	}
+	// Spec: §8.6 (Audit schema version) — the start decides its audit
+	// version after the open and before it writes anything.
+	auditVersion, err := auditSchemaAtOpen(ctx, st, cfg)
+	if err != nil {
+		return err
 	}
 	// Spec: §4.7.11 (Tenant trust floor) — every cycle, re-evaluation, and
 	// served-outcome decision reads the floor of the layer's tenant.
@@ -1277,11 +1324,16 @@ func run(ctx context.Context, stop func()) error {
 	if err != nil {
 		return err
 	}
-	var signProvider sign.Provider
+	var signProvider, deliveryProvider sign.Provider
 	var ingestSigner ingest.SignerFunc
 	if signingOn {
 		signProvider = signKey
-		ingestSigner = signKey.Sign
+		// Spec: §4.7.9 — one key, one provider per purpose: the delivery
+		// provider differs only in the ML-DSA-87 context it applies.
+		deliveryKey := signKey
+		deliveryKey.Context = sign.ContextDelivery
+		deliveryProvider = deliveryKey
+		ingestSigner = signKey.SignStored
 		log.Printf("ingest signing: registry-managed key")
 	}
 
@@ -1312,10 +1364,15 @@ func run(ctx context.Context, stop func()) error {
 	// the anchor key is read, the §13.4 rewrite, and the bootstrap ingest, so
 	// a refused start changes no stored row and no registry runs with no
 	// audit stream.
-	stream, err := openAuditStream(cfg, auditObserver(mreg))
+	stream, err := openAuditStream(cfg, auditObserver(mreg), auditVersion)
 	if err != nil {
 		return auditSinkUnavailable(err)
 	}
+	// Spec: §8.6 (Audit schema version) — a start whose stream writes v2,
+	// whether its store, the setting, or its file destination set it,
+	// records the marker where it records its floor.
+	auditMarker := auditMarkerWanted(stream)
+	logAuditSchema("registry start", stream)
 	// The flush runs after serveUntilShutdown returns, which is after the
 	// HTTP drain, so the records drained requests chain are delivered.
 	defer stream.Shutdown()
@@ -1366,7 +1423,7 @@ func run(ctx context.Context, stop func()) error {
 		// first row or completion record, so a start that its planning
 		// refuses, such as the refusal that protects a stored signature,
 		// leaves no floor behind.
-		deps.BeforeFirstWrite = func(ctx context.Context) error { return recordRollbackFloor(ctx, st) }
+		deps.BeforeFirstWrite = func(ctx context.Context) error { return recordRollbackFloor(ctx, st, auditMarker) }
 		// The boot logs the counts and the hold value through the summary
 		// lines and acts on neither; a held row is retried next start only
 		// over the co-located store; outside it, refuseUnrecordedIngest fails
@@ -1394,7 +1451,7 @@ func run(ctx context.Context, stop func()) error {
 	// The call follows refuseUnrecordedIngest rather than preceding it,
 	// because that refusal also ends a start whose listener did not bind and
 	// which therefore wrote nothing.
-	if err := recordRollbackFloor(ctx, st); err != nil {
+	if err := recordRollbackFloor(ctx, st, auditMarker); err != nil {
 		return err
 	}
 
@@ -1614,7 +1671,7 @@ func run(ctx context.Context, stop func()) error {
 	// this package. The adapted func is reused by the layer endpoint so
 	// an ingest-failure on the §7.3.1 reingest path fires a §9.1
 	// notification too (spec §9).
-	notifier := openNotifier()
+	notifier := openNotifier(cfg.notificationSMTPTLS)
 	if notifier != nil {
 		registry = registry.WithNotifier(adaptNotifier(notifier))
 		log.Printf("notification provider: %s", notifier.ID())
@@ -1718,7 +1775,7 @@ func run(ctx context.Context, stop func()) error {
 	// registry-managed key ingest, the §13.4 rewrite, and admission already
 	// hold, so every envelope the registry mints carries one key_id. A nil
 	// provider (signing mode none) serves an empty delivery signature.
-	bootOpts = append(bootOpts, server.WithDeliverySigner(signProvider))
+	bootOpts = append(bootOpts, server.WithDeliverySigner(deliveryProvider))
 
 	// §13.9 /readyz probes, run concurrently at request time, each under
 	// its own deadline. A metadata-store failure reports not_ready (503)
@@ -1907,6 +1964,18 @@ func run(ctx context.Context, stop func()) error {
 	// §4.7.11 (Tenant trust floor): name each stored layer whose policy the
 	// floor of its tenant makes invalid.
 	logFloorInvalidLayers(ctx, st, trustLogTenants(ctx, st, cfg.multiTenant, tenantID), cfg.ingestAttest.Floors, cfg.trustInstanceKnown, cfg.layerTrust.mode, log.Printf)
+	// Spec: §13.12 (Posture) — the posture table, under every profile, once
+	// every key is loaded and the declared layers are stored; under cnsa2
+	// the start also names each stored layer the profile refuses at use.
+	logPosture(cfg, postureInputs{
+		signingOn:    signingOn,
+		signKey:      signKey,
+		anchoringOn:  anchoringOn,
+		anchorKey:    anchorKey,
+		auditVersion: stream.Version(),
+		runtimeKeys:  pre.runtimeKeys.All(),
+		stored:       scanStoredLayers(ctx, st, trustLogTenants(ctx, st, cfg.multiTenant, tenantID), cfg.ingestAttest.Floors, cfg.layerTrust.mode, cfg.cryptoProfile),
+	})
 	// §4.7.11 (Trusted root refresh): a stored policy that verifies on the
 	// public-good instance starts the refresh at the start.
 	startRefreshForStoredPolicies(ctx, st, trustLogTenants(ctx, st, cfg.multiTenant, tenantID), cfg.ingestAttest)
@@ -2078,7 +2147,7 @@ func run(ctx context.Context, stop func()) error {
 					// environment variable here would send an empty audience
 					// on a registry configured through registry.yaml.
 					Audience: canonicalAudience(cfg.oauthAudiences),
-					Client:   &http.Client{Timeout: cfg.webUIOAuthExchangeTimeout},
+					Client:   outbound.Default().Client(cryptoprofile.Identity, outbound.WithTimeout(cfg.webUIOAuthExchangeTimeout)),
 				},
 				TransactionTTL: cfg.webUIAuthTransactionTTL,
 			})
@@ -2773,6 +2842,21 @@ type Config struct {
 	auditLogPath        string
 	auditSigningKeyPath string
 	auditAnchorInterval int
+	// auditSchema is the §8.6 PODIUM_AUDIT_SCHEMA setting: 0 when unset and
+	// audit.SchemaVersion2 when set to 2. auditSchemaErr refuses any other
+	// value with config.invalid.
+	auditSchema    int
+	auditSchemaErr error
+	// notificationSMTPTLS is the §13.12 PODIUM_NOTIFICATION_SMTP_TLS mode of
+	// the email notification provider. notificationSMTPTLSErr refuses a
+	// value that names neither mode with config.invalid.
+	notificationSMTPTLS    notification.SMTPTLSMode
+	notificationSMTPTLSErr error
+	// cryptoProfile is the §13.12 PODIUM_CRYPTO_PROFILE and
+	// PODIUM_CRYPTO_EXCEPTIONS of the process. cryptoProfileErr refuses a
+	// value the two settings do not admit with config.invalid.
+	cryptoProfile    cryptoprofile.Settings
+	cryptoProfileErr error
 	// §8.6 audit-integrity verification. auditVerifyInterval > 0 enables a
 	// goroutine that re-verifies the hash chain on a cadence and records an
 	// audit.gap_detected event on any break ("Detection of gaps is
@@ -3291,6 +3375,13 @@ func LoadConfig() *Config {
 		// §3.5 scope-preview tenant gate (nil = default true).
 		exposeScopePreview: envBoolPtr("PODIUM_EXPOSE_SCOPE_PREVIEW"),
 	}
+	// §8.6, §13.12: PODIUM_AUDIT_SCHEMA is read as set, so a value with
+	// surrounding white space is refused rather than read as 2.
+	c.auditSchema, c.auditSchemaErr = audit.ParseSchemaSetting(os.Getenv("PODIUM_AUDIT_SCHEMA"))
+	c.notificationSMTPTLS, c.notificationSMTPTLSErr = parseNotificationSMTPTLS()
+	// §13.12 (Cryptography profile): an empty PODIUM_CRYPTO_PROFILE is
+	// refused rather than read as unset, so the raw value is read.
+	c.cryptoProfile, c.cryptoProfileErr = cryptoprofile.FromEnv(os.LookupEnv)
 	// §13.10 ~/.podium/registry.yaml: load and overlay onto env-
 	// derived defaults. Env values keep precedence per applyYAML. A file that
 	// cannot be read or does not decode is carried to validate, which refuses
@@ -3480,7 +3571,7 @@ func (c *Config) ConfigFileError() error { return c.configFileErr }
 // Spec: §13.12
 func (c *Config) SettingErrors() []error {
 	var errs []error
-	for _, err := range []error{c.gitFetch.err, c.gitFetchDepth.err, c.jwksStaleGrace.err, c.scimMaxBody.err, c.requestMaxBody.err, c.shutdown.err, c.drainDelay.err, c.replicaName.err, c.sessionPins.limitErr, c.sessionPins.idleErr} {
+	for _, err := range []error{c.gitFetch.err, c.gitFetchDepth.err, c.jwksStaleGrace.err, c.scimMaxBody.err, c.requestMaxBody.err, c.shutdown.err, c.drainDelay.err, c.replicaName.err, c.sessionPins.limitErr, c.sessionPins.idleErr, c.auditSchemaErr, c.notificationSMTPTLSErr, c.cryptoProfileErr} {
 		if err != nil {
 			errs = append(errs, err)
 		}
@@ -3570,6 +3661,11 @@ func (c *Config) validate() error {
 	if errs := whiteSpaceErrors(); len(errs) > 0 {
 		return errs[0]
 	}
+	// §13.12 (Cryptography profile): a profile or an exception entry the
+	// settings do not admit refuses the start before any check reads them.
+	if c.cryptoProfileErr != nil {
+		return c.cryptoProfileErr
+	}
 	// §6.3 / §13.10: an unrecognized PODIUM_IDENTITY_PROVIDER refuses the
 	// start ahead of the identity and bind checks below, each of which would
 	// otherwise read the mistyped value as a configured provider.
@@ -3656,6 +3752,15 @@ func (c *Config) validate() error {
 	}
 	if c.replicaName.err != nil {
 		return c.replicaName.err
+	}
+	// §13.12: PODIUM_AUDIT_SCHEMA takes 2 or no value.
+	if c.auditSchemaErr != nil {
+		return c.auditSchemaErr
+	}
+	// §13.12: PODIUM_NOTIFICATION_SMTP_TLS takes opportunistic or required,
+	// whichever notification provider is selected.
+	if c.notificationSMTPTLSErr != nil {
+		return c.notificationSMTPTLSErr
 	}
 	if c.sessionPins.limitErr != nil {
 		return c.sessionPins.limitErr

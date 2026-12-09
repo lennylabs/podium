@@ -35,7 +35,7 @@ describe("public_key of a key-based signer", () => {
   it("refuses text beside the block, a second block, another type, a header, another algorithm or curve, and a body that does not decode", async () => {
     const body = key.pem.trim().split("\n").slice(1, -1).join("\n");
     const rsa = generateKeyPairSync("rsa", { modulusLength: 2048 }).publicKey.export({ type: "spki", format: "pem" }) as string;
-    const p384 = generateKeyPairSync("ec", { namedCurve: "secp384r1" }).publicKey.export({ type: "spki", format: "pem" }) as string;
+    const p521 = generateKeyPairSync("ec", { namedCurve: "secp521r1" }).publicKey.export({ type: "spki", format: "pem" }) as string;
     const cases = [
       "x" + key.pem,
       key.pem + "trailing",
@@ -45,7 +45,7 @@ describe("public_key of a key-based signer", () => {
       `-----BEGIN PUBLIC KEY-----\n!!!!\n-----END PUBLIC KEY-----\n`,
       `-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----\n`,
       rsa,
-      p384,
+      p521,
     ];
     for (const c of cases) await expect(parsePublicKey(c)).rejects.toThrow();
   });

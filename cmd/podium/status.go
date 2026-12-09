@@ -78,7 +78,7 @@ func statusCmd(args []string) int {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
 		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, registry+"/healthz", nil)
-		resp, err := http.DefaultClient.Do(req)
+		resp, err := consumerClient(registry).Do(req)
 		switch {
 		case err != nil:
 			fmt.Printf("reachability:       UNREACHABLE (%v)\n", err)
@@ -175,7 +175,7 @@ func readinessLine(registry string) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := consumerClient(registry).Do(req)
 	if err != nil {
 		return "", false
 	}

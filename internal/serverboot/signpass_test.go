@@ -9,6 +9,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -19,6 +20,7 @@ import (
 	"time"
 
 	"github.com/lennylabs/podium/internal/testharness/auditharness"
+	"github.com/lennylabs/podium/pkg/cryptoprofile"
 	"github.com/lennylabs/podium/pkg/objectstore"
 	"github.com/lennylabs/podium/pkg/sign"
 	"github.com/lennylabs/podium/pkg/store"
@@ -238,13 +240,15 @@ func TestRunSignStoredRows_RefusesAnUnpersistedKey(t *testing.T) {
 // error to 1, and success to 0.
 func TestRunSignStoredRows_UsageErrors(t *testing.T) {
 	f := newBootFixture(t)
-	zeros := "sha256:" + strings.Repeat("0", 64)
+	zeros := "sha384:" + strings.Repeat("0", 96)
 	for _, args := range [][]string{
 		{"--bogus"}, {"extra-arg"}, {"--dry-run", "extra-arg"},
 		{"--include-unsigned"},
 		{"--dry-run", "--plan-digest=" + zeros},
-		{"--plan-digest=sha256:XYZ"},
-		{"--plan-digest=sha256:" + strings.Repeat("A", 64)},
+		{"--plan-digest=sha384:XYZ"},
+		{"--plan-digest=sha384:" + strings.Repeat("A", 96)},
+		{"--plan-digest=sha384:" + strings.Repeat("0", 64)},
+		{"--plan-digest=sha256:" + strings.Repeat("0", 64)},
 	} {
 		_, err := runCommand(t, args...)
 		if !errors.Is(err, ErrSignStoredRowsUsage) {
@@ -947,7 +951,7 @@ func TestRunSignStoredRows_RotationRunWithADigest(t *testing.T) {
 	f.seed(t, true, byRetired)
 	before := f.row(t, byRetired)
 
-	_, err := runCommand(t, "--plan-digest=sha256:"+strings.Repeat("0", 64))
+	_, err := runCommand(t, "--plan-digest=sha384:"+strings.Repeat("0", 96))
 	if !errors.Is(err, ErrSignStoredRowsPlanChanged) || SignStoredRowsExitCode(&bytes.Buffer{}, err) != 3 {
 		t.Fatalf("err = %v, want ErrSignStoredRowsPlanChanged and exit 3", err)
 	}
@@ -1042,10 +1046,12 @@ func TestRunSignStoredRows_SigningOffRefusesAStrandedSignature(t *testing.T) {
 	}
 }
 
-// Spec: §8.3, §13.12 — sign-stored-rows refuses a file audit destination that
-// cannot be opened with config.audit_sink_unavailable, so the pass never runs
-// without an audit stream. The stream opens before the store, so the refused
-// command creates no store.
+// Spec: §8.3, §8.6 (Audit schema version), §13.12 — sign-stored-rows refuses a
+// file audit destination that cannot be opened with
+// config.audit_sink_unavailable, so the pass never runs without an audit
+// stream. The command opens the store first to decide its audit version, so
+// the refusal follows the open, and the refused command records no floor and
+// no audit marker.
 func TestOpenSignPassDeps_UnopenableSinkRefuses(t *testing.T) {
 	f := newBootFixture(t)
 	t.Setenv("PODIUM_AUDIT_LOG_PATH", f.home)
@@ -1053,7 +1059,7 @@ func TestOpenSignPassDeps_UnopenableSinkRefuses(t *testing.T) {
 	if err != nil {
 		t.Fatalf("loadBootConfig: %v", err)
 	}
-	d, cleanup, err := openSignPassDeps(cfg, signStoredRowsOptions{dryRun: true})
+	d, cleanup, err := openSignPassDeps(context.Background(), cfg, signStoredRowsOptions{dryRun: true})
 	if err == nil || !strings.HasPrefix(err.Error(), "config.audit_sink_unavailable:") ||
 		!strings.Contains(err.Error(), "PODIUM_AUDIT_LOG_PATH") || !strings.Contains(err.Error(), f.home) {
 		t.Fatalf("openSignPassDeps err = %v, want a config.audit_sink_unavailable refusal naming PODIUM_AUDIT_LOG_PATH and %s", err, f.home)
@@ -1064,8 +1070,15 @@ func TestOpenSignPassDeps_UnopenableSinkRefuses(t *testing.T) {
 	if !reflect.DeepEqual(d, rehashDeps{}) {
 		t.Errorf("deps = %+v, want the zero value", d)
 	}
-	if _, statErr := os.Stat(f.sqlitePath); !errors.Is(statErr, fs.ErrNotExist) {
-		t.Errorf("store %s exists or is unreadable (%v), want it absent", f.sqlitePath, statErr)
+	st, err := store.OpenSQLite(f.sqlitePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	floor, _ := st.DataMigrationApplied(context.Background(), store.FloorRecord())
+	marker, _ := st.DataMigrationApplied(context.Background(), store.DeploymentMarkerAuditSchema2)
+	if floor || marker {
+		t.Errorf("the refused command recorded floor=%v marker=%v, want neither", floor, marker)
 	}
 }
 
@@ -1089,7 +1102,7 @@ func TestOpenSignPassDeps_RefusesUnusableAuditList(t *testing.T) {
 			if err != nil {
 				t.Fatalf("loadBootConfig: %v", err)
 			}
-			_, cleanup, err := openSignPassDeps(cfg, signStoredRowsOptions{dryRun: true})
+			_, cleanup, err := openSignPassDeps(context.Background(), cfg, signStoredRowsOptions{dryRun: true})
 			if err == nil || !strings.HasPrefix(err.Error(), "config.audit_sink_unavailable:") {
 				t.Fatalf("openSignPassDeps err = %v, want a config.audit_sink_unavailable refusal", err)
 			}
@@ -1120,7 +1133,7 @@ func TestOpenSignPassDeps_StoreFailureShutsDownTheAuditStream(t *testing.T) {
 	if err != nil {
 		t.Fatalf("loadBootConfig: %v", err)
 	}
-	d, cleanup, err := openSignPassDeps(cfg, signStoredRowsOptions{dryRun: true})
+	d, cleanup, err := openSignPassDeps(context.Background(), cfg, signStoredRowsOptions{dryRun: true})
 	if err == nil || !strings.HasPrefix(err.Error(), "open store:") {
 		t.Fatalf("openSignPassDeps err = %v, want an open store error", err)
 	}
@@ -1172,5 +1185,41 @@ func TestRunSignStoredRows_FlushesQueuedAuditRecords(t *testing.T) {
 		if !targets[s.id] {
 			t.Errorf("the receiver holds no artifact.signed record for %s when the command returns", s.id)
 		}
+	}
+}
+
+// Spec: §13.12 (Signing, Evaluation) — under cnsa2 the command evaluates
+// the signing key and the verify: keys it reads as a start does: an
+// Ed25519 key without a signing entry refuses it with
+// config.crypto_profile_violation naming the key file before any row
+// changes, and a signing entry admits the key.
+func TestRunSignStoredRows_CNSA2RefusesAnEd25519Key(t *testing.T) {
+	current, retired := rotatedSigner(t)
+	f := newSignPassFixture(t, current)
+	s := rowSeed{tenant: "acme", id: "alpha", version: "1.0.0", framed: true, signWith: retired}
+	f.seed(t, true, s)
+	before := f.row(t, s)
+	t.Setenv("PODIUM_CRYPTO_PROFILE", "cnsa2")
+	t.Setenv("PODIUM_CRYPTO_EXCEPTIONS", "")
+
+	_, err := runCommand(t)
+	if !errors.Is(err, cryptoprofile.ErrViolation) || !strings.Contains(err.Error(), "config.crypto_profile_violation") ||
+		!strings.Contains(err.Error(), "signing: PODIUM_SIGN_KEY_PATH") || !strings.Contains(err.Error(), "Ed25519 signing key") ||
+		!strings.Contains(err.Error(), "Ed25519 verify: key "+retired.CurrentKeyID()) {
+		t.Fatalf("err = %v, want config.crypto_profile_violation naming the signing key and the verify: key", err)
+	}
+	if SignStoredRowsExitCode(io.Discard, err) != 1 {
+		t.Errorf("exit status %d, want 1", SignStoredRowsExitCode(io.Discard, err))
+	}
+	if after := f.row(t, s); after.Signature != before.Signature {
+		t.Fatal("a refused command re-signed a row")
+	}
+
+	t.Setenv("PODIUM_CRYPTO_EXCEPTIONS", "signing")
+	if _, err := runCommand(t); err != nil {
+		t.Fatalf("sign-stored-rows under a signing entry: %v", err)
+	}
+	if id := verifiedBy(t, current, f.row(t, s)); id != current.CurrentKeyID() {
+		t.Errorf("row verified by %s, want the signing key", id)
 	}
 }

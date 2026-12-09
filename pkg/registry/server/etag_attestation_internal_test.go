@@ -12,12 +12,12 @@ import (
 // with them, and a revalidation whose members could not be read has none.
 func TestValidatorFor_AttestationMembers(t *testing.T) {
 	t.Parallel()
-	const v2 = version.DeliveryRecordV2
+	const v3 = version.DeliveryRecordV3
 	plain := &core.LoadArtifactResult{ContentHash: "sha256:aa"}
 	verified := &core.LoadArtifactResult{ContentHash: "sha256:aa", AttestationOutcome: &core.ServedOutcome{Outcome: "verified"}}
 	failed := &core.LoadArtifactResult{ContentHash: "sha256:aa", AttestationOutcome: &core.ServedOutcome{Outcome: "failed"}}
 	linked := &core.LoadArtifactResult{ContentHash: "sha256:aa", Attestations: []core.AttestationReference{{Digest: "sha256:d", Verdict: "verified"}}}
-	tags := []string{validatorFor(plain, v2), validatorFor(verified, v2), validatorFor(failed, v2), validatorFor(linked, v2)}
+	tags := []string{validatorFor(plain, v3), validatorFor(verified, v3), validatorFor(failed, v3), validatorFor(linked, v3)}
 	seen := map[string]bool{}
 	for _, tag := range tags {
 		if !strings.HasPrefix(tag, `"sha256:aa+`) || len(tag) != len(`"sha256:aa+"`)+32 || seen[tag] {
@@ -25,8 +25,8 @@ func TestValidatorFor_AttestationMembers(t *testing.T) {
 		}
 		seen[tag] = true
 	}
-	if validatorFor(&core.LoadArtifactResult{ContentHash: "sha256:aa", ProvenanceUnavailable: true}, v2) != "" ||
-		validatorFor(&core.LoadArtifactResult{AttestationOutcome: verified.AttestationOutcome}, v2) != "" {
+	if validatorFor(&core.LoadArtifactResult{ContentHash: "sha256:aa", ProvenanceUnavailable: true}, v3) != "" ||
+		validatorFor(&core.LoadArtifactResult{AttestationOutcome: verified.AttestationOutcome}, v3) != "" {
 		t.Error("a tag where none applies")
 	}
 }

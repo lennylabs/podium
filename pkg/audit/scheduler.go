@@ -93,6 +93,10 @@ type VerifyScheduler struct {
 	// records the gap in the audit log regardless; OnGap is the
 	// integration seam for tests and operational notifications.
 	OnGap func(error)
+	// OnRegression is called with the hashes of the version regressions a
+	// pass finds, recorded or not, so the registry logs its warning on every
+	// pass while the file holds one.
+	OnRegression func(hashes []string)
 }
 
 // Run blocks until ctx is canceled, verifying the chain every Interval.
@@ -118,7 +122,8 @@ func (s *VerifyScheduler) Run(ctx context.Context) error {
 }
 
 func (s *VerifyScheduler) verifyOnce(ctx context.Context) {
-	err := s.Sink.Verify(ctx)
+	report, err := s.Sink.Check(ctx)
+	s.recordRegressions(ctx, report)
 	if err == nil {
 		return
 	}
@@ -134,5 +139,31 @@ func (s *VerifyScheduler) verifyOnce(ctx context.Context) {
 	})
 	if s.OnGap != nil {
 		s.OnGap(err)
+	}
+}
+
+// recordRegressions appends one audit.version_regressed event for each
+// version regression that no event of the file records yet, with the
+// regressing record's hash as Target, and reports every regression to
+// OnRegression. A regression alone appends no audit.gap_detected event,
+// because the file still verifies. Like the gap event, the regression
+// event describes the registry as a whole and records no tenant.
+//
+// Spec: §8.6 (Link lengths and version regressions)
+func (s *VerifyScheduler) recordRegressions(ctx context.Context, report Report) {
+	if len(report.Regressions) == 0 {
+		return
+	}
+	// OnRegression runs first, so a reader that sees the event in the file
+	// also sees the warning the registry logs for it.
+	if s.OnRegression != nil {
+		s.OnRegression(report.Regressions)
+	}
+	for _, hash := range report.Unrecorded() {
+		_ = s.Sink.Append(ctx, Event{
+			Type:   EventAuditVersionRegressed,
+			Caller: "system:verify",
+			Target: hash,
+		})
 	}
 }

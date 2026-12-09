@@ -32,12 +32,15 @@ from ._attest_failure import (
 )
 
 PACKAGE_DIGEST_TAG = "podium/package-digest/1"
+# The /2 form frames the same values under SHA-384 (§4.7.6 SHA-384 forms).
+PACKAGE_DIGEST_TAG_2 = "podium/package-digest/2"
 ARTIFACT_FILE = "ARTIFACT.md"
 SKILL_FILE = "SKILL.md"
 SKILL_TYPE = "skill"
 MAX_REFERENCES = 16
 
 _DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
+_DIGEST_384 = re.compile(r"sha384:[0-9a-f]{96}")
 
 
 def as_bytes(value: Any) -> bytes:
@@ -60,8 +63,23 @@ def package_digest(resolved: bool, fields: tuple[str, str, bool, str] | None, en
 
     Spec: §4.7.6
     """
-    h = hashlib.sha256()
-    h.update(_framed(PACKAGE_DIGEST_TAG.encode()))
+    return _package_digest(hashlib.sha256(), PACKAGE_DIGEST_TAG, "sha256:", resolved, fields, entries)
+
+
+def package_digest2(resolved: bool, fields: tuple[str, str, bool, str] | None, entries384: Mapping[str, bytes]) -> str:
+    """Return the /2 form of the §4.7.6 package digest as ``sha384:<hex>``.
+
+    ``entries384`` maps each entry path to the raw 48-byte SHA-384 of its
+    file; the serialization is that of ``package_digest`` under the tag
+    ``podium/package-digest/2`` with each file digest in its ``sha384:`` form.
+
+    Spec: §4.7.6 (SHA-384 forms)
+    """
+    return _package_digest(hashlib.sha384(), PACKAGE_DIGEST_TAG_2, "sha384:", resolved, fields, entries384)
+
+
+def _package_digest(h: Any, tag: str, prefix: str, resolved: bool, fields: tuple[str, str, bool, str] | None, entries: Mapping[str, bytes]) -> str:
+    h.update(_framed(tag.encode()))
     if resolved and fields is not None:
         ptype, sensitivity, deprecated, replaced_by = fields
         h.update(_framed(b"resolved"))
@@ -73,8 +91,8 @@ def package_digest(resolved: bool, fields: tuple[str, str, bool, str] | None, en
         h.update(_framed(b"unresolved"))
     for path in sorted(entries, key=lambda p: p.encode("utf-8")):
         h.update(_framed(path.encode("utf-8")))
-        h.update(_framed(b"sha256:" + entries[path].hex().encode()))
-    return "sha256:" + h.hexdigest()
+        h.update(_framed(prefix.encode() + entries[path].hex().encode()))
+    return prefix + h.hexdigest()
 
 
 def read_lifecycle(members: Mapping[str, Any]) -> tuple[bool, str]:
@@ -144,6 +162,38 @@ def is_synthesized_document(record: Mapping[str, Any]) -> bool:
 
 
 def package_digest_candidates(record: Mapping[str, Any], deprecated: bool, replaced_by: str) -> list[str]:
+    """Apply step 5 and return the /1 forms of the candidates, sorted.
+
+    Spec: §4.7.11 (Attestation check step 5), §4.7.6
+    """
+    return [d for d, _ in package_digest_pairs(record, deprecated, replaced_by)]
+
+
+def _record_entries384(record: Mapping[str, Any]) -> dict[str, bytes] | None:
+    """Return the SHA-384 of each file a version 3 or version 4 record frames.
+
+    Each resource path takes its resource content digest, and the served
+    ``SKILL.md`` when it is not empty takes the SHA-384 of its bytes. A
+    record with a path whose resource content digest is absent or not
+    ``sha384:`` and 96 lowercase hexadecimal digits yields none, so no /2 form
+    is computed.
+
+    Spec: §4.7.11 (Attestation check step 5)
+    """
+    digests = record.get("resource_digests") or {}
+    out: dict[str, bytes] = {}
+    for path in record.get("resources") or {}:
+        d = digests.get(path)
+        if not isinstance(d, str) or not _DIGEST_384.fullmatch(d):
+            return None
+        out[path] = bytes.fromhex(d[len("sha384:") :])
+    skill_raw = as_bytes(record.get("skill_raw"))
+    if skill_raw:
+        out[SKILL_FILE] = hashlib.sha384(skill_raw).digest()
+    return out
+
+
+def package_digest_pairs(record: Mapping[str, Any], deprecated: bool, replaced_by: str) -> list[tuple[str, str]]:
     """Apply step 5: the package digests the record can carry, sorted.
 
     The entries are the served ``ARTIFACT.md`` document, the served
@@ -153,7 +203,13 @@ def package_digest_candidates(record: Mapping[str, Any], deprecated: bool, repla
     ``replaced_by`` when the served one is not empty. A resource content hash
     of another form is ``materialize.attestation_mismatch`` (``subject``).
 
-    Spec: §4.7.11 (Attestation check step 5), §4.7.6
+    Each candidate is paired with its /2 form, computed from the same members
+    with the SHA-384 file digests and the resource content digests a version
+    3 or version 4 record frames, or ``""`` when the record yields none, so
+    the subject digest rule matches no subject that carries a ``sha384``
+    member to it.
+
+    Spec: §4.7.11 (Attestation check step 5), §4.7.6 (SHA-384 forms)
     """
     entries: dict[str, bytes] = {}
     for path, content_hash in (record.get("resources") or {}).items():
@@ -163,16 +219,23 @@ def package_digest_candidates(record: Mapping[str, Any], deprecated: bool, repla
     skill_raw = as_bytes(record.get("skill_raw"))
     if skill_raw:
         entries[SKILL_FILE] = hashlib.sha256(skill_raw).digest()
+    second = _record_entries384(record)
     with_doc = dict(entries)
     with_doc[ARTIFACT_FILE] = hashlib.sha256(as_bytes(record.get("frontmatter"))).digest()
-    entry_sets = [with_doc] + ([entries] if is_synthesized_document(record) else [])
+    with_doc384 = None
+    if second is not None:
+        with_doc384 = dict(second)
+        with_doc384[ARTIFACT_FILE] = hashlib.sha384(as_bytes(record.get("frontmatter"))).digest()
+    entry_sets = [(with_doc, with_doc384)] + ([(entries, second)] if is_synthesized_document(record) else [])
     replacements = [replaced_by] + ([""] if replaced_by else [])
-    out: set[str] = set()
-    for es in entry_sets:
+    out: dict[str, str] = {}
+    for es, es384 in entry_sets:
         for rb in replacements:
             fields = (record.get("type") or "", record.get("sensitivity") or "", deprecated, rb)
-            out.add(package_digest(True, fields, es))
-    return sorted(out)
+            d = package_digest(True, fields, es)
+            if d not in out:
+                out[d] = package_digest2(True, fields, es384) if es384 is not None else ""
+    return sorted(out.items())
 
 
 def _subject_name_violation(name: str) -> bool:

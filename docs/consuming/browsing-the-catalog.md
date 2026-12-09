@@ -358,13 +358,11 @@ even when another layer the caller sees does.
 gives the full order. The MCP server applies these rules to the copies it
 receives:
 
-- A load that names a layer explicitly refuses a version 2 delivery record, which a registry
-  before 0.8.0 serves, with `materialize.request_mismatch`, the constraint
-  `delivery_record`, `served: 2`, and `required: 3`. It refuses a version 3
-  record of another layer with the constraint `layer`.
-- A load that names no layer accepts a version 2 record, unless the
-  [layer verification setting](../reference/configuration#layer-verification-setting)
-  is `true`.
+- Every load refuses a version 2 delivery record, which a registry before 0.8.0
+  serves, with `materialize.request_mismatch`, the constraint `delivery_record`,
+  `served: 2`, and `required: 3`.
+- A load that names a layer refuses a record of another layer with the
+  constraint `layer`.
 - The MCP server keeps its cache entries and revision marks per layer, so a move
   to an older copy in a lower layer, such as after the caller removes a personal
   copy, is served rather than refused. [Revision marks](../signing-and-attestation/consumers/deliveries)

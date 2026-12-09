@@ -47,6 +47,31 @@ func startServerNotifier(t *testing.T, registry, url, secret string) *serverProc
 	}, "serve", "--standalone", "--layer-path", registry)
 }
 
+// failLayerReingest registers a clean local-source layer (register does not
+// ingest), writes a malformed artifact (no `type`) as the layer's only
+// artifact, and reingests it. The snapshot fails lint at error severity with
+// nothing accepted, so the runner returns ingest.lint_failed and the reingest
+// path fires the §9.1 notifier.
+func failLayerReingest(t *testing.T, srv *serverProc, layerID string) cliResult {
+	t.Helper()
+	rl := newRepublishLayer(t, srv, layerID)
+	badDir := filepath.Join(rl.dir, "broken")
+	if err := os.MkdirAll(badDir, 0o755); err != nil {
+		t.Fatalf("mkdir %s: %v", badDir, err)
+	}
+	if err := os.WriteFile(filepath.Join(badDir, "ARTIFACT.md"), []byte("---\nversion: 1.0.0\n---\n\nbody\n"), 0o644); err != nil {
+		t.Fatalf("write malformed ARTIFACT.md: %v", err)
+	}
+	// Trigger the reingest directly (publishVersion would fatal on the expected
+	// non-zero exit). The malformed snapshot must be rejected.
+	ri := runPodium(t, "", nil, "layer", "reingest", "--registry", srv.BaseURL, layerID)
+	if ri.Exit == 0 {
+		t.Fatalf("reingest of a malformed layer succeeded (exit=0); expected ingest.lint_failed\nstdout: %s\nstderr: %s",
+			ri.Stdout, ri.Stderr)
+	}
+	return ri
+}
+
 // TestOps_IngestFailureFiresOperationalNotification proves the wired §9.1
 // path: a reingest that fails lint fires one signature-valid operational
 // notification carrying the error severity and a title naming the layer.
@@ -58,26 +83,7 @@ func TestOps_IngestFailureFiresOperationalNotification(t *testing.T) {
 		"seed/ARTIFACT.md": smallteamLowArtifact("seed"),
 	}), sink.URL(), secret)
 
-	// Register a clean local-source layer (register does not ingest), then write a
-	// malformed artifact (no `type`) as the layer's only artifact. The reingest
-	// snapshot fails lint at error severity with nothing accepted, so the runner
-	// returns ingest.lint_failed and the reingest path fires the §9.1 notifier.
-	rl := newRepublishLayer(t, srv, "ingest-fail-layer")
-	badDir := filepath.Join(rl.dir, "broken")
-	if err := os.MkdirAll(badDir, 0o755); err != nil {
-		t.Fatalf("mkdir %s: %v", badDir, err)
-	}
-	if err := os.WriteFile(filepath.Join(badDir, "ARTIFACT.md"), []byte("---\nversion: 1.0.0\n---\n\nbody\n"), 0o644); err != nil {
-		t.Fatalf("write malformed ARTIFACT.md: %v", err)
-	}
-
-	// Trigger the reingest directly (publishVersion would fatal on the expected
-	// non-zero exit). The malformed snapshot must be rejected.
-	ri := runPodium(t, "", nil, "layer", "reingest", "--registry", srv.BaseURL, "ingest-fail-layer")
-	if ri.Exit == 0 {
-		t.Fatalf("reingest of a malformed layer succeeded (exit=0); expected ingest.lint_failed\nstdout: %s\nstderr: %s",
-			ri.Stdout, ri.Stderr)
-	}
+	ri := failLayerReingest(t, srv, "ingest-fail-layer")
 
 	// The §9.1 webhook delivery is fired from the failure path; wait for the
 	// asynchronous POST.
@@ -92,6 +98,11 @@ func TestOps_IngestFailureFiresOperationalNotification(t *testing.T) {
 	d := deliveries[0]
 	if !d.SigValid {
 		t.Errorf("operational notification body failed HMAC verification against the provider secret")
+	}
+	// Spec: §13.12 (Notifications) — the notification carries the SHA-384
+	// header of a §7.3.2 delivery beside the SHA-256 one.
+	if !d.Sig384Valid {
+		t.Errorf("operational notification carries no valid X-Podium-Signature-384")
 	}
 	// §9.1 body schema: severity, title, body. The notifier classifies an
 	// ingest-failure at error severity and names the failing layer in the title.

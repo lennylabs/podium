@@ -125,7 +125,7 @@ func TestMiddleware_InactiveReturnsNext(t *testing.T) {
 	if got := p.Middleware(next); got == nil {
 		t.Fatal("nil handler")
 	}
-	srv, _ := floorServer(t, mustPolicy(t, BuiltinMinimums(), nil, ""))
+	srv, _ := floorServer(t, mustPolicy(t, nil, nil, ""))
 	if resp, _ := get(t, srv.URL+"/v1/load_domain", "name=cli&version=0.0.1"); resp.StatusCode != http.StatusTeapot {
 		t.Errorf("status = %d", resp.StatusCode)
 	}

@@ -9,14 +9,15 @@ import (
 	"github.com/lennylabs/podium/pkg/sign"
 )
 
-// Anchor records a §8.6 local chain-head anchor. It signs
-// "sha256:<chain head>" with signer and appends the envelope in an
-// audit.anchored event, so an auditor holding the signer's public key
-// can check that the key attested that head. The registry passes its
-// dedicated Ed25519 anchor key, and Anchor submits nothing to a
-// transparency log. The signature covers the digest alone; the event's
-// timestamp and anchored_at are hash-chained with the event but are not
-// covered by the anchor signature.
+// Anchor records a §8.6 local chain-head anchor. It signs the chain head
+// under the tag of its length (anchorValue) with signer and appends the
+// envelope in an audit.anchored event, so an auditor holding the signer's
+// public key can check that the key attested that head. The registry passes
+// its dedicated anchor key, Ed25519 or ML-DSA-87, whose provider carries the
+// anchor context, and Anchor submits nothing to a transparency log. The
+// signature covers the digest alone; the event's timestamp and anchored_at
+// are hash-chained with the event but are not covered by the anchor
+// signature.
 //
 // The chain head is the Hash of the most recent event. An empty
 // log produces an anchor with chainHead="" (recorded as a no-op so
@@ -47,8 +48,11 @@ func Anchor(ctx context.Context, s *Stream, signer sign.Provider) (int64, error)
 		// see this as a no-op rather than an error.
 		return -1, nil
 	}
-	contentHash := "sha256:" + chainHead
-	envelope, err := signer.Sign(ctx, contentHash)
+	value, err := anchorValue(chainHead)
+	if err != nil {
+		return 0, fmt.Errorf("audit.anchor: %w", err)
+	}
+	envelope, err := signer.Sign(ctx, value)
 	if err != nil {
 		return 0, fmt.Errorf("audit.anchor: sign chain head: %w", err)
 	}
@@ -70,6 +74,24 @@ func Anchor(ctx context.Context, s *Stream, signer sign.Provider) (int64, error)
 		return logIndex, fmt.Errorf("audit.anchor: append: %w", err)
 	}
 	return logIndex, nil
+}
+
+// anchorValue returns the value an anchor signs for chainHead: the head
+// under the tag of its length, sha256: for 64 hexadecimal digits and sha384:
+// for 96, so the signature covers the 32 or 48 bytes the head encodes. A
+// head of any other length is refused and nothing is signed; the signer
+// refuses a head whose digits are not lowercase hexadecimal.
+//
+// Spec: §8.6 (Local chain-head anchoring), §4.7.9.
+func anchorValue(chainHead string) (string, error) {
+	switch len(chainHead) {
+	case 64:
+		return "sha256:" + chainHead, nil
+	case 96:
+		return "sha384:" + chainHead, nil
+	default:
+		return "", fmt.Errorf("chain head has %d digits, want 64 or 96", len(chainHead))
+	}
 }
 
 // chainHeadOf returns the Hash of the most recent event in file, or

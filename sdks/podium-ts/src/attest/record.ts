@@ -12,6 +12,9 @@ const encoder = new TextEncoder();
 
 const PACKAGE_DIGEST_TAG = "podium/package-digest/1";
 const LAYER_DIGEST_TAG = "podium/layer-digest/1";
+// The /2 forms frame the same values under SHA-384 (§4.7.6 SHA-384 forms).
+export const PACKAGE_DIGEST_TAG_2 = "podium/package-digest/2";
+export const LAYER_DIGEST_TAG_2 = "podium/layer-digest/2";
 const SKILL_TYPE = "skill";
 const ARTIFACT_FILE = "ARTIFACT.md";
 const SKILL_FILE = "SKILL.md";
@@ -32,10 +35,14 @@ export interface CheckedRecord {
   skill_raw: string | Uint8Array;
   resources: Map<string, string>;
   // record_version is the §4.7.10 record version, absent read as 2, and
-  // layer the layer a version 3 record frames; the request binding reads
-  // both.
+  // layer the layer a version 3 or version 4 record frames; the request binding reads
+  // both. content_digest and resource_digests are the content digest and the
+  // resource content digests such a record frames, which the request binding
+  // of a sha384: pin and the /2 package digest read.
   record_version?: number;
   layer?: string;
+  content_digest?: string;
+  resource_digests?: Map<string, string>;
 }
 
 export function bytesOf(v: string | Uint8Array): Uint8Array {
@@ -53,6 +60,12 @@ export async function sha256(bytes: Uint8Array): Promise<Uint8Array> {
 // fileDigest returns sha256: and the lowercase hex digest of the bytes.
 export async function fileDigest(bytes: Uint8Array): Promise<string> {
   return "sha256:" + hex(await sha256(bytes));
+}
+
+// fileDigest2 returns sha384: and the lowercase hex SHA-384 digest of the
+// bytes, the file digest the /2 forms frame.
+export async function fileDigest2(bytes: Uint8Array): Promise<string> {
+  return "sha384:" + hex(new Uint8Array(await crypto.subtle.digest("SHA-384", bytes as BufferSource)));
 }
 
 // frame returns the §4.7.6 framing of the parts: each part's length as an
@@ -88,11 +101,16 @@ export interface ResolvedFields {
 // packageDigestSerialization returns the §4.7.6 serialization of a package:
 // the tag, the resolution state, the resolved fields of a resolved package,
 // and each entry path with its file digest, in ascending UTF-8 path order.
-// entries maps a path to its sha256:<hex> file digest.
+// entries maps a path to its sha256:<hex> file digest, or for the /2 form,
+// with tag PACKAGE_DIGEST_TAG_2, to its sha384:<hex> file digest.
 //
 // Spec: §4.7.6
-export function packageDigestSerialization(fields: ResolvedFields | undefined, entries: Map<string, string>): Uint8Array {
-  const parts: Uint8Array[] = [encoder.encode(PACKAGE_DIGEST_TAG)];
+export function packageDigestSerialization(
+  fields: ResolvedFields | undefined,
+  entries: Map<string, string>,
+  tag: string = PACKAGE_DIGEST_TAG,
+): Uint8Array {
+  const parts: Uint8Array[] = [encoder.encode(tag)];
   if (fields) {
     parts.push(
       encoder.encode("resolved"),
@@ -112,15 +130,30 @@ export async function packageDigest(fields: ResolvedFields | undefined, entries:
   return fileDigest(packageDigestSerialization(fields, entries));
 }
 
+// packageDigest2 returns the /2 form of the §4.7.6 package digest,
+// sha384:<hex>, of a package whose entries map each path to its sha384:<hex>
+// file digest.
+//
+// Spec: §4.7.6 (SHA-384 forms)
+export async function packageDigest2(fields: ResolvedFields | undefined, entries384: Map<string, string>): Promise<string> {
+  return fileDigest2(packageDigestSerialization(fields, entries384, PACKAGE_DIGEST_TAG_2));
+}
+
 // layerDigestSerialization returns the §4.7.6 serialization of a layer: the
 // tag, the decimal number of subjects, each subject's name and package
 // digest in ascending UTF-8 name order, and each layer file's path and
 // digest in ascending UTF-8 path order.
 //
+// With tag LAYER_DIGEST_TAG_2, each digest is the /2 form.
+//
 // Spec: §4.7.6
-export function layerDigestSerialization(subjects: Array<{ name: string; digest: string }>, files: Map<string, string>): Uint8Array {
+export function layerDigestSerialization(
+  subjects: Array<{ name: string; digest: string }>,
+  files: Map<string, string>,
+  tag: string = LAYER_DIGEST_TAG,
+): Uint8Array {
   const sorted = [...subjects].sort((a, b) => compareUtf8(a.name, b.name));
-  const parts: Uint8Array[] = [encoder.encode(LAYER_DIGEST_TAG), encoder.encode(String(sorted.length))];
+  const parts: Uint8Array[] = [encoder.encode(tag), encoder.encode(String(sorted.length))];
   for (const s of sorted) parts.push(encoder.encode(s.name), encoder.encode(s.digest));
   return frame([...parts, ...entryParts(files)]);
 }
@@ -234,6 +267,14 @@ export function isSynthesizedDocument(rec: CheckedRecord): boolean {
 }
 
 const RESOURCE_HASH = /^sha256:[0-9a-f]{64}$/;
+const RESOURCE_DIGEST = /^sha384:[0-9a-f]{96}$/;
+
+// Candidate is one package digest candidate of step 5 in both forms: the /1
+// form and the /2 form, empty when the record yields none.
+export interface Candidate {
+  digest: string;
+  digest2: string;
+}
 
 // packageDigestCandidates applies step 5: the package digests the record can
 // carry, in ascending order, at most four. Candidates that omit ARTIFACT.md
@@ -242,6 +283,38 @@ const RESOURCE_HASH = /^sha256:[0-9a-f]{64}$/;
 //
 // Spec: §4.7.11 (Attestation check, step 5), §4.7.6
 export async function packageDigestCandidates(rec: CheckedRecord, life: Lifecycle): Promise<string[]> {
+  return (await packageDigestPairs(rec, life)).map((c) => c.digest);
+}
+
+// recordEntries384 returns the sha384: digest of each file a record frames:
+// each resource path's resource content digest, a non-empty SKILL.md, and the
+// served ARTIFACT.md document. It returns undefined for a version 2 record,
+// which frames no resource content digest, and for a record with a path whose
+// resource content digest is absent or not sha384: and 96 lowercase
+// hexadecimal digits, so no /2 form is computed for it.
+//
+// Spec: §4.7.11 (Attestation check, step 5)
+async function recordEntries384(rec: CheckedRecord): Promise<{ entries: Map<string, string>; doc: string } | undefined> {
+  if (rec.record_version !== 3 && rec.record_version !== 4) return undefined;
+  const entries = new Map<string, string>();
+  for (const p of rec.resources.keys()) {
+    const d = rec.resource_digests?.get(p) ?? "";
+    if (!RESOURCE_DIGEST.test(d)) return undefined;
+    entries.set(p, d);
+  }
+  if (!isEmpty(rec.skill_raw)) entries.set(SKILL_FILE, await fileDigest2(bytesOf(rec.skill_raw)));
+  return { entries, doc: await fileDigest2(bytesOf(rec.frontmatter)) };
+}
+
+// packageDigestPairs applies step 5 as packageDigestCandidates does and also
+// computes the /2 form of each candidate from the same members, with the
+// SHA-384 digest of the served documents and the resource content digests a
+// version 3 or version 4 record frames. A record that yields no /2 form gives
+// each candidate an empty digest2, and the subject digest rule then matches
+// no subject that carries a sha384 member to it.
+//
+// Spec: §4.7.11 (Attestation check, step 5), §4.7.6 (SHA-384 forms)
+export async function packageDigestPairs(rec: CheckedRecord, life: Lifecycle): Promise<Candidate[]> {
   const entries = new Map<string, string>();
   for (const [p, h] of rec.resources) {
     if (!RESOURCE_HASH.test(h)) {
@@ -250,23 +323,26 @@ export async function packageDigestCandidates(rec: CheckedRecord, life: Lifecycl
     entries.set(p, h);
   }
   if (!isEmpty(rec.skill_raw)) entries.set(SKILL_FILE, await fileDigest(bytesOf(rec.skill_raw)));
+  const second = await recordEntries384(rec);
   const withDoc = new Map(entries);
   withDoc.set(ARTIFACT_FILE, await fileDigest(bytesOf(rec.frontmatter)));
-  const sets = [withDoc];
-  if (isSynthesizedDocument(rec)) sets.push(entries);
+  const sets: Array<[Map<string, string>, Map<string, string> | undefined]> = [[withDoc, undefined]];
+  if (second) {
+    const doc384 = new Map(second.entries);
+    doc384.set(ARTIFACT_FILE, second.doc);
+    sets[0][1] = doc384;
+  }
+  if (isSynthesizedDocument(rec)) sets.push([entries, second?.entries]);
   const replacements = life.replacedBy ? [life.replacedBy, ""] : [""];
-  const out = new Set<string>();
-  for (const es of sets) {
+  const out = new Map<string, string>();
+  for (const [es, es384] of sets) {
     for (const rb of replacements) {
-      out.add(
-        await packageDigest(
-          { type: rec.type, sensitivity: rec.sensitivity, deprecated: life.deprecated, replacedBy: rb },
-          es,
-        ),
-      );
+      const fields = { type: rec.type, sensitivity: rec.sensitivity, deprecated: life.deprecated, replacedBy: rb };
+      const d = await packageDigest(fields, es);
+      if (!out.has(d)) out.set(d, es384 ? await packageDigest2(fields, es384) : "");
     }
   }
-  return [...out].sort();
+  return [...out.keys()].sort().map((digest) => ({ digest, digest2: out.get(digest) as string }));
 }
 
 // expectedSubjectName applies step 6: <id>@<version> for a served version of

@@ -50,8 +50,8 @@ The consumer's attestation check runs on its own machine with its own trusted si
 
 The delivery path is on by default and requires no setup from authors.
 
-1. At ingest, the registry signs the content hash of each artifact version it stores with its registry-managed Ed25519 key. Before it serves a stored version, it checks that stored signature, so a row changed in the store is refused.
-2. For each record it serves, the registry computes a digest of the served record, called the delivery hash, and signs it with the same key. The response carries the delivery hash and the delivery signature.
+1. At ingest, the registry signs each artifact version it stores with its registry-managed key, an Ed25519 key or an ML-DSA-87 key. An Ed25519 key signs the version's SHA-256 content hash, and an ML-DSA-87 key its SHA-384 content digest. Before it serves a stored version, it checks that stored signature, so a row changed in the store is refused.
+2. For each record it serves, the registry computes a digest of the served record, called the delivery hash, and signs it with the same key. The response carries the delivery hash and the delivery signature. A registry whose key is ML-DSA-87 serves delivery record version 4, which carries an ML-DSA-87 signature, and one whose key is Ed25519 serves version 3.
 3. The MCP server, `podium sync` against a server, and the SDKs recompute the delivery hash from the bytes they received, before they write or return anything. The MCP server and `podium sync` also verify the signature with the registry's public key by default, and an SDK verifies it when it holds a verification key.
 
 The registry's operator generates the key, distributes its public key to every consumer, and rotates it. [Delivery signing keys](registry/delivery-keys) covers those tasks, and [Verify deliveries](consumers/deliveries) covers the consumer side.
@@ -73,7 +73,7 @@ The registry operator sets what the layer requires, the layer author sets up the
 
 The other pages of the section use these terms as defined here.
 
-**Package digest.** The package digest is the digest of one artifact package. It covers the path and SHA-256 digest of every file of the package, and the `type`, `sensitivity`, `deprecated`, and `replaced_by` values its documents declare. The registry stores it with each version and serves it as `package_digest`, and `podium attest` lists it as the artifact's subject digest. The subject name is the artifact ID and its authored version, such as `finance/close-books@1.4.0`.
+**Package digest.** The package digest is the digest of one artifact package. It covers the path and SHA-256 digest of every file of the package, and the `type`, `sensitivity`, `deprecated`, and `replaced_by` values its documents declare. The registry stores it with each version and serves it as `package_digest`, and `podium attest` lists it as the artifact's subject digest. The package digest and the layer digest each have a SHA-384 form over the same values, written `sha384:` followed by 96 hexadecimal digits. A statement that `podium attest` writes lists both forms, in the subject's `sha256` and `sha384` members, and a verifier compares each member a subject carries, so a subject with a `sha256` member alone still matches. The subject name is the artifact ID and its authored version, such as `finance/close-books@1.4.0`.
 
 **Layer digest and layer subject.** The layer digest covers the list of every artifact in the layer with its package digest, every `DOMAIN.md` file, and the layer's `.layer-config` file. The layer subject is the statement subject that carries it, named `.podium/layer` for a layer at the top of its repository and `.podium/layer/<root>` for a layer under a subdirectory, such as `.podium/layer/skills`. A signed layer subject states the complete set of artifacts, so content that a party adds, removes, or changes no longer matches it.
 

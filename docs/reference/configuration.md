@@ -67,7 +67,7 @@ A variable that holds a value wins over its key whatever the value, including `0
 
 The registry refuses to start, with `config.invalid` naming the variable, in two more cases:
 
-- A security setting set to white space alone. The security settings are the identity-provider and token-verification variables (`PODIUM_IDENTITY_PROVIDER`, the `PODIUM_OAUTH_*` variables apart from `PODIUM_OAUTH_AUTHORIZATION_ENDPOINT`, `PODIUM_EXPECTED_ORGANIZATION`, `PODIUM_ACCEPT_UNVERIFIED_EMAIL`, `PODIUM_IDP_GROUP_MAPPING_STRICT`, `PODIUM_RUNTIME_KEYS_PATH`, `PODIUM_TRUSTED_PROXY_SECRET`, and `PODIUM_MULTI_TENANT`), the route tokens (`PODIUM_SCIM_TOKENS`, `PODIUM_OPERATOR_TOKEN`, and `PODIUM_METRICS_TOKEN`), `PODIUM_METRICS` and `PODIUM_METRICS_ADDR`, the public-mode, public-bind, and web UI sign-in variables, `PODIUM_ALLOW_IDENTITY_PROVIDER_REMOVAL`, `PODIUM_DEFAULT_LAYER_VISIBILITY`, `PODIUM_EXPOSE_SCOPE_PREVIEW`, `PODIUM_PII_REDACTION`, the sandbox-profile variables, the signing, layer trust, attestation, and Sigstore root variables, `PODIUM_NOTIFICATION_WEBHOOK_SECRET`, `PODIUM_WEBHOOK_ALLOWED_TARGETS`, the audit destination, headers, signing-key, and TLS variables (`PODIUM_AUDIT_LOG_PATH`, `PODIUM_AUDIT_HEADERS_FILE`, `PODIUM_AUDIT_SIGNING_KEY_PATH`, and `PODIUM_AUDIT_TLS_*`), `PODIUM_CONFIG_FILE`, and the endpoints whose unset default is a public service: `PODIUM_OPENAI_BASE_URL`, `PODIUM_PINECONE_CONTROL_PLANE`, `PODIUM_PINECONE_HOST`, and `PODIUM_S3_ENDPOINT`, and `PODIUM_OLLAMA_URL`, whose default is whatever listens on `localhost:11434`. Every other variable is outside the list because leaving it unset selects a local default, no provider, no notification, the loopback bind, or a backend endpoint that validation requires. `PODIUM_IDP_GROUP_MAPPING` refuses white space with `config.invalid_idp_group_mapping`.
+- A security setting set to white space alone. The security settings are the identity-provider and token-verification variables (`PODIUM_IDENTITY_PROVIDER`, the `PODIUM_OAUTH_*` variables apart from `PODIUM_OAUTH_AUTHORIZATION_ENDPOINT`, `PODIUM_EXPECTED_ORGANIZATION`, `PODIUM_ACCEPT_UNVERIFIED_EMAIL`, `PODIUM_IDP_GROUP_MAPPING_STRICT`, `PODIUM_RUNTIME_KEYS_PATH`, `PODIUM_TRUSTED_PROXY_SECRET`, and `PODIUM_MULTI_TENANT`), the route tokens (`PODIUM_SCIM_TOKENS`, `PODIUM_OPERATOR_TOKEN`, and `PODIUM_METRICS_TOKEN`), `PODIUM_METRICS` and `PODIUM_METRICS_ADDR`, the public-mode, public-bind, and web UI sign-in variables, `PODIUM_ALLOW_IDENTITY_PROVIDER_REMOVAL`, `PODIUM_DEFAULT_LAYER_VISIBILITY`, `PODIUM_EXPOSE_SCOPE_PREVIEW`, `PODIUM_PII_REDACTION`, the sandbox-profile variables, the signing, layer trust, attestation, and Sigstore root variables, `PODIUM_NOTIFICATION_WEBHOOK_SECRET`, `PODIUM_NOTIFICATION_SMTP_TLS`, `PODIUM_WEBHOOK_ALLOWED_TARGETS`, the audit destination, headers, signing-key, TLS, and schema variables (`PODIUM_AUDIT_LOG_PATH`, `PODIUM_AUDIT_HEADERS_FILE`, `PODIUM_AUDIT_SIGNING_KEY_PATH`, `PODIUM_AUDIT_TLS_*`, and `PODIUM_AUDIT_SCHEMA`), `PODIUM_CRYPTO_PROFILE`, `PODIUM_CONFIG_FILE`, and the endpoints whose unset default is a public service: `PODIUM_OPENAI_BASE_URL`, `PODIUM_PINECONE_CONTROL_PLANE`, `PODIUM_PINECONE_HOST`, and `PODIUM_S3_ENDPOINT`, and `PODIUM_OLLAMA_URL`, whose default is whatever listens on `localhost:11434`. Every other variable is outside the list because leaving it unset selects a local default, no provider, no notification, the loopback bind, or a backend endpoint that validation requires. `PODIUM_IDP_GROUP_MAPPING` refuses white space with `config.invalid_idp_group_mapping`.
 - An integer or duration variable set to a value that does not parse or lies outside its range, such as `abc` or `-1` for an integer that takes 0 or more. The `PODIUM_LINT_*` thresholds instead keep their default and log a warning, because `podium lint` reads the same variables.
 
 `podium config show --server` marks such a value invalid and prints each refusal as a warning.
@@ -157,6 +157,7 @@ A boolean environment variable reads `true`, `1`, `yes`, and `on` as true, ignor
 
 - The registry reads the file before it binds a listener and never writes it. A key added to the file takes effect at the next process start.
 - A file the registry cannot read or parse aborts startup with `config.runtime_keys_unavailable` under every identity provider.
+- A record whose algorithm or key does not meet the runtime key rule aborts startup with the same code under every identity provider, and the message names the record's issuer. [Runtime key algorithms](../deployment/modes/clustered#runtime-key-algorithms) states the rule.
 - Under `injected-session-token`, an unset path, or a path naming a file that carries no key, aborts startup with the same code.
 
 `PODIUM_SCIM_STORE_PATH` notes:
@@ -348,35 +349,7 @@ These settings are environment variables only. [Delivery signing keys](../signin
 | Variable | Type | Default | Description |
 |:--|:--|:--|:--|
 | `PODIUM_SIGN` | string | `registry-key` | Ingest signing mode: `registry-key` or `none`. Any other value refuses startup with `config.invalid_sign_mode`. Flag `--sign`. |
-| `PODIUM_SIGN_KEY_PATH` | string | `~/.podium/standalone/registry-signing.key` | Registry signing key file. The registry generates it on first run. A registry on Postgres, or on a SQLite file outside `~/.podium/standalone/`, refuses to start with signing on and this variable unset. Client processes read the same file, as the [CLI reference](cli#signing-and-verification) lists. |
-
-## Layer verification setting
-
-The layer verification setting is configuration of a consumer: the MCP server, server-source `podium sync`, `podium verify <artifact>`, a marketplace render, and the language SDKs. The registry does not read it. An artifact ID can exist in several layers, and a version 3 delivery record frames the layer whose copy the registry served. Every consumer asks for version 3. A registry before 0.8.0 ignores the request and serves version 2, which frames no layer, and a party on the network path that removes the request header has the same effect. A version 2 record carries the SHA-256 delivery hash alone and no SHA-384 digest, and under `false` the MCP server, `podium verify`, and the SDKs accept it on a load that names no layer.
-
-| Value | Effect |
-|:--|:--|
-| `false` (default) | A request that names a layer explicitly refuses a version 2 record. Every other request accepts it, including a `podium sync` load of a sync-manifest entry, whose layer comes from the registry; `podium sync` applies its layer member check and record version floor to such a record (see the [CLI reference](cli#record-version-floor)). |
-| `true` | Every request refuses a version 2 record with `materialize.request_mismatch`, the constraint `delivery_record`, `served: 2`, and `required: 3`. |
-
-Turn the setting on once every registry a consumer reaches runs 0.8.0 or later, so a removed header cannot hide which layer's copy was served.
-
-Each consumer resolves the setting in one order. The first source that sets it decides.
-
-| Consumer | Order |
-|:--|:--|
-| `podium-mcp` | The `--require-layer-verification` flag, the `require-layer-verification` key of the config file, `PODIUM_REQUIRE_LAYER_VERIFICATION`, `defaults.require_layer_verification` in `sync.yaml`, then `false`. |
-| `podium sync`, `podium verify`, a marketplace render | `PODIUM_REQUIRE_LAYER_VERIFICATION`, `defaults.require_layer_verification` in `sync.yaml`, then `false`. |
-| Python SDK | The `require_layer_verification` constructor argument, `PODIUM_REQUIRE_LAYER_VERIFICATION`, `defaults.require_layer_verification`, then `False`. |
-| TypeScript SDK | The `requireLayerVerification` constructor option, `PODIUM_REQUIRE_LAYER_VERIFICATION`, `defaults.require_layer_verification`, then `false`. |
-
-`defaults.require_layer_verification` resolves across the `sync.yaml` scopes as `defaults.verify_signatures` does: the workspace's `.podium/sync.local.yaml`, its `.podium/sync.yaml`, and then `~/.podium/sync.yaml`. The key takes an untagged YAML boolean or the string `"true"` or `"false"`. A value with an explicit YAML tag is accepted only as `!!bool true` or `!!bool false`, in the spellings `true`, `True`, `TRUE`, `false`, `False`, and `FALSE`; any other tagged value, such as `!!str true` or `!!bool yes`, fails resolution. The `podium-mcp` flag written alone, `--require-layer-verification`, sets `true`.
-
-The values are `true` and `false`. A variable or key set to the empty string, and a key set to null, count as unset. Any other value fails resolution wherever it comes from, and the message names the value and its source:
-
-- `podium-mcp` refuses to start.
-- `podium sync` and `podium verify` exit 2 before any request to the registry.
-- An SDK client fails its resolution, at construction in Python and before the first registry request in TypeScript.
+| `PODIUM_SIGN_KEY_PATH` | string | `~/.podium/standalone/registry-signing.key` | Registry signing key file. Its `private:` line holds a 64-byte Ed25519 private key or a 32-byte ML-DSA-87 seed, and its `public:` and `verify:` lines hold 32-byte Ed25519 or 2592-byte ML-DSA-87 public keys. The registry generates it, with an ML-DSA-87 key, on first run. A registry whose signing key is Ed25519 logs a warning in its posture table that names the rotation to ML-DSA-87, and one whose signing key is ML-DSA-87 serves delivery record version 4; see [Delivery signing keys](../signing-and-attestation/registry/delivery-keys#key-algorithms). A registry on Postgres, or on a SQLite file outside `~/.podium/standalone/`, refuses to start with signing on and this variable unset. Client processes read the same file, as the [CLI reference](cli#signing-and-verification) lists. |
 
 ## Author attestation
 
@@ -385,7 +358,8 @@ These settings name the Sigstore instances and the trusted roots that author att
 | Key | Variable | Type | Default | Description |
 |:--|:--|:--|:--|:--|
 | `sigstore.instances` | (none) | list | `public-good` only | Sigstore instances besides `public-good`. See the table below. |
-| (none) | `PODIUM_ATTESTATION_TRUSTED_ROOT_FILE` | string | (unset) | Trusted root of the `public-good` instance for an air-gapped registry. When it is set, the registry makes no refresh and the root has no age limit. The file holds one trusted root that lists a transparency log and a certificate transparency log. |
+| `sigstore.public_good` | (none) | mapping | `timestamp: optional` | Options of the built-in `public-good` instance. Its one key is `timestamp`, the [timestamp option](#timestamp-option): `optional` or `required`. Any other key or value refuses the registry start with `config.invalid`. |
+| (none) | `PODIUM_ATTESTATION_TRUSTED_ROOT_FILE` | string | (unset) | Trusted root of the `public-good` instance for an air-gapped registry. When it is set, the registry makes no refresh and the root has no age limit. The file holds one trusted root that lists a transparency log and a certificate transparency log. The setting also protects a registry against a compromise of the keys of the Sigstore TUF repository, because the registry then trusts no root that a refresh would bring; the cost is that the operator replaces the file by hand whenever Sigstore rotates a key. |
 | (none) | `PODIUM_SIGSTORE_ROOT_REFRESH` | duration | `24h` | Interval between refreshes of the `public-good` trusted root through the Sigstore TUF repository, at least `1m` and at least `PODIUM_SIGSTORE_ROOT_REFRESH_TIMEOUT`. Each interval after a successful refresh is multiplied by a random factor between 0.9 and 1.1. |
 | (none) | `PODIUM_SIGSTORE_ROOT_REFRESH_TIMEOUT` | duration | `30s` | Deadline of one refresh, covering all of its requests. A failed refresh is retried after 1 minute, then after 2, 4, and so on up to the refresh interval, each delay multiplied by a random factor between 0.5 and 1.5. |
 | (none) | `PODIUM_SIGSTORE_ROOT_MAX_AGE` | duration | `2160h` (90 days) | Age past which the `public-good` root in use is refused. `0` removes the limit. |
@@ -402,14 +376,29 @@ Each entry of `sigstore.instances` takes these keys:
 | `trusted_root` | string | Path to the instance's trusted root, a `trusted_root.json` document. A relative path resolves against the directory of `registry.yaml`. |
 | `transparency_log` | boolean | Whether the instance requires a transparency log entry. Required for an operator-defined instance, and `true` requires a root that lists a transparency log. The `github` instance has none, so the key is omitted or `false`. |
 | `certificate_transparency` | boolean | Whether the instance requires a signed certificate timestamp. Defaults to `false`, and `true` requires a root that lists a certificate transparency log. A root that lists certificate transparency logs requires a timestamp whatever the key states. |
+| `timestamp` | string | The instance's [timestamp option](#timestamp-option): `optional`, the default, or `required`. Any other value refuses the registry start with `config.invalid`. |
 
 ```yaml
 registry:
   sigstore:
+    public_good:
+      timestamp: required
     instances:
       - name: github
         trusted_root: /etc/podium/github-trusted-root.json
 ```
+
+### Timestamp option
+
+A certificate-signed bundle needs a time that the Sigstore instance vouches for, at which the short-lived signing certificate was valid. On an instance with a transparency log, such as `public-good`, that time can be an RFC 3161 timestamp from a timestamp authority or the integrated time of a Rekor v1 log entry with a signed entry timestamp. The signed entry timestamp is vouched for by the log's key alone, and that key's validity on `public-good` has no end. A party that recovered the log's key and a signing certificate's private key could give the certificate a valid time long after it expired.
+
+`timestamp: required` refuses a signed entry timestamp as a verified time, so a bundle of a certificate signer on that instance needs an RFC 3161 timestamp, as keyless `podium sign` already requires. A bundle whose only time is a signed entry timestamp is refused with the reason `time`. The option changes nothing on an instance with no transparency log, such as `github`, and nothing for key-signed bundles, which carry no verified time.
+
+- **What it refuses today.** GitHub Actions build provenance for a public repository, as sampled in November 2026, carries only a signed entry timestamp, so `timestamp: required` on `public-good` refuses it until the action adds an RFC 3161 timestamp. Keyless `podium sign` and bundles of GitHub's own instance carry RFC 3161 timestamps.
+- **Every replica alike.** The option is part of the key under which the registry records each verified attestation link, and only when it is `required`, so an upgrade with the option unset changes nothing. Set it the same way on every registry process that serves one store, and only after every replica runs 0.9.0 or later, because processes that disagree re-evaluate each other's links.
+- **Turning it on.** The next start re-evaluates the stored links of every layer whose policy names a certificate signer of the instance, and an artifact whose only verified bundle relied on a signed entry timestamp is then served with the outcome `failed`.
+
+Consumers set the same option in their policy files, through the `public_good` member and the `timestamp` member of an instance object ([Consumer attestation policy](../signing-and-attestation/consumers/attestation-policy#timestamp-option)). `podium attest check` reads no `registry.yaml` and verifies every instance with the option `optional`.
 
 `gh attestation trusted-root` writes one trusted root per line, one for the Sigstore public-good instance and one for GitHub's instance. The registry refuses a file that holds more than one root, so keep only the line for GitHub's instance in the file of the `github` instance. That line lists `fulcio.githubapp.com` among its certificate authorities and no transparency logs.
 
@@ -442,15 +431,16 @@ These settings are environment variables only. [Audit and observability](../depl
 | `PODIUM_AUDIT_TLS_CERT_FILE` | string | (none) | PEM client certificate the HTTP and OTLP audit destinations present for mutual TLS. It is set together with `PODIUM_AUDIT_TLS_KEY_FILE`. Only one of the two set, or a pair that cannot be loaded, refuses startup with `config.audit_sink_unavailable`. |
 | `PODIUM_AUDIT_TLS_KEY_FILE` | string | (none) | PEM private key of `PODIUM_AUDIT_TLS_CERT_FILE`, under the same rules. |
 | `PODIUM_AUDIT_QUEUE_MAX_BYTES` | integer | `67108864` (64 MiB) | Upper bound, in bytes of serialized records, on the queue of each HTTP and OTLP audit destination. A record that does not fit is dropped for that destination with reason `queue_full`, as [Audit events](audit-events#loss-accounting) states. An empty value takes the default. Any other value that is not a positive base-10 integer refuses startup with `config.audit_sink_unavailable`. |
+| `PODIUM_AUDIT_SCHEMA` | string | (unset; the audit marker decides) | Audit schema version of the registry stream. The only accepted value is `2`, which makes the registry write version 2 records with SHA-384 hashes and record the audit marker in the metadata store, so the deployment stays on version 2 when the variable is later removed. Unset or empty, a deployment first started on 0.9.0 or later writes version 2 and an upgraded deployment writes version 1. Any other value, `1` and white space included, refuses startup with `config.invalid` naming the variable. `sign-stored-rows` reads it as a start does, and the offline `podium admin erase --local` and `podium admin retention` read it for the version of their rewrite. [Schema versions](audit-events#schema-versions) describes the rules. |
 | `PODIUM_AUDIT_ANCHOR_INTERVAL_SECONDS` | integer | `0` | Interval between local chain-head anchors. `0` disables anchoring, and a negative or non-integer value refuses the start. See the notes below the table. |
 | `PODIUM_AUDIT_VERIFY_INTERVAL_SECONDS` | integer | `3600` | Interval between verifications of the registry stream's file destination. `0` disables verification. A negative or non-integer value refuses the start. Verification runs only when `PODIUM_AUDIT_LOG_PATH` lists a file destination. |
-| `PODIUM_AUDIT_SIGNING_KEY_PATH` | string | `~/.podium/standalone/audit.key` | Anchor key file, generated when anchoring runs and the file is absent. Read only when anchoring runs. A file that cannot be read, parsed, or generated aborts startup with `config.audit_anchor_key_unavailable`. While registry signing is on, an anchor key that the `PODIUM_SIGN_KEY_PATH` file also carries as its `public:` key or a `verify:` key aborts startup with `config.audit_anchor_key_shared`, and so does a value that names the `PODIUM_SIGN_KEY_PATH` file itself, directly or through a symbolic link, before either key is read. |
+| `PODIUM_AUDIT_SIGNING_KEY_PATH` | string | `~/.podium/standalone/audit.key` | Anchor key file, in the format of the registry signing key file, holding an Ed25519 key or an ML-DSA-87 key. When anchoring runs and the file is absent, the registry generates an ML-DSA-87 key file. Read only when anchoring runs. A file that cannot be read, parsed, or generated aborts startup with `config.audit_anchor_key_unavailable`. While registry signing is on, an anchor key that the `PODIUM_SIGN_KEY_PATH` file also carries as its `public:` key or a `verify:` key, whatever its algorithm, aborts startup with `config.audit_anchor_key_shared`, and so does a value that names the `PODIUM_SIGN_KEY_PATH` file itself, directly or through a symbolic link, before either key is read. |
 | `PODIUM_AUDIT_RETENTION_INTERVAL_SECONDS` | integer | `86400` | Interval between scheduled retention passes over the file destination. `0` disables the scheduled pass. |
 | `PODIUM_AUDIT_RETENTION_MAX_AGE_DAYS` | integer | `365` | Age beyond which a retention pass drops an event. `0` disables the scheduled pass. |
 | `PODIUM_AUDIT_SAMPLE_RATES` | string | (none) | Comma-separated `<event-type>=<rate>` pairs, each rate between `0` and `1`. An entry that does not parse is ignored. |
 | `PODIUM_PII_REDACTION` | boolean | `true` | Scrub common PII patterns from query text before it is recorded. Also set by the `pii_redaction.enabled` key. |
 
-`podium-mcp` also reads the transport and queue variables (`PODIUM_AUDIT_HEADERS_FILE`, `PODIUM_AUDIT_TLS_CA_FILE`, `PODIUM_AUDIT_TLS_CERT_FILE`, `PODIUM_AUDIT_TLS_KEY_FILE`, and `PODIUM_AUDIT_QUEUE_MAX_BYTES`) when `PODIUM_AUDIT_SINK` is set. [Retention and erasure](../deployment/operations/observability#retention-and-erasure) and [Redaction and sampling](../deployment/operations/observability#redaction-and-sampling) describe the last group of rows.
+`podium-mcp` also reads the transport and queue variables (`PODIUM_AUDIT_HEADERS_FILE`, `PODIUM_AUDIT_TLS_CA_FILE`, `PODIUM_AUDIT_TLS_CERT_FILE`, `PODIUM_AUDIT_TLS_KEY_FILE`, and `PODIUM_AUDIT_QUEUE_MAX_BYTES`) and `PODIUM_AUDIT_SCHEMA` when `PODIUM_AUDIT_SINK` is set. [Retention and erasure](../deployment/operations/observability#retention-and-erasure) and [Redaction and sampling](../deployment/operations/observability#redaction-and-sampling) describe the last group of rows.
 
 Anchoring notes:
 
@@ -487,11 +477,11 @@ The registry records each change event in its metadata store, and every replica 
 
 ## Client versions
 
-These settings raise the minimum version of Podium's own clients that the registry serves. A request from an older release of the `podium` CLI (client name `cli`), the MCP server (`mcp`), or an SDK (`sdk`) is refused with `400 registry.client_version_unsupported` and the upgrade message, as [Client version floor](http-api#client-version-floor) describes. Each registry release also carries a built-in minimum for each client name, which the [upgrade notes](../deployment/operations/upgrade-notes) of the release state. An operator minimum can raise the built-in minimum and cannot lower it, and the registry applies the higher of the two. In 0.8.0 the built-in minimum of `mcp` is 0.8.0 and the built-in minimums of `cli` and `sdk` are absent, so with both settings unset the registry refuses the MCP server releases before 0.8.0 and no other client.
+These settings raise the minimum version of Podium's own clients that the registry serves. A request from an older release of the `podium` CLI (client name `cli`), the MCP server (`mcp`), or an SDK (`sdk`) is refused with `400 registry.client_version_unsupported` and the upgrade message, as [Client version floor](http-api#client-version-floor) describes. Each registry release also carries a built-in minimum for each client name, which the [upgrade notes](../deployment/operations/upgrade-notes) of the release state. An operator minimum can raise the built-in minimum and cannot lower it, and the registry applies the higher of the two. The built-in minimum of `cli`, `mcp`, and `sdk` is 0.8.0, because the registry serves no delivery record version 2, which a client before 0.8.0 reads and the later versions replace without an upgrade notice. With both settings unset, the registry therefore refuses every release of these clients before 0.8.0. A client that reports a version whose major, minor, and patch numbers are all zero, such as the `0.0.0-dev` of a TypeScript SDK run from a source tree, is admitted under every minimum.
 
 | Variable | `registry.yaml` key | Default | Description |
 |:--|:--|:--|:--|
-| `PODIUM_CLIENT_MIN_VERSIONS` | `client_min_versions` | none | The operator minimum of each client name. The variable is a comma-separated list of `<client>=<version>` entries, such as `cli=0.8.0,mcp=0.8.0`. The key is a mapping, such as `client_min_versions: {cli: 0.8.0, mcp: 0.8.0}`. Each version is a Semantic Versioning 2.0.0 version with no leading `v`, so `0.8.0-rc.1` is a valid minimum and is lower than `0.8.0`. A client name that the setting does not list keeps its built-in minimum. When the variable holds a value it replaces the whole key, and the two are not merged. |
+| `PODIUM_CLIENT_MIN_VERSIONS` | `client_min_versions` | none | The operator minimum of each client name. The variable is a comma-separated list of `<client>=<version>` entries, such as `cli=0.9.0,mcp=0.9.0`. The key is a mapping, such as `client_min_versions: {cli: 0.9.0, mcp: 0.9.0}`. Each version is a Semantic Versioning 2.0.0 version with no leading `v`, so `0.9.0-rc.1` is a valid minimum and is lower than `0.9.0`. A client name that the setting does not list keeps its built-in minimum. When the variable holds a value it replaces the whole key, and the two are not merged. |
 | `PODIUM_CLIENT_UPGRADE_MESSAGE` | `client_upgrade_message` | the default sentence | The message of every refusal, whichever minimum caused it. The registry replaces `{version}` with the version the client reported and `{minimum}` with the minimum. It is at most 512 code points and holds no control character, so it is one line. Unset, the message is `Podium client version {version} is no longer supported by this registry; update to version {minimum} or later.` |
 
 The registry refuses to start with `config.invalid`, naming the variable or the key, for an entry without `=` or with an empty side, a client name other than `cli`, `mcp`, and `sdk`, a client name listed twice, a version that is not a Semantic Versioning 2.0.0 version, a key value that is not a string, an operator minimum lower than the built-in minimum of its client name, and a message that breaks its rules. The refusal for an operator minimum below the built-in one names both versions. Neither variable is a security setting, so a value of white space alone counts as unset.
@@ -501,8 +491,8 @@ The registry refuses to start with `config.invalid`, naming the variable or the 
 ```yaml
 registry:
   client_min_versions:
-    cli: 0.8.0
-    mcp: 0.8.0
+    cli: 0.9.0
+    mcp: 0.9.0
   client_upgrade_message: "Your current version ({version}) is no longer supported. Please update podium. More info: https://wiki.acme.com/podium"
 ```
 
@@ -595,6 +585,7 @@ These settings are environment variables only. [Notifications](../deployment/ope
 | `PODIUM_NOTIFICATION_PROVIDER` | string | (none) | `noop`, `log`, `webhook`, `email` (or `smtp`), or `multi`. |
 | `PODIUM_NOTIFICATION_WEBHOOK_URL`, `PODIUM_NOTIFICATION_WEBHOOK_SECRET` | string | (none) | Receiver URL and HMAC key of the `webhook` provider. |
 | `PODIUM_NOTIFICATION_SMTP_HOST`, `PODIUM_NOTIFICATION_SMTP_PORT`, `PODIUM_NOTIFICATION_SMTP_FROM`, `PODIUM_NOTIFICATION_SMTP_TO`, `PODIUM_NOTIFICATION_SMTP_USERNAME`, `PODIUM_NOTIFICATION_SMTP_PASSWORD` | string | (none) | Relay, sender, recipients, and credentials of the `email` provider. |
+| `PODIUM_NOTIFICATION_SMTP_TLS` | string | `opportunistic` | STARTTLS requirement of the `email` provider. `opportunistic` uses STARTTLS when the relay offers it and sends without it otherwise. `required` sends no notification when the relay does not offer STARTTLS. Any other value refuses startup with `config.invalid`, whichever provider is selected. |
 
 ## Outbound webhooks
 
@@ -609,6 +600,100 @@ These settings are environment variables only. [Outbound webhooks](../deployment
 | `PODIUM_WEBHOOK_RETRY_BACKOFF` | string | `1s,2s,4s,8s,16s,30s,60s` | Comma-separated durations between the attempts of one delivery. After the n-th retryable failure the delivery is due again once the n-th entry has passed; a retryable failure with no n-th entry fails the delivery. An entry that is not a duration of zero or more refuses startup with `config.invalid`. |
 
 The registry keeps receivers in its metadata store and reads no receiver file. A release before 0.8.0 read receivers from the file that `PODIUM_WEBHOOK_STORE_PATH` named. A start where that variable is set logs a warning that the file's receivers are not registered. [Upgrade notes](../deployment/operations/upgrade-notes#outbound-webhook-receivers-in-the-metadata-store) give the steps that register them again.
+
+## Cryptography profile
+
+The cryptography profile decides which algorithms a process accepts where it uses cryptography. Under `default`, every surface behaves as the rest of this page describes. Under `cnsa2`, a process accepts only the algorithms of the NSA Commercial National Security Algorithm Suite 2.0 (ML-KEM-1024, ML-DSA-87, SHA-384 or SHA-512, and AES-256) on every surface that `PODIUM_CRYPTO_EXCEPTIONS` does not name. The profile constrains algorithms alone: whether a connection uses TLS, whether a consumer verifies signatures, and which address a process binds stay with their own settings. Each process reads its own profile from its own environment, and the registry never sends its profile to a consumer. These settings are environment variables only. [CNSA 2.0 profile](../deployment/operations/cnsa-2) gives the preparation, configuration recipes for common deployments, and the TLS settings of the servers around Podium.
+
+| Variable | Type | Default | Description |
+|:--|:--|:--|:--|
+| `PODIUM_CRYPTO_PROFILE` | string | `default` | `default` or `cnsa2`, compared exactly. The registry and `podium-mcp` read it at start, `sign-stored-rows` reads it as a start does, every other `podium` command reads it when it starts, and the language SDKs read it at construction. Any other value, the empty string and white space included, refuses the start with `config.invalid` naming the variable. The empty string is refused rather than read as unset, because it would otherwise run as `default` a process meant to run under `cnsa2`. |
+| `PODIUM_CRYPTO_EXCEPTIONS` | string | (empty) | Comma-separated exception entries, each a surface name from the table below, alone or followed by `:cnsa1` where the surface allows it. Space, tab, line feed, vertical tab, form feed, and carriage return around an entry are trimmed, no other character is trimmed, and a blank entry is dropped. The registry, `podium-mcp`, and every `podium` command check the list under both profiles, and refuse to start with `config.invalid` for an unknown surface, a level other than `:cnsa1`, `:cnsa1` on `signing` or `content-pin`, and a surface named twice; the message lists the surface names. The list has no other effect under `default`. |
+
+`podium version` reports the profile and the entries, and reports a value it cannot use as invalid without failing. Every other `podium` command refuses such a value with exit status 2 before it reads another setting.
+
+### Surfaces
+
+A surface is the unit of an exception.
+
+| Surface | Covers | Levels |
+|:--|:--|:--|
+| `signing` | The registry signing key and its `verify:` keys, the audit anchor key, a consumer's verification key set and the delivery record version it accepts, and the key of `podium sign` and `podium verify` | bare |
+| `content-pin` | `sha256:` content pins in requests, and `sha256:` values given to `podium sign --content-hash` and `podium verify --content-hash` | bare |
+| `identity` | OIDC and runtime token signatures, and the TLS of OIDC discovery, the JWKS, the device flow, and the web UI code exchange | bare or `:cnsa1` |
+| `objectstore` | The TLS of the S3 object store and its IAM credentials client, and of a consumer's presigned and `manifest_body_url` fetches to an origin other than the registry's | bare or `:cnsa1` |
+| `postgres` | The TLS of the metadata store and pgvector, their client certificate, and `sslmode=prefer` and `allow` | bare or `:cnsa1`; `prefer` and `allow` need a bare entry |
+| `git-transport` | Git over HTTPS and over SSH for `git` layer sources | bare or `:cnsa1`; SSH needs a bare entry |
+| `attestation` | Certificate signers and key-based signers whose key is not ML-DSA-87, and the bundles they accept | bare or `:cnsa1` |
+| `sigstore` | The TLS of the Sigstore and TUF endpoints, and of the GitHub API requests of `podium layer register --trust-preset github-actions` and `podium attest init` | bare or `:cnsa1` |
+| `webhooks` | The TLS of outbound webhook and notification webhook requests, and their `X-Podium-Signature` header | bare or `:cnsa1`; the header needs a bare entry |
+| `smtp` | The STARTTLS session of notification email | bare or `:cnsa1` |
+| `audit-export` | The TLS of the HTTP and OTLP audit destinations and their client certificate | bare or `:cnsa1` |
+| `tracing` | The TLS of OTLP trace export and its client certificate | bare or `:cnsa1` |
+| `embedding` | The TLS of the embedding provider | bare or `:cnsa1` |
+| `vector` | The TLS of an external vector backend | bare or `:cnsa1` |
+| `registry-client` | A consumer's connection to the registry, a presigned or `manifest_body_url` fetch from the registry's own origin included | bare or `:cnsa1` |
+| `url-probes` | The URL probes of ingest and `podium lint` | bare or `:cnsa1` |
+
+A bare entry admits what the surface does under `default`. A `:cnsa1` entry admits CNSA 1.0 cryptography on its surface: on a TLS surface, TLS 1.3 with `TLS_AES_256_GCM_SHA384`, a group based on P-384 or ML-KEM-1024, a P-384 or ML-DSA-87 leaf key, and certificate-authority keys and signatures under P-384, RSA of at least 3072 bits, or ML-DSA-87; on `identity`, `ES384` tokens and `RS384` and `RS512` tokens under RSA keys of at least 3072 bits; and on `attestation`, key-based signers with a P-384 key. A `:cnsa1` entry never admits SHA-256 or MD5 as a signature or MAC digest, HMAC-SHA256, TLS 1.2, or a 256-bit elliptic curve.
+
+The posture reports these hashes as *by protocol*, with no entry, because the peer's protocol fixes them: SigV4 request signing on `objectstore`, Postgres password authentication on `postgres`, PKCE `S256` on `identity`, Git SHA-1 object IDs on `git-transport`, and the HMAC-SHA256 of inbound forge webhooks.
+
+### Startup refusal
+
+Under `cnsa2`, the registry refuses to start with `config.crypto_profile_violation` when its own configuration uses cryptography that the profile refuses on a surface without an entry. The one refusal lists every violation, each with its surface, the setting or file that holds it, and the entry that admits it. The registry evaluates:
+
+- its signing key, its `verify:` keys, and its audit anchor key, each a violation unless it is an ML-DSA-87 key;
+- the records of `PODIUM_RUNTIME_KEYS_PATH`, where an `ML-DSA-87` record needs no entry, an `ES384` record, or an `RS384` or `RS512` record over RSA of at least 3072 bits, needs `identity:cnsa1`, and every other record needs `identity`;
+- the signers of the trust floor, of `PODIUM_LAYER_TRUST_REQUIREMENTS_FILE`, and of the layers declared in `registry.yaml`;
+- a declared `git` layer whose source uses SSH;
+- the `sslmode` of `PODIUM_POSTGRES_DSN` and of the pgvector DSN, resolved with the `PG*` variables and the service file: `prefer` and `allow` need a bare `postgres` entry, and `verify-ca` or `verify-full` with `sslsni=0` is refused;
+- the client certificate of each Postgres connection, `PODIUM_AUDIT_TLS_CERT_FILE`, and the OTLP client certificate, each a violation unless its key is ML-DSA-87, or P-384 under a `:cnsa1` entry.
+
+The refusal comes before the registry binds its listener or writes anything. A key file that does not exist yet passes, because the registry generates it as an ML-DSA-87 key. A layer registered at run time whose stored trust policy names a signer the profile refuses, or whose Git source uses SSH, is named in the start log and refused at ingest rather than at the start.
+
+`podium-mcp` refuses to start with the same code when its policy is above `never` and its verification key set holds an Ed25519 key, when a signer of its attestation policy files is one the profile refuses, and when the client certificate of its local audit stream holds a key the profile refuses. `podium sync` and `podium verify` refuse a signer of their policy files, and an Ed25519 key in their verification key set while their policy is above `never`, the same way and exit 2. A certificate signer and an ECDSA P-256 key-based signer need a bare `attestation` entry, an ECDSA P-384 key-based signer needs `attestation:cnsa1`, and an ML-DSA-87 key-based signer needs none.
+
+### Refusals at use
+
+Under `cnsa2`, a process also refuses cryptography that it meets while it runs. A consumer reports such a refusal with `materialize.crypto_profile_violation` and names the surface in `details.surface`:
+
+- A consumer whose verification policy is above `never` refuses a version 3 delivery record, whose signature is Ed25519, on the `signing` surface. A registry whose signing key is ML-DSA-87 serves version 4. `podium-mcp` treats a cached version 3 record as a cache miss.
+- `podium-mcp` refuses a `load_artifact` call whose version is a `sha256:` content pin, and `podium artifact show` refuses such a `--version`, before either sends a request (`content-pin`). The registry answers a `load_artifact` request or a batch item that carries a `sha256:` pin with `400` and the same code. A `sha384:` pin passes everywhere.
+- `podium sign --content-hash` and `podium verify --content-hash` refuse a `sha256:` value with exit status 1 (`content-pin`). Both refuse an Ed25519 registry-managed key, and the `sigstore-keyless` provider without a bare `attestation` entry, with `config.crypto_profile_violation` and exit status 2.
+- A consumer's attestation check does not count a bundle of a signer the profile refuses, and does not count a bundle of an ML-DSA-87 or ECDSA P-384 key-based signer that lists a subject without a `sha384` digest, unless `attestation` has a bare entry. When that leaves a requirement unmet, the failure carries `materialize.crypto_profile_violation` with the surface `attestation`, and it is a warning under `warn`. Sign with `podium attest`, which writes both digests.
+
+The registry applies the same rules on its own side. Each ingest cycle of a layer whose stored trust policy names a signer the profile refuses, and whose resolved mode is above `none`, fails with `ingest.attestation_policy_invalid` and the constraint `crypto_profile`. A bundle that meets every other condition and lists a subject without a `sha384` digest under an ML-DSA-87 or ECDSA P-384 key-based signer is refused with the reason `crypto_profile` in `details.bundles`, and `podium attest check --requirements` under `cnsa2` reports the same reason. The registry skips a JWKS key that the profile refuses on `identity`: every key other than an `AKP` key for `ML-DSA-87`, with `identity:cnsa1` also admitting an `EC` key on P-384 for `ES384` and an `RSA` key of at least 3072 bits for `RS384` and `RS512`. A token under a skipped key, or under an admitted key with an algorithm the profile refuses, such as `RS256`, fails with `auth.untrusted_token`, and a key set with no usable key left is a failed fetch whose message names the profile. Without a bare `git-transport` entry, each Git fetch over SSH, of any layer however it was registered, fails before it connects as a fetch from an unreachable remote fails, with `ingest.source_unreachable`, and the registry logs the host and the surface. Outbound webhook deliveries and notification webhook requests carry `X-Podium-Signature-384` alone unless `webhooks` has a bare entry, so move every receiver to that header before removing the entry.
+
+A registry and a `podium-mcp` local audit stream under `cnsa2` write `audit-event.v2` records, and the registry records the audit marker, which keeps it on version 2 after the profile is removed. An offline `podium admin erase` or `podium admin retention` run under `cnsa2` re-chains under version 2, so run the offline forms with the registry's own settings.
+
+### Posture
+
+The registry and `podium-mcp` log a posture table when they start, under both profiles. Each line names a surface, and under `cnsa2` its state, with the effective setting:
+
+```text
+posture: cryptography profile cnsa2, exceptions signing
+posture: signing: excepted, signing key Ed25519 3f6a1c0b9d2e4f57
+posture: postgres: cnsa2, PODIUM_POSTGRES_DSN sslmode=verify-full
+posture: inbound: outside Podium
+posture: WARNING: signing: registry signing key 3f6a1c0b9d2e4f57 is an Ed25519 key; rotate it to ML-DSA-87 ...
+```
+
+The states are `cnsa2`, `excepted:cnsa1`, `excepted`, `by protocol`, `no cryptography` (no TLS by configuration, signing off, or a verification policy of `never`), and `unanchored` (an audit chain with no anchor key). A line for an excepted surface whose startup checks found no violation ends with `(the entry covers no startup violation)`.
+
+Under both profiles the table warns about each configured use of a 256-bit elliptic curve: an Ed25519 registry or anchor key, a `podium-mcp` key set that holds an Ed25519 key beside an ML-DSA-87 key, an ECDSA P-256 key-based signer in a trust policy, an `ES256` or `EdDSA` runtime key, and a P-256 or Ed25519 client certificate key. It also warns while a registry's audit chain is version 1. Under `default` these warnings refuse nothing. The registry reports its posture through its log alone.
+
+The log also records what a process observes after the start: a JWKS key that is an `EC` key on P-256 or an `OKP` key on Ed25519 logs a warning the first time its key ID is fetched, an Ed25519 or ECDSA P-256 key that the SSH agent offers for a Git fetch logs a warning at its first use, an accepted attestation bundle whose only verified time is the signed entry timestamp of its log entry logs a line once per signer and instance, and a refresh of the `public-good` trusted root that changes its set of certificate-authority, timestamp-authority, or log keys logs a notice.
+
+### Outbound TLS
+
+Under `default`, Podium's own TLS clients keep the Go defaults, which offer the hybrid group `SecP384r1MLKEM1024` beside `X25519MLKEM768` and send key shares for `X25519MLKEM768` and `X25519`. A server selects `SecP384r1MLKEM1024` from a Podium client when it ranks that group in a preference tier of its own above the others, at the cost of one HelloRetryRequest. The object store, Postgres, Git over HTTPS, Sigstore, and trace export clients are the ones their libraries build.
+
+Under `cnsa2`, every outbound surface without a bare entry uses a transport of its own, which offers TLS 1.3 alone and the groups `SecP384r1MLKEM1024` and `MLKEM1024`, plus P-384 at `:cnsa1`. After each handshake, the process refuses the connection unless the session negotiated TLS 1.3, one of those groups, and `TLS_AES_256_GCM_SHA384`, the server's leaf certificate holds an ML-DSA-87 key (or P-384 at `:cnsa1`), and every certificate authority of the verified chain holds an ML-DSA-87 key and signs with ML-DSA-87 (or, at `:cnsa1`, P-384 or RSA of at least 3072 bits with SHA-384 or SHA-512). The same checks apply through an `https://` proxy. A Go TLS client always offers AES-128-GCM first, so a server passes only when it is configured to select `TLS_AES_256_GCM_SHA384`, and a Go-based server such as MinIO, the OpenTelemetry Collector, Caddy, or Traefik is refused. The Go 1.27 client offers no ML-DSA scheme for certificate signatures, and OpenSSL 3.6 then refuses to send a certificate that an ML-DSA-87 key signed, so an OpenSSL peer that presents an ML-DSA-87 leaf under a certificate authority that signs with ECDSA P-384 and SHA-384 connects at `:cnsa1`, and a surface with no entry refuses it.
+
+A refused connection carries no request. The registry takes the surface's own failure path, such as a failed JWKS fetch, a failed webhook delivery attempt, or a failed URL probe, and logs `cnsa2: refused the TLS session with <host> on the <surface> surface: <check>`. A consumer reports `materialize.crypto_profile_violation` with `details.surface`, and never reports a refused connection as an unreachable registry: `podium-mcp` reports the refusal under `offline-first` rather than serving from its cache, and `podium sync` reports it and exits 1 under `offline-first` and `always-revalidate` alike, rather than leaving its output in place as an offline run or reporting `network.registry_unreachable`. `podium sync` names the surface in its error message.
+
+Under `cnsa2` the Postgres connections of the metadata store and pgvector are resolved from the DSN, the `PG*` variables, and the service file. `require` checks the session, and also the chain when `sslrootcert` or `~/.postgresql/root.crt` names a root; `verify-ca` verifies the chain against the root; and `verify-full` also checks the name of the host that each connection dials. A host given as an IP address sends no server name, so a multi-host DSN under `verify-full` refuses a session to such a host; give each host by name. The OTLP exporter's TLS and timeout come from `OTEL_EXPORTER_OTLP_CERTIFICATE`, `OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE`, `OTEL_EXPORTER_OTLP_CLIENT_KEY`, `OTEL_EXPORTER_OTLP_TIMEOUT`, and their `OTEL_EXPORTER_OTLP_TRACES_` forms under both profiles. Git over SSH keeps the defaults of `golang.org/x/crypto/ssh` and needs a bare `git-transport` entry under `cnsa2`.
 
 ## Settings in the Helm chart
 

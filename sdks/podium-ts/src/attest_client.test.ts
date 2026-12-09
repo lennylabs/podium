@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AttestationFailure, Client, ClientVersionUnsupported, RegistryError } from "./index.js";
-import { packageDigestCandidates, type CheckedRecord } from "./attest/record.js";
+import { fileDigest2, packageDigest2, packageDigestCandidates, type CheckedRecord } from "./attest/record.js";
 import { keySignedBundle, newTestKey, statementOf, type TestKey } from "./attest/test_bundles.js";
 import { isolateVerification, served, stubRegistry } from "./test_support.js";
 
@@ -441,5 +441,49 @@ describe("materialize() and output ownership (§6.6, §6.6.2)", () => {
 
   it("is exported as AttestationFailure", () => {
     expect(new AttestationFailure("materialize.output_conflict", "file", "x")).toBeInstanceOf(RegistryError);
+  });
+});
+
+describe("subject digest rule through the client (§4.7.11 Subject digest)", () => {
+  const key = newTestKey();
+
+  // digest2OfBody is the /2 form of the package digest of a version 3 body,
+  // as the signer's podium computes it from the files.
+  async function digest2OfBody(body: Record<string, unknown>): Promise<string> {
+    const entries = new Map<string, string>();
+    for (const [p, v] of Object.entries((body.resources ?? {}) as Record<string, string>)) {
+      entries.set(p, await fileDigest2(new TextEncoder().encode(v)));
+    }
+    entries.set("ARTIFACT.md", await fileDigest2(new TextEncoder().encode(body.frontmatter as string)));
+    return packageDigest2({ type: body.type as string, sensitivity: body.sensitivity as string, deprecated: false, replacedBy: "" }, entries);
+  }
+
+  async function routes(body: Record<string, unknown>, sha384: string) {
+    const digest = await digestOfBody(body);
+    const sub: Record<string, string> = { sha256: digest.slice(7) };
+    if (sha384) sub.sha384 = sha384;
+    const bundle = keySignedBundle(key, statementOf([{ name: `${body.id}@${body.version}`, digest: sub }]));
+    const hex = sha256Hex(bundle);
+    return {
+      [`/v1/attestations/sha256%3A${hex}`]: { bundle: Buffer.from(bundle).toString("base64") },
+      "/v1/load_artifact": await served({ ...body, attestations: [{ digest: `sha256:${hex}` }] }),
+    };
+  }
+
+  // Spec: §4.7.11 (Subject digest, Attestation check steps 5 and 10) — a
+  // subject that carries the /2 form of a version 3 record's package digest
+  // passes; one whose sha384 member names another value fails with
+  // attestation_mismatch (subject).
+  it("compares a sha384 member with the /2 form of the record", async () => {
+    const v3 = ruleBody("team/rule", { delivery_record: 3, layer: "team", content_digest: "sha384:" + "2".repeat(96) });
+    const d2 = (await digest2OfBody(v3)).slice("sha384:".length);
+    const load = async (body: Record<string, unknown>, sha384: string) => {
+      const stub = stubRegistry(await routes(body, sha384));
+      const c = new Client({ registry: REGISTRY, fetcher: stub.fetcher, attestationPolicyFile: await policyFile(key, "require") });
+      return codeOf(c.loadArtifact("team/rule"));
+    };
+    expect(await load(v3, d2)).toEqual(["", undefined]);
+    expect(await load(v3, "")).toEqual(["", undefined]);
+    expect(await load(v3, "e".repeat(96))).toEqual(["materialize.attestation_mismatch", "subject"]);
   });
 });

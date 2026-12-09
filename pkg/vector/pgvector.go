@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/lib/pq"
+
+	"github.com/lennylabs/podium/pkg/outbound"
 )
 
 // PgVector stores embeddings in Postgres via the pgvector extension.
@@ -82,7 +84,7 @@ func openPostgres(dsn string, connectTimeout time.Duration) (*sql.DB, error) {
 	if cfg.ConnectTimeout <= 0 {
 		cfg.ConnectTimeout = connectTimeout
 	}
-	c, err := pq.NewConnectorConfig(cfg)
+	c, err := outbound.Default().PostgresConnector(cfg)
 	if err != nil {
 		return nil, fmt.Errorf("open postgres: %w", err)
 	}

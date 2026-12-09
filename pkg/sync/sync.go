@@ -134,14 +134,10 @@ type Options struct {
 	// policy: the well-formed rule and the request binding still run, and
 	// every ID resolves to none.
 	Attestation AttestationFunc
-	// LayerVerification resolves the §4.7.10 layer verification setting
-	// of a server-source load. It is called once, beside Delivery, before
-	// the first request to a server source. A nil LayerVerification is the
-	// default setting, false.
-	LayerVerification LayerVerificationFunc
-	// recordFloor reports that the target's previous lock records the
-	// §7.5 record version floor. Run and Render set it from the lock.
-	recordFloor bool
+	// recordFloor is the §7.5 record version floor the target's previous
+	// lock records, or 0 when it records none. Run and Render set it from
+	// the lock through lockFloor.
+	recordFloor int
 	// toggleLayers maps an ID to the layer its toggles.add entry names
 	// (§7.5.5). Run fills it from the prior lock when it preserves the
 	// toggles, so the server-source load fetches that layer's copy.
@@ -375,7 +371,7 @@ func Run(opts Options) (*Result, error) {
 	if err := checkLockFloor(prior); err != nil {
 		return nil, err
 	}
-	opts.recordFloor = prior != nil && prior.DeliveryRecord == version.DeliveryRecordV3
+	opts.recordFloor = lockFloor(prior)
 	if opts.PreserveToggles && prior != nil {
 		opts.toggleLayers = toggleLayersOf(prior.Toggles.Add)
 	}
@@ -807,16 +803,10 @@ func resolveRecords(opts Options) (resolvedView, error) {
 		if cerr != nil {
 			return view, cerr
 		}
-		// Spec: §4.7.10 (Layer verification setting) — resolved with the
-		// signature policy, before the first request to the server.
-		requireV3, lerr := layerVerification(opts.LayerVerification)
-		if lerr != nil {
-			return view, lerr
-		}
 		if view.att, err = resolveAttestation(opts.Attestation); err != nil {
 			return view, err
 		}
-		view.records, err = fetchServerRecords(context.Background(), opts, check, requireV3, view.att)
+		view.records, err = fetchServerRecords(context.Background(), opts, check, view.att)
 	} else {
 		// Spec: §7.5, §13.11.3 — a filesystem source resolves the policy
 		// before its first read of the layer directories.
@@ -1401,7 +1391,8 @@ func reconcileOrphanConfig(target, rel, merge string, keep func(id string) bool)
 // admits, so accepting version 3 records under it, or rewriting it as 3 or
 // dropping it, would weaken a floor the target holds. The refusal runs before
 // any request and any write, so the lock stays as it is. Any other value
-// records no floor (recordFloor).
+// records no floor, and a value from 3 to the implemented version is the
+// floor lockFloor returns.
 //
 // Spec: §7.5.3 (Record version floor), §6.10
 func checkLockFloor(prior *LockFile) error {
@@ -1411,19 +1402,37 @@ func checkLockFloor(prior *LockFile) error {
 	return nil
 }
 
+// lockFloor returns the §7.5 record version floor the previous lock records:
+// its top-level delivery_record when that value is from 3 to the highest
+// record version this build implements, and 0 otherwise. A value above the
+// implemented version never reaches here, because checkLockFloor refuses it
+// first, and a value below 3 records no floor. A floor of N refuses every
+// record of a version below N, so a floor a later release wrote within the
+// versions this build implements is applied as written.
+//
+// Spec: §7.5 (Record version floor), §7.5.3 (Record version floor)
+func lockFloor(prior *LockFile) int {
+	if prior == nil || prior.DeliveryRecord < version.DeliveryRecordV3 || prior.DeliveryRecord > version.DeliveryRecordImplemented {
+		return 0
+	}
+	return prior.DeliveryRecord
+}
+
 // recordFloor returns the top-level delivery_record value of the lock a run
-// writes: 3 when the previous lock records the floor or the run wrote an
-// artifact from a version 3 record, and 0, which the lock omits, otherwise.
-// A manual sync and a run that removes every artifact keep a floor the
-// previous lock records.
+// writes: the floor the previous lock records, kept as it is; otherwise 3
+// when the run wrote an artifact from a version 3 or version 4 record; and 0,
+// which the lock omits, otherwise. A run that writes from a version 4 record
+// records 3, so a lock that this build writes stays usable by a release that
+// implements version 3 alone. A manual sync and a run that removes every
+// artifact keep a floor the previous lock records.
 //
 // Spec: §7.5.3 (Record version floor)
-func recordFloor(prior bool, written []ArtifactResult) int {
-	if prior {
-		return version.DeliveryRecordV3
+func recordFloor(prior int, written []ArtifactResult) int {
+	if prior > 0 {
+		return prior
 	}
 	for _, a := range written {
-		if a.recordVersion == version.DeliveryRecordV3 {
+		if a.recordVersion >= version.DeliveryRecordV3 {
 			return version.DeliveryRecordV3
 		}
 	}

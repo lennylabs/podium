@@ -1,11 +1,15 @@
 gh
 release
 download
-v0.8.0
+v0.9.0
 --repo
 lennylabs/podium
 --pattern
 podium-linux-<arch>
+--pattern
+SHA384SUMS
+--pattern
+SHA384SUMS.p384.sig
 --dir
 <RUNNER_TEMP>/podium-bin
 gh
@@ -15,7 +19,7 @@ verify
 --repo
 lennylabs/podium
 --cert-identity
-https://github.com/lennylabs/podium/.github/workflows/release.yml@refs/tags/v0.8.0
+https://github.com/lennylabs/podium/.github/workflows/release.yml@refs/tags/v0.9.0
 --cert-oidc-issuer
 https://token.actions.githubusercontent.com
 --deny-self-hosted-runners

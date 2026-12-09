@@ -20,7 +20,9 @@ import (
 
 // Spec: §7.3.2 — receivers configured via POST /v1/webhooks receive
 // outbound deliveries when the server publishes an event. The body
-// is signed with X-Podium-Signature against the receiver's secret.
+// is signed with X-Podium-Signature and X-Podium-Signature-384 against the
+// receiver's secret, and the receiver below refuses a delivery whose headers
+// do not both verify.
 func TestWebhooks_EndToEndDelivery(t *testing.T) {
 	t.Parallel()
 	delivered := atomic.Int64{}
@@ -30,6 +32,10 @@ func TestWebhooks_EndToEndDelivery(t *testing.T) {
 		sig := r.Header.Get("X-Podium-Signature")
 		if err := webhook.VerifyBody(body, sig, "test-secret"); err != nil {
 			http.Error(w, "bad signature", http.StatusBadRequest)
+			return
+		}
+		if err := webhook.VerifyBody384(body, r.Header.Get("X-Podium-Signature-384"), "test-secret"); err != nil {
+			http.Error(w, "bad SHA-384 signature", http.StatusBadRequest)
 			return
 		}
 		delivered.Add(1)

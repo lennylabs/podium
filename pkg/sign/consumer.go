@@ -23,5 +23,5 @@ func ResolveVerifier(policy VerificationPolicy, verifyKey, keyPath string) (Prov
 	if err != nil {
 		return nil, fmt.Errorf("config.signature_provider_unavailable: %w; supply the verification material or set PODIUM_VERIFY_SIGNATURES=never", err)
 	}
-	return RegistryManagedKey{Trusted: keys}, nil
+	return RegistryManagedKey{Trusted: keys, Context: ContextDelivery}, nil
 }

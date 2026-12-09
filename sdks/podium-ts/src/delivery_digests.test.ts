@@ -93,8 +93,6 @@ describe("version 3 digests", () => {
     expect(await deliveryHash(record)).toBe(
       "sha384:e51eae57f0df7fc72f31e40ae52a7a63de81c705cbaf96d43885a15aab596b7bfaf34e2d647274da54a9061b7bcefab6",
     );
-    record.record_version = 2;
-    expect(await deliveryHash(record)).toBe("sha256:15123656698d8ee1362a0e09ba521eb37bf4bb5dc7fcde3deb887e8c24c5c26f");
   });
 
   // Spec: §4.7.10 step 6 — both digests are compared and an empty one is
@@ -187,16 +185,17 @@ describe("version 3 digests", () => {
     });
   });
 
-  // Spec: §4.7.10 step 2 — a version 2 body ignores content_digest members, a
-  // mistyped one included.
-  it("ignores content_digest members of a version 2 body", async () => {
+  // Spec: §4.7.10 step 2, §6.10 — a version 2 body, which carries no
+  // delivery_record, is refused with materialize.request_mismatch before its
+  // content_digest members, a mistyped one included, are read.
+  // Matrix: §6.10 (materialize.request_mismatch)
+  it("refuses a version 2 body whatever its content_digest members", async () => {
     const body = await v3("acme/v2");
-    delete body.delivery_record;
-    delete body.layer;
+    body.delivery_record = null;
     const sealed = await served(body);
     sealed.content_digest = 5;
-    expect(String(sealed.delivery_hash)).toMatch(/^sha256:/);
-    expect((await client(sealed).loadArtifact("acme/v2")).delivery_hash).toBe(sealed.delivery_hash);
+    const err = await expectCode(client(sealed).loadArtifact("acme/v2"), "materialize.request_mismatch");
+    expect((err as unknown as { details: unknown }).details).toEqual({ constraint: "delivery_record", served: 2, required: 3 });
   });
 });
 
@@ -225,19 +224,6 @@ describe("manifest_body_url documents", () => {
     );
     expect(err.message).toContain("manifest_body_url document: content digest");
   });
-
-  // Spec: §4.7.10 step 2 — a version 2 link's content_digest lies outside the
-  // record, so a bogus one is ignored and the load verifies.
-  it("ignores a bogus content digest on a version 2 link", async () => {
-    const record = await v3("acme/v2");
-    delete record.delivery_record;
-    delete record.layer;
-    delete record.content_digest;
-    const body = await manifestBody(record, { content_hash: await sha256(doc), content_digest: await digest384("other") });
-    const art = await client(body).loadArtifact("acme/v2", undefined, { fetcher: objectStore({ [url]: doc }).fetcher });
-    expect(art.frontmatter).toBe(doc);
-    expect(art.manifest_body).toBe("Big body.\n");
-  });
 });
 
 describe("registry-managed envelope values", () => {
@@ -265,4 +251,35 @@ describe("registry-managed envelope values", () => {
       await expectCode(verifyEnvelope(envelope, value, keys), SIGNATURE_INVALID);
     });
   }
+});
+
+describe("sha384: content pins (§4.7.11 Request binding)", () => {
+  // Spec: §4.7.11 (Request binding) — a single load and a batch entry at a
+  // sha384: pin are bound to the served content digest of a version 3
+  // record, in either case of the pin's digits; another digest and a
+  // version 2 record are refused with the constraint content_digest.
+  it("binds the served content digest", async () => {
+    const body = await v3("pinned");
+    const digest = body.content_digest as string;
+    const upper = "sha384:" + digest.slice("sha384:".length).toUpperCase();
+    expect((await client(await served(body)).loadArtifact("pinned", upper)).version).toBe("1.0.0");
+
+    const other = "sha384:" + "e".repeat(96);
+    const err = await expectCode(client(await served(body)).loadArtifact("pinned", other), "materialize.request_mismatch");
+    expect(err.details?.constraint).toBe("content_digest");
+
+    const v2 = { ...body };
+    delete v2.delivery_record;
+    delete v2.layer;
+    delete v2.content_digest;
+    const old = await expectCode(client(await served(v2)).loadArtifact("pinned", digest), "materialize.request_mismatch");
+    expect(old.details?.constraint).toBe("content_digest");
+
+    const entry = await served({ ...body, status: "ok", resources: [] });
+    const batch = client([entry], "/v1/artifacts:batchLoad");
+    const results = await batch.loadArtifacts(["pinned"], { versionPins: { pinned: other } });
+    expect(results.map((r) => [r.status, (r.error as RegistryError | undefined)?.details?.constraint])).toEqual([["error", "content_digest"]]);
+    const ok = await client([entry], "/v1/artifacts:batchLoad").loadArtifacts(["pinned"], { versionPins: { pinned: upper } });
+    expect(ok.map((r) => r.status)).toEqual(["ok"]);
+  });
 });

@@ -8,10 +8,12 @@
 import { discoverWorkspace } from "../config.js";
 import { EMBEDDED_ROOT_DATE } from "./root_date.js";
 import { readAttestationBlock, type AttestationKeys } from "./syncyaml.js";
-import { CODE_CONFIG_INVALID, CODE_POLICY_UNAVAILABLE, emitAttestationWarning, fail } from "./failure.js";
+import { AttestationFailure, CODE_CONFIG_INVALID, CODE_POLICY_UNAVAILABLE, emitAttestationWarning, fail } from "./failure.js";
+import { CODE_UNAVAILABLE as CODE_SIGNATURE_UNAVAILABLE, MLDSA_REQUIREMENT, mldsaAvailable } from "../delivery.js";
 import { DEFAULT_MAX_BUNDLE_BYTES } from "./check.js";
 import { parseGoDuration } from "./record_lock.js";
 import {
+  aboveNone,
   newPolicyFile,
   parseMode,
   parsePolicyDocument,
@@ -323,4 +325,23 @@ export async function resolveAttestation(
     sources.push(src);
   }
   return { policy: new Policy(sources), overlay };
+}
+
+// checkMldsaSigners refuses a policy whose rule above none names an ML-DSA-87
+// key-based signer on a runtime whose Web Crypto does not verify ML-DSA-87,
+// with config.signature_provider_unavailable and a message that names the
+// runtime requirement and offers no weaker mode. A rule under none checks
+// nothing, so its signers need no verifier.
+//
+// Spec: §7.6.3, §4.7.11 (Key-based signers)
+export async function checkMldsaSigners(policy: Policy, available: () => Promise<boolean> = mldsaAvailable): Promise<void> {
+  const named = policy.ruleModes().find(
+    ({ rule, mode }) => aboveNone(mode) && rule.requirements.some((q) => q.signers.some((s) => s.publicKey?.algorithm === "ML-DSA-87")),
+  );
+  if (named === undefined || (await available())) return;
+  throw new AttestationFailure(
+    CODE_SIGNATURE_UNAVAILABLE,
+    "",
+    `policy file ${named.file.path} names an ML-DSA-87 key-based signer, and this runtime's Web Crypto does not verify ML-DSA-87 signatures; ${MLDSA_REQUIREMENT}`,
+  );
 }

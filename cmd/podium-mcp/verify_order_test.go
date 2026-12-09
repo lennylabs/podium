@@ -14,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lennylabs/podium/internal/revmark"
 	"github.com/lennylabs/podium/pkg/audit"
 	"github.com/lennylabs/podium/pkg/sign"
 )
@@ -88,11 +87,11 @@ func TestDeliverLoadArtifact_ManifestGatesRunAfterVerification(t *testing.T) {
 		t.Fatalf("generate key: %v", err)
 	}
 	resp := fixtureResp("team/x", sandboxedFM)
-	resp.DeliverySignature, err = sign.RegistryManagedKey{PrivateKey: otherPriv}.Sign(context.Background(), resp.DeliveryHash)
+	resp.DeliverySignature, err = sign.RegistryManagedKey{PrivateKey: sign.PrivateKey(otherPriv)}.Sign(context.Background(), resp.DeliveryHash)
 	if err != nil {
 		t.Fatalf("sign: %v", err)
 	}
-	s = newTestServer(t, &config{harness: "none", verifyPolicy: sign.PolicyAlways, signatureProvider: "registry-managed", verifier: sign.RegistryManagedKey{PublicKey: pub}})
+	s = newTestServer(t, &config{harness: "none", verifyPolicy: sign.PolicyAlways, signatureProvider: "registry-managed", verifier: sign.RegistryManagedKey{PublicKey: sign.PublicKey(pub)}})
 	if got := errorMessageText(s.deliverLoadArtifact(resp)); !strings.HasPrefix(got, "materialize.signature_invalid") {
 		t.Errorf("signature arm: error = %q, want materialize.signature_invalid ahead of the sandbox gate", got)
 	}
@@ -121,7 +120,7 @@ func TestDeliverLoadArtifact_FreshnessCheckRunsAfterVerification(t *testing.T) {
 	stripped := stale
 	stripped.ArtifactRevision = ""
 	badSig := stale
-	badSig.DeliverySignature, err = sign.RegistryManagedKey{PrivateKey: otherPriv}.Sign(context.Background(), stale.DeliveryHash)
+	badSig.DeliverySignature, err = sign.RegistryManagedKey{PrivateKey: sign.PrivateKey(otherPriv)}.Sign(context.Background(), stale.DeliveryHash)
 	if err != nil {
 		t.Fatalf("sign: %v", err)
 	}
@@ -132,11 +131,11 @@ func TestDeliverLoadArtifact_FreshnessCheckRunsAfterVerification(t *testing.T) {
 	}{
 		{"delivery hash mismatch", "materialize.content_hash_mismatch", mismatched, &config{harness: "none", verifyPolicy: sign.PolicyNever}},
 		{"revision removed after sealing", "materialize.content_hash_mismatch", stripped, &config{harness: "none", verifyPolicy: sign.PolicyNever}},
-		{"invalid signature", "materialize.signature_invalid", badSig, &config{harness: "none", verifyPolicy: sign.PolicyAlways, signatureProvider: "registry-managed", verifier: sign.RegistryManagedKey{PublicKey: pub}}},
+		{"invalid signature", "materialize.signature_invalid", badSig, &config{harness: "none", verifyPolicy: sign.PolicyAlways, signatureProvider: "registry-managed", verifier: sign.RegistryManagedKey{PublicKey: sign.PublicKey(pub)}}},
 	} {
 		tc.cfg.registry = "http://registry.example"
 		s := newTestServer(t, tc.cfg)
-		k := s.markKey("", revmark.ReservedLayer, "team/x")
+		k := s.markKey("", "", "team/x")
 		s.resolutions.PutLatestAdvancing(k, "seed", "team/x", "2.0.0", "sha256:two", 200, time.Now())
 		out := s.deliverLoadArtifact(tc.resp, deliverOpts{resolution: &resolutionWrite{ID: "team/x", Session: "S", Now: time.Now()}})
 		if got := errorMessageText(out); !strings.HasPrefix(got, tc.want) {

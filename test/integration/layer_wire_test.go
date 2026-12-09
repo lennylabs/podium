@@ -454,108 +454,49 @@ func TestLayerWire_MalformedPinIsRefusedBeforeResolution(t *testing.T) {
 	}
 }
 
-// lwServedRecord rebuilds the delivery record of a load body or ok batch
-// entry, as a consumer does, in the record version its delivery_record member
-// names.
-func lwServedRecord(t *testing.T, s version.Served) version.DeliveryRecord {
-	t.Helper()
-	rec := s.Record
-	if raw, ok := s.Members["delivery_record"]; ok {
-		if string(raw) != "3" {
-			t.Fatalf("delivery_record = %s, want 3 or absent", raw)
-		}
-		rec.RecordVersion = version.DeliveryRecordV3
-		if lr, ok := s.Members["layer"]; ok {
-			if err := json.Unmarshal(lr, &rec.Layer); err != nil {
-				t.Fatalf("layer member: %v", err)
-			}
-		}
-	}
-	return rec
-}
-
 // Spec: §7.2 (Delivery record version), §4.7.10 (Record version negotiation)
-// — the header names the highest record version the client implements, so a
-// load whose X-Podium-Delivery-Record holds 3, 4, or 2147483647 receives a
-// version 3 record, which frames the serving layer and carries
-// delivery_record 3, also with spaces or tabs around the value; every other
-// request, a header that holds 2, 03, +4, 4.0, 2147483648, a value with a
-// no-break space, a list, or a parameter included, receives a version 2
-// record with no delivery_record member, and both delivery hashes recompute
-// from the body.
-func TestLayerWire_DeliveryRecordNegotiationOnLoad(t *testing.T) {
+// — a registry whose signing key is not an ML-DSA-87 key serves version 3 to
+// every load, whatever X-Podium-Delivery-Record holds: 3, 4, 2147483647,
+// none, 2, 03, +4, 4.0, 2147483648, a value with spaces, a no-break space, a
+// list, a parameter, or a repeated field line. Every response carries
+// delivery_record 3 and frames the serving layer, and its delivery hash
+// recomputes from the body.
+func TestLayerWire_DeliveryRecordServedWhateverTheHeader(t *testing.T) {
 	t.Parallel()
 	e := newLWEnv(t, lwWorld{personal: "holds"})
 	path := lwLoadPath(lwQuery("layer", "alice-personal"))
-	for _, c := range []struct {
-		header map[string]string
-		want   int
-	}{
-		{map[string]string{lwRecordHeader: "3"}, version.DeliveryRecordV3},
-		{map[string]string{lwRecordHeader: "4"}, version.DeliveryRecordV3},
-		{map[string]string{lwRecordHeader: "2147483647"}, version.DeliveryRecordV3},
-		{nil, version.DeliveryRecordV2},
-		{map[string]string{lwRecordHeader: "2"}, version.DeliveryRecordV2},
-		{map[string]string{lwRecordHeader: "03"}, version.DeliveryRecordV2},
-		{map[string]string{lwRecordHeader: "+4"}, version.DeliveryRecordV2},
-		{map[string]string{lwRecordHeader: "4.0"}, version.DeliveryRecordV2},
-		{map[string]string{lwRecordHeader: "2147483648"}, version.DeliveryRecordV2},
-		{map[string]string{lwRecordHeader: "\t3 "}, version.DeliveryRecordV3},
-		{map[string]string{lwRecordHeader: "3\u00a0"}, version.DeliveryRecordV2},
-		{map[string]string{lwRecordHeader: "4, 3"}, version.DeliveryRecordV2},
-		{map[string]string{lwRecordHeader: "4;alg=x"}, version.DeliveryRecordV2},
-	} {
-		r := e.do(t, http.MethodGet, path, "alice", c.header, nil)
+	for _, value := range []string{"3", "4", "2147483647", "", "2", "03", "+4", "4.0", "2147483648", "\t3 ", "3\u00a0", "4, 3", "4;alg=x"} {
+		var header map[string]string
+		if value != "" {
+			header = map[string]string{lwRecordHeader: value}
+		}
+		r := e.do(t, http.MethodGet, path, "alice", header, nil)
 		served, err := version.ParseLoadResponse(r.body)
 		if err != nil || r.status != http.StatusOK {
-			t.Fatalf("load %v = %d %s (%v)", c.header, r.status, r.body, err)
+			t.Fatalf("load %q = %d %s (%v)", value, r.status, r.body, err)
 		}
-		rec := lwServedRecord(t, served)
-		// A version 2 record carries no delivery_record member, which the
-		// rebuilt record reads as the zero value.
-		got := rec.RecordVersion
-		if got == 0 {
-			got = version.DeliveryRecordV2
+		if served.Record.RecordVersion != version.DeliveryRecordV3 || served.Record.Layer != "alice-personal" {
+			t.Errorf("header %q: record version %d of layer %q, want 3 of alice-personal", value, served.Record.RecordVersion, served.Record.Layer)
 		}
-		if got != c.want {
-			t.Errorf("header %v: record version %d, want %d", c.header, got, c.want)
-		}
-		if got := version.DeliveryHash(rec); got != served.Hash {
-			t.Errorf("header %v: recomputed delivery hash %s, served %s", c.header, got, served.Hash)
-		}
-		v3 := rec
-		v3.RecordVersion, v3.Layer = version.DeliveryRecordV3, "alice-personal"
-		if (version.DeliveryHash(v3) == served.Hash) != (c.want == version.DeliveryRecordV3) {
-			t.Errorf("header %v: the served hash frames the layer = %v, want %v", c.header, version.DeliveryHash(v3) == served.Hash, c.want == 3)
+		if got := version.DeliveryHash(served.Record); got != served.Hash {
+			t.Errorf("header %q: recomputed delivery hash %s, served %s", value, got, served.Hash)
 		}
 	}
 }
 
-// Spec: §7.2 (Delivery record version), §7.6.2 — a batch whose body names 3,
-// 4, or 4.0 as the highest record version its client implements receives
-// version 3 entries, each naming its layer, and layer_pins reads the named
-// layer's copy; a batch without the member, with 2, 3.5, 2147483648, or a
-// string, or with the member under another letter case, such as
-// DELIVERY_RECORD, receives version 2 entries that still name the layer.
-func TestLayerWire_DeliveryRecordNegotiationOnBatch(t *testing.T) {
+// Spec: §7.2 (Delivery record version), §7.6.2 — every entry of a batch
+// carries version 3, whatever the body's delivery_record holds or however it
+// is spelled, and layer_pins reads the named layer's copy; an error entry
+// carries no delivery_record.
+func TestLayerWire_DeliveryRecordServedWhateverTheBatchMember(t *testing.T) {
 	t.Parallel()
 	e := newLWEnv(t, lwWorld{personal: "holds"})
 	for _, c := range []struct {
 		member any
-		want   int
 		key    string
 	}{
-		{3, version.DeliveryRecordV3, ""},
-		{4, version.DeliveryRecordV3, ""},
-		{json.RawMessage("4.0"), version.DeliveryRecordV3, ""},
-		{nil, version.DeliveryRecordV2, ""},
-		{"3", version.DeliveryRecordV2, ""},
-		{"4", version.DeliveryRecordV2, ""},
-		{2, version.DeliveryRecordV2, ""},
-		{3.5, version.DeliveryRecordV2, ""},
-		{2147483648, version.DeliveryRecordV2, ""},
-		{3, version.DeliveryRecordV2, "DELIVERY_RECORD"},
-		{4, version.DeliveryRecordV2, "Delivery_Record"},
+		{3, ""}, {4, ""}, {json.RawMessage("4.0"), ""}, {nil, ""}, {"3", ""}, {"4", ""}, {2, ""}, {3.5, ""},
+		{2147483648, ""}, {3, "DELIVERY_RECORD"},
 	} {
 		req := map[string]any{"ids": []string{lwID, "alice/none"}, "layer_pins": map[string]string{lwID: "alice-personal"}}
 		if c.member != nil {
@@ -571,12 +512,9 @@ func TestLayerWire_DeliveryRecordNegotiationOnBatch(t *testing.T) {
 		if err != nil || r.status != http.StatusOK || len(entries) != 2 || entries[0].Status != "ok" || entries[0].Err != nil {
 			t.Fatalf("batch %v = %d %s (%v)", c.member, r.status, r.body, err)
 		}
-		rec := lwServedRecord(t, entries[0].Served)
-		if rec.Version != "1.3.0" || string(entries[0].Served.Members["layer"]) != `"alice-personal"` {
-			t.Errorf("batch %v served %s with layer %s, want 1.3.0 from alice-personal", c.member, rec.Version, entries[0].Served.Members["layer"])
-		}
-		if (rec.RecordVersion == version.DeliveryRecordV3) != (c.want == version.DeliveryRecordV3) {
-			t.Errorf("batch %v: record version %d, want %d", c.member, rec.RecordVersion, c.want)
+		rec := entries[0].Served.Record
+		if rec.Version != "1.3.0" || rec.Layer != "alice-personal" || rec.RecordVersion != version.DeliveryRecordV3 {
+			t.Errorf("batch %v served %s of version %d from %q, want 1.3.0 of version 3 from alice-personal", c.member, rec.Version, rec.RecordVersion, rec.Layer)
 		}
 		if got := version.DeliveryHash(rec); got != entries[0].Served.Hash {
 			t.Errorf("batch %v: recomputed delivery hash %s, served %s", c.member, got, entries[0].Served.Hash)
@@ -588,36 +526,19 @@ func TestLayerWire_DeliveryRecordNegotiationOnBatch(t *testing.T) {
 }
 
 // Spec: §7.2 (Response caching) — the entity tag covers the record version
-// the request asks for, so a record cached as version 2 and revalidated by a
-// request for version 3 is answered in full, and so is the reverse, while a
-// revalidation in the cached version is answered 304.
-func TestLayerWire_RevalidationAcrossRecordVersions(t *testing.T) {
+// the registry serves, which follows its signing key alone, so loads that
+// name different versions share one tag and revalidate with 304.
+func TestLayerWire_RevalidationAcrossRequestedVersions(t *testing.T) {
 	t.Parallel()
 	e := newLWEnv(t, lwWorld{personal: "holds"})
 	path := lwLoadPath(lwQuery("layer", "alice-personal"))
-	v3 := map[string]string{lwRecordHeader: "3"}
-	tag2 := e.do(t, http.MethodGet, path, "alice", nil, nil).header.Get("ETag")
-	tag3 := e.do(t, http.MethodGet, path, "alice", v3, nil).header.Get("ETag")
-	if tag2 == "" || tag2 == tag3 {
-		t.Fatalf("version 2 tag %s, version 3 tag %s, want two different tags", tag2, tag3)
+	bare := e.do(t, http.MethodGet, path, "alice", nil, nil).header.Get("ETag")
+	named := e.do(t, http.MethodGet, path, "alice", map[string]string{lwRecordHeader: "4"}, nil).header.Get("ETag")
+	if bare == "" || bare != named {
+		t.Fatalf("tag without the header %s, with it %s, want one tag", bare, named)
 	}
-	for _, c := range []struct {
-		name   string
-		header map[string]string
-		want   int
-	}{
-		{"version 3 request, version 2 tag", map[string]string{lwRecordHeader: "3", "If-None-Match": tag2}, http.StatusOK},
-		{"version 2 request, version 3 tag", map[string]string{"If-None-Match": tag3}, http.StatusOK},
-		{"version 3 request, version 3 tag", map[string]string{lwRecordHeader: "3", "If-None-Match": tag3}, http.StatusNotModified},
-		{"version 2 request, version 2 tag", map[string]string{"If-None-Match": tag2}, http.StatusNotModified},
-	} {
-		r := e.do(t, http.MethodGet, path, "alice", c.header, nil)
-		if r.status != c.want {
-			t.Errorf("%s = %d, want %d", c.name, r.status, c.want)
-		}
-		if c.want == http.StatusOK && lwDecode(t, r).Version != "1.3.0" {
-			t.Errorf("%s served %s", c.name, r.body)
-		}
+	if r := e.do(t, http.MethodGet, path, "alice", map[string]string{"If-None-Match": named}, nil); r.status != http.StatusNotModified {
+		t.Errorf("revalidation without the header = %d, want 304", r.status)
 	}
 }
 
@@ -648,7 +569,7 @@ func TestLayerWire_EntityTagSeparatesCopiesWithOneContentHash(t *testing.T) {
 	if orgTag == teamTag {
 		t.Fatalf("both copies carry the entity tag %s", orgTag)
 	}
-	if want := testharness.EntityTag(orgBody.ContentHash, "org-defaults", orgBody.ArtifactRevision, version.DeliveryRecordV2); orgTag != want {
+	if want := testharness.EntityTag(orgBody.ContentHash, "org-defaults", orgBody.ArtifactRevision, version.DeliveryRecordV3); orgTag != want {
 		t.Errorf("org-defaults tag = %s, want %s", orgTag, want)
 	}
 

@@ -46,11 +46,12 @@ func signingKeyTool(t *testing.T, env []string, args ...string) cliResult {
 	return runPodium(t, "", env, append([]string{"admin", "signing-key"}, args...)...)
 }
 
-// generateKeyFile runs `signing-key generate` for path and fails the test
-// unless it exits 0.
-func generateKeyFile(t *testing.T, path string) cliResult {
+// generateKeyFile runs `signing-key generate` for path with any extra flags,
+// such as --algorithm, and fails the test unless it exits 0. Without
+// --algorithm the key is an ML-DSA-87 key (§13.12).
+func generateKeyFile(t *testing.T, path string, extra ...string) cliResult {
 	t.Helper()
-	res := signingKeyTool(t, nil, "generate", "--key-file", path)
+	res := signingKeyTool(t, nil, append([]string{"generate", "--key-file", path}, extra...)...)
 	if res.Exit != 0 {
 		t.Fatalf("signing-key generate exited %d\nstdout:\n%s\nstderr:\n%s", res.Exit, res.Stdout, res.Stderr)
 	}
@@ -136,8 +137,8 @@ func TestSigningKeyRotation_Journey(t *testing.T) {
 	gen := generateKeyFile(t, keyPath)
 	oldKey := firstLine(gen.Stdout)
 	original := readKeyFile(t, keyPath)
-	if oldKey != b64(original.Public) {
-		t.Fatalf("generate printed %q, want the file's public key %q", oldKey, b64(original.Public))
+	if oldKey != b64(ed25519.PublicKey(original.Public)) {
+		t.Fatalf("generate printed %q, want the file's public key %q", oldKey, b64(ed25519.PublicKey(original.Public)))
 	}
 	first := startServerArgs(t, env, "serve", "--standalone", "--layer-path", reg)
 	stopProc(first.cmd)
@@ -147,14 +148,14 @@ func TestSigningKeyRotation_Journey(t *testing.T) {
 		t.Fatalf("signing-key rotate exited %d\nstderr:\n%s", rot.Exit, rot.Stderr)
 	}
 	rotated := readKeyFile(t, keyPath)
-	newKey := b64(rotated.Public)
+	newKey := b64(ed25519.PublicKey(rotated.Public))
 	if got, want := firstLine(rot.Stdout), newKey+","+oldKey; got != want {
 		t.Fatalf("rotate first line = %q, want %q", got, want)
 	}
 	if n := strings.Count(readFile(t, keyPath), "verify:"); n != 1 {
 		t.Fatalf("rotated key file carries %d verify: line(s), want 1", n)
 	}
-	newID, oldID := sign.KeyIDFor(rotated.Public), sign.KeyIDFor(original.Public)
+	newID, oldID := sign.PublicKey(rotated.Public).KeyID(), sign.PublicKey(original.Public).KeyID()
 
 	// The restart ingests nothing, so the served row is the one the
 	// pre-rotation start stored and signed under the old key.
@@ -297,14 +298,14 @@ func TestSigningKeyTool_RotateRefusesAnAbsentFile(t *testing.T) {
 }
 
 // assertKeys fails unless got holds want in order.
-func assertKeys(t *testing.T, label string, got []ed25519.PublicKey, want ...ed25519.PublicKey) {
+func assertKeys(t *testing.T, label string, got []sign.PublicKey, want ...sign.PublicKey) {
 	t.Helper()
 	if len(got) != len(want) {
 		t.Fatalf("%s holds %d key(s), want %d", label, len(got), len(want))
 	}
 	for i := range want {
 		if !got[i].Equal(want[i]) {
-			t.Errorf("%s key %d = %s, want %s", label, i, b64(got[i]), b64(want[i]))
+			t.Errorf("%s key %d = %s, want %s", label, i, b64(ed25519.PublicKey(got[i])), b64(ed25519.PublicKey(want[i])))
 		}
 	}
 }
@@ -388,16 +389,35 @@ func TestSignStoredRows_UsageErrors(t *testing.T) {
 	t.Parallel()
 	home := t.TempDir()
 	env := rotationEnv(home, filepath.Join(home, "registry-signing.key"))
-	zeros := "--plan-digest=sha256:" + strings.Repeat("0", 64)
+	zeros := "--plan-digest=sha384:" + strings.Repeat("0", 96)
 	for name, res := range map[string]cliResult{
 		"podium-server --bogus":                  runServerBin(t, env, "sign-stored-rows", "--bogus"),
 		"podium admin extra-arg":                 signStoredRows(t, env, "extra-arg"),
 		"podium-server --include-unsigned":       runServerBin(t, env, "sign-stored-rows", "--include-unsigned"),
 		"podium admin --dry-run --plan-digest":   signStoredRows(t, env, "--dry-run", zeros),
-		"podium-server --plan-digest=sha256:XYZ": runServerBin(t, env, "sign-stored-rows", "--plan-digest=sha256:XYZ"),
+		"podium-server --plan-digest=sha384:XYZ": runServerBin(t, env, "sign-stored-rows", "--plan-digest=sha384:XYZ"),
 	} {
 		if res.Exit != 2 || !strings.Contains(res.Stderr, "usage: sign-stored-rows") {
 			t.Errorf("%s: exit=%d stderr=%q, want exit 2 with the usage text", name, res.Exit, res.Stderr)
+		}
+	}
+}
+
+// Spec: §13.4 — a sha256: plan digest, the form a dry run of an earlier
+// release reports, is a usage error on both binaries whose message names the
+// earlier form and tells the operator to run the dry run again, before the
+// store opens.
+func TestSignStoredRows_RefusesAnEarlierReleasePlanDigest(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	env := rotationEnv(home, filepath.Join(home, "registry-signing.key"))
+	earlier := "--plan-digest=sha256:" + strings.Repeat("ab", 32)
+	for name, res := range map[string]cliResult{
+		"podium-server": runServerBin(t, env, "sign-stored-rows", earlier),
+		"podium admin":  signStoredRows(t, env, earlier),
+	} {
+		if res.Exit != 2 || !strings.Contains(res.Stderr, "earlier release") || !strings.Contains(res.Stderr, "--dry-run") {
+			t.Errorf("%s: exit=%d stderr=%q, want exit 2 naming the earlier form and the dry run", name, res.Exit, res.Stderr)
 		}
 	}
 }

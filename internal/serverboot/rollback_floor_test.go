@@ -16,11 +16,7 @@ import (
 // record, read without the store so that the read writes nothing.
 func (f *bootFixture) floorRecorded(t *testing.T) bool {
 	t.Helper()
-	var n int
-	if err := f.openRawSQLite(t).QueryRow(`SELECT COUNT(*) FROM data_migrations WHERE name = ?`, store.FloorRecord()).Scan(&n); err != nil {
-		t.Fatal(err)
-	}
-	return n == 1
+	return f.migrationRecorded(t, store.FloorRecord())
 }
 
 // dropRecords deletes the named data-migration records of the fixture's store.
@@ -181,7 +177,7 @@ func TestSignStoredRows_RecordsTheFloorBeforeItsFirstWrite(t *testing.T) {
 	f.dropRecords(t, store.DataMigrationContentHashFraming)
 	_, dry := runCommand(t, "--dry-run")
 	afterDry := f.floorRecorded(t)
-	_, changed := runCommand(t, "--plan-digest", "sha256:"+strings.Repeat("0", 64))
+	_, changed := runCommand(t, "--plan-digest", "sha384:"+strings.Repeat("0", 96))
 	afterChanged := f.floorRecorded(t)
 	_, run := runCommand(t)
 	got := fmt.Sprintf("nothing=%v floor=%v dry=%v floor=%v changed=%v floor=%v run=%v floor=%v",
@@ -191,10 +187,10 @@ func TestSignStoredRows_RecordsTheFloorBeforeItsFirstWrite(t *testing.T) {
 	}
 }
 
-// failingFloorStore fails every data-migration write.
+// failingFloorStore fails every floor write.
 type failingFloorStore struct{}
 
-func (failingFloorStore) SetDataMigrationApplied(context.Context, string, bool) error {
+func (failingFloorStore) RecordRollbackFloor(context.Context, bool) error {
 	return errors.New("store down")
 }
 
@@ -206,7 +202,7 @@ func TestOpenStoreError_Texts(t *testing.T) {
 	high := OpenStoreError("postgres", "open store", &store.FloorError{Highest: "0.9.0", Level: "0.8.0"})
 	bad := OpenStoreError("postgres", "open store", &store.FloorError{Unparsable: []string{"rollback-floor/next"}, Level: "0.8.0"})
 	other := OpenStoreError("postgres", "open store", errors.New("dial"))
-	record := recordRollbackFloor(context.Background(), failingFloorStore{})
+	record := recordRollbackFloor(context.Background(), failingFloorStore{}, false)
 	for _, c := range []struct {
 		err  error
 		want []string

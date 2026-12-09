@@ -1,7 +1,7 @@
 ---
 title: Sign in other environments
 nav_order: 2
-description: Describes signing a layer outside the podium attest init workflow, with keyless signing in another CI system or a cosign key pair, checking the bundles before ingest, and adding a second signer.
+description: Describes signing a layer outside the podium attest init workflow, with keyless signing in another CI system or with an ECDSA P-256, ECDSA P-384, or ML-DSA-87 key, checking the bundles before ingest, retiring a P-256 key, and adding a second signer.
 ---
 
 # Sign in other environments
@@ -82,17 +82,30 @@ Commit the attestation directory with the signed content to the ref the layer tr
 
 A key-based signer names a public key in place of an issuer and an identity. Use one for a private repository whose host offers no private Sigstore instance, such as a private GitHub repository outside GitHub Enterprise Cloud, and for an air-gapped deployment. Signing with a key contacts no outside service: the bundle carries a hint naming the key in place of a certificate, and no log entry and no timestamp. The registry operator distributes the key and rotates it.
 
-The recipe signs with [cosign](https://github.com/sigstore/cosign). It was tested with cosign 3.0.6. Pin the release that the CI job installs, and verify the download against the checksum the release publishes, because the signing tool handles the key.
+A key-based signer takes these key types:
+
+| Key | Signature | Signing tool |
+|:--|:--|:--|
+| ECDSA P-384 | ECDSA over the SHA-384 digest | cosign, with a key it imports |
+| ML-DSA-87 | ML-DSA-87 with the empty context | OpenSSL 3.5 or later, or a signing service, through the external signing flow below |
+| ECDSA P-256 | ECDSA over the SHA-256 digest | cosign |
+
+The key alone selects the algorithm, and the bundle names none. A P-384 key is the path for a new signer today: cosign signs with it, and every Podium release from 0.9.0 verifies it. ML-DSA-87 is the post-quantum algorithm, and no Sigstore tool signs with it, so the signature is made outside Podium and imported. A P-256 key meets neither CNSA suite, and reports of a classical attack on 256-bit elliptic curves make a long-lived P-256 signing key the first key to replace; [Retire a P-256 key](#retire-a-p-256-key) gives the procedure.
+
+The recipes sign with [cosign](https://github.com/sigstore/cosign). They were tested with cosign 3.0.6. Pin the release that the CI job installs, and verify the download against the checksum the release publishes, because the signing tool handles the key.
 
 ### 1. Create the key pair and register it
 
-Create the key pair once, keep `cosign.key` and its password in the CI secret store, and register the layer with the public key:
+Create a P-384 key pair once with OpenSSL, import it into cosign's key format, keep `cosign.key` and its password in the CI secret store, and register the layer with the public key:
 
 ```bash
-cosign generate-key-pair
+openssl ecparam -name secp384r1 -genkey -noout | openssl pkcs8 -topk8 -nocrypt -out p384.pem
+cosign import-key-pair --key p384.pem --output-key-prefix cosign
 podium layer register --id finance --repo https://github.com/acme/finance-skills --ref podium/signed --root skills \
   --trust require --trust-public-key cosign.pub
 ```
+
+`cosign generate-key-pair` writes a P-256 key pair, which the same steps take in place of the imported key.
 
 ### 2. Sign on each run
 
@@ -117,8 +130,76 @@ podium attest check --root skills --requirements requirements.json
 - `--signed-time` adds the subject `.podium/signed-at/<seconds>` after the layer subject of each file: the time at which the command ran, in seconds since the Unix epoch. That value is the attested time of the bundle, because a key signature carries no trusted time of its own. A key-signed statement that lists the layer subject and no signed-time subject is refused.
 - The registry accepts a key-signed layer subject only while its signed time is not later than the registry's clock plus `PODIUM_ATTESTATION_SIGNED_TIME_ALLOWANCE`, which defaults to `5m`. Keep the clock of the signing machine synchronized, because a signing clock that runs ahead fails closed with `ingest.attestation_stale` and the constraint `signed_time_ahead`.
 - A key holder who signs an older layer state again gives it a newer signed time, and only the attestation mark limits that.
+- cosign signs with SHA-384 under a P-384 key, and Podium verifies a P-384 signature over SHA-384 alone. A P-384 signature over SHA-256, made by a tool that hashes with SHA-256 whatever the curve, is refused with the reason `signature`.
 
 [Key-based signers](../registry/trust-policy#key-based-signers) states the policy rules for the key and how a rotation lists both keys.
+
+---
+
+## Sign with an ML-DSA-87 key
+
+No Sigstore tool signs with ML-DSA-87, so the signer signs outside Podium, and `podium attest import` builds the bundle from the signature. Podium never reads the private key.
+
+### 1. Create the key pair and register it
+
+```bash
+openssl genpkey -algorithm ML-DSA-87 -out mldsa.pem
+openssl pkey -in mldsa.pem -pubout -out mldsa.pub
+podium layer register --id finance --repo https://github.com/acme/finance-skills --ref podium/signed --root skills \
+  --trust require --trust-public-key mldsa.pub
+```
+
+OpenSSL writes an ML-DSA private key with its seed and its expanded key. A tool that reads seed-only keys takes the form `openssl pkey -in mldsa.pem -provparam ml-dsa.output_formats=seed-only -out mldsa-seed.pem` writes. A signing service such as AWS KMS or Google Cloud KMS holds the key itself and exports the public key in the same form.
+
+Register an ML-DSA-87 key only after every SDK consumer of the policy runs on a runtime that verifies ML-DSA-87: Node 24.15.0 or a later Node 24 release, or Node 26 or later, for the TypeScript SDK, and `cryptography` 48 or later built against OpenSSL 3.5 or later for the Python SDK. An SDK on an older runtime refuses a policy whose rule above `none` names such a key, with `config.signature_provider_unavailable`. The Go consumers, `podium sync`, `podium verify`, and `podium-mcp`, verify ML-DSA-87 on every platform.
+
+### 2. Write the statements and the bytes to sign
+
+```bash
+podium attest --root skills --commit HEAD --format statement --public-key mldsa.pub --out out
+```
+
+`--public-key` adds the signed-time subject to each statement, as `--signed-time` does, and writes these files beside each statement `out/podium-statement-<n>.json`:
+
+- `podium-statement-<n>.pae`: the DSSE pre-authentication encoding of the statement, which is the message the signature covers.
+- `podium-statement-<n>.mu`: for an ML-DSA-87 key, the 64-byte external μ of that message under the key, for a signing service with a limit on the size of the message it signs.
+
+The command prints the path of every file it writes. A later run in the same directory removes the `.pae` and `.mu` files with the statement file they belong to.
+
+### 3. Sign
+
+Sign each `.pae` file with the empty context:
+
+```bash
+for f in out/podium-statement-*.pae; do
+  openssl pkeyutl -sign -rawin -inkey mldsa.pem -in "$f" -out "${f%.pae}.sig"
+done
+```
+
+A signing service in its external-μ mode signs the `.mu` file in place of the `.pae` file and gives the same signature, for example with `openssl pkeyutl -sign -inkey mldsa.pem -in "$f" -pkeyopt mu:1` or with the external-μ mode of AWS KMS. A service that signs the `.mu` file cannot see the statement it covers, so run the statement step in the signing environment. The signature file holds the raw signature bytes; decode a signature that a service returns in base64 before the import.
+
+### 4. Import and check
+
+```bash
+podium attest import --root skills --commit HEAD --public-key mldsa.pub \
+  --statement out/podium-statement-1.json --signature out/podium-statement-1.sig
+podium attest check --root skills --requirements requirements.json
+```
+
+Repeat the `--statement` and `--signature` pair for each statement, in the same order; bundle files can be given in the same run. For each pair, the command reads the layer, refuses a statement whose subjects are not the layer's current subjects in the form `podium attest` writes them, builds a key-signed bundle of version 0.3, and verifies its signature under `--public-key`. A statement from another commit, or a signature that does not verify, is refused, and the attestation directory stays as it was. The workflow then commits the attestation directory with the signed content to the ref the layer tracks.
+
+---
+
+## Retire a P-256 key
+
+Move a layer from a P-256 key to a P-384 or an ML-DSA-87 key in these steps:
+
+1. Create the new key pair, as above, and sign each run with both keys, so the attestation directory holds a bundle of each key. `podium attest import` keeps the bundles of the other key while one of their subjects matches the layer.
+2. Add the new public key to each trust policy that lists the P-256 key, beside it, only after every registry and consumer that loads the policy runs 0.9.0 or later. A release before 0.9.0 refuses a policy that names a P-384 or an ML-DSA-87 key. For an ML-DSA-87 key, also wait until every SDK consumer runs on a runtime that verifies ML-DSA-87.
+3. Announce the change to the consumers whose `podium sync` targets set `pin_signers`, because each change of a layer's signer set refuses their sync until they acknowledge it.
+4. Once every consumer verifies the new key, remove the P-256 key from each trust policy, stop signing with it, and announce that change too.
+
+[Key-based signers](../registry/trust-policy#key-based-signers) states how a policy lists two keys during the change.
 
 ---
 

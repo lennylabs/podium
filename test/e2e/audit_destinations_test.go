@@ -95,8 +95,10 @@ func TestAuditDestinations_StdoutCarriesOnlyAuditLines(t *testing.T) {
 			Type          string `json:"type"`
 			SchemaVersion *int   `json:"schema_version"`
 		}
-		if err := json.Unmarshal(sc.Bytes(), &rec); err != nil || rec.Type == "" || rec.SchemaVersion == nil || *rec.SchemaVersion != 1 {
-			t.Errorf("stdout line is not an audit record with schema_version 1: %s", sc.Text())
+		// Spec: §8.6 (Audit schema version) — a registry started on a new
+		// store writes version 2 records.
+		if err := json.Unmarshal(sc.Bytes(), &rec); err != nil || rec.Type == "" || rec.SchemaVersion == nil || *rec.SchemaVersion != 2 {
+			t.Errorf("stdout line is not an audit record with schema_version 2: %s", sc.Text())
 		}
 		lines++
 	}

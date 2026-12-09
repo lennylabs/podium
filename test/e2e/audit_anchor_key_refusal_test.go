@@ -88,9 +88,10 @@ func anchorStartArgs(t *testing.T) []string {
 
 // Spec: §8.6, §13.12 — with anchoring running and registry signing on, an
 // anchor public key equal to the registry public: key or to any verify: key
-// refuses startup. The anchor signature carries no purpose label, so a
-// verifier trusting the registry key set would accept an anchor signature as
-// an artifact signature. The message names the key by key_id and carries no
+// refuses startup. An Ed25519 anchor signature carries no purpose context, so
+// a verifier trusting the registry key set would accept an anchor signature as
+// an artifact signature; audit_anchor_algorithms_test.go covers ML-DSA-87
+// keys, which the refusal also compares. The message names the key by key_id and carries no
 // private key material. When both variables name one file, the configuration
 // alone decides the refusal, so it reads no key and names that file in place
 // of a key_id.
@@ -113,7 +114,7 @@ func TestAuditAnchor_SharedKeyRefusesStart(t *testing.T) {
 			keys: func(t *testing.T, dir string) (string, string, ed25519.PublicKey, []ed25519.PrivateKey) {
 				pub, priv := anchorGenKey(t)
 				path := filepath.Join(dir, "shared.key")
-				anchorWriteKey(t, path, sign.KeyFile{Private: priv, Public: pub})
+				anchorWriteKey(t, path, sign.KeyFile{Private: sign.PrivateKey(priv), Public: sign.PublicKey(pub)})
 				return path, path, pub, []ed25519.PrivateKey{priv}
 			},
 		},
@@ -124,8 +125,8 @@ func TestAuditAnchor_SharedKeyRefusesStart(t *testing.T) {
 				anchorPub, anchorPriv := anchorGenKey(t)
 				regPath := filepath.Join(dir, "registry-signing.key")
 				anchorPath := filepath.Join(dir, "audit.key")
-				anchorWriteKey(t, regPath, sign.KeyFile{Private: regPriv, Public: regPub, Verify: []ed25519.PublicKey{anchorPub}})
-				anchorWriteKey(t, anchorPath, sign.KeyFile{Private: anchorPriv, Public: anchorPub})
+				anchorWriteKey(t, regPath, sign.KeyFile{Private: sign.PrivateKey(regPriv), Public: sign.PublicKey(regPub), Verify: []sign.PublicKey{sign.PublicKey(anchorPub)}})
+				anchorWriteKey(t, anchorPath, sign.KeyFile{Private: sign.PrivateKey(anchorPriv), Public: sign.PublicKey(anchorPub)})
 				return regPath, anchorPath, anchorPub, []ed25519.PrivateKey{regPriv, anchorPriv}
 			},
 		},
@@ -143,7 +144,7 @@ func TestAuditAnchor_SharedKeyRefusesStart(t *testing.T) {
 				"PODIUM_AUDIT_LOG_PATH="+auditPath,
 				anchorIntervalOn,
 			)
-			switch id := sign.KeyIDFor(shared); {
+			switch id := sign.PublicKey(shared).KeyID(); {
 			case tc.namesFile && (!strings.Contains(out, regPath) || strings.Contains(out, id)):
 				t.Errorf("refusal does not name the shared file %s in place of the key_id %s:\n%s", regPath, id, out)
 			case !tc.namesFile && !strings.Contains(out, id):
@@ -169,7 +170,7 @@ func TestAuditAnchor_UnusableKeyRefusesStart(t *testing.T) {
 	dir := t.TempDir()
 	pub, _ := anchorGenKey(t)
 	keyPath := filepath.Join(dir, "audit.key")
-	anchorWriteKey(t, keyPath, sign.KeyFile{Public: pub})
+	anchorWriteKey(t, keyPath, sign.KeyFile{Public: sign.PublicKey(pub)})
 	auditPath := filepath.Join(dir, "audit.log")
 	out := anchorExpectRefusal(t, "config.audit_anchor_key_unavailable",
 		"PODIUM_AUDIT_SIGNING_KEY_PATH="+keyPath,
@@ -217,7 +218,7 @@ func TestAuditAnchor_SharedKeyStartsWithSigningOff(t *testing.T) {
 	dir := t.TempDir()
 	pub, priv := anchorGenKey(t)
 	keyPath := filepath.Join(dir, "shared.key")
-	anchorWriteKey(t, keyPath, sign.KeyFile{Private: priv, Public: pub})
+	anchorWriteKey(t, keyPath, sign.KeyFile{Private: sign.PrivateKey(priv), Public: sign.PublicKey(pub)})
 	srv := startServerArgs(t, []string{
 		"HOME=" + t.TempDir(),
 		"PODIUM_SIGN=none",
@@ -243,7 +244,7 @@ func TestAuditAnchor_PublicOnlyKeyIgnoredWithAnchoringOff(t *testing.T) {
 	dir := t.TempDir()
 	pub, _ := anchorGenKey(t)
 	keyPath := filepath.Join(dir, "audit.key")
-	anchorWriteKey(t, keyPath, sign.KeyFile{Public: pub})
+	anchorWriteKey(t, keyPath, sign.KeyFile{Public: sign.PublicKey(pub)})
 	before, err := os.ReadFile(keyPath)
 	if err != nil {
 		t.Fatalf("read key: %v", err)

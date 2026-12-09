@@ -23,15 +23,17 @@ import (
 
 // Outcome values. A case either succeeds or carries the §6.10 code its
 // consumer refuses it with. No outcome names a §4.7.10 step: every refusal in
-// steps 1 to 7 carries codeMismatch, apart from the step 2 refusal of a record
-// version the consumer does not implement, which carries codeRecordVersion
-// and the served version, and no runner can report a step.
+// steps 1 to 7 carries codeMismatch, apart from two refusals of step 2: a
+// record version the consumer does not implement, which carries
+// codeRecordVersion and the served version, and a version 2 record, which
+// carries codeRequestMismatch. No runner can report a step.
 const (
-	outcomeOK         = "ok"
-	codeMismatch      = "materialize.content_hash_mismatch"
-	codeRecordVersion = version.CodeRecordVersionUnsupported
-	codeSigInvalid    = "materialize.signature_invalid"
-	codeUnavailable   = "config.signature_provider_unavailable"
+	outcomeOK           = "ok"
+	codeMismatch        = "materialize.content_hash_mismatch"
+	codeRecordVersion   = version.CodeRecordVersionUnsupported
+	codeRequestMismatch = "materialize.request_mismatch"
+	codeSigInvalid      = "materialize.signature_invalid"
+	codeUnavailable     = "config.signature_provider_unavailable"
 )
 
 // vectorFileName is the generated file, beside this package's source.
@@ -50,6 +52,16 @@ type vectorFile struct {
 	ManifestBody  []manifestVector `json:"manifest_body"`
 	VerifyKeyList []keySetVector   `json:"verify_key_list"`
 	KeyFile       []keySetVector   `json:"key_file"`
+	// The sections below hold the ML-DSA-87 and record version 4 cases
+	// (§4.7.9, §4.7.10). They are separate sections so a consumer that
+	// implements record version 3 alone keeps running the sections above.
+	MLDSASigningSeed   string                  `json:"mldsa_signing_seed_hex"`
+	MLDSAPublicKey     string                  `json:"mldsa_public_key"`
+	ResponsesV4        []responseVector        `json:"responses_v4"`
+	BatchV4            []batchVector           `json:"batch_v4"`
+	EnvelopeMLDSA      []contextEnvelopeVector `json:"envelope_mldsa"`
+	VerifyKeyListMLDSA []keySetVector          `json:"verify_key_list_mldsa"`
+	KeyFileMLDSA       []keySetVector          `json:"key_file_mldsa"`
 }
 
 // fileDescription is the description member of the generated file.
@@ -68,7 +80,7 @@ const fileDescription = "Cross-language vectors for the §4.7.10 delivery-record
 func TestDeliveryVectors_MatchGo(t *testing.T) {
 	t.Parallel()
 	file := vectorFile{
-		Description:   fileDescription,
+		Description:   fileDescription + mldsaDescription,
 		SigningSeed:   seedAHex,
 		PublicKey:     keyB64(publicKey(seedAHex)),
 		Responses:     responseVectors(t),
@@ -78,6 +90,14 @@ func TestDeliveryVectors_MatchGo(t *testing.T) {
 		ManifestBody:  manifestVectors(t),
 		VerifyKeyList: verifyKeyListVectors(t),
 		KeyFile:       keyFileVectors(t),
+
+		MLDSASigningSeed:   mldsaSeedHex,
+		MLDSAPublicKey:     b64(mldsaPublic(mldsaSeedHex)),
+		ResponsesV4:        responseVectorsV4(t),
+		BatchV4:            batchVectorsV4(t),
+		EnvelopeMLDSA:      mldsaEnvelopeVectors(t),
+		VerifyKeyListMLDSA: mldsaVerifyKeyListVectors(t),
+		KeyFileMLDSA:       mldsaKeyFileVectors(t),
 	}
 	if t.Failed() {
 		return
@@ -145,11 +165,6 @@ func checkRecord(t testing.TB, where string, got, want version.DeliveryRecord) {
 	}
 	if len(want.ResourceDigests) == 0 {
 		want.ResourceDigests = nil
-	}
-	// A declared record that names no version is a version 2 record, which
-	// the decoder reports as 2.
-	if want.RecordVersion == 0 {
-		want.RecordVersion = version.DeliveryRecordV2
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("%s: parsed record\n  %#v\nwant the declared record\n  %#v", where, got, want)

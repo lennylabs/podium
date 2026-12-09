@@ -112,7 +112,7 @@ func (a *agentAuth) openAgent() (func() ([]ssh.Signer, error), error) {
 	if conn != nil {
 		a.conns = append(a.conns, conn)
 	}
-	return ag.Signers, nil
+	return warnAgentKeys(ag.Signers, agentKeyLog), nil
 }
 
 // release closes every agent connection the auth opened and refuses later

@@ -18,7 +18,8 @@ an OtherName.
 
 A key-signed bundle carries no certificate and no log entry, which the
 library's bundle model refuses, so Podium code verifies its one DSSE
-signature with the ECDSA P-256 primitive of ``cryptography``.
+signature with the ECDSA P-256, ECDSA P-384, and ML-DSA-87 primitives of
+``cryptography``, by the algorithm of the signer's key.
 
 Every refusal raises ``BundleRefusal`` with one §4.7.11 refusal reason. A
 reason that the library reports at another step than the Go verifier is the
@@ -36,6 +37,7 @@ import re
 import urllib.parse
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from collections.abc import Mapping
 from typing import Any
 
 from . import _delivery
@@ -68,6 +70,7 @@ REASONS = (
     "source_binding",
     "ref_binding",
     "predicate_type",
+    "crypto_profile",
 )
 
 # Fulcio extensions read by exact OID (§4.7.11 Certificate fields).
@@ -196,6 +199,19 @@ def _is_lower_hex64(s: str) -> bool:
     return len(s) == 64 and all(ch in "0123456789abcdef" for ch in s)
 
 
+def _lists_sha384(digest: Mapping[str, str], hex_digest2: str) -> bool:
+    """Apply the sha384 half of the §4.7.11 subject digest rule.
+
+    A subject without a ``sha384`` member lists the digest, and one with a
+    member lists it only when the member is 96 lowercase hexadecimal digits
+    equal to ``hex_digest2``.
+    """
+    second = digest.get("sha384")
+    if second is None:
+        return True
+    return bool(hex_digest2) and len(second) == 96 and all(ch in "0123456789abcdef" for ch in second) and second == hex_digest2
+
+
 @dataclass
 class Statement:
     """An in-toto Statement v1: its predicate type and its subjects."""
@@ -203,17 +219,22 @@ class Statement:
     predicate_type: str
     subjects: list[tuple[str, dict[str, str]]] = field(default_factory=list)
 
-    def lists(self, name: str, hex_digest: str) -> bool:
+    def lists(self, name: str, hex_digest: str, hex_digest2: str = "") -> bool:
         """Report whether the statement lists a subject with name and digest.
 
-        A name that breaks the §4.7.6 subject name rule, and a digest that is
-        not 64 lowercase hexadecimal digits, match nothing.
+        The subject's ``sha256`` member equals ``hex_digest``, the /1 form,
+        and its ``sha384`` member, when it carries one, equals
+        ``hex_digest2``, the /2 form. Every digest the verifier recognizes
+        must match, so a ``sha384`` member of another form or value matches
+        nothing, and so does any ``sha384`` member when ``hex_digest2`` is
+        empty. A name that breaks the §4.7.6 subject name rule, and a digest
+        that is not 64 lowercase hexadecimal digits, match nothing.
 
-        Spec: §4.7.6, §4.7.11 (Subject format)
+        Spec: §4.7.6, §4.7.11 (Subject format, Subject digest)
         """
         if not _valid_subject_name(name) or not _is_lower_hex64(hex_digest):
             return False
-        return any(n == name and d.get("sha256") == hex_digest for n, d in self.subjects)
+        return any(n == name and d.get("sha256") == hex_digest and _lists_sha384(d, hex_digest2) for n, d in self.subjects)
 
 
 def _parse_subject(raw: Any) -> tuple[str, dict[str, str]] | None:
@@ -746,12 +767,41 @@ def _load_crypto():
     return ec, hashes, serialization, InvalidSignature
 
 
+# The algorithms a key-based signer takes (§4.7.11 Key-based signers).
+ALGORITHM_P256 = "ECDSA P-256"
+ALGORITHM_P384 = "ECDSA P-384"
+ALGORITHM_MLDSA87 = "ML-DSA-87"
+
+# The SubjectPublicKeyInfo algorithm identifiers of the ML-DSA parameter
+# sets (RFC 9881). A key-based signer takes ML-DSA-87 alone.
+_OID_MLDSA = {
+    "2.16.840.1.101.3.4.3.17": "ML-DSA-44",
+    "2.16.840.1.101.3.4.3.18": "ML-DSA-65",
+    "2.16.840.1.101.3.4.3.19": ALGORITHM_MLDSA87,
+}
+_MLDSA87_PUBLIC_KEY_SIZE = 2592
+# The DER bytes that precede the key in the one encoding of an ML-DSA-87
+# SubjectPublicKeyInfo: SEQUENCE { SEQUENCE { OID 2.16.840.1.101.3.4.3.19 }
+# BIT STRING { 0x00 || key } } with no algorithm parameters (RFC 9881). A
+# comparison with these bytes refuses every other encoding, such as an OID
+# written with a padded subidentifier, which Go's parser refuses.
+_MLDSA87_SPKI_PREFIX = bytes.fromhex("30820a32300b060960864801650304031303820a2100")
+_ACCEPTED_KEYS = "a key-based signer takes an ECDSA P-256, ECDSA P-384, or ML-DSA-87 key"
+
+
 @dataclass(frozen=True)
 class PublicKey:
-    """A key-based signer's ECDSA P-256 key and its identifier."""
+    """A key-based signer's key, its algorithm, and its identifier.
+
+    ``key`` is the ``cryptography`` key object, and ``None`` for an
+    ML-DSA-87 key on a runtime whose ``cryptography`` provides no ML-DSA-87,
+    which the client refuses at construction under a mode above ``none``
+    (§7.6.3) and which verifies no signature.
+    """
 
     key: Any
     key_id: str
+    algorithm: str = ALGORITHM_P256
 
 
 def parse_public_key(text: str) -> PublicKey:
@@ -780,17 +830,65 @@ def parse_public_key(text: str) -> PublicKey:
         raise ValueError("the PEM block holds a header line")
     if rest.strip(" \t\r\n"):
         raise ValueError("the public_key value holds text or a second block after the PEM block")
+    key_id = "sha256:" + hashlib.sha256(der).hexdigest()
+    oid = _spki_algorithm(der)
+    if oid in _OID_MLDSA:
+        return _parse_mldsa_key(der, _OID_MLDSA[oid], key_id)
     ec, _, serialization, _ = _load_crypto()
     try:
         key = serialization.load_der_public_key(der)
-    except (ValueError, TypeError) as exc:
+    except Exception as exc:  # noqa: BLE001 - an unsupported algorithm raises its own type
         raise ValueError("the PEM block holds no SubjectPublicKeyInfo that decodes") from exc
-    if not isinstance(key, ec.EllipticCurvePublicKey) or key.curve.name != "secp256r1":
-        raise ValueError("a key-based signer takes an ECDSA P-256 key")
+    if not isinstance(key, ec.EllipticCurvePublicKey):
+        raise ValueError(_ACCEPTED_KEYS)
+    algorithm = {"secp256r1": ALGORITHM_P256, "secp384r1": ALGORITHM_P384}.get(key.curve.name)
+    if algorithm is None:
+        raise ValueError(f"the key is on the {key.curve.name} curve; {_ACCEPTED_KEYS}")
     again = key.public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
     if again != der:
         raise ValueError("the PEM block does not hold the DER encoding of the key with an uncompressed point")
-    return PublicKey(key, "sha256:" + hashlib.sha256(der).hexdigest())
+    return PublicKey(key, key_id, algorithm)
+
+
+def _spki_algorithm(der: bytes) -> str:
+    """Return the algorithm OID of a SubjectPublicKeyInfo, or "" when it does not read."""
+    try:
+        tag, start, end = _tlv(der, 0)
+        if tag != 0x30:
+            return ""
+        tag, alg_start, alg_end = _tlv(der, start)
+        if tag != 0x30:
+            return ""
+        tag, oid_start, oid_end = _tlv(der, alg_start)
+        return _oid(der[oid_start:oid_end]) if tag == 0x06 else ""
+    except _DERError:
+        return ""
+
+
+def _parse_mldsa_key(der: bytes, name: str, key_id: str) -> PublicKey:
+    """Read an ML-DSA SubjectPublicKeyInfo, which a key-based signer takes for ML-DSA-87 alone.
+
+    The encoding is checked in Podium code, so a runtime whose
+    ``cryptography`` provides no ML-DSA-87 still loads the policy and refuses
+    it at construction with ``config.signature_provider_unavailable``
+    (§7.6.3) rather than as a key that does not decode.
+
+    Spec: §4.7.11 (Key-based signers)
+    """
+    if name != ALGORITHM_MLDSA87:
+        raise ValueError(f"the key is an {name} key; {_ACCEPTED_KEYS}")
+    if len(der) != len(_MLDSA87_SPKI_PREFIX) + _MLDSA87_PUBLIC_KEY_SIZE or not der.startswith(_MLDSA87_SPKI_PREFIX):
+        raise ValueError("the PEM block does not hold the DER encoding of an ML-DSA-87 key")
+    raw = der[len(_MLDSA87_SPKI_PREFIX) :]
+    if not _delivery.mldsa_available():
+        return PublicKey(None, key_id, ALGORITHM_MLDSA87)
+    from cryptography.hazmat.primitives.asymmetric import mldsa
+
+    try:
+        key = mldsa.MLDSA87PublicKey.from_public_bytes(raw)
+    except Exception as exc:  # pragma: no cover  # noqa: BLE001 - the length check above leaves no key the runtime refuses
+        raise ValueError("the PEM block holds no ML-DSA-87 key that decodes") from exc
+    return PublicKey(key, key_id, ALGORITHM_MLDSA87)
 
 
 def _signed_time(st: Statement) -> datetime | None:
@@ -869,12 +967,33 @@ def verify_key_signed(raw: bytes, key: PublicKey) -> Verified:
     entries = _member(b.material, "tlogEntries")
     if isinstance(entries, list) and entries:
         raise BundleRefusal("log_entry", "the key-signed bundle carries a log entry")
+    _verify_key_signature(key, b.signature, _pae(b.payload_type, b.payload))
+    return Verified(statement=st, key_id=key.key_id, attested_time=signed_at)
+
+
+def _verify_key_signature(key: PublicKey, signature: bytes, pae: bytes) -> None:
+    """Verify a DSSE signature under the algorithm of the signer's key.
+
+    ECDSA over the SHA-256 digest of the pre-authentication encoding under a
+    P-256 key and over its SHA-384 digest under a P-384 key, and pure
+    ML-DSA-87 with the empty context. The bundle names no algorithm, so a
+    signature of another digest or another context verifies under no key.
+
+    Spec: §4.7.11 (Key-based signers)
+    """
     ec, hashes, _, invalid_signature = _load_crypto()
+    if key.key is None:
+        # parse_public_key leaves an ML-DSA-87 key unloaded only on a runtime
+        # without ML-DSA-87, which the client refuses at construction.
+        raise BundleRefusal("signature", "this Python runtime does not verify ML-DSA-87 signatures")
     try:
-        key.key.verify(b.signature, _pae(b.payload_type, b.payload), ec.ECDSA(hashes.SHA256()))
+        if key.algorithm == ALGORITHM_MLDSA87:
+            key.key.verify(signature, pae)
+        else:
+            digest = hashes.SHA384() if key.algorithm == ALGORITHM_P384 else hashes.SHA256()
+            key.key.verify(signature, pae, ec.ECDSA(digest))
     except (invalid_signature, ValueError) as exc:
         raise BundleRefusal("signature", "the signature does not verify under the signer's public key") from exc
-    return Verified(statement=st, key_id=key.key_id, attested_time=signed_at)
 
 
 # ---------------------------------------------------------------------------
@@ -1033,11 +1152,13 @@ def _check_log_entry(entry: dict[str, Any], root: Root) -> dict[str, Any]:
     return log
 
 
-def _bundle_times(material: dict[str, Any], entry: dict[str, Any]) -> list[datetime]:
+def _bundle_times(material: dict[str, Any], entry: dict[str, Any], integrated_time: bool = True) -> list[datetime]:
     """Return the times a bundle relies on: its RFC 3161 times and its integrated time.
 
-    The integrated time counts when the entry carries an inclusion promise.
-    A timestamp that does not parse is left to the library, which refuses it.
+    The integrated time counts when the entry carries an inclusion promise
+    and ``integrated_time`` holds, which the timestamp option ``required``
+    clears. A timestamp that does not parse is left to the library, which
+    refuses it.
     """
     times: list[datetime] = []
     tvd = _member(material, "timestampVerificationData") or {}
@@ -1050,12 +1171,30 @@ def _bundle_times(material: dict[str, Any], entry: dict[str, Any]) -> list[datet
         except Exception:  # noqa: BLE001 - the library verifies each timestamp
             continue
     integrated = _member(entry, "integratedTime")
-    if _member(entry, "inclusionPromise") and integrated not in (None, "", "0", 0):
+    if integrated_time and _member(entry, "inclusionPromise") and integrated not in (None, "", "0", 0):
         try:
             times.append(datetime.fromtimestamp(int(integrated), tz=timezone.utc))
         except (TypeError, ValueError, OverflowError) as exc:
             raise BundleRefusal("log_entry", "the integrated time does not parse") from exc
     return [t if t.tzinfo else t.replace(tzinfo=timezone.utc) for t in times]
+
+
+def _without_inclusion_promise(raw: bytes) -> bytes:
+    """Return the bundle with the inclusion promise of its log entry removed.
+
+    The library counts the integrated time of an entry that carries an
+    inclusion promise as a verified time, so under the timestamp option
+    ``required`` it verifies a copy without one. The inclusion proof stays,
+    and so does every signed byte.
+
+    Spec: §4.7.11 (Timestamp option)
+    """
+    doc = json.loads(raw)
+    material = doc.get("verificationMaterial") or doc.get("verification_material") or {}
+    for entry in material.get("tlogEntries") or material.get("tlog_entries") or []:
+        entry.pop("inclusionPromise", None)
+        entry.pop("inclusion_promise", None)
+    return json.dumps(doc).encode()
 
 
 def _check_log_key_window(log: dict[str, Any], times: list[datetime]) -> None:
@@ -1116,7 +1255,7 @@ def _library_reason(exc: BaseException) -> str:
     return "signature"
 
 
-def verify_certificate_bundle(raw: bytes, instance: str, root: Root) -> Verified:
+def verify_certificate_bundle(raw: bytes, instance: str, root: Root, timestamp_required: bool = False) -> Verified:
     """Verify a certificate bundle under a Sigstore instance with a transparency log.
 
     Podium code checks the bundle format, the statement, the count and the
@@ -1124,7 +1263,13 @@ def verify_certificate_bundle(raw: bytes, instance: str, root: Root) -> Verified
     verifies the bundle under the instance's trusted root. The leaf's fields
     are read from the certificate the library verified.
 
-    Spec: §4.7.11 (Acceptance conditions, Log entries)
+    Under the timestamp option ``required`` a signed entry timestamp is no
+    verified time: a bundle with no RFC 3161 timestamp is refused with the
+    reason ``time``, and the library receives the bundle without its
+    inclusion promise, so it counts no integrated time and needs a timestamp
+    that verifies.
+
+    Spec: §4.7.11 (Acceptance conditions, Log entries, Timestamp option)
     """
     b = parse_bundle(raw)
     st = parse_statement(b.payload)
@@ -1142,10 +1287,13 @@ def verify_certificate_bundle(raw: bytes, instance: str, root: Root) -> Verified
     if not _member(entries[0], "inclusionProof"):
         raise BundleRefusal("log_entry", "the log entry carries no inclusion proof")
     log = _check_log_entry(entries[0], root)
-    _check_log_key_window(log, _bundle_times(b.material, entries[0]))
+    if timestamp_required and not (_member(_member(b.material, "timestampVerificationData") or {}, "rfc3161Timestamps") or []):
+        raise BundleRefusal("time", "the instance requires an RFC 3161 timestamp, and the bundle carries none")
+    _check_log_key_window(log, _bundle_times(b.material, entries[0], not timestamp_required))
     bundle_cls, _, verifier_cls, _, _ = load_sigstore()
+    library_raw = _without_inclusion_promise(raw) if timestamp_required else raw
     try:
-        bundle = bundle_cls.from_json(raw)
+        bundle = bundle_cls.from_json(library_raw)
     except Exception as exc:  # noqa: BLE001 - every library parse failure is a parse refusal
         raise BundleRefusal("parse", "the library does not parse the bundle") from exc
     recorder = _RecordingPolicy()

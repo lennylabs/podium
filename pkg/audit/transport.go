@@ -9,6 +9,9 @@ import (
 	"net/http"
 	"os"
 	"strings"
+
+	"github.com/lennylabs/podium/pkg/cryptoprofile"
+	"github.com/lennylabs/podium/pkg/outbound"
 )
 
 // The §13.12 audit transport variables. Each names a file, so a secret
@@ -59,17 +62,18 @@ func loadTransport(opts OpenOptions) (*transport, error) {
 	if err != nil {
 		return nil, err
 	}
-	tlsConfig, err := loadTLS(opts)
+	material, err := loadTLS(opts)
 	if err != nil {
 		return nil, err
 	}
-	base := http.DefaultTransport.(*http.Transport).Clone()
-	base.TLSClientConfig = tlsConfig
+	// Spec: §13.12 (TLS under cnsa2, Client certificates) — the one
+	// transport of the audit-export surface, with the CA file and the client
+	// certificate.
+	p := outbound.Default()
+	base := p.TransportWith(cryptoprofile.AuditExport, material)
 	return &transport{
-		client: &http.Client{
-			Transport:     base,
-			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-		},
+		client: p.Client(cryptoprofile.AuditExport, outbound.WithTransport(base),
+			outbound.WithCheckRedirect(func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse })),
 		headers: headers,
 	}, nil
 }
@@ -120,24 +124,24 @@ func parseHeaderLine(headers http.Header, line string) error {
 	return nil
 }
 
-// loadTLS builds the client TLS configuration from the CA file and the
-// client certificate pair. InsecureSkipVerify stays false.
-func loadTLS(opts OpenOptions) (*tls.Config, error) {
-	cfg := &tls.Config{}
+// loadTLS reads the CA file and the client certificate pair into the TLS
+// material of the audit destinations' transport.
+func loadTLS(opts OpenOptions) (outbound.TLSMaterial, error) {
+	var cfg outbound.TLSMaterial
 	if opts.CAFile != "" {
 		pool, err := loadCAPool(opts.CAFile)
 		if err != nil {
-			return nil, err
+			return outbound.TLSMaterial{}, err
 		}
 		cfg.RootCAs = pool
 	}
 	if (opts.CertFile == "") != (opts.KeyFile == "") {
-		return nil, fmt.Errorf("%w: %s and %s must be set together", ErrConfig, envCertFile, envKeyFile)
+		return outbound.TLSMaterial{}, fmt.Errorf("%w: %s and %s must be set together", ErrConfig, envCertFile, envKeyFile)
 	}
 	if opts.CertFile != "" {
 		pair, err := tls.LoadX509KeyPair(opts.CertFile, opts.KeyFile)
 		if err != nil {
-			return nil, fmt.Errorf("%w: %s=%s, %s=%s: load client certificate: %w",
+			return outbound.TLSMaterial{}, fmt.Errorf("%w: %s=%s, %s=%s: load client certificate: %w",
 				ErrConfig, envCertFile, opts.CertFile, envKeyFile, opts.KeyFile, err)
 		}
 		cfg.Certificates = []tls.Certificate{pair}

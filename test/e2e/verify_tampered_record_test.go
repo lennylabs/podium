@@ -62,11 +62,13 @@ func tamperProxy(t *testing.T, base string, rewriteQuery func(url.Values), rewri
 // Spec: §4.7.9, §4.7.10 (step 7), §4.7.11 (Request binding) — podium verify
 // <artifact> recomputes delivery_hash from the record it decoded and compares
 // it with the served value before it binds the record. A version 3 record of
-// one layer relabelled as another layer's copy, an edited manifest body, and
-// a dropped delivery_record member each fail the command with exit status 1
-// and materialize.content_hash_mismatch, the binding is not reported as
-// passed, and nothing on standard error reads as success. The untampered
-// exchange through the same proxy passes.
+// one layer relabelled as another layer's copy and an edited manifest body
+// each fail the command with exit status 1 and
+// materialize.content_hash_mismatch, a dropped delivery_record member, which
+// makes the body a version 2 record, fails it with
+// materialize.request_mismatch, the binding is not reported as passed, and
+// nothing on standard error reads as success. The untampered exchange
+// through the same proxy passes.
 // Matrix: §6.10 (materialize.content_hash_mismatch)
 func TestVerify_RefusesTamperedRecord_E2E(t *testing.T) {
 	t.Parallel()
@@ -85,6 +87,7 @@ func TestVerify_RefusesTamperedRecord_E2E(t *testing.T) {
 		query    func(url.Values)
 		body     func(map[string]any)
 		wantNote string
+		code     string
 	}{
 		{
 			name: "a record of the shared layer relabelled as the restricted layer's copy",
@@ -110,6 +113,7 @@ func TestVerify_RefusesTamperedRecord_E2E(t *testing.T) {
 			name: "a dropped delivery_record member, bare form",
 			arg:  "finance/ap/pay-invoice",
 			body: func(m map[string]any) { delete(m, "delivery_record") },
+			code: "materialize.request_mismatch (delivery_record)",
 		},
 		{
 			name: "an edited content_hash member",
@@ -124,8 +128,12 @@ func TestVerify_RefusesTamperedRecord_E2E(t *testing.T) {
 			if res.Exit != 1 {
 				t.Errorf("verify %s exit=%d stdout=%s stderr=%s, want 1", c.arg, res.Exit, res.Stdout, res.Stderr)
 			}
-			if !strings.Contains(res.Stderr, "materialize.content_hash_mismatch") {
-				t.Errorf("stderr = %s, want materialize.content_hash_mismatch", res.Stderr)
+			want := c.code
+			if want == "" {
+				want = "materialize.content_hash_mismatch"
+			}
+			if !strings.Contains(res.Stderr, want) {
+				t.Errorf("stderr = %s, want %s", res.Stderr, want)
 			}
 			if strings.Contains(res.Stdout, "request binding: ok") || strings.Contains(res.Stderr, "verify ok") {
 				t.Errorf("a tampered record reported success: stdout=%s stderr=%s", res.Stdout, res.Stderr)
@@ -185,11 +193,13 @@ func resealE2E(t *testing.T, m map[string]any) {
 // materialize.signature_invalid before the binding runs, with and without an
 // explicit envelope that validly signs the real content hash. A --signature
 // run whose response carries no delivery signature verifies the envelope,
-// reports the record as unauthenticated, runs no binding, and exits 1.
+// reports the record as unauthenticated, runs no binding, and exits 1. The
+// registry key is Ed25519, whose envelope covers the content hash that
+// podium sign --content-hash signs here.
 // Matrix: §6.10 (materialize.signature_invalid)
 func TestVerify_ForgedRecordWithRecomputedHash_E2E(t *testing.T) {
 	t.Parallel()
-	base, home, bob := lcE2EServer(t)
+	base, home, bob := lcE2EEd25519Server(t)
 	env := lcClientEnv(t, home, bob, "PODIUM_VERIFY_SIGNATURES=always")
 	resp := lwE2EDo(t, http.MethodGet, lwE2ELoad(base, "id", "finance/ap/pay-invoice"), bob, nil)
 	var real struct {

@@ -28,6 +28,7 @@ from typing import Any
 from . import _attest_bundle as bundles
 from . import _attest_policy as policy
 from . import _attest_record as record
+from . import _crypto_profile
 from . import _delivery, _wellformed
 from ._attest_failure import (
     C_FETCH,
@@ -84,6 +85,9 @@ class Result:
     resolution: policy.Resolution
     checked: bool = False
     candidates: list[str] = field(default_factory=list)
+    # candidates2 maps each candidate to its /2 form, empty when the record
+    # yields none (§4.7.11 step 5).
+    candidates2: dict[str, str] = field(default_factory=dict)
     subject_name: str = ""
     package_digest: str = ""
     accepted: list[Accepted] = field(default_factory=list)
@@ -99,6 +103,9 @@ class Observation:
     accepted: bool = False
     predicate_type: bool = False
     subject: bool = False
+    # Why the cryptography profile kept a bundle that met the requirement
+    # otherwise from meeting it, "" when it did not.
+    profile: str = ""
 
 
 def requirement_failure(observations: list[Observation]) -> AttestationFailure | None:
@@ -132,6 +139,24 @@ def requirement_failure(observations: list[Observation]) -> AttestationFailure |
     return fail(CODE_ATTESTATION_INVALID, reason or "signature", "no bundle verifies for a signer of the requirement")
 
 
+def profile_failure(detail: str) -> AttestationFailure:
+    """Build the failure of a check that the cnsa2 profile kept a bundle from meeting.
+
+    It carries ``materialize.crypto_profile_violation`` with
+    ``details.surface`` ``attestation``, and it is a warning under ``warn``
+    as every failure of the check is.
+
+    Spec: §4.7.11 (Cryptography profile), §6.10
+    """
+    f = fail(
+        _crypto_profile.CODE_USE_VIOLATION,
+        "",
+        detail + "; add attestation to PODIUM_CRYPTO_EXCEPTIONS, or sign with an ML-DSA-87 key and sha384 subject digests",
+    )
+    f.details["surface"] = _crypto_profile.ATTESTATION
+    return f
+
+
 def attestation_digest(raw: bytes) -> str:
     """Return the §4.7.11 attestation digest of a bundle's bytes."""
     return "sha256:" + hashlib.sha256(raw).hexdigest()
@@ -154,12 +179,13 @@ def decode_bundle_response(body: bytes) -> bytes:
         raise fail(CODE_ATTESTATION_INVALID, C_FETCH, "the bundle is not in canonical base64") from exc
 
 
-def _opener(held: dict[str, object]) -> urllib.request.OpenerDirector:
+def _opener(held: dict[str, object], settings: _crypto_profile.Settings | None = None) -> urllib.request.OpenerDirector:
     """Return an opener whose connections record their socket in held once connected.
 
     The fetch deadline shuts that socket down, which wakes a worker that a
     registry holds before it sends its headers as well as after. Proxy
-    handling and the other handlers stay urllib's own.
+    handling and the other handlers stay urllib's own, apart from the
+    redirect handling of the cnsa2 profile.
     """
 
     def recording(base):
@@ -178,11 +204,17 @@ def _opener(held: dict[str, object]) -> urllib.request.OpenerDirector:
         def https_open(self, req):
             return self.do_open(recording(http.client.HTTPSConnection), req, context=self._context)
 
+    if settings is not None and settings.cnsa2:
+        return _crypto_profile.build_opener(settings, _crypto_profile.REGISTRY_CLIENT, HTTP, HTTPS)
     return urllib.request.build_opener(HTTP, HTTPS)
 
 
 def http_bundle_fetcher(
-    base_url: str, headers: Callable[[], dict[str, str]], max_bytes: int, timeout: float
+    base_url: str,
+    headers: Callable[[], dict[str, str]],
+    max_bytes: int,
+    timeout: float,
+    crypto: _crypto_profile.Settings | None = None,
 ) -> Callable[[str], bytes]:
     """Return a fetcher of bundles from the registry's attestation endpoint.
 
@@ -195,9 +227,14 @@ def http_bundle_fetcher(
     registry that sends its answer a byte at a time cannot hold the fetch
     past it; a fetch that reaches it is ``network.registry_unreachable``.
 
-    Spec: §4.7.11 (Attestation check step 8)
+    Under the cnsa2 profile the fetch is the registry-client surface: an
+    https URL or an ``https://`` proxy without an entry is refused before the
+    request, and the client follows redirects itself (§7.6.3).
+
+    Spec: §4.7.11 (Attestation check step 8), §7.6.3
     """
     limit = (max_bytes + 2) // 3 * 4 + _RESPONSE_SLACK
+    settings = crypto or _crypto_profile.Settings()
 
     def fetch(digest: str, credential: str | None = None) -> bytes:
         url = base_url.rstrip("/") + "/v1/attestations/" + urllib.parse.quote(digest, safe=":")
@@ -209,11 +246,12 @@ def http_bundle_fetcher(
             if credential:
                 h["Authorization"] = f"Bearer {credential}"
         req = urllib.request.Request(url, headers=h)
+        settings.check_url(_crypto_profile.REGISTRY_CLIENT, url)
         held: dict[str, object] = {}
 
         def run() -> None:
             try:
-                with _opener(held).open(req, timeout=timeout) as resp:  # noqa: S310 - the configured registry
+                with _opener(held, settings).open(req, timeout=timeout) as resp:  # noqa: S310 - the configured registry
                     held["body"] = _read_bounded(resp, limit + 1)
             except urllib.error.HTTPError as exc:
                 # spec: §7.2.3 — the body of a 400, which can carry a client
@@ -326,8 +364,10 @@ class Checker:
         fetch: Callable[..., bytes] | None,
         max_bytes: int = DEFAULT_MAX_BYTES,
         credential: Callable[[], str] | None = None,
+        crypto: _crypto_profile.Settings | None = None,
     ) -> None:
         self.policy = pol
+        self._crypto = crypto or _crypto_profile.Settings()
         self.fetch_bundle = fetch
         self.max_bytes = max_bytes
         self._credential = credential
@@ -345,22 +385,20 @@ class Checker:
         rec: Mapping[str, Any],
         members: Mapping[str, Any],
         layer: str = "",
-        require_layer_verification: bool = False,
     ) -> Result:
         """Run the procedure on one record and return its result.
 
         ``rec`` is the delivery record with ``resources`` mapping each path to
         its content hash, and ``members`` the response's members by exact
         name. ``layer`` is the layer the request named, empty when it named
-        none, and ``require_layer_verification`` the client's §4.7.10 layer
-        verification setting. Every refusal raises ``AttestationFailure``.
+        none. Every refusal raises ``AttestationFailure``.
 
         Spec: §4.7.11 (Well-formed requests and records, Request binding,
         Attestation check)
         """
         _wellformed.check_requested_id(requested_id)
         _wellformed.check_record_paths((rec.get("resources") or {}).keys())
-        _wellformed.bind_request(requested_id, pin, rec, layer, require_layer_verification)
+        _wellformed.bind_request(requested_id, pin, rec, layer)
         res = Result(self.policy.resolve(requested_id))
         if not policy.above_none(res.resolution.mode):
             return res
@@ -391,7 +429,9 @@ class Checker:
         record.check_document_slots(rec)
         record.check_manifest_body(rec)
         deprecated, replaced_by = record.read_lifecycle(members)
-        res.candidates = record.package_digest_candidates(rec, deprecated, replaced_by)
+        pairs = record.package_digest_pairs(rec, deprecated, replaced_by)
+        res.candidates = [d for d, _ in pairs]
+        res.candidates2 = dict(pairs)
         res.subject_name = record.expected_subject_name(requested_id, rec)
         fetched = self._fetch(members)
         for m in enforced:
@@ -482,7 +522,7 @@ class Checker:
         """
         self._check_root_age(m)
         for req in m.rule.requirements:
-            met = self._meet_requirement(m.file, req, fetched, res.subject_name, res.candidates)
+            met = self._meet_requirement(m.file, req, fetched, res.subject_name, res.candidates, res.candidates2)
             if not res.package_digest:
                 listed = {digest for digest, _ in met}
                 res.package_digest = next((c for c in res.candidates if c in listed), "")
@@ -512,7 +552,13 @@ class Checker:
                 raise
 
     def _meet_requirement(
-        self, f: policy.PolicyFile, req: policy.Requirement, fetched: list[tuple[str, bytes]], name: str, candidates: list[str]
+        self,
+        f: policy.PolicyFile,
+        req: policy.Requirement,
+        fetched: list[tuple[str, bytes]],
+        name: str,
+        candidates: list[str],
+        candidates2: Mapping[str, str] | None = None,
     ) -> list[tuple[str, Accepted]]:
         """Apply step 10 to one requirement.
 
@@ -534,7 +580,7 @@ class Checker:
         for digest, raw in fetched:
             for ps in req.signers:
                 try:
-                    o, acc = self._observe(f, req, ps, digest, raw, name, candidates)
+                    o, acc = self._observe(f, req, ps, digest, raw, name, candidates, candidates2 or {})
                 except AttestationFailure as exc:
                     if exc.code == CODE_POLICY_UNAVAILABLE:
                         raise
@@ -548,6 +594,11 @@ class Checker:
             return sorted(met, key=lambda m: m[1].digest)
         if hard is not None:
             raise hard
+        # Spec: §4.7.11 (Cryptography profile) — a failure the profile caused
+        # carries materialize.crypto_profile_violation with the surface.
+        for o in observations:
+            if o.profile:
+                raise profile_failure(o.profile)
         failure = requirement_failure(observations)
         assert failure is not None  # no observation met the requirement
         raise failure
@@ -561,6 +612,7 @@ class Checker:
         raw: bytes,
         name: str,
         candidates: list[str],
+        candidates2: Mapping[str, str],
     ) -> tuple[Observation, tuple[str, Accepted] | None]:
         """Verify one bundle for one signer of a requirement.
 
@@ -583,8 +635,20 @@ class Checker:
         except bundles.BundleRefusal:
             pass
         o.predicate_type = o.accepted and (not req.predicate_type or v.statement.predicate_type == req.predicate_type)
-        listed = next((c for c in candidates if v.statement.lists(name, c[len("sha256:") :])), "")
+        # Spec: §4.7.11 (Subject digest) — the sha256 member is compared with
+        # the /1 form and a sha384 member with the /2 form.
+        listed = next(
+            (c for c in candidates if v.statement.lists(name, c[len("sha256:") :], candidates2.get(c, "")[len("sha384:") :])),
+            "",
+        )
         o.subject = o.predicate_type and bool(listed)
+        # Spec: §4.7.11 (Cryptography profile) — under cnsa2 a bundle of a
+        # signer the profile refuses, or of a CNSA key-based signer whose
+        # statement lists a subject without sha384, meets nothing.
+        if o.subject:
+            why = _crypto_profile.profile_refusal(self._crypto, ps.signer, v.statement)
+            if why:
+                o.subject, o.profile = False, why
         if not o.subject:
             return o, None
         return o, (listed, Accepted(digest, v.statement.predicate_type, v.instance, v.signer_issuer, v.signer_identity))
@@ -600,10 +664,11 @@ class Checker:
             if exc.code == CODE_ATTESTATION_ROOT_STALE:
                 raise
             raise fail(CODE_ATTESTATION_INVALID, "", f"the trusted root of instance {ps.instance} is not available: {exc.message}") from exc
+        required = f.timestamp_required(ps.instance)
         try:
             return self._memoized(
-                f"{digest}|{ps.instance}|{root.digest}",
-                lambda: bundles.verify_certificate_bundle(raw, ps.instance, root),
+                f"{digest}|{ps.instance}|{root.digest}|{required}",
+                lambda: bundles.verify_certificate_bundle(raw, ps.instance, root, required),
             )
         except ImportError as exc:
             raise policy_unavailable(str(exc)) from exc

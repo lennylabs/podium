@@ -45,6 +45,12 @@ func main() {
 		os.Exit(2)
 	}
 	installClientFloorFor(os.Args[1])
+	// Spec: §13.12 (Cryptography profile) — an invalid profile refuses
+	// every command but version and help before it reads another setting.
+	if err := checkCryptoProfile(os.Args[1]); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
 	switch os.Args[1] {
 	case "serve":
 		os.Exit(serveCmd(os.Args[2:]))
@@ -95,7 +101,9 @@ func main() {
 	case "quota":
 		os.Exit(quotaCmd(os.Args[2:]))
 	case "version", "-v", "--version":
-		fmt.Println("podium " + buildinfo.String())
+		for _, line := range versionLines() {
+			fmt.Println(line)
+		}
 	case "help", "-h", "--help":
 		fmt.Print(usage)
 	default:
@@ -465,9 +473,8 @@ func syncCmd(args []string) int {
 		Delivery:       newSyncDeliveryCheck(ws),
 		// The setting has no effect on a server source, which reports no
 		// drop (§13.11.3).
-		OnUnparseable:     onUnparseablePolicy,
-		Attestation:       newSyncAttestation(ws),
-		LayerVerification: newSyncLayerVerification(ws),
+		OnUnparseable: onUnparseablePolicy,
+		Attestation:   newSyncAttestation(ws),
 	}
 	if *watch {
 		return runWatchLoop(syncOpts, overlayPath, budget, *asJSON)
@@ -661,8 +668,6 @@ func runMultiTargetSync(configPath, registryOverride, onUnparseableFlag string, 
 	// Spec: §7.5.2 — the delivery-check policy is discovered from the config
 	// file's workspace, the same workspace PlanMultiTarget receives.
 	delivery := newSyncDeliveryCheck(workspace)
-	// Spec: §4.7.10 — and the layer verification setting.
-	layers := newSyncLayerVerification(workspace)
 	// Spec: §7.5 (Author attestation) — so is the consumer trust policy,
 	// which --check loads as a sync start does.
 	attestation := newSyncAttestation(workspace)
@@ -678,9 +683,9 @@ func runMultiTargetSync(configPath, registryOverride, onUnparseableFlag string, 
 		var rerr error
 		switch p.Kind {
 		case sync.KindMarketplace:
-			rerr = runMarketplaceTarget(ctx, p, targetChecks{delivery, attestation, layers}, dryRun, check, asJSON)
+			rerr = runMarketplaceTarget(ctx, p, targetChecks{delivery, attestation}, dryRun, check, asJSON)
 		default:
-			rerr = runWorkspaceTarget(ctx, p, targetChecks{delivery, attestation, layers}, budgets[i], cacheMode, onUnparseable, dryRun, check, asJSON)
+			rerr = runWorkspaceTarget(ctx, p, targetChecks{delivery, attestation}, budgets[i], cacheMode, onUnparseable, dryRun, check, asJSON)
 		}
 		// Spec: §7.5 — a resolution refusal is the same for every later
 		// target, so the run stops at the refused target and exits 2.
@@ -733,18 +738,17 @@ func runWorkspaceTarget(ctx context.Context, p sync.MultiTargetPlan, checks targ
 		}
 	}
 	res, err := sync.Run(sync.Options{
-		LockStaleAfter:    syncLockStaleAfter,
-		RegistryPath:      p.Registry,
-		Target:            abs,
-		AdapterID:         p.Harness,
-		DryRun:            dryRun || check,
-		Profile:           p.Profile,
-		Scope:             p.Scope,
-		CacheMode:         cacheMode,
-		Delivery:          checks.delivery,
-		OnUnparseable:     onUnparseable,
-		Attestation:       checks.attestation,
-		LayerVerification: checks.layers,
+		LockStaleAfter: syncLockStaleAfter,
+		RegistryPath:   p.Registry,
+		Target:         abs,
+		AdapterID:      p.Harness,
+		DryRun:         dryRun || check,
+		Profile:        p.Profile,
+		Scope:          p.Scope,
+		CacheMode:      cacheMode,
+		Delivery:       checks.delivery,
+		OnUnparseable:  onUnparseable,
+		Attestation:    checks.attestation,
 	})
 	if err != nil {
 		return err
@@ -853,16 +857,15 @@ func runMarketplaceTarget(ctx context.Context, p sync.MultiTargetPlan, checks ta
 		token = readPublishToken(out.Registry)
 	}
 	res, err := sync.RunMarketplace(ctx, sync.RunOptions{
-		Output:            out,
-		Token:             token,
-		Workdir:           workdir,
-		DryRun:            dryRun,
-		Check:             check,
-		Stdout:            marketplaceStdout(asJSON),
-		Stderr:            os.Stderr,
-		Delivery:          checks.delivery,
-		Attestation:       checks.attestation,
-		LayerVerification: checks.layers,
+		Output:      out,
+		Token:       token,
+		Workdir:     workdir,
+		DryRun:      dryRun,
+		Check:       check,
+		Stdout:      marketplaceStdout(asJSON),
+		Stderr:      os.Stderr,
+		Delivery:    checks.delivery,
+		Attestation: checks.attestation,
 	})
 	if err != nil {
 		return err
@@ -1035,13 +1038,12 @@ func syncOverrideCmd(args []string) int {
 		Target:         abs,
 		Add:            []string(add), Remove: []string(remove),
 		Reset: *reset, DryRun: *dryRun,
-		RegistryPath:      registryPath,
-		AdapterID:         harnessID,
-		Delivery:          newSyncDeliveryCheck(workingDir()),
-		OnUnparseable:     onUnparseable,
-		Attestation:       newSyncAttestation(workingDir()),
-		LayerVerification: newSyncLayerVerification(workingDir()),
-		Token:             overrideToken(registryPath, *dryRun),
+		RegistryPath:  registryPath,
+		AdapterID:     harnessID,
+		Delivery:      newSyncDeliveryCheck(workingDir()),
+		OnUnparseable: onUnparseable,
+		Attestation:   newSyncAttestation(workingDir()),
+		Token:         overrideToken(registryPath, *dryRun),
 	})
 	if err != nil {
 		// Spec: §7.5 — the resolution refusal arrives wrapped as
@@ -1635,6 +1637,12 @@ func artifactShow(args []string) int {
 	}
 	params := map[string]string{"id": id}
 	if *version != "" {
+		// Spec: §4.7.6, §13.12 (Evaluation) — under cnsa2 a sha256: content
+		// pin is refused before the request unless content-pin is excepted.
+		if err := pinRefusal(*version); err != nil {
+			fmt.Fprintln(os.Stderr, "error:", err)
+			return 1
+		}
 		params["version"] = *version
 	}
 	if *sessionID != "" {
@@ -1646,7 +1654,7 @@ func artifactShow(args []string) int {
 	body := mustGetJSON(*registry, "/v1/load_artifact", params)
 	// §6.6: a manifest document above the inline cutoff arrives by URL, so
 	// resolve the channel once before either printer reads the inline fields.
-	body, err = followManifestBody(context.Background(), body, readCLIToken(*registry))
+	body, err = followManifestBody(context.Background(), *registry, body, readCLIToken(*registry))
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "artifact show %s: manifest body: %v\n", id, err)
 		return 1
@@ -1957,7 +1965,7 @@ func mustGetJSON(base, path string, params map[string]string) []byte {
 		req.Header.Set("Authorization", "Bearer "+tok)
 	}
 	req.Header.Set(audit.ClientHeader, cliClientHeader())
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := consumerClient(base).Do(req)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error: %v\n", err)
 		os.Exit(1)

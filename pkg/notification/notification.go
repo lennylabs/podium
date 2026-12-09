@@ -13,9 +13,7 @@ package notification
 import (
 	"bytes"
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/hex"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,6 +25,10 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/lennylabs/podium/pkg/cryptoprofile"
+	"github.com/lennylabs/podium/pkg/outbound"
+	"github.com/lennylabs/podium/pkg/webhook"
 )
 
 // Severity classifies a Notification.
@@ -89,9 +91,9 @@ func (LogProvider) Notify(_ context.Context, n Notification) error {
 	return nil
 }
 
-// Webhook posts a JSON payload to URL with optional HMAC-SHA256
-// signature. The signature mirrors the §7.3.2 outbound webhook
-// envelope so receivers can reuse verification code.
+// Webhook posts a JSON payload to URL, signed with the two §7.3.2
+// signature headers when Secret is set, so receivers can reuse their
+// outbound webhook verification code.
 type Webhook struct {
 	URL    string
 	Secret string // optional HMAC key
@@ -102,8 +104,11 @@ type Webhook struct {
 func (Webhook) ID() string { return "webhook" }
 
 // Notify POSTs n to URL with Content-Type application/json. When
-// Secret is set, an X-Podium-Signature header carries the
-// hex-encoded HMAC-SHA256 of the body.
+// Secret is set, X-Podium-Signature carries sha256= and the hex
+// HMAC-SHA256 of the body, and X-Podium-Signature-384 carries sha384=
+// and the hex HMAC-SHA-384 of the body.
+//
+// Spec: §13.12 (Notifications, PODIUM_NOTIFICATION_WEBHOOK_SECRET)
 func (w Webhook) Notify(ctx context.Context, n Notification) error {
 	if w.URL == "" {
 		return errors.New("notification: webhook URL required")
@@ -118,13 +123,11 @@ func (w Webhook) Notify(ctx context.Context, n Notification) error {
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if w.Secret != "" {
-		mac := hmac.New(sha256.New, []byte(w.Secret))
-		mac.Write(body)
-		req.Header.Set("X-Podium-Signature", "sha256="+hex.EncodeToString(mac.Sum(nil)))
+		webhook.SetSignatureHeaders(req.Header, body, w.Secret)
 	}
 	c := w.Client
 	if c == nil {
-		c = http.DefaultClient
+		c = outbound.Default().Client(cryptoprofile.Webhooks)
 	}
 	resp, err := c.Do(req)
 	if err != nil {
@@ -136,6 +139,43 @@ func (w Webhook) Notify(ctx context.Context, n Notification) error {
 		return fmt.Errorf("notification: webhook returned %d", resp.StatusCode)
 	}
 	return nil
+}
+
+// SMTPTLSMode is the STARTTLS requirement of the email provider, the
+// value of PODIUM_NOTIFICATION_SMTP_TLS.
+type SMTPTLSMode string
+
+const (
+	// SMTPTLSOpportunistic upgrades the connection with STARTTLS when the
+	// relay offers it and sends over the unencrypted connection when it
+	// does not. It is the default, and the zero value means it.
+	SMTPTLSOpportunistic SMTPTLSMode = "opportunistic"
+	// SMTPTLSRequired sends only over a connection STARTTLS has upgraded.
+	SMTPTLSRequired SMTPTLSMode = "required"
+)
+
+// ErrUnknownSMTPTLSMode is returned by ParseSMTPTLSMode for a value that
+// names neither mode.
+var ErrUnknownSMTPTLSMode = errors.New("notification: unknown SMTP TLS mode")
+
+// ErrSTARTTLSUnavailable is returned by SMTP.Notify under SMTPTLSRequired
+// when the relay does not offer STARTTLS.
+var ErrSTARTTLSUnavailable = errors.New("notification: smtp relay does not offer STARTTLS")
+
+// ParseSMTPTLSMode reads a PODIUM_NOTIFICATION_SMTP_TLS value. The empty
+// string is the unset variable and selects the default; the caller reads
+// a white-space value as a refusal before it gets here (§13.12 class rule).
+// The match is exact, so "Required" is refused rather than read as a mode.
+//
+// Spec: §13.12 (Notifications, PODIUM_NOTIFICATION_SMTP_TLS)
+func ParseSMTPTLSMode(v string) (SMTPTLSMode, error) {
+	switch SMTPTLSMode(v) {
+	case "", SMTPTLSOpportunistic:
+		return SMTPTLSOpportunistic, nil
+	case SMTPTLSRequired:
+		return SMTPTLSRequired, nil
+	}
+	return "", fmt.Errorf("%w %q: want %s or %s", ErrUnknownSMTPTLSMode, v, SMTPTLSOpportunistic, SMTPTLSRequired)
 }
 
 // SMTP delivers notifications as email over SMTP, the email delivery
@@ -158,9 +198,14 @@ type SMTP struct {
 	// submission from the registry host.
 	Username string
 	Password string
-
-	// send is the injection seam for tests; nil uses smtp.SendMail.
-	send func(addr string, a smtp.Auth, from string, to []string, msg []byte) error
+	// TLS is the STARTTLS requirement. The zero value is
+	// SMTPTLSOpportunistic.
+	TLS SMTPTLSMode
+	// TLSConfig is the client configuration of the STARTTLS handshake. Nil
+	// uses a configuration that verifies the relay's certificate for Host
+	// with the system roots. Its ServerName, when empty, is set to Host.
+	// The cryptographic profile supplies its own configuration here.
+	TLSConfig *tls.Config
 }
 
 // ID returns "email".
@@ -168,8 +213,10 @@ func (SMTP) ID() string { return "email" }
 
 // Notify renders n as an email and sends it to the resolved
 // recipient list. Returns an error when no recipient can be
-// determined or when the relay rejects the message.
-func (s SMTP) Notify(_ context.Context, n Notification) error {
+// determined, when STARTTLS is required and the relay does not offer
+// it, when a STARTTLS handshake fails, or when the relay rejects the
+// message. ctx bounds the whole session.
+func (s SMTP) Notify(ctx context.Context, n Notification) error {
 	if s.Host == "" {
 		return errors.New("notification: smtp host required")
 	}
@@ -188,15 +235,116 @@ func (s SMTP) Notify(_ context.Context, n Notification) error {
 		port = 587
 	}
 	addr := fmt.Sprintf("%s:%d", s.Host, port)
-	var auth smtp.Auth
-	if s.Username != "" && s.Password != "" {
-		auth = smtp.PlainAuth("", s.Username, s.Password, s.Host)
+	return s.send(ctx, addr, to, s.message(to, n))
+}
+
+// send runs one SMTP session to addr. It follows smtp.SendMail, which
+// accepts no tls.Config and cannot refuse a relay that offers no
+// STARTTLS, with the STARTTLS step made explicit.
+func (s SMTP) send(ctx context.Context, addr string, to []string, msg []byte) error {
+	conn, err := outbound.Default().Dialer().DialContext(ctx, "tcp", addr)
+	if err != nil {
+		return fmt.Errorf("notification: smtp: dial %s: %w", addr, err)
 	}
-	send := s.send
-	if send == nil {
-		send = smtp.SendMail
+	// Closing the connection on cancellation unblocks a read the relay
+	// never answers, so ctx bounds the session and not only the dial.
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
+	if dl, ok := ctx.Deadline(); ok {
+		_ = conn.SetDeadline(dl)
 	}
-	return send(addr, auth, s.From, to, s.message(to, n))
+	c, err := outbound.Default().NewSMTPClient(conn, s.Host)
+	if err != nil {
+		_ = conn.Close()
+		return fmt.Errorf("notification: smtp: greeting from %s: %w", addr, err)
+	}
+	defer func() { _ = c.Close() }()
+	if err := s.startTLS(c); err != nil {
+		return err
+	}
+	if err := s.auth(c); err != nil {
+		return err
+	}
+	return deliverMessage(c, s.From, to, msg)
+}
+
+// startTLS upgrades the session when the relay offers STARTTLS. Under
+// SMTPTLSRequired a relay that does not offer it ends the session before
+// any credential, sender, or recipient is sent.
+//
+// Spec: §13.12 (Notifications, PODIUM_NOTIFICATION_SMTP_TLS)
+func (s SMTP) startTLS(c *smtp.Client) error {
+	// Hello surfaces an EHLO failure, which Extension would report only as
+	// an extension the relay does not offer. "localhost" is the name
+	// smtp.SendMail sent.
+	if err := c.Hello("localhost"); err != nil {
+		return fmt.Errorf("notification: smtp: EHLO to %s: %w", s.Host, err)
+	}
+	if offered, _ := c.Extension("STARTTLS"); !offered {
+		if s.TLS == SMTPTLSRequired {
+			_ = c.Quit()
+			return fmt.Errorf("%w: %s (PODIUM_NOTIFICATION_SMTP_TLS=required)", ErrSTARTTLSUnavailable, s.Host)
+		}
+		return nil
+	}
+	if err := c.StartTLS(s.tlsConfig()); err != nil {
+		return fmt.Errorf("notification: smtp: STARTTLS with %s: %w", s.Host, err)
+	}
+	return nil
+}
+
+// tlsConfig is the STARTTLS client configuration: TLSConfig, or the smtp
+// surface's configuration of the process's outbound policy, which under
+// default is the configuration smtp.SendMail used, with ServerName
+// defaulting to Host.
+func (s SMTP) tlsConfig() *tls.Config {
+	if s.TLSConfig == nil {
+		return outbound.Default().ClientTLSConfig(cryptoprofile.SMTP, s.Host)
+	}
+	cfg := s.TLSConfig.Clone()
+	if cfg.ServerName == "" {
+		cfg.ServerName = s.Host
+	}
+	return cfg
+}
+
+// auth authenticates with PLAIN when both credentials are set. net/smtp's
+// PlainAuth refuses to send them over an unencrypted connection to a host
+// other than localhost, as smtp.SendMail did.
+func (s SMTP) auth(c *smtp.Client) error {
+	if s.Username == "" || s.Password == "" {
+		return nil
+	}
+	if ok, _ := c.Extension("AUTH"); !ok {
+		return fmt.Errorf("notification: smtp: %s does not offer AUTH", s.Host)
+	}
+	if err := c.Auth(smtp.PlainAuth("", s.Username, s.Password, s.Host)); err != nil {
+		return fmt.Errorf("notification: smtp: AUTH with %s: %w", s.Host, err)
+	}
+	return nil
+}
+
+// deliverMessage sends the envelope and msg, then ends the session.
+func deliverMessage(c *smtp.Client, from string, to []string, msg []byte) error {
+	if err := c.Mail(from); err != nil {
+		return fmt.Errorf("notification: smtp: MAIL: %w", err)
+	}
+	for _, rcpt := range to {
+		if err := c.Rcpt(rcpt); err != nil {
+			return fmt.Errorf("notification: smtp: RCPT %s: %w", rcpt, err)
+		}
+	}
+	w, err := c.Data()
+	if err != nil {
+		return fmt.Errorf("notification: smtp: DATA: %w", err)
+	}
+	if _, err := w.Write(msg); err != nil {
+		return fmt.Errorf("notification: smtp: write message: %w", err)
+	}
+	if err := w.Close(); err != nil {
+		return fmt.Errorf("notification: smtp: end message: %w", err)
+	}
+	return c.Quit()
 }
 
 // message builds the RFC 5322 representation of n addressed to the

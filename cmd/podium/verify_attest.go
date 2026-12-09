@@ -11,6 +11,8 @@ import (
 
 	"github.com/lennylabs/podium/pkg/attest"
 	"github.com/lennylabs/podium/pkg/audit"
+	"github.com/lennylabs/podium/pkg/cryptoprofile"
+	"github.com/lennylabs/podium/pkg/outbound"
 	"github.com/lennylabs/podium/pkg/sign"
 	"github.com/lennylabs/podium/pkg/sync"
 	"github.com/lennylabs/podium/pkg/version"
@@ -42,7 +44,7 @@ func verifyArtifact(stdout, stderr io.Writer, att *sync.Attestation, registry st
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	token := readCLIToken(registry)
-	served, err := sync.DecodeServed(ctx, doJSONClient, token, body)
+	served, err := sync.DecodeServed(ctx, jsonClient(), token, body)
 	// Spec: §4.7.10 step 2 — a record of a later version is not bound,
 	// because this build cannot read it, and the refusal is the upgrade
 	// notice rather than a decoding failure.
@@ -50,6 +52,13 @@ func verifyArtifact(stdout, stderr io.Writer, att *sync.Attestation, registry st
 	if errors.As(err, &unsupported) {
 		_, _ = fmt.Fprintf(stdout, "request binding: not run: the registry served delivery record version %d, which this client does not implement\n", unsupported.Served)
 		_, _ = fmt.Fprintf(stderr, "verify failed: %v\n", err)
+		return 1
+	}
+	// Spec: §4.7.10 step 2 — a version 2 record is refused with
+	// materialize.request_mismatch before any other member is read.
+	if f, ok := attest.FailureOf(err); ok {
+		_, _ = fmt.Fprintf(stdout, "request binding: refused: %v\n", f)
+		_, _ = fmt.Fprintf(stderr, "verify failed: %v\n", f)
 		return 1
 	}
 	if err != nil {
@@ -77,7 +86,14 @@ func verifyArtifact(stdout, stderr io.Writer, att *sync.Attestation, registry st
 		_, _ = fmt.Fprintf(stderr, "verify failed: artifact %s has no delivery signature; the registry runs without a signing key\n", request.ID)
 		return 1
 	}
-	provider, err := loadSignatureProvider(providerName, keyForVerify)
+	// Spec: §4.7.9 — without --signature the provider checks the delivery
+	// signature, and with it the envelope; each purpose has its own
+	// ML-DSA-87 context.
+	use := keyForDelivery
+	if explicitSig != "" {
+		use = keyForVerify
+	}
+	provider, err := loadSignatureProvider(providerName, use)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
 		return 1
@@ -89,18 +105,25 @@ func verifyArtifact(stdout, stderr io.Writer, att *sync.Attestation, registry st
 	// verification key set, so a Sigstore bundle can accompany it.
 	delivery := provider
 	if explicitSig != "" && served.Signature != "" {
-		if delivery, err = registryManagedVerifier(); err != nil {
+		if delivery, err = registryManagedVerifier(sign.ContextDelivery); err != nil {
 			_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
 			return 1
 		}
 	}
 	if served.Signature != "" {
-		if err := (sign.DeliveryCheck{Policy: sign.PolicyAlways, Verifier: delivery}).Verify(ctx, served.Record, served.Hash, served.Signature); err != nil {
+		if err := (sign.DeliveryCheck{Policy: sign.PolicyAlways, Verifier: delivery, RequireVersion4: outbound.Default().Settings().Strict(cryptoprofile.Signing)}).Verify(ctx, served.Record, served.Hash, served.Signature); err != nil {
+			// Spec: §13.12 (Evaluation) — a version 3 record the cnsa2
+			// profile refuses keeps its own code.
+			if _, ok := cryptoprofile.UseSurface(err); ok {
+				_, _ = fmt.Fprintln(stdout, "request binding: not run: the cryptography profile refuses the record")
+				_, _ = fmt.Fprintf(stderr, "verify failed: %v\n", err)
+				return 1
+			}
 			return notRun(signatureFailure("the delivery signature", err))
 		}
 	}
 	if explicitSig != "" {
-		if err := provider.Verify(ctx, served.Record.ContentHash, explicitSig); err != nil {
+		if err := verifyEnvelope(ctx, provider, served.Record, explicitSig); err != nil {
 			return notRun(signatureFailure("the envelope", err))
 		}
 	}
@@ -156,7 +179,7 @@ func verifyAttestation(ctx context.Context, w io.Writer, att *sync.Attestation, 
 	}
 	_, _ = fmt.Fprintln(w, "request binding: ok")
 	checker := (&sync.Attestation{Policy: att.Policy, Limits: att.Limits}).Checker(attest.HTTPBundleSource{
-		BaseURL: registry, Client: doJSONClient, MaxBytes: att.Limits.MaxBytes,
+		BaseURL: registry, Client: jsonClient(), MaxBytes: att.Limits.MaxBytes,
 		Prepare: func(r *http.Request) {
 			if token != "" {
 				r.Header.Set("Authorization", "Bearer "+token)
@@ -201,4 +224,26 @@ func reportAttestationResult(w io.Writer, mode attest.Mode, res attest.Result) {
 		_, _ = fmt.Fprintf(w, "requirement %d: bundle %s signer instance=%q issuer=%q identity=%q attested_time=%s\n",
 			a.Requirement, a.Digest, a.Instance, a.Issuer, a.Identity, at)
 	}
+}
+
+// storedRowVerifier is the registry-managed verifier's stored-row check, whose
+// message follows the key: the content hash under an Ed25519 key and the
+// content digest under an ML-DSA-87 key. sign.RegistryManagedKey satisfies it.
+type storedRowVerifier interface {
+	VerifiedStoredKeyID(ctx context.Context, contentHash, contentDigest, signature string) (string, error)
+}
+
+// verifyEnvelope checks the --signature envelope of the <artifact> form over
+// the message a stored-row signature of each trusted key covers, taken from
+// the record the delivery check has already authenticated. A provider without
+// the stored-row check, such as sigstore-keyless, verifies over the content
+// hash.
+//
+// Spec: §4.7.9 — podium verify <artifact> --signature.
+func verifyEnvelope(ctx context.Context, provider sign.Provider, rec version.DeliveryRecord, envelope string) error {
+	if v, ok := provider.(storedRowVerifier); ok {
+		_, err := v.VerifiedStoredKeyID(ctx, rec.ContentHash, rec.ContentDigest, envelope)
+		return err
+	}
+	return provider.Verify(ctx, rec.ContentHash, envelope)
 }

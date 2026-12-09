@@ -66,11 +66,16 @@ export interface InstanceDef {
   trustedRootFile: string;
   transparencyLog: boolean;
   certificateTransparency: boolean;
+  // timestampRequired is the instance's timestamp option set to required.
+  timestampRequired: boolean;
 }
 
 export interface PolicyDocument {
   instances: InstanceDef[];
   rules: Rule[];
+  // publicGoodTimestampRequired is public_good.timestamp set to required,
+  // which raises the option of public-good for every rule of every file.
+  publicGoodTimestampRequired: boolean;
 }
 
 // Instance is a Sigstore instance a signer verifies under: a trusted root
@@ -80,6 +85,9 @@ export interface Instance {
   root: TrustedRoot;
   transparencyLog: boolean;
   certificateTransparency: boolean;
+  // timestampRequired refuses a signed entry timestamp as a verified time
+  // (§4.7.11 Timestamp option).
+  timestampRequired?: boolean;
   // stale reports whether the root is past its maximum age. Only the
   // embedded public-good root has one; a root read from a file has none.
   stale?: () => boolean;
@@ -184,20 +192,30 @@ function logValue(m: Obj, name: string, where: string): boolean | undefined {
   throw unavailable(`${where}.${name} is ${JSON.stringify(s)}, not required or none`);
 }
 
+// timestampValue reads the §4.7.11 timestamp option, optional or required,
+// with an absent member meaning optional, and reports whether it is required.
+function timestampValue(m: Map<string, JsonValue>, where: string): boolean {
+  if (!m.has("timestamp")) return false;
+  const v = m.get("timestamp");
+  if (v !== "optional" && v !== "required") throw unavailable(`${where}.timestamp is ${JSON.stringify(v)}, not optional or required`);
+  return v === "required";
+}
+
 function parseInstance(v: JsonValue, where: string): InstanceDef {
-  const m = object(v, where, ["name", "trusted_root_file", "transparency_log", "certificate_transparency"]);
+  const m = object(v, where, ["name", "trusted_root_file", "transparency_log", "certificate_transparency", "timestamp"]);
   const name = requiredString(m, "name", where);
   if (name === PUBLIC_GOOD) throw unavailable(`${where}: the public-good instance is built in, and no file defines it`);
   if (!INSTANCE_NAME.test(name)) throw unavailable(`${where}: instance name ${JSON.stringify(name)} must be 1 to 64 characters from a-z, 0-9, '.', '_', and '-', beginning with a letter or a digit`);
   const trustedRootFile = requiredString(m, "trusted_root_file", where);
+  const timestampRequired = timestampValue(m, where);
   const tlog = logValue(m, "transparency_log", where);
   const ct = logValue(m, "certificate_transparency", where);
   if (name === GITHUB) {
     if (tlog || ct) throw unavailable(`${where}: the github instance has no transparency log and no certificate transparency logs`);
-    return { name, trustedRootFile, transparencyLog: false, certificateTransparency: false };
+    return { name, trustedRootFile, transparencyLog: false, certificateTransparency: false, timestampRequired };
   }
   if (tlog === undefined) throw unavailable(`${where}: instance ${JSON.stringify(name)} states no transparency_log`);
-  return { name, trustedRootFile, transparencyLog: tlog, certificateTransparency: ct ?? false };
+  return { name, trustedRootFile, transparencyLog: tlog, certificateTransparency: ct ?? false, timestampRequired };
 }
 
 const SIGNER_STRINGS: Record<string, keyof Signer | "public_key" | "instance"> = {
@@ -331,9 +349,10 @@ export async function parsePolicyDocument(raw: Uint8Array): Promise<PolicyDocume
     throw unavailable(`the policy file does not parse: ${(e as JsonSyntaxError).message}`);
   }
   if (parsed.duplicate) throw unavailable("an object of the policy file names one member twice");
-  const top = object(parsed.value, "the policy file", ["version", "instances", "rules"]);
+  const top = object(parsed.value, "the policy file", ["version", "instances", "rules", "public_good"]);
   const version = top.get("version");
   if (!(version instanceof JsonNumber) || version.raw !== "1") throw unavailable("the policy file's version is not 1");
+  const publicGoodTimestampRequired = top.has("public_good") ? timestampValue(object(top.get("public_good"), "public_good", ["timestamp"]), "public_good") : false;
   const instances: InstanceDef[] = [];
   const names = new Set<string>();
   if (top.has("instances")) {
@@ -348,7 +367,7 @@ export async function parsePolicyDocument(raw: Uint8Array): Promise<PolicyDocume
   const rawRules = array(top.get("rules"), "rules");
   const rules: Rule[] = [];
   for (let i = 0; i < rawRules.length; i++) rules.push(await parseRule(rawRules[i], `rules[${i}]`, names));
-  return { instances, rules };
+  return { instances, rules, publicGoodTimestampRequired };
 }
 
 // namesPublicGood reports whether a signer of the document names public-good.
@@ -368,6 +387,13 @@ export class PolicyFile {
 
   instance(name: string): Instance | undefined {
     return this.instances.get(name);
+  }
+
+  // requirePublicGoodTimestamp sets the timestamp option of the file's
+  // public-good instance to required.
+  requirePublicGoodTimestamp(): void {
+    const pg = this.instances.get(PUBLIC_GOOD);
+    if (pg) this.instances.set(PUBLIC_GOOD, { ...pg, timestampRequired: true });
   }
 }
 
@@ -392,7 +418,10 @@ export async function newPolicyFile(
       throw unavailable(`the public-good root: ${(e as Error).message}`);
     }
     const { root, stale } = "root" in pg ? pg : { root: pg, stale: undefined };
-    instances.set(PUBLIC_GOOD, { name: PUBLIC_GOOD, root, transparencyLog: true, certificateTransparency: true, stale });
+    instances.set(PUBLIC_GOOD, {
+      name: PUBLIC_GOOD, root, transparencyLog: true, certificateTransparency: true, stale,
+      timestampRequired: doc.publicGoodTimestampRequired,
+    });
   }
   for (const def of doc.instances) {
     let root: TrustedRoot;
@@ -407,7 +436,10 @@ export async function newPolicyFile(
     if (def.certificateTransparency && !root.listsCertificateTransparency) {
       throw unavailable(`instance ${JSON.stringify(def.name)} requires certificate transparency, and its trusted root lists no log`);
     }
-    instances.set(def.name, { name: def.name, root, transparencyLog: def.transparencyLog, certificateTransparency: def.certificateTransparency });
+    instances.set(def.name, {
+      name: def.name, root, transparencyLog: def.transparencyLog, certificateTransparency: def.certificateTransparency,
+      timestampRequired: def.timestampRequired,
+    });
   }
   return new PolicyFile(path, doc, instances);
 }
@@ -474,6 +506,33 @@ export class Policy {
       if (s.class === "user") this.userDefault = stricter(this.userDefault, s.defaultMode);
       for (const f of s.files) this.files.push({ file: f, class: s.class });
     }
+    // Spec: §4.7.11 (Policy sources) — required for public-good in any file
+    // applies to the rules of every file.
+    if (this.files.some((f) => f.file.document.publicGoodTimestampRequired)) {
+      for (const f of this.files) f.file.requirePublicGoodTimestamp();
+    }
+  }
+
+  // signers lists every signer the policy's files name, with the file, in
+  // file, rule, and requirement order, whatever the mode of the rule.
+  signers(): Array<{ path: string; signer: Signer }> {
+    return this.files.flatMap((ref) =>
+      ref.file.document.rules.flatMap((r) => r.requirements.flatMap((req) => req.signers.map((signer) => ({ path: ref.file.path, signer })))),
+    );
+  }
+
+  // ruleModes returns each rule with its mode: its own or the default mode,
+  // raised to the user default mode for a repository-source file.
+  //
+  // Spec: §4.7.11 (Policy sources)
+  ruleModes(): Array<{ file: PolicyFile; rule: Rule; mode: Mode }> {
+    return this.files.flatMap((ref) =>
+      ref.file.document.rules.map((rule) => {
+        let mode: Mode = rule.mode || this.defaultMode || "none";
+        if (ref.class === "repository") mode = stricter(mode, this.userDefault);
+        return { file: ref.file, rule, mode };
+      }),
+    );
   }
 
   // aboveNone reports whether the policy holds a rule or a default above none.

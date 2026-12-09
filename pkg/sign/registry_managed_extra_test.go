@@ -23,19 +23,19 @@ func TestRegistryManagedKey_DerivesPublicFromPrivate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GenerateKey: %v", err)
 	}
-	signer := sign.RegistryManagedKey{PrivateKey: priv}
+	signer := sign.RegistryManagedKey{PrivateKey: sign.PrivateKey(priv)}
 	hash := "sha256:" + hashHex("body")
 	envelope, err := signer.Sign(context.Background(), hash)
 	if err != nil {
 		t.Fatalf("Sign: %v", err)
 	}
 	// Verifier has only the private key; should derive public.
-	verifier := sign.RegistryManagedKey{PrivateKey: priv}
+	verifier := sign.RegistryManagedKey{PrivateKey: sign.PrivateKey(priv)}
 	if err := verifier.Verify(context.Background(), hash, envelope); err != nil {
 		t.Errorf("Verify with derived public: %v", err)
 	}
 	// Force-set the public key from generated pub for explicit form.
-	verifier2 := sign.RegistryManagedKey{PublicKey: pub}
+	verifier2 := sign.RegistryManagedKey{PublicKey: sign.PublicKey(pub)}
 	if err := verifier2.Verify(context.Background(), hash, envelope); err != nil {
 		t.Errorf("Verify with explicit public: %v", err)
 	}
@@ -45,7 +45,7 @@ func TestRegistryManagedKey_DerivesPublicFromPrivate(t *testing.T) {
 func TestRegistryManagedKey_VerifyMalformedEnvelope(t *testing.T) {
 	t.Parallel()
 	_, priv, _ := ed25519.GenerateKey(rand.Reader)
-	v := sign.RegistryManagedKey{PrivateKey: priv}
+	v := sign.RegistryManagedKey{PrivateKey: sign.PrivateKey(priv)}
 	if err := v.Verify(context.Background(), "sha256:"+hashHex("x"), "not json"); !errors.Is(err, sign.ErrSignatureInvalid) {
 		t.Errorf("err = %v", err)
 	}
@@ -55,7 +55,7 @@ func TestRegistryManagedKey_VerifyMalformedEnvelope(t *testing.T) {
 func TestRegistryManagedKey_VerifyBadSignatureBase64(t *testing.T) {
 	t.Parallel()
 	_, priv, _ := ed25519.GenerateKey(rand.Reader)
-	v := sign.RegistryManagedKey{PrivateKey: priv}
+	v := sign.RegistryManagedKey{PrivateKey: sign.PrivateKey(priv)}
 	bad, _ := json.Marshal(map[string]string{"signature": "!!!not base64"})
 	if err := v.Verify(context.Background(), "sha256:"+hashHex("x"), string(bad)); !errors.Is(err, sign.ErrSignatureInvalid) {
 		t.Errorf("err = %v", err)
@@ -66,7 +66,7 @@ func TestRegistryManagedKey_VerifyBadSignatureBase64(t *testing.T) {
 func TestRegistryManagedKey_VerifyBadContentHash(t *testing.T) {
 	t.Parallel()
 	_, priv, _ := ed25519.GenerateKey(rand.Reader)
-	v := sign.RegistryManagedKey{PrivateKey: priv}
+	v := sign.RegistryManagedKey{PrivateKey: sign.PrivateKey(priv)}
 	// Build a well-formed envelope.
 	sig := ed25519.Sign(priv, []byte("ignored"))
 	env, _ := json.Marshal(map[string]string{"signature": base64.StdEncoding.EncodeToString(sig)})
@@ -79,7 +79,7 @@ func TestRegistryManagedKey_VerifyBadContentHash(t *testing.T) {
 func TestRegistryManagedKey_VerifyTamperedSignature(t *testing.T) {
 	t.Parallel()
 	_, priv, _ := ed25519.GenerateKey(rand.Reader)
-	signer := sign.RegistryManagedKey{PrivateKey: priv}
+	signer := sign.RegistryManagedKey{PrivateKey: sign.PrivateKey(priv)}
 	hash := "sha256:" + hashHex("body")
 	env, _ := signer.Sign(context.Background(), hash)
 	// Modify the signature byte string.
@@ -107,11 +107,11 @@ func TestPublicKeyFromBase64_RoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PublicKeyFromBase64: %v", err)
 	}
-	if !decoded.Equal(pub) {
+	if !decoded.Equal(sign.PublicKey(pub)) {
 		t.Fatalf("decoded key != original")
 	}
 	hash := "sha256:" + hashHex("body")
-	env, err := sign.RegistryManagedKey{PrivateKey: priv}.Sign(context.Background(), hash)
+	env, err := sign.RegistryManagedKey{PrivateKey: sign.PrivateKey(priv)}.Sign(context.Background(), hash)
 	if err != nil {
 		t.Fatalf("Sign: %v", err)
 	}
@@ -141,16 +141,16 @@ func hashHex(s string) string {
 }
 
 // genKeys returns n fresh Ed25519 keypairs.
-func genKeys(t *testing.T, n int) ([]ed25519.PublicKey, []ed25519.PrivateKey) {
+func genKeys(t *testing.T, n int) ([]sign.PublicKey, []ed25519.PrivateKey) {
 	t.Helper()
-	pubs := make([]ed25519.PublicKey, n)
+	pubs := make([]sign.PublicKey, n)
 	privs := make([]ed25519.PrivateKey, n)
 	for i := range pubs {
 		pub, priv, err := ed25519.GenerateKey(rand.Reader)
 		if err != nil {
 			t.Fatalf("GenerateKey: %v", err)
 		}
-		pubs[i], privs[i] = pub, priv
+		pubs[i], privs[i] = sign.PublicKey(pub), priv
 	}
 	return pubs, privs
 }
@@ -159,7 +159,7 @@ func genKeys(t *testing.T, n int) ([]ed25519.PublicKey, []ed25519.PrivateKey) {
 // id, or removes it when id is empty.
 func signWithKeyID(t *testing.T, priv ed25519.PrivateKey, hash, id string) string {
 	t.Helper()
-	envelope, err := sign.RegistryManagedKey{PrivateKey: priv}.Sign(context.Background(), hash)
+	envelope, err := sign.RegistryManagedKey{PrivateKey: sign.PrivateKey(priv)}.Sign(context.Background(), hash)
 	if err != nil {
 		t.Fatalf("Sign: %v", err)
 	}
@@ -186,11 +186,11 @@ func TestKeyIDFor_StableShortHex(t *testing.T) {
 	}
 	// sha256(0x00..0x1f)[:8], computed independently from the §4.7.9
 	// definition.
-	if got, want := sign.KeyIDFor(key), "630dcd2966c43366"; got != want {
+	if got, want := sign.PublicKey(key).KeyID(), "630dcd2966c43366"; got != want {
 		t.Errorf("KeyIDFor(0x00..0x1f) = %q, want %q", got, want)
 	}
 	other := make(ed25519.PublicKey, ed25519.PublicKeySize)
-	if sign.KeyIDFor(other) == sign.KeyIDFor(key) {
+	if sign.PublicKey(other).KeyID() == sign.PublicKey(key).KeyID() {
 		t.Error("distinct keys share a key_id")
 	}
 }
@@ -202,9 +202,9 @@ func TestRegistryManagedKey_VerifiesUnderAnyKeyOfTheSet(t *testing.T) {
 	t.Parallel()
 	pubs, privs := genKeys(t, 2)
 	hash := "sha256:" + hashHex("body")
-	current := sign.RegistryManagedKey{PrivateKey: privs[0], Trusted: []ed25519.PublicKey{pubs[1]}}
+	current := sign.RegistryManagedKey{PrivateKey: sign.PrivateKey(privs[0]), Trusted: []sign.PublicKey{pubs[1]}}
 	underCurrent, _ := current.Sign(context.Background(), hash)
-	underRetired := signWithKeyID(t, privs[1], hash, sign.KeyIDFor(pubs[1]))
+	underRetired := signWithKeyID(t, privs[1], hash, sign.PublicKey(pubs[1]).KeyID())
 	for name, env := range map[string]string{"signing key": underCurrent, "trusted key": underRetired} {
 		if err := current.Verify(context.Background(), hash, env); err != nil {
 			t.Errorf("registry verify under %s: %v", name, err)
@@ -232,8 +232,8 @@ func TestRegistryManagedKey_KeyIDNeverRefuses(t *testing.T) {
 	hash := "sha256:" + hashHex("body")
 	verifier := sign.RegistryManagedKey{Trusted: pubs[:2]}
 	cases := map[string]string{
-		"id outside the set":   signWithKeyID(t, privs[1], hash, sign.KeyIDFor(pubs[2])),
-		"id of another member": signWithKeyID(t, privs[1], hash, sign.KeyIDFor(pubs[0])),
+		"id outside the set":   signWithKeyID(t, privs[1], hash, sign.PublicKey(pubs[2]).KeyID()),
+		"id of another member": signWithKeyID(t, privs[1], hash, sign.PublicKey(pubs[0]).KeyID()),
 		"no id":                signWithKeyID(t, privs[1], hash, ""),
 	}
 	for name, env := range cases {
@@ -242,7 +242,7 @@ func TestRegistryManagedKey_KeyIDNeverRefuses(t *testing.T) {
 			t.Errorf("%s: VerifiedKeyID: %v", name, err)
 			continue
 		}
-		if want := sign.KeyIDFor(pubs[1]); got != want {
+		if want := sign.PublicKey(pubs[1]).KeyID(); got != want {
 			t.Errorf("%s: VerifiedKeyID = %q, want the verifying key's %q", name, got, want)
 		}
 	}
@@ -254,7 +254,7 @@ func TestRegistryManagedKey_SignEmbedsSigningKeyID(t *testing.T) {
 	t.Parallel()
 	pubs, privs := genKeys(t, 2)
 	hash := "sha256:" + hashHex("body")
-	k := sign.RegistryManagedKey{PrivateKey: privs[0], PublicKey: pubs[1]}
+	k := sign.RegistryManagedKey{PrivateKey: sign.PrivateKey(privs[0]), PublicKey: sign.PublicKey(pubs[1])}
 	envelope, err := k.Sign(context.Background(), hash)
 	if err != nil {
 		t.Fatalf("Sign: %v", err)
@@ -263,10 +263,10 @@ func TestRegistryManagedKey_SignEmbedsSigningKeyID(t *testing.T) {
 	if err := json.Unmarshal([]byte(envelope), &env); err != nil {
 		t.Fatalf("parse envelope: %v", err)
 	}
-	if want := sign.KeyIDFor(pubs[0]); env["key_id"] != want || k.CurrentKeyID() != want {
+	if want := sign.PublicKey(pubs[0]).KeyID(); env["key_id"] != want || k.CurrentKeyID() != want {
 		t.Errorf("key_id = %q, CurrentKeyID = %q; want %q", env["key_id"], k.CurrentKeyID(), want)
 	}
-	if got := (sign.RegistryManagedKey{PrivateKey: privs[0]}).CurrentKeyID(); got != sign.KeyIDFor(pubs[0]) {
+	if got := (sign.RegistryManagedKey{PrivateKey: sign.PrivateKey(privs[0])}).CurrentKeyID(); got != sign.PublicKey(pubs[0]).KeyID() {
 		t.Errorf("CurrentKeyID with PrivateKey alone = %q", got)
 	}
 	if got := (sign.RegistryManagedKey{Trusted: pubs}).CurrentKeyID(); got != "" {
@@ -280,17 +280,17 @@ func TestRegistryManagedKey_SignEmbedsSigningKeyID(t *testing.T) {
 func TestRegistryManagedKey_VerifyKeyIDs(t *testing.T) {
 	t.Parallel()
 	pubs, privs := genKeys(t, 3)
-	registry := sign.RegistryManagedKey{PrivateKey: privs[0], PublicKey: pubs[0], Trusted: []ed25519.PublicKey{pubs[1], pubs[0], pubs[2], pubs[1]}}
-	want := []string{sign.KeyIDFor(pubs[1]), sign.KeyIDFor(pubs[2])}
+	registry := sign.RegistryManagedKey{PrivateKey: sign.PrivateKey(privs[0]), PublicKey: sign.PublicKey(pubs[0]), Trusted: []sign.PublicKey{pubs[1], pubs[0], pubs[2], pubs[1]}}
+	want := []string{sign.PublicKey(pubs[1]).KeyID(), sign.PublicKey(pubs[2]).KeyID()}
 	if got := registry.VerifyKeyIDs(); !reflect.DeepEqual(got, want) {
 		t.Errorf("registry VerifyKeyIDs = %v, want %v", got, want)
 	}
 	consumer := sign.RegistryManagedKey{Trusted: pubs}
-	wantAll := []string{sign.KeyIDFor(pubs[0]), sign.KeyIDFor(pubs[1]), sign.KeyIDFor(pubs[2])}
+	wantAll := []string{sign.PublicKey(pubs[0]).KeyID(), sign.PublicKey(pubs[1]).KeyID(), sign.PublicKey(pubs[2]).KeyID()}
 	if got := consumer.VerifyKeyIDs(); !reflect.DeepEqual(got, wantAll) {
 		t.Errorf("consumer VerifyKeyIDs = %v, want %v", got, wantAll)
 	}
-	if got := (sign.RegistryManagedKey{PrivateKey: privs[0]}).VerifyKeyIDs(); len(got) != 0 {
+	if got := (sign.RegistryManagedKey{PrivateKey: sign.PrivateKey(privs[0])}).VerifyKeyIDs(); len(got) != 0 {
 		t.Errorf("signing-key-only VerifyKeyIDs = %v, want none", got)
 	}
 }
@@ -302,12 +302,12 @@ func TestRegistryManagedKey_DuplicatedKey(t *testing.T) {
 	t.Parallel()
 	pubs, privs := genKeys(t, 2)
 	hash := "sha256:" + hashHex("body")
-	k := sign.RegistryManagedKey{PublicKey: pubs[0], Trusted: []ed25519.PublicKey{pubs[0]}}
-	good := signWithKeyID(t, privs[0], hash, sign.KeyIDFor(pubs[0]))
-	if got, err := k.VerifiedKeyID(context.Background(), hash, good); err != nil || got != sign.KeyIDFor(pubs[0]) {
-		t.Errorf("VerifiedKeyID = %q, %v; want %q", got, err, sign.KeyIDFor(pubs[0]))
+	k := sign.RegistryManagedKey{PublicKey: sign.PublicKey(pubs[0]), Trusted: []sign.PublicKey{pubs[0]}}
+	good := signWithKeyID(t, privs[0], hash, sign.PublicKey(pubs[0]).KeyID())
+	if got, err := k.VerifiedKeyID(context.Background(), hash, good); err != nil || got != sign.PublicKey(pubs[0]).KeyID() {
+		t.Errorf("VerifiedKeyID = %q, %v; want %q", got, err, sign.PublicKey(pubs[0]).KeyID())
 	}
-	third := signWithKeyID(t, privs[1], hash, sign.KeyIDFor(pubs[0]))
+	third := signWithKeyID(t, privs[1], hash, sign.PublicKey(pubs[0]).KeyID())
 	if err := k.Verify(context.Background(), hash, third); !errors.Is(err, sign.ErrSignatureInvalid) {
 		t.Errorf("third-key envelope = %v, want ErrSignatureInvalid", err)
 	}
@@ -320,7 +320,7 @@ func signedEnvelopeParts(t *testing.T) (sign.RegistryManagedKey, string, string,
 	t.Helper()
 	_, privs := genKeys(t, 1)
 	hash := "sha256:" + hashHex("body")
-	envelope, err := sign.RegistryManagedKey{PrivateKey: privs[0]}.Sign(context.Background(), hash)
+	envelope, err := sign.RegistryManagedKey{PrivateKey: sign.PrivateKey(privs[0])}.Sign(context.Background(), hash)
 	if err != nil {
 		t.Fatalf("Sign: %v", err)
 	}
@@ -328,7 +328,7 @@ func signedEnvelopeParts(t *testing.T) (sign.RegistryManagedKey, string, string,
 	if err := json.Unmarshal([]byte(envelope), &env); err != nil {
 		t.Fatalf("parse envelope: %v", err)
 	}
-	return sign.RegistryManagedKey{PrivateKey: privs[0]}, hash, env["signature"], env["key_id"]
+	return sign.RegistryManagedKey{PrivateKey: sign.PrivateKey(privs[0])}, hash, env["signature"], env["key_id"]
 }
 
 // Spec: §4.7.9 — a verifier reads signature and key_id by exact name, treats a
@@ -406,7 +406,7 @@ func TestRegistryManagedKey_VerifyRefusesNonCanonicalSignature(t *testing.T) {
 func signURLSensitive(t *testing.T) (sign.RegistryManagedKey, string, string, string) {
 	t.Helper()
 	_, privs := genKeys(t, 1)
-	key := sign.RegistryManagedKey{PrivateKey: privs[0]}
+	key := sign.RegistryManagedKey{PrivateKey: sign.PrivateKey(privs[0])}
 	for i := 0; i < 1000; i++ {
 		hash := "sha256:" + fmt.Sprintf("%064x", i)
 		envelope, err := key.Sign(context.Background(), hash)

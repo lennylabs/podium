@@ -45,7 +45,7 @@ func TestLoadOrGenerateAuditSigner_RoundTrip(t *testing.T) {
 		t.Errorf("second call resolved %q, want %q", got2, path)
 	}
 	if !signer1.PublicKey.Equal(signer2.PublicKey) {
-		t.Errorf("anchor key changed across reloads: %s vs %s", sign.KeyIDFor(signer1.PublicKey), sign.KeyIDFor(signer2.PublicKey))
+		t.Errorf("anchor key changed across reloads: %s vs %s", sign.PublicKey(signer1.PublicKey).KeyID(), sign.PublicKey(signer2.PublicKey).KeyID())
 	}
 }
 
@@ -94,6 +94,40 @@ func TestReadOrCreateKeyFile_LoadsExistingKey(t *testing.T) {
 	}
 }
 
+// Spec: §8.6, §13.12 (Signing) — the registry key and the anchor key a
+// registry generates for an absent file are ML-DSA-87 keys, which sign under
+// their purpose's context, and an existing Ed25519 key file keeps its
+// algorithm.
+func TestGeneratedKeys_AreMLDSA87(t *testing.T) {
+	dir := t.TempDir()
+	registry, err := loadRegistrySigner(filepath.Join(dir, "registry-signing.key"), true)
+	if err != nil {
+		t.Fatalf("loadRegistrySigner(generate) = %v", err)
+	}
+	if registry.SigningAlgorithm() != sign.AlgorithmMLDSA87 || registry.Context != sign.ContextArtifact {
+		t.Errorf("generated registry key = %s under %q, want ML-DSA-87 under %q", registry.SigningAlgorithm(), registry.Context, sign.ContextArtifact)
+	}
+	anchor, _, err := loadOrGenerateAuditSigner(filepath.Join(dir, "audit.key"))
+	if err != nil {
+		t.Fatalf("loadOrGenerateAuditSigner = %v", err)
+	}
+	if anchor.SigningAlgorithm() != sign.AlgorithmMLDSA87 || anchor.Context != sign.ContextAuditAnchor {
+		t.Errorf("generated anchor key = %s under %q, want ML-DSA-87 under %q", anchor.SigningAlgorithm(), anchor.Context, sign.ContextAuditAnchor)
+	}
+	ed, err := sign.GenerateKey(sign.AlgorithmEd25519)
+	if err != nil {
+		t.Fatal(err)
+	}
+	existing := filepath.Join(dir, "existing.key")
+	if err := sign.WriteKeyFile(existing, sign.KeyFile{Private: ed, Public: ed.Public()}); err != nil {
+		t.Fatal(err)
+	}
+	kf, err := readOrCreateKeyFile(existing)
+	if err != nil || !kf.Private.Equal(ed) {
+		t.Errorf("readOrCreateKeyFile(existing Ed25519) = %v, %s key; want the Ed25519 key unchanged", err, kf.Private.Algorithm())
+	}
+}
+
 // Spec: §8.6, §13.12 — readOrCreateKeyFile generates only for an absent file.
 // A malformed file and a public-only file are refused and left unchanged, so a
 // damaged key is never silently replaced by a fresh one.
@@ -125,7 +159,7 @@ func TestLoadOrGenerateAuditSigner_IgnoresVerifyLines(t *testing.T) {
 	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
 	extra, _, _ := ed25519.GenerateKey(rand.Reader)
 	path := filepath.Join(t.TempDir(), "audit.key")
-	if err := sign.WriteKeyFile(path, sign.KeyFile{Private: priv, Public: pub, Verify: []ed25519.PublicKey{extra}}); err != nil {
+	if err := sign.WriteKeyFile(path, sign.KeyFile{Private: sign.PrivateKey(priv), Public: sign.PublicKey(pub), Verify: []sign.PublicKey{sign.PublicKey(extra)}}); err != nil {
 		t.Fatal(err)
 	}
 	rk, got, err := loadOrGenerateAuditSigner(path)
@@ -135,7 +169,7 @@ func TestLoadOrGenerateAuditSigner_IgnoresVerifyLines(t *testing.T) {
 	if got != path {
 		t.Errorf("resolved %q, want %q", got, path)
 	}
-	if len(rk.Trusted) != 0 || !rk.PublicKey.Equal(pub) {
+	if len(rk.Trusted) != 0 || !rk.PublicKey.Equal(sign.PublicKey(pub)) {
 		t.Errorf("audit signer = %+v; want the file's keypair and no trusted keys", rk)
 	}
 }
@@ -172,7 +206,7 @@ func TestLoadRegistrySigner_ReadsVerifyLines(t *testing.T) {
 	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
 	retiredPub, retiredPriv, _ := ed25519.GenerateKey(rand.Reader)
 	path := filepath.Join(t.TempDir(), "registry-signing.key")
-	if err := sign.WriteKeyFile(path, sign.KeyFile{Private: priv, Public: pub, Verify: []ed25519.PublicKey{retiredPub}}); err != nil {
+	if err := sign.WriteKeyFile(path, sign.KeyFile{Private: sign.PrivateKey(priv), Public: sign.PublicKey(pub), Verify: []sign.PublicKey{sign.PublicKey(retiredPub)}}); err != nil {
 		t.Fatal(err)
 	}
 	provider, err := loadRegistrySigner(path, true)
@@ -180,7 +214,7 @@ func TestLoadRegistrySigner_ReadsVerifyLines(t *testing.T) {
 		t.Fatalf("loadRegistrySigner: %v", err)
 	}
 	hash := "sha256:" + strings.Repeat("ab", 32)
-	envelope, err := (sign.RegistryManagedKey{PrivateKey: retiredPriv}).Sign(context.Background(), hash)
+	envelope, err := (sign.RegistryManagedKey{PrivateKey: sign.PrivateKey(retiredPriv)}).Sign(context.Background(), hash)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,10 +232,10 @@ func writeAnchorKeyFile(t *testing.T, dir, name string) (string, sign.RegistryMa
 		t.Fatalf("GenerateKey: %v", err)
 	}
 	path := filepath.Join(dir, name)
-	if err := sign.WriteKeyFile(path, sign.KeyFile{Private: priv, Public: pub}); err != nil {
+	if err := sign.WriteKeyFile(path, sign.KeyFile{Private: sign.PrivateKey(priv), Public: sign.PublicKey(pub)}); err != nil {
 		t.Fatalf("WriteKeyFile: %v", err)
 	}
-	return path, sign.RegistryManagedKey{PrivateKey: priv, PublicKey: pub}
+	return path, sign.RegistryManagedKey{PrivateKey: sign.PrivateKey(priv), PublicKey: sign.PublicKey(pub)}
 }
 
 // Spec: §8.6, §13.12 — loadAnchorSigner reads nothing with the interval at 0,
@@ -233,7 +267,7 @@ func TestLoadAnchorSigner(t *testing.T) {
 	}
 	pub, _, _ := ed25519.GenerateKey(rand.Reader)
 	publicOnly := filepath.Join(dir, "public-only.key")
-	if err := sign.WriteKeyFile(publicOnly, sign.KeyFile{Public: pub}); err != nil {
+	if err := sign.WriteKeyFile(publicOnly, sign.KeyFile{Public: sign.PublicKey(pub)}); err != nil {
 		t.Fatal(err)
 	}
 	sharedPath, sharedKey := writeAnchorKeyFile(t, dir, "shared.key")
@@ -328,11 +362,11 @@ func TestRefuseSharedAnchorKey(t *testing.T) {
 		{name: "registry public key", registry: anchor, wantRole: "as its signing key"},
 		{name: "second verify key", registry: sign.RegistryManagedKey{
 			PrivateKey: registry.PrivateKey, PublicKey: registry.PublicKey,
-			Trusted: []ed25519.PublicKey{other.PublicKey, anchor.PublicKey},
+			Trusted: []sign.PublicKey{other.PublicKey, anchor.PublicKey},
 		}, wantRole: "as its verify: key"},
 		{name: "distinct key", registry: sign.RegistryManagedKey{
 			PrivateKey: registry.PrivateKey, PublicKey: registry.PublicKey,
-			Trusted: []ed25519.PublicKey{other.PublicKey},
+			Trusted: []sign.PublicKey{other.PublicKey},
 		}},
 	}
 	for _, tc := range cases {
@@ -347,7 +381,7 @@ func TestRefuseSharedAnchorKey(t *testing.T) {
 			t.Fatalf("%s: refuseSharedAnchorKey = nil, want a refusal", tc.name)
 		}
 		msg := err.Error()
-		for _, want := range []string{"config.audit_anchor_key_shared", tc.wantRole, sign.KeyIDFor(anchor.PublicKey), anchorPath, registryPath} {
+		for _, want := range []string{"config.audit_anchor_key_shared", tc.wantRole, sign.PublicKey(anchor.PublicKey).KeyID(), anchorPath, registryPath} {
 			if !strings.Contains(msg, want) {
 				t.Errorf("%s: %q does not contain %q", tc.name, msg, want)
 			}

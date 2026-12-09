@@ -2,8 +2,6 @@ package audit
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -22,6 +20,10 @@ type FileSink struct {
 	mu       sync.Mutex
 	path     string
 	lastHash string
+	// lastVersion is the recordVersion of the record lastHash names, or 0
+	// when the file holds none. A writer that chains from a v2 record raises
+	// its record to v2 (§8.6).
+	lastVersion int
 }
 
 // NewFileSink opens (or creates) path and returns a hash-chained
@@ -42,27 +44,28 @@ func NewFileSink(path string) (*FileSink, error) {
 		return nil, err
 	}
 	sink := &FileSink{path: path}
-	last, err := lastChainHash(path)
+	last, version, err := lastChainHash(path)
 	if err != nil {
 		return nil, err
 	}
-	sink.lastHash = last
+	sink.lastHash, sink.lastVersion = last, version
 	return sink, nil
 }
 
 // lastChainHash reads the existing log file (if any) and returns
-// the last event's Hash. Missing file returns "" so the next
-// Append seeds a fresh chain. Empty / corrupt last lines fall
-// back to the most-recent parseable line.
-func lastChainHash(path string) (string, error) {
+// the last event's Hash and the version it hashes under. Missing file
+// returns "" and 0 so the next Append seeds a fresh chain. Empty / corrupt
+// last lines fall back to the most-recent parseable line.
+func lastChainHash(path string) (string, int, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return "", nil
+			return "", 0, nil
 		}
-		return "", err
+		return "", 0, err
 	}
 	var last string
+	var version int
 	for _, line := range splitLines(data) {
 		if len(line) == 0 {
 			continue
@@ -71,9 +74,9 @@ func lastChainHash(path string) (string, error) {
 		if err := json.Unmarshal(line, &je); err != nil {
 			continue
 		}
-		last = je.Hash
+		last, version = je.Hash, recordVersion(je.SchemaVersion)
 	}
-	return last, nil
+	return last, version, nil
 }
 
 // Append writes the next event in the chain.
@@ -99,6 +102,13 @@ func (f *FileSink) appendChained(e Event) (Event, []byte, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
+	// Spec: §8.6 (Audit schema version) — a writer appending to the file
+	// raises its record to the version of the record it chains from. Only
+	// a v2 head raises, so an event that carries no schema_version keeps
+	// hashing as it did before the member existed.
+	if f.lastVersion >= SchemaVersion2 && e.SchemaVersion < f.lastVersion {
+		e.SchemaVersion = f.lastVersion
+	}
 	e = chainEvent(e, f.lastHash)
 	line, err := encodeLine(e)
 	// jsonEvent holds only strings, ints, bools, and string slices and maps,
@@ -117,16 +127,15 @@ func (f *FileSink) appendChained(e Event) (Event, []byte, error) {
 	if _, err := file.Write(append(line[:len(line):len(line)], '\n')); err != nil {
 		return Event{}, nil, err
 	}
-	f.lastHash = e.Hash
+	f.lastHash, f.lastVersion = e.Hash, recordVersion(e.SchemaVersion)
 	return e, line, nil
 }
 
-// chainEvent sets e's PrevHash to prev and its Hash to
-// sha256(body || prev_hash) (§8.6).
+// chainEvent sets e's PrevHash to prev and its Hash to H(body || prev_hash)
+// under e's version (§8.6).
 func chainEvent(e Event, prev string) Event {
 	e.PrevHash = prev
-	hash := sha256.Sum256(append(e.canonicalBody(), []byte(prev)...))
-	e.Hash = hex.EncodeToString(hash[:])
+	e.Hash = eventHash(e, prev)
 	return e
 }
 
@@ -136,54 +145,44 @@ func encodeLine(e Event) ([]byte, error) {
 	return json.Marshal(eventForJSON(e))
 }
 
-// Verify re-reads the audit log and validates the hash chain. Returns
-// ErrChainBroken on any mismatch.
+// Verify re-reads the audit log and validates the hash chain. It returns
+// ErrChainBroken on a broken link and nil when the file's only findings are
+// version regressions, which Check reports.
+//
+// Spec: §8.6
+func (f *FileSink) Verify(ctx context.Context) error {
+	_, err := f.Check(ctx)
+	return err
+}
+
+// Check re-reads the audit log, validates every record under the rules of
+// checkChain, and returns the report of version regressions together with
+// the first broken link as an ErrChainBroken error.
 //
 // §9 scopes the local sink's concurrency guarantee to PIPE_BUF-bounded
 // atomic appends: several MCP server processes can append to one
 // ~/.podium/audit.log concurrently (§14.13). Each process chains off its
 // own in-process lastHash, so the file is a forest of per-writer chains
-// rather than one linear chain. Verifying it as a single linear chain
-// reported a spurious ErrChainBroken the moment two writers interleaved.
-// Verification therefore checks, per §8.6, that every event's
-// own hash satisfies event_hash = sha256(body || prev_hash), and that a
-// non-empty PrevHash references the Hash of some earlier event in the log.
-// A single-writer log is the degenerate one-chain case and still verifies.
-// Tampering with an event body breaks its self-hash, and deleting an
-// interior event leaves a later event's PrevHash dangling; both surface as
-// ErrChainBroken.
-func (f *FileSink) Verify(_ context.Context) error {
+// rather than one linear chain. Verification therefore checks, per §8.6,
+// that every event's own hash satisfies event_hash = H(body || prev_hash),
+// and that a non-empty PrevHash references the Hash of some earlier event in
+// the log. A single-writer log is the degenerate one-chain case and still
+// verifies. Tampering with an event body breaks its self-hash, and deleting
+// an interior event leaves a later event's PrevHash dangling; both surface
+// as ErrChainBroken.
+//
+// Spec: §8.6
+func (f *FileSink) Check(_ context.Context) (Report, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	data, err := os.ReadFile(f.path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil
+			return Report{}, nil
 		}
-		return err
+		return Report{}, err
 	}
-	seen := map[string]bool{}
-	idx := 0
-	for _, line := range splitLines(data) {
-		if len(line) == 0 {
-			continue
-		}
-		var je jsonEvent
-		if err := json.Unmarshal(line, &je); err != nil {
-			return errChainAt(ErrChainBroken, idx, "unparseable event")
-		}
-		e := eventFromJSON(je)
-		want := sha256.Sum256(append(e.canonicalBody(), []byte(e.PrevHash)...))
-		if hex.EncodeToString(want[:]) != e.Hash {
-			return errChainAt(ErrChainBroken, idx, "Hash mismatch")
-		}
-		if e.PrevHash != "" && !seen[e.PrevHash] {
-			return errChainAt(ErrChainBroken, idx, "PrevHash references no earlier event")
-		}
-		seen[e.Hash] = true
-		idx++
-	}
-	return nil
+	return checkChain(data)
 }
 
 // Path returns the file the sink writes to. Used by tests + operator

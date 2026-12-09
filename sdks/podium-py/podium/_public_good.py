@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Callable
 
 from . import _attest_bundle as bundles
+from . import _crypto_profile
 from ._attest_failure import CODE_ATTESTATION_ROOT_STALE, fail, policy_unavailable
 
 # The release dates of the sigstore versions the extra admits, which date the
@@ -95,7 +96,9 @@ def root_age(raw: bytes, now: float) -> float | None:
     return None
 
 
-def loader(max_age: float, clock: Callable[[], float] = time.time) -> Callable[[], bundles.Root]:
+def loader(
+    max_age: float, clock: Callable[[], float] = time.time, crypto: _crypto_profile.Settings | None = None
+) -> Callable[[], bundles.Root]:
     """Return the loader of the public-good root under a maximum age in seconds.
 
     A refresh that TUF verifies serves its root and records it. When the
@@ -103,10 +106,14 @@ def loader(max_age: float, clock: Callable[[], float] = time.time) -> Callable[[
     ``max_age`` (zero removes the limit); an older copy, or one of unknown
     age, fails the check with ``materialize.attestation_root_stale``. A root
     that cannot be obtained at all raises
-    ``config.attestation_policy_unavailable``.
+    ``config.attestation_policy_unavailable``. Under the cnsa2 profile
+    without a ``sigstore`` entry the refresh, whose TUF repository is an
+    https URL, is refused before it is sent, so the cached copy serves under
+    the same maximum age as after a failed refresh.
 
     Spec: §4.7.11 (Maximum age), §7.6.3
     """
+    refuse_refresh = (crypto or _crypto_profile.Settings()).strict(_crypto_profile.SIGSTORE)
 
     def load() -> bundles.Root:
         try:
@@ -114,6 +121,8 @@ def loader(max_age: float, clock: Callable[[], float] = time.time) -> Callable[[
         except ImportError as exc:
             raise policy_unavailable(str(exc)) from exc
         try:
+            if refuse_refresh:
+                raise _crypto_profile.use_violation(_crypto_profile.SIGSTORE, "the cnsa2 profile refuses the TLS connection of the trusted root refresh")
             raw = ClientTrustConfig.production().trusted_root._inner.to_json().encode("utf-8")
         except Exception:  # noqa: BLE001 - a failed refresh falls back to the cached copy
             try:

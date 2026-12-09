@@ -289,6 +289,18 @@ audit:
     name: ""
     keys: []
 
+# The cryptography profile (PODIUM_CRYPTO_PROFILE and PODIUM_CRYPTO_EXCEPTIONS).
+# profile is default or cnsa2; exceptions is a comma-separated list of
+# surfaces, each bare or followed by :cnsa1, such as
+# "identity,objectstore,postgres". The chart renders each variable on the
+# registry pods and the migrate Job only when its value is non-empty, because
+# the registry refuses an empty PODIUM_CRYPTO_PROFILE. The chart refuses no
+# value on behalf of the profile: the registry checks both at startup. The
+# bundled Postgres connects with sslmode=disable, so it needs no exception.
+crypto:
+  profile: ""
+  exceptions: ""
+
 # Persistent volume for filesystem object store (config.objectStore.type: filesystem).
 # Volume backing a filesystem object store. Every replica mounts the same
 # claim, and ReadWriteOnce binds it to one node, so a multi-node cluster needs
@@ -312,7 +324,9 @@ objects:
 # operator-supplied Secret rather than letting each pod generate its own on a
 # read-only root filesystem. The Secret holds the key file
 # `podium admin signing-key generate --key-file <path>` writes, with its
-# private: and public: lines, under the key named below. The file may also
+# private: and public: lines, under the key named below. generate writes an
+# ML-DSA-87 key unless --algorithm ed25519 is given; an image of 0.8.x or
+# earlier refuses an ML-DSA-87 key file. The file may also
 # carry verify: lines, each a public key the registry trusts for verification
 # only, which `podium admin signing-key rotate` writes for a key rotation. A
 # render with no secretName fails unless mode is none.
@@ -376,8 +390,9 @@ migration:
   # leave unsigned rows unsigned. signing.mode none requires false, because the
   # command signs no row with signing off.
   includeUnsigned: true
-  # The sha256: value on the `dry-run: plan digest` line that ends the
-  # reviewed dry run's log. run requires it and passes it as --plan-digest,
+  # The sha384: value on the `dry-run: plan digest` line that ends the
+  # reviewed dry run's log. A sha256: value is the form an earlier release's
+  # dry run prints, and a run render refuses it. run requires it and passes it as --plan-digest,
   # and the command refuses, writing nothing and exiting with status 3, when
   # its own plan has a different digest.
   planDigest: ""

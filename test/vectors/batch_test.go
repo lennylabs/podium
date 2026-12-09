@@ -2,6 +2,7 @@ package vectors_test
 
 import (
 	"fmt"
+	"strconv"
 	"testing"
 
 	"github.com/lennylabs/podium/pkg/version"
@@ -38,6 +39,9 @@ type entrySpec struct {
 	// unsupported is the served record version of an entry refused with
 	// codeRecordVersion rather than codeMismatch.
 	unsupported int
+	// version2 marks an entry refused as a version 2 record, with
+	// codeRequestMismatch.
+	version2 bool
 }
 
 // batchCase is one batch body. raw, when set, replaces the encoded body.
@@ -50,8 +54,7 @@ type batchCase struct {
 
 // ref is one batch reference: its path, the content hash the entry frames for
 // it, and its encoded object. dig is the content digest a version 3 entry
-// serves and frames for it; okEntry adds it to the object of a version 3
-// entry's reference, and a version 2 entry ignores it.
+// serves and frames for it; okEntry adds it to the reference's object.
 type ref struct {
 	path, hash string
 	obj        object
@@ -77,23 +80,17 @@ func linkRef(path, hash string) ref {
 }
 
 // okEntry returns an entry whose record frames each reference's content hash
-// and, for a version 3 record, each reference's content digest, which the
-// reference object then serves.
+// and content digest, which the reference object then serves.
 func okEntry(rec version.DeliveryRecord, refs ...ref) entrySpec {
 	rec.Resources = map[string]string{}
-	v3 := rec.RecordVersion == version.DeliveryRecordV3
-	if v3 {
-		rec.ResourceDigests = map[string]string{}
-	}
+	rec.ResourceDigests = map[string]string{}
 	objs := make([]object, len(refs))
 	for i, r := range refs {
 		rec.Resources[r.path] = r.hash
+		rec.ResourceDigests[r.path] = r.dig
 		objs[i] = r.obj
-		if v3 {
-			rec.ResourceDigests[r.path] = r.dig
-			if r.dig != "" {
-				objs[i] = r.obj.set("content_digest", str(r.dig))
-			}
+		if r.dig != "" {
+			objs[i] = r.obj.set("content_digest", str(r.dig))
 		}
 	}
 	return entrySpec{rec: rec, refs: objs}
@@ -104,9 +101,7 @@ func okEntry(rec version.DeliveryRecord, refs ...ref) entrySpec {
 func (e entrySpec) object(t testing.TB) object {
 	r := e.rec
 	o := object{}.set("id", str(r.ID)).set("status", str("ok"))
-	if r.RecordVersion == version.DeliveryRecordV3 {
-		o = o.set("delivery_record", "3")
-	}
+	o = o.set("delivery_record", strconv.Itoa(r.RecordVersion))
 	if r.Layer != "" {
 		o = o.set("layer", str(r.Layer))
 	}
@@ -127,7 +122,7 @@ func (e entrySpec) object(t testing.TB) object {
 		o = o.set("resources", array(refs...))
 	}
 	hash := version.DeliveryHash(r)
-	o = o.set("delivery_hash", str(hash)).set("delivery_signature", str(signHash(t, hash))).
+	o = o.set("delivery_hash", str(hash)).set("delivery_signature", str(signDelivery(t, r.RecordVersion, hash))).
 		set("artifact_revision", str(r.ArtifactRevision))
 	if e.edit != nil {
 		o = e.edit(o)
@@ -201,6 +196,6 @@ func (e entrySpec) verify(t *testing.T, where string, got version.BatchEntry) en
 		return entryVector{Outcome: outcomeOK, ServedHash: got.Served.Hash,
 			RecordVersion: recordVersionOf(got.Served.Record), Layer: got.Served.Record.Layer}
 	}
-	outcome, served := refusalOutcome(t, where, err, e.unsupported)
+	outcome, served := refusalOutcome(t, where, err, e.unsupported, e.version2)
 	return entryVector{Outcome: outcome, Served: served}
 }

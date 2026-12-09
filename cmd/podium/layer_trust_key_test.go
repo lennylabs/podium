@@ -70,9 +70,9 @@ func TestLayerCmd_TrustPublicKeyErrors(t *testing.T) {
 	base, st := trustCLIServer(t)
 	dir := t.TempDir()
 	key, _ := writeKeyFile(t, dir, "a.pub")
-	p384 := filepath.Join(dir, "p384.pub")
-	pub384 := sh.PublicKeyPEM(t, mustP384(t))
-	if err := os.WriteFile(p384, []byte(pub384), 0o600); err != nil {
+	p521 := filepath.Join(dir, "p521.pub")
+	pub521 := sh.PublicKeyPEM(t, mustP521(t))
+	if err := os.WriteFile(p521, []byte(pub521), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	reqFile := filepath.Join(dir, "req.json")
@@ -87,7 +87,7 @@ func TestLayerCmd_TrustPublicKeyErrors(t *testing.T) {
 		{[]string{"--trust-public-key", key, "--trust-instance", "github"}, 2},
 		{[]string{"--trust-public-key", key, "--trust-requirements-file", reqFile}, 2},
 		{[]string{"--trust-public-key", filepath.Join(dir, "absent.pub")}, 1},
-		{[]string{"--trust-public-key", p384}, 1},
+		{[]string{"--trust-public-key", p521}, 1},
 	} {
 		if rc := layerRegister(append(append([]string{}, reg...), tc.args...)); rc != tc.want {
 			t.Errorf("register %v: rc = %d, want %d", tc.args, rc, tc.want)
@@ -111,11 +111,11 @@ func TestWriteAttestationNotes_SignedTimeAhead(t *testing.T) {
 	}
 }
 
-// mustP384 returns the public key of a fresh P-384 key, which no key-based
+// mustP521 returns the public key of a fresh P-521 key, which no key-based
 // signer takes.
-func mustP384(t *testing.T) any {
+func mustP521(t *testing.T) any {
 	t.Helper()
-	k, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	k, err := ecdsa.GenerateKey(elliptic.P521(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}

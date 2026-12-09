@@ -112,7 +112,7 @@ A `freeze_windows:` list under `registry:` in `registry.yaml` rejects ingest wit
 
 ### Signing
 
-The registry signs every artifact at ingest with its registry-managed Ed25519 key by default, and every replica signs under the one key the chart mounts from one Secret, as [Deploy the registry](#2-deploy-the-registry) shows. [Delivery signing keys](../../signing-and-attestation/registry/delivery-keys) covers rotation across replicas and recovery.
+The registry signs every artifact at ingest with its registry-managed key, Ed25519 or ML-DSA-87, by default, and every replica signs under the one key the chart mounts from one Secret, as [Deploy the registry](#2-deploy-the-registry) shows. [Delivery signing keys](../../signing-and-attestation/registry/delivery-keys) covers rotation across replicas and recovery.
 
 ### SCIM 2.0
 
@@ -124,7 +124,7 @@ The registry keeps outbound webhook receivers, their pending deliveries, and the
 
 ### GDPR erasure
 
-`podium admin erase --salt <tenant-salt> <user-id>` performs the erasure. It unregisters the user's user-defined layers and redacts the user's identity in the audit records of the tenant the request acts in, behind a `redacted-<sha256(user_id+salt)>` tombstone. It returns the purged layer ids plus the count of redacted audit events.
+`podium admin erase --salt <tenant-salt> <user-id>` performs the erasure. It unregisters the user's user-defined layers and redacts the user's identity in the audit records of the tenant the request acts in, behind a `redacted-<sha384(user_id+salt)>` tombstone. It returns the purged layer ids plus the count of redacted audit events.
 
 The same erasure replaces the user's identity in the change events the registry keeps in the store for the tenant and removes their groups, matching the user ID and the identities the audit records pair with it. Every replica then serves the replaced value, because the events live in the store.
 
@@ -196,7 +196,7 @@ KEY_DIR="$(mktemp -d)"
 podium admin signing-key generate --key-file "$KEY_DIR/registry-signing.key"
 ```
 
-`podium admin signing-key generate` writes only the file `--key-file` names, with mode `0600`, and refuses to replace an existing file. Its first line is the registry's verification key set. Copy the key file into the deployment's backup, and delete `$KEY_DIR` after the Secret below is created. [Delivery signing keys](../../signing-and-attestation/registry/delivery-keys) covers why the key is shared, rotation across replicas, and recovery from a lost key.
+`podium admin signing-key generate` writes only the file `--key-file` names, with mode `0600`, and refuses to replace an existing file. Its first line is the registry's verification key set. The key is an ML-DSA-87 key, so the registry serves delivery record version 4, which consumers before 0.9.0 refuse. Add `--algorithm ed25519` when a consumer runs an earlier release, when an SDK consumer runs on Node 22 or on `cryptography` earlier than 48, or when the chart's image is 0.8.x, which refuses an ML-DSA-87 key file. Copy the key file into the deployment's backup, and delete `$KEY_DIR` after the Secret below is created. [Delivery signing keys](../../signing-and-attestation/registry/delivery-keys) covers why the key is shared, rotation across replicas, and recovery from a lost key.
 
 **Extract the public key.** Every consumer of the deployment verifies under the public half:
 
@@ -337,6 +337,19 @@ The MCP server, SDKs, and `podium sync` use the same identity providers:
 The registry process reads its own `PODIUM_IDENTITY_PROVIDER` separately. Set it to `oidc-jwt` to verify the IdP-issued tokens developer machines present, or to `trusted-headers` when a gateway authenticates callers and forwards identity headers. Setting the registry's provider to `oauth-device-code` stops startup with `config.identity_provider_unverified`, because that value names the acquisition flow a consumer completes. See [Gateway (trusted headers)](../identity/trusted-headers) and [OIDC](../identity/oidc/).
 
 Setting the registry's provider to `injected-session-token` also requires `PODIUM_RUNTIME_KEYS_PATH`, which names the JSON file holding the trusted runtime signing keys. Write a record into it with `podium admin runtime register --keys-file`, ship the same file to every replica, and restart the process to pick a new key up. On the chart, `runtimeKeys.enabled` and `runtimeKeys.secretName` mount the file from a Secret. A registry that cannot read or parse the file aborts startup with `config.runtime_keys_unavailable`, as does an `injected-session-token` registry whose key set is empty.
+
+### Runtime key algorithms
+
+Each record names the JWS algorithm the runtime signs with, and its public key meets the requirement of that algorithm:
+
+| Algorithm | Public key |
+| --- | --- |
+| `RS256`, `RS384`, `RS512` | RSA, at least 2048 bits |
+| `ES256`, `ES384`, `ES512` | ECDSA on P-256, P-384, or P-521, matching the algorithm |
+| `EdDSA` | Ed25519 |
+| `ML-DSA-87` | ML-DSA-87, as a PKIX `PUBLIC KEY` PEM block |
+
+Use `ES384`, `RS256` with an RSA key of at least 2048 bits, or `ML-DSA-87`. The algorithm is written exactly as in the table. `podium admin runtime register` refuses a key that does not meet the requirement and leaves the file unchanged. A record that does not meet it, written by hand or by an earlier release, aborts the registry's startup with `config.runtime_keys_unavailable` under every identity provider, and the message names the record's issuer and the remedy: replace the record's key or remove the record. `podium admin runtime register --keys-file` with the record's issuer replaces it. The registry verifies a runtime's token only under the algorithm of its record, so a token whose `alg` header names another algorithm is rejected with `auth.untrusted_runtime`. An `ML-DSA-87` token carries the ML-DSA-87 signature over the JWS signing input with the empty context string, as RFC 9964 specifies for JOSE.
 
 For each identity, the registry composes the caller's effective view from every layer that identity is entitled to see, in precedence order. When several layers hold the same artifact ID, each holds its own copy, and the caller is served the copy of the first layer of the caller's resolution order that holds the ID, as [Copies of one ID in several layers](../content/layers#copies-of-one-id-in-several-layers) describes.
 

@@ -15,8 +15,10 @@ import (
 	"github.com/lennylabs/podium/internal/buildinfo"
 	"github.com/lennylabs/podium/pkg/attest"
 	"github.com/lennylabs/podium/pkg/audit"
+	"github.com/lennylabs/podium/pkg/cryptoprofile"
 	"github.com/lennylabs/podium/pkg/manifest"
 	"github.com/lennylabs/podium/pkg/objectstore"
+	"github.com/lennylabs/podium/pkg/outbound"
 	"github.com/lennylabs/podium/pkg/sign"
 	"github.com/lennylabs/podium/pkg/version"
 )
@@ -35,6 +37,21 @@ type serverUnreachableError struct{ err error }
 
 func (e *serverUnreachableError) Error() string { return e.err.Error() }
 func (e *serverUnreachableError) Unwrap() error { return e.err }
+
+// transportError classifies a failed request. A connection that the cnsa2
+// profile refused is not an unreachable registry: it is returned as the
+// refusal itself, whose text leads with materialize.crypto_profile_violation
+// and names the surface, so neither cache mode answers it from the cache or
+// as offline. Every other transport failure is a serverUnreachableError.
+//
+// Spec: §13.12 (Evaluation: at use), §7.4
+func transportError(err error) error {
+	var refusal cryptoprofile.SurfaceError
+	if errors.As(err, &refusal) {
+		return refusal
+	}
+	return &serverUnreachableError{err}
+}
 
 // syncManifestResponse is the GET /v1/sync/manifest body: the caller's
 // effective view as a flat artifact list (§7.5 server-source enumeration).
@@ -98,10 +115,10 @@ func ClientHeaderValue(adapterID string) string {
 //
 // Spec: §4.7.10, §4.7.11 (Well-formed requests and records, Request
 // binding), §7.5
-func fetchServerRecords(ctx context.Context, opts Options, check *sign.DeliveryCheck, requireV3 bool, att *Attestation) ([]materialRecord, error) {
+func fetchServerRecords(ctx context.Context, opts Options, check *sign.DeliveryCheck, att *Attestation) ([]materialRecord, error) {
 	client := opts.HTTPClient
 	if client == nil {
-		client = defaultClient(defaultServerTimeout)
+		client = ConsumerClient(opts.RegistryPath, defaultServerTimeout)
 	}
 	base := strings.TrimRight(opts.RegistryPath, "/")
 	clientHeader := ClientHeaderValue(opts.AdapterID)
@@ -111,7 +128,7 @@ func fetchServerRecords(ctx context.Context, opts Options, check *sign.DeliveryC
 		return nil, fmt.Errorf("sync manifest: %w", err)
 	}
 
-	f := serverFetcher{client: client, base: base, token: opts.Token, clientHeader: clientHeader, check: check, requireV3: requireV3}
+	f := serverFetcher{client: client, base: base, token: opts.Token, clientHeader: clientHeader, check: check}
 	f.attest = att.Checker(attest.HTTPBundleSource{BaseURL: base, Client: client, MaxBytes: att.Limits.MaxBytes,
 		Prepare: func(r *http.Request) { setControlHeaders(r, opts.Token, clientHeader) }})
 	plan := newLayerPlan(opts.Scope, opts.toggleLayers)
@@ -138,40 +155,29 @@ func fetchServerRecords(ctx context.Context, opts Options, check *sign.DeliveryC
 	return out, nil
 }
 
-// Messages of the two §7.5 refusals of a version 2 record that the record
-// version floor and the in-materialization rule add (§6.10).
-const (
-	floorMessage             = "the target's lock records a version 3 record floor (delivery_record: 3), so a party on the network path may have removed the request header or the registry was restored to a release before 0.8.0; after a deliberate change, remove the top-level delivery_record member from the target's lock"
-	inMaterializationMessage = "the registry served version 3 to other requests of this materialization, so a party on the network path may have removed the request header from some requests"
-)
+// floorMessage is the message of the §7.5 refusal of a record below the
+// record version floor the target's lock records (§6.10).
+func floorMessage(floor int) string {
+	return fmt.Sprintf("the target's lock records a version %d record floor (delivery_record: %d); after a deliberate change, remove the top-level delivery_record member from the target's lock", floor, floor)
+}
 
-// checkRecordVersions refuses the version 2 records of one materialization
-// of a target: every one when the target's previous lock records the floor,
-// and otherwise every one when the materialization also loaded a version 3
-// record from the source, whichever arrived first. A refusal fails the
-// target, so the error names the first such record in load order.
+// checkRecordVersions refuses the records of one materialization of a target
+// whose version is below the floor the target's previous lock records. A
+// refusal fails the target, so the error names the first such record in load
+// order. A version 2 record never reaches it, because the §4.7.10 decoding
+// refuses one first.
 //
 // Spec: §7.5 (Record version floor), §6.10 (materialize.request_mismatch)
-func checkRecordVersions(records []materialRecord, floor bool) error {
-	sawV3 := false
-	var v2 *materialRecord
-	for i := range records {
-		switch records[i].recordVersion {
-		case version.DeliveryRecordV3:
-			sawV3 = true
-		case version.DeliveryRecordV2:
-			if v2 == nil {
-				v2 = &records[i]
-			}
-		}
-	}
-	switch {
-	case v2 == nil:
+func checkRecordVersions(records []materialRecord, floor int) error {
+	if floor == 0 {
 		return nil
-	case floor:
-		return fmt.Errorf("load_artifact %s: %w", v2.ID, attest.NewVersion2Failure(floorMessage))
-	case sawV3:
-		return fmt.Errorf("load_artifact %s: %w", v2.ID, attest.NewVersion2Failure(inMaterializationMessage))
+	}
+	for i := range records {
+		// A filesystem-source record carries no delivery record (version 0)
+		// and is outside the rule.
+		if v := records[i].recordVersion; v != 0 && v < floor {
+			return fmt.Errorf("load_artifact %s: %w", records[i].ID, attest.NewRecordFloorFailure(v, floor, floorMessage(floor)))
+		}
 	}
 	return nil
 }
@@ -211,9 +217,9 @@ func (f serverFetcher) fetchEntry(ctx context.Context, entry manifestEntry, plan
 			entry.ID, selected[0].LayerID, selected[1].LayerID)}
 	}
 	// Spec: §4.7.10 (Record version negotiation) — the manifest entry's
-	// layer is named implicitly; the toggle and qualifier layers above are
-	// named explicitly.
-	rec, err := f.fetchServerRecord(ctx, entry.ID, entry.Layer, true)
+	// layer is named implicitly, and the binding requires the record to
+	// frame it as it does for the toggle and qualifier layers above.
+	rec, err := f.fetchServerRecord(ctx, entry.ID, entry.Layer)
 	if err != nil {
 		return materialRecord{}, fmt.Errorf("load_artifact %s: %w", entry.ID, err)
 	}
@@ -230,7 +236,7 @@ func (f serverFetcher) fetchEntry(ctx context.Context, entry manifestEntry, plan
 // record's layer to be layerID, which the scope filter and the toggles match
 // it by.
 func (f serverFetcher) fetchNamed(ctx context.Context, id, layerID string) (rec materialRecord, found bool, err error) {
-	rec, err = f.fetchServerRecord(ctx, id, layerID, false)
+	rec, err = f.fetchServerRecord(ctx, id, layerID)
 	var re *RegistryError
 	if errors.As(err, &re) && re.Code == codeNotFound {
 		return materialRecord{}, false, nil
@@ -270,8 +276,6 @@ type serverFetcher struct {
 	token        string
 	clientHeader string
 	check        *sign.DeliveryCheck
-	// requireV3 is the §4.7.10 layer verification setting of the sync.
-	requireV3 bool
 	// attest runs the §4.7.11 attestation check of a loaded record, with
 	// bundles from the registry's bundle endpoint.
 	attest *attest.Checker
@@ -279,16 +283,14 @@ type serverFetcher struct {
 
 // fetchServerRecord loads one artifact over HTTP, verifies it by the §4.7.10
 // procedure, and assembles its record. The request names layerID when it is
-// non-empty and asks for a version 3 delivery record. A layer named
-// explicitly requires a version 3 record of that layer. A layer named
-// implicitly, the layer of a sync-manifest entry, accepts a version 2 record
-// under the layer member check, and requires a version 3 record to frame
-// that layer. The body is read only through version.ParseLoadResponse and
-// its exact-name member maps, so sync refuses exactly the bodies the MCP
-// server and the SDKs refuse.
+// non-empty, and the binding requires the record to frame that layer whether
+// the layer is named explicitly or is the layer of a sync-manifest entry. A
+// version 2 record is refused by the decoding. The body is read only through
+// version.ParseLoadResponse and its exact-name member maps, so sync refuses
+// exactly the bodies the MCP server and the SDKs refuse.
 //
 // Spec: §4.7.10, §4.7.11 (Request binding), §6.6 step 2, §7.5
-func (f serverFetcher) fetchServerRecord(ctx context.Context, id, layerID string, implicit bool) (materialRecord, error) {
+func (f serverFetcher) fetchServerRecord(ctx context.Context, id, layerID string) (materialRecord, error) {
 	body, err := httpGetBody(ctx, f.client, loadURL(f.base, id, layerID), f.token, f.clientHeader, recordVersionHeader)
 	if err != nil {
 		return materialRecord{}, err
@@ -297,11 +299,9 @@ func (f serverFetcher) fetchServerRecord(ctx context.Context, id, layerID string
 	if err != nil {
 		return materialRecord{}, servedRecordError(err)
 	}
-	request := attest.Request{ID: id, Layer: layerID, RequireLayerVerification: f.requireV3, ImplicitLayer: implicit}
+	request := attest.Request{ID: id, Layer: layerID}
 	requested := layerID
-	if layerID, err = recordLayer(served, layerID); err != nil {
-		return materialRecord{}, err
-	}
+	layerID = served.Record.Layer
 	if err := f.restoreManifestDocument(ctx, &served); err != nil {
 		return materialRecord{}, err
 	}
@@ -318,26 +318,12 @@ func (f serverFetcher) fetchServerRecord(ctx context.Context, id, layerID string
 	if err := bindServed(request, served.Record); err != nil {
 		// A refused record lists under the layer the request named, which
 		// the scope filter and the toggles select it by, so the refusal is
-		// reported for the include or toggle that asked for it; a version 2
-		// record would otherwise list under its unattested layer member.
+		// reported for the include or toggle that asked for it.
 		listed := layerID
 		if requested != "" {
 			listed = requested
 		}
 		return materialRecord{ID: id, LayerID: listed, refusal: err, recordVersion: recordVersion}, nil
-	}
-	if implicit && recordVersion != version.DeliveryRecordV3 {
-		// Spec: §7.5 (Layer member check) — the layer member lies outside
-		// the record; a present member that names another layer than the
-		// manifest entry, an empty string included, is refused, and the
-		// lock records the entry's layer.
-		member, present := servedLayerMember(served.Members)
-		if present && member != requested {
-			return materialRecord{ID: id, LayerID: layerID, recordVersion: recordVersion,
-				refusal: attest.NewFailure(attest.CodeRequestMismatch, attest.ConstraintLayer,
-					fmt.Sprintf("the version 2 response's layer member names %q, not the sync-manifest entry's layer %q", member, requested))}, nil
-		}
-		layerID = requested
 	}
 	rec := recordFromServed(served.Record, id, layerID, resources)
 	rec.recordVersion = recordVersion
@@ -350,7 +336,8 @@ func (f serverFetcher) fetchServerRecord(ctx context.Context, id, layerID string
 
 // recordVersionHeader is the §7.2 request header with which every sync load
 // names the highest delivery record version this build implements. A
-// registry before 0.8.0 ignores it.
+// registry of this release serves the version its signing key selects
+// whatever the header holds, and a registry before 0.8.0 ignores it.
 var recordVersionHeader = map[string]string{"X-Podium-Delivery-Record": version.DeliveryRecordHeaderValue()}
 
 // loadURL is the §7.2 load request for id, naming layerID in the layer
@@ -363,23 +350,6 @@ func loadURL(base, id, layerID string) string {
 	return base + "/v1/load_artifact?" + q.Encode()
 }
 
-// recordLayer returns the layer a record lists under: the layer a version 3
-// record frames, which the delivery hash covers; for a version 2 record, the
-// layer member outside the record when it is non-empty; and otherwise the
-// layer the request named or the manifest listed.
-//
-// Spec: §4.7.10, §7.5.3
-func recordLayer(served version.Served, fallback string) (string, error) {
-	if served.Record.RecordVersion == version.DeliveryRecordV3 {
-		return served.Record.Layer, nil
-	}
-	layer, err := servedLayer(served.Members)
-	if err != nil || layer == "" {
-		return fallback, err
-	}
-	return layer, nil
-}
-
 // bindServed applies the §4.7.11 well-formed rule to the resource paths of
 // a served record and the request binding of req.
 //
@@ -389,35 +359,6 @@ func bindServed(req attest.Request, rec version.DeliveryRecord) error {
 		return err
 	}
 	return attest.BindRequest(req, rec)
-}
-
-// servedLayerMember reads the layer member by exact name and reports
-// whether it is present. A null is absent, as §4.7.10 step 2 reads every
-// member, and an empty string is present. recordLayer has already refused a
-// member of another JSON type, so the read here does not fail.
-func servedLayerMember(members map[string]json.RawMessage) (string, bool) {
-	raw, ok := members["layer"]
-	if !ok || string(raw) == "null" {
-		return "", false
-	}
-	layer, _ := servedLayer(members)
-	return layer, true
-}
-
-// servedLayer reads the layer member by exact name. An absent member or a
-// null reads as empty, and a value of another JSON type is refused. layer sits
-// outside the delivery record, so a case variant or an earlier repeated
-// occurrence of the name is never read (§4.7.10 steps 1 and 2).
-func servedLayer(members map[string]json.RawMessage) (string, error) {
-	raw, ok := members["layer"]
-	if !ok {
-		return "", nil
-	}
-	var layer string
-	if err := json.Unmarshal(raw, &layer); err != nil {
-		return "", fmt.Errorf("materialize.content_hash_mismatch: layer: %w", err)
-	}
-	return layer, nil
 }
 
 // restoreManifestDocument follows a manifest_body_url, checks the fetched
@@ -551,7 +492,7 @@ func httpGetBody(ctx context.Context, client *http.Client, rawURL, token, client
 		// A transport-level failure (the registry could not be reached) is the
 		// §7.4 degraded-network condition; tag it so Run can apply the cache
 		// mode. A non-2xx status below is a structured rejection, not this.
-		return nil, &serverUnreachableError{err}
+		return nil, transportError(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
@@ -568,15 +509,16 @@ func httpGetBody(ctx context.Context, client *http.Client, rawURL, token, client
 	return body, nil
 }
 
-// defaultClient is the client a call builds when its caller passes none.
-// It carries the transport of http.DefaultClient, so a hook the process
-// installs there reaches these requests too: the podium CLI installs the
-// §7.2.3 refusal check that way. A zero timeout sets none, which the event
-// stream needs.
+// ConsumerClient is the client a call builds when its caller passes none:
+// a consumer client of the process's outbound policy for the registry at
+// registry, so a hook the process installs on the policy reaches these
+// requests too, as the podium CLI installs the §7.2.3 refusal check, and the
+// §13.12 profile applies to the registry and to the presigned fetches. A
+// zero timeout sets none, which the event stream needs.
 //
-// Spec: §7.2.3
-func defaultClient(timeout time.Duration) *http.Client {
-	return &http.Client{Timeout: timeout, Transport: http.DefaultClient.Transport}
+// Spec: §7.2.3, §13.12 (TLS under cnsa2)
+func ConsumerClient(registry string, timeout time.Duration) *http.Client {
+	return outbound.Default().ConsumerClient(registry, outbound.WithTimeout(timeout))
 }
 
 // setControlHeaders attaches the caller credential and the §7.2.2
@@ -615,7 +557,7 @@ func fetchBytes(ctx context.Context, client *http.Client, rawURL, token string) 
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, &serverUnreachableError{err}
+		return nil, transportError(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -627,14 +569,20 @@ func fetchBytes(ctx context.Context, client *http.Client, rawURL, token string) 
 // servedRecordError reports a load_artifact body that fails the §4.7.10
 // decoding. A record of a version this build does not implement keeps its
 // *version.RecordVersionUnsupportedError, whose text leads with
-// materialize.record_version_unsupported and carries the upgrade notice; every
-// other refusal reports materialize.content_hash_mismatch.
+// materialize.record_version_unsupported and carries the upgrade notice; a
+// version 2 record becomes the materialize.request_mismatch failure with the
+// constraint delivery_record; every other refusal reports
+// materialize.content_hash_mismatch.
 //
 // Spec: §4.7.10 (Verification procedure step 2), §6.10
 func servedRecordError(err error) error {
 	var unsupported *version.RecordVersionUnsupportedError
 	if errors.As(err, &unsupported) {
 		return err
+	}
+	var v2 *version.Version2RecordError
+	if errors.As(err, &v2) {
+		return attest.ServedRecordFailure(err)
 	}
 	return fmt.Errorf("materialize.content_hash_mismatch: %w", err)
 }
@@ -653,7 +601,7 @@ func DecodeServed(ctx context.Context, client *http.Client, token string, body [
 		return version.Served{}, servedRecordError(err)
 	}
 	if client == nil {
-		client = defaultClient(defaultServerTimeout)
+		client = ConsumerClient("", defaultServerTimeout)
 	}
 	f := serverFetcher{client: client, token: token}
 	if err := f.restoreManifestDocument(ctx, &served); err != nil {

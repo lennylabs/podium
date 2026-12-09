@@ -161,6 +161,11 @@ func TestWebhookHardening_AllowlistPermitsInternalTarget(t *testing.T) {
 	if !d.SigValid {
 		t.Errorf("allowlisted delivery failed HMAC verification against the receiver secret")
 	}
+	// Spec: §7.3.2 (Delivery guarantee) — the delivery also carries the
+	// HMAC-SHA-384 header under the same secret.
+	if !d.Sig384Valid {
+		t.Errorf("allowlisted delivery carries no valid X-Podium-Signature-384")
+	}
 }
 
 // Spec: §7.3.2 — a receiver with a debounce window collapses a burst of matched

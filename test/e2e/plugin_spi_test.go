@@ -679,6 +679,10 @@ func TestPluginSPI_WebhookLayerIngested(t *testing.T) {
 	if !d.SigValid {
 		t.Errorf("delivered layer.ingested body failed HMAC verification against the receiver secret")
 	}
+	// Spec: §7.3.2 (Delivery guarantee) — and the HMAC-SHA-384 header.
+	if !d.Sig384Valid {
+		t.Errorf("delivered layer.ingested body carries no valid X-Podium-Signature-384")
+	}
 	for _, k := range []string{"event", "trace_id", "timestamp", "actor", "data"} {
 		if _, present := d.Body[k]; !present {
 			t.Errorf("delivered body missing %q key: %+v", k, d.Body)

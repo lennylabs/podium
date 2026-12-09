@@ -159,7 +159,7 @@ The preset registers nothing in the following cases. Except after a rename, it p
 - The command refuses to replace an existing workflow file. `--force` replaces it.
 - `GH_TOKEN` or `GITHUB_TOKEN` supplies a token for the request. A public repository needs none. `PODIUM_GITHUB_API_TIMEOUT` sets the deadline of the request, 30 seconds by default.
 - When the request fails, the command takes the default branch from `refs/remotes/origin/HEAD`, writes the workflow, and states that it could not read the repository's visibility. When the repository also holds no `refs/remotes/origin/HEAD`, the command writes nothing and exits with status 1.
-- The workflow installs the `podium` release whose version wrote it. The release binaries carry build provenance attestations from 0.8.0 on, and the workflow verifies them, so a workflow written by an earlier version, such as a build from source, installs 0.8.0. Releases before 0.8.0 cannot be installed by the workflow.
+- The workflow installs the `podium` release whose version wrote it. The workflow verifies the binary's build provenance attestation and the release's signed `SHA384SUMS` file, which releases publish from 0.9.0 on, so a workflow written by an earlier version, such as a build from source, installs 0.9.0. Releases before 0.9.0 cannot be installed by the workflow.
 
 [`podium attest init`](../../reference/cli#podium-attest-init) in the CLI reference lists the flags and exit statuses.
 
@@ -171,7 +171,7 @@ The preset registers nothing in the following cases. Except after a rename, it p
 # Signs the Podium layers of this repository on each push to main and
 # publishes the signed state to the podium/signed branch. A registry
 # tracks that branch.
-# Written by `podium attest init` (podium v0.8.0).
+# Written by `podium attest init` (podium v0.9.0).
 name: podium-attest
 
 on:
@@ -193,7 +193,7 @@ concurrency:
 permissions: {}
 
 env:
-  PODIUM_VERSION: v0.8.0
+  PODIUM_VERSION: v0.9.0
   PODIUM_ROOTS: skills
   PODIUM_MAIN_BRANCH: main
   PODIUM_RECOVER: ${{ github.event_name == 'workflow_dispatch' && inputs.recover }}
@@ -239,13 +239,44 @@ jobs:
             *) echo "::error::no podium release for $(uname -m)"; exit 1 ;;
           esac
           dir="$RUNNER_TEMP/podium-bin"
+          bin="podium-linux-$arch"
           mkdir -p "$dir"
-          gh release download "$PODIUM_VERSION" --repo lennylabs/podium --pattern "podium-linux-$arch" --dir "$dir"
-          gh attestation verify "$dir/podium-linux-$arch" --repo lennylabs/podium \
+          gh release download "$PODIUM_VERSION" --repo lennylabs/podium --pattern "$bin" --pattern SHA384SUMS --pattern SHA384SUMS.p384.sig --dir "$dir"
+          gh attestation verify "$dir/$bin" --repo lennylabs/podium \
             --cert-identity "https://github.com/lennylabs/podium/.github/workflows/release.yml@refs/tags/$PODIUM_VERSION" \
             --cert-oidc-issuer https://token.actions.githubusercontent.com \
             --deny-self-hosted-runners
-          mv "$dir/podium-linux-$arch" "$dir/podium"
+          # The P-384 release key is part of this file, so a release asset
+          # cannot replace the key that its own signature is checked under.
+          cat > "$dir/release-p384.pem" <<'EOF'
+          -----BEGIN PUBLIC KEY-----
+          MHYwEAYHKoZIzj0CAQYFK4EEACIDYgAEnH7jtU0GBNu6fgj3QtZdotfsZJNGUFtW
+          BwE4v1ao3+d9qqPxPkex/6fztbkKU+6ZxlEydblYsLd8X1ubSNaZSKP904Ocq8/N
+          07WTJ5f36xA2r4eLBgAzhlzq4GrBOnp2
+          -----END PUBLIC KEY-----
+          EOF
+          for f in "$bin" SHA384SUMS SHA384SUMS.p384.sig; do
+            if [ ! -f "$dir/$f" ]; then
+              echo "::error::podium $PODIUM_VERSION publishes no $f"
+              exit 1
+            fi
+          done
+          if ! openssl dgst -sha384 -verify "$dir/release-p384.pem" -signature "$dir/SHA384SUMS.p384.sig" "$dir/SHA384SUMS" > /dev/null; then
+            echo "::error::the SHA384SUMS of podium $PODIUM_VERSION does not verify under the P-384 release key"
+            exit 1
+          fi
+          lines=$(awk -v n="$bin" '$2 == n { c++ } END { print c + 0 }' "$dir/SHA384SUMS")
+          if [ "$lines" -ne 1 ]; then
+            echo "::error::the SHA384SUMS of podium $PODIUM_VERSION lists $bin $lines times"
+            exit 1
+          fi
+          want=$(awk -v n="$bin" '$2 == n { print $1 }' "$dir/SHA384SUMS")
+          got=$(openssl dgst -sha384 -r "$dir/$bin" | awk '{ print $1 }')
+          if [ "$got" != "$want" ]; then
+            echo "::error::the SHA-384 digest of $bin differs from the one SHA384SUMS lists"
+            exit 1
+          fi
+          mv "$dir/$bin" "$dir/podium"
           chmod +x "$dir/podium"
           echo "$dir" >> "$GITHUB_PATH"
       - name: Write subjects
@@ -332,13 +363,44 @@ jobs:
             *) echo "::error::no podium release for $(uname -m)"; exit 1 ;;
           esac
           dir="$RUNNER_TEMP/podium-bin"
+          bin="podium-linux-$arch"
           mkdir -p "$dir"
-          gh release download "$PODIUM_VERSION" --repo lennylabs/podium --pattern "podium-linux-$arch" --dir "$dir"
-          gh attestation verify "$dir/podium-linux-$arch" --repo lennylabs/podium \
+          gh release download "$PODIUM_VERSION" --repo lennylabs/podium --pattern "$bin" --pattern SHA384SUMS --pattern SHA384SUMS.p384.sig --dir "$dir"
+          gh attestation verify "$dir/$bin" --repo lennylabs/podium \
             --cert-identity "https://github.com/lennylabs/podium/.github/workflows/release.yml@refs/tags/$PODIUM_VERSION" \
             --cert-oidc-issuer https://token.actions.githubusercontent.com \
             --deny-self-hosted-runners
-          mv "$dir/podium-linux-$arch" "$dir/podium"
+          # The P-384 release key is part of this file, so a release asset
+          # cannot replace the key that its own signature is checked under.
+          cat > "$dir/release-p384.pem" <<'EOF'
+          -----BEGIN PUBLIC KEY-----
+          MHYwEAYHKoZIzj0CAQYFK4EEACIDYgAEnH7jtU0GBNu6fgj3QtZdotfsZJNGUFtW
+          BwE4v1ao3+d9qqPxPkex/6fztbkKU+6ZxlEydblYsLd8X1ubSNaZSKP904Ocq8/N
+          07WTJ5f36xA2r4eLBgAzhlzq4GrBOnp2
+          -----END PUBLIC KEY-----
+          EOF
+          for f in "$bin" SHA384SUMS SHA384SUMS.p384.sig; do
+            if [ ! -f "$dir/$f" ]; then
+              echo "::error::podium $PODIUM_VERSION publishes no $f"
+              exit 1
+            fi
+          done
+          if ! openssl dgst -sha384 -verify "$dir/release-p384.pem" -signature "$dir/SHA384SUMS.p384.sig" "$dir/SHA384SUMS" > /dev/null; then
+            echo "::error::the SHA384SUMS of podium $PODIUM_VERSION does not verify under the P-384 release key"
+            exit 1
+          fi
+          lines=$(awk -v n="$bin" '$2 == n { c++ } END { print c + 0 }' "$dir/SHA384SUMS")
+          if [ "$lines" -ne 1 ]; then
+            echo "::error::the SHA384SUMS of podium $PODIUM_VERSION lists $bin $lines times"
+            exit 1
+          fi
+          want=$(awk -v n="$bin" '$2 == n { print $1 }' "$dir/SHA384SUMS")
+          got=$(openssl dgst -sha384 -r "$dir/$bin" | awk '{ print $1 }')
+          if [ "$got" != "$want" ]; then
+            echo "::error::the SHA-384 digest of $bin differs from the one SHA384SUMS lists"
+            exit 1
+          fi
+          mv "$dir/$bin" "$dir/podium"
           chmod +x "$dir/podium"
           echo "$dir" >> "$GITHUB_PATH"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -407,7 +469,7 @@ jobs:
 
 1. A push to `main` starts a run, except a push that changes only the attestation directory, which the path filter ignores. The concurrency group, one per ref, keeps two runs of `main` from overlapping, and a run on another ref cannot displace a pending run of `main`. A manual run takes a `recover` input.
 2. The guard stops the run without signing unless its commit is the current tip of `main` on the remote. A full re-run of an old workflow run stops here, and the run for the tip signs the current state. A stopped run ends successfully with a notice.
-3. The `subjects` job downloads the `podium` release that wrote the file and verifies the binary's build provenance attestation with `gh attestation verify`. The check requires the exact certificate identity of the release workflow at that release's tag, `https://github.com/lennylabs/podium/.github/workflows/release.yml@refs/tags/<version>`, the GitHub Actions issuer, and a GitHub-hosted runner, so an attestation from a run of the release workflow on a branch or a pull request does not pass. A binary that does not verify fails the job. The job then runs `podium attest --commit HEAD` for each root. Reading the commit gives the digests the registry computes, whatever line-ending or Git LFS filters a checkout applies.
+3. The `subjects` job downloads the `podium` release that wrote the file and verifies the binary in two ways before it runs it. It verifies the binary's build provenance attestation with `gh attestation verify`. The check requires the exact certificate identity of the release workflow at that release's tag, `https://github.com/lennylabs/podium/.github/workflows/release.yml@refs/tags/<version>`, the GitHub Actions issuer, and a GitHub-hosted runner, so an attestation from a run of the release workflow on a branch or a pull request does not pass. It also verifies the ECDSA P-384 signature over the release's `SHA384SUMS` file with the release key that the workflow file carries, and compares the binary with the line of `SHA384SUMS` that names it. A binary that fails either check fails the job, and so does a release without `SHA384SUMS`, its signature, or exactly one line for the binary. The job then runs `podium attest --commit HEAD` for each root. Reading the commit gives the digests the registry computes, whatever line-ending or Git LFS filters a checkout applies.
 4. The `sign` job runs `actions/attest-build-provenance` once for each subjects file. Each file holds at most 1024 subjects, the limit of the action.
 5. The `publish` job fetches the tip of `podium/signed` and restores each attestation directory from it, so the bundles of another signer stay. It runs `podium attest import` on the new bundles, which prunes the bundles they replace.
 6. It commits the tree of the signed commit with the attestation directories, with the tip of `podium/signed` and the signed commit as parents. Before it pushes, it checks again that the signed commit is the tip of `main`, and otherwise publishes nothing and ends with a notice. A re-run of only the `publish` job of an old run reuses the guard's earlier result, and this check keeps it from moving `podium/signed` back to an older state. It pushes the commit to `podium/signed`. The push is a fast-forward, so the branch is append-only. When another writer moved the branch first, the job repeats the fetch, the restore, and the commit, up to 5 attempts.
@@ -422,7 +484,7 @@ gh attestation verify <file> --repo lennylabs/podium \
   --cert-oidc-issuer https://token.actions.githubusercontent.com --deny-self-hosted-runners
 ```
 
-Each published binary, `podium`, `podium-server`, and `podium-mcp` for each platform, carries such an attestation.
+Each published binary, `podium`, `podium-server`, and `podium-mcp` for each platform, carries such an attestation. [Verifying a release](../../deployment/operations/verifying-releases) gives the commands that check a downloaded binary against the release's signed `SHA384SUMS` file.
 
 ### Failed runs and recovery
 

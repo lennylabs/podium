@@ -108,12 +108,11 @@ def test_request_binding(case):
         "id": case["served_id"],
         "version": case["served_version"],
         "content_hash": case["served_content_hash"],
+        "content_digest": case.get("served_content_digest", ""),
         "record_version": case["served_record_version"],
         "layer": case["served_layer"],
     }
-    bind = lambda: _wellformed.bind_request(  # noqa: E731
-        case["requested_id"], case["pin"], rec, case["layer"], case["require_layer_verification"]
-    )
+    bind = lambda: _wellformed.bind_request(case["requested_id"], case["pin"], rec, case["layer"])  # noqa: E731
     assert _constraint(bind) == case["constraint"]
 
 
@@ -125,7 +124,6 @@ def test_batch_binding(case):
         case["version_pins"],
         [(True, e) for e in case["entries"]],
         case["layer_pins"],
-        case["require_layer_verification"],
     )
     assert [f.constraint if f else "" for f in out] == case["constraints"]
 
@@ -229,6 +227,9 @@ def test_package_digest(case):
     entries = {e["path"]: bytes.fromhex(e["digest"][len("sha256:") :]) for e in case["entries"]}
     fields = (r["type"], r["sensitivity"], r["deprecated"], r["replaced_by"]) if r["state"] == "resolved" else None
     assert ar.package_digest(r["state"] == "resolved", fields, entries) == case["package_digest"]
+    # Spec: §4.7.6 (SHA-384 forms) — the /2 form frames the same values.
+    entries2 = {e["path"]: bytes.fromhex(e["digest"][len("sha384:") :]) for e in case["entries_2"]}
+    assert ar.package_digest2(r["state"] == "resolved", fields, entries2) == case["package_digest_2"]
 
 
 # Spec: §4.7.11 (Attestation check steps 5 and 6)
@@ -369,7 +370,7 @@ def test_bundle_vectors(case):
     assert got == ("accepted" if case["accepted"] else case["reason"])
     st = ab.parse_statement(ab.parse_bundle(raw).payload) if case.get("subjects") else None
     for sub in case.get("subjects") or []:
-        assert st.lists(sub["name"], sub["sha256"]) is sub["listed"]
+        assert st.lists(sub["name"], sub["sha256"], sub.get("sha384", "")) is sub["listed"]
 
 
 # ---------------------------------------------------------------------------

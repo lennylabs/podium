@@ -66,10 +66,13 @@ func Bucket() []byte {
 // Spec: §6.5 (Revision marks)
 const MaxMarksPerArtifact = 64
 
-// ReservedLayer is the layer component of the key under which podium-mcp
-// records a version 2 answer, which attests no layer. The §4.2 canonical
-// encoding writes @ as %40 and the empty layer ID as the empty string, so no
-// layer reference equals it.
+// ReservedLayer is the layer component of the key under which a podium-mcp
+// release before 0.9.0 recorded a version 2 answer, which attests no layer.
+// The §4.2 canonical encoding writes @ as %40 and the empty layer ID as the
+// empty string, so no layer reference equals it. This release refuses a
+// version 2 answer and records no mark under it, and DecodeKey refuses such
+// a key, so an earlier mark is never read and the cap does not count it;
+// Reset still deletes it by its artifact ID.
 //
 // Spec: §6.5 (Revision marks)
 const ReservedLayer = "@"
@@ -80,9 +83,8 @@ const ReservedLayer = "@"
 // of the credential a registry call sent, so one end user's accepted `latest`
 // never decides another's load over a shared cache directory, and a rotation
 // of the same end user's JWT keeps the mark. Layer is the §4.2 layer
-// reference of the layer a version 3 record frames, or ReservedLayer for a
-// version 2 answer, so a move to an older copy of another layer is compared
-// with that layer's mark.
+// reference of the layer the record frames, so a move to an older copy of
+// another layer is compared with that layer's mark.
 //
 // Spec: §6.5 (Revision marks)
 type Key struct {
@@ -98,9 +100,9 @@ type Key struct {
 // the marks of one registry and artifact share the prefix ArtifactPrefix
 // returns. A mark that an earlier release stored holds fewer NULs: the
 // registry and the artifact ID joined by one NUL, or those two and the scope
-// joined by NUL. DecodeKey refuses both forms, so no lookup reads them and
-// the cap does not count them, and Reset still matches them by their
-// artifact ID.
+// joined by NUL. DecodeKey refuses both forms, and a key whose layer is
+// ReservedLayer, so no lookup reads them and the cap does not count them, and
+// Reset still matches them by their artifact ID.
 func (k Key) Encode() []byte {
 	out := append(k.ArtifactPrefix(), k.Layer...)
 	out = append(out, 0)
@@ -109,10 +111,13 @@ func (k Key) Encode() []byte {
 
 // DecodeKey splits an encoded key of the current form into its components.
 // It reports false for a key in an earlier form, which holds fewer than
-// three NULs.
+// three NULs, and for a key under ReservedLayer, which a release before 0.9.0
+// wrote for a version 2 answer.
+//
+// Spec: §6.5 (Revision marks)
 func DecodeKey(encoded []byte) (Key, bool) {
 	parts := bytes.SplitN(encoded, []byte{0}, 4)
-	if len(parts) != 4 || bytes.IndexByte(parts[3], 0) >= 0 {
+	if len(parts) != 4 || bytes.IndexByte(parts[3], 0) >= 0 || string(parts[2]) == ReservedLayer {
 		return Key{}, false
 	}
 	return Key{Registry: string(parts[0]), ArtifactID: string(parts[1]), Layer: string(parts[2]), Scope: string(parts[3])}, true

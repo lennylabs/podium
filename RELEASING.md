@@ -2,7 +2,10 @@
 
 Maintainer-facing notes for cutting a Podium release.
 
-One-time setup steps (PyPI and npm trusted publishing, GHCR access) live in [`OPERATIONS.md`](OPERATIONS.md). The release workflow assumes those are in place.
+One-time setup steps (PyPI and npm trusted publishing, GHCR access) live in [`OPERATIONS.md`](OPERATIONS.md). The release signing keys are set up as [Release signing keys](#release-signing-keys) describes. The release workflow assumes those are in place.
+
+> [!IMPORTANT]
+> **Required before merge.** The release public keys committed under `docs/assets/release-keys/` are placeholders, marked on the line before each PEM block, until the owner creates the AWS KMS keys and the IAM role and replaces them, as [Release signing keys](#release-signing-keys) describes. The release workflow refuses to sign, and so publishes nothing, while a committed key is a placeholder. Remove this note in the commit that replaces the placeholders.
 
 ## Versioning
 
@@ -45,7 +48,7 @@ The two SDKs are fully tag-driven; only `buildinfo.go` and `Chart.yaml` require 
 
    On a MINOR or MAJOR bump, re-verify the product comparison in spec §1.5 and in `docs/getting-started/why-podium.md` first: each listed product's name, availability, and stated capabilities, plus new products in the covered categories. A correction to §1.5 lands under `.claude/rules/spec-driven-development.md` and merges before the prep PR. `.claude/rules/release-process.md` states the full check.
 
-   Run `go run ./tools/sigstoreroot -check` as well. When it reports that the embedded public-good Sigstore trusted root is not current, run `go run ./tools/sigstoreroot` and land the changed `pkg/sign/embedded/public-good.trusted_root.json` in its own pull request before the prep PR. A release binary counts the age of that root from its build date (§4.7.11), so the release workflow refuses a tag whose embedded root differs from the current TUF target. The `sigstore-root` workflow runs the same check on each prep PR whose head branch is `release/*` and weekly against `main`, and `.claude/rules/release-process.md` carries the same step.
+   Run `go run ./tools/sigstoreroot -check` as well. When it reports that the embedded public-good Sigstore trusted root is not current, run `go run ./tools/sigstoreroot` and land the changed `pkg/sign/embedded/public-good.trusted_root.json` in its own pull request before the prep PR. A release binary counts the age of that root from its build date (§4.7.11), so the release workflow refuses a tag whose embedded root differs from the current TUF target. The `sigstore-root` workflow runs the same check on each prep PR whose head branch is `release/*` and weekly against `main`, and `.claude/rules/release-process.md` carries the same step. The reviewer of a pull request that changes the embedded root compares each certificate authority, timestamp authority, transparency log, and certificate transparency log key that the change adds or removes with Sigstore's announcements of key rotations, and records the comparison in the review. The TUF refresh that wrote the file verifies it against the TUF root keys, so the comparison is the check that remains if those keys were compromised.
 
 2. **Bump the Go default version and the chart** (drop the `-dev` suffix):
    - `internal/buildinfo/buildinfo.go`: `Version = "0.2.0"`.
@@ -54,7 +57,7 @@ The two SDKs are fully tag-driven; only `buildinfo.go` and `Chart.yaml` require 
 
    The two SDKs need no edit at this step — setuptools-scm and the release workflow's `npm version` step will derive `0.2.0` from the tag.
 
-3. **Review the built-in client minimums.** Check `pkg/clientfloor/builtin.go` against the release's breaking changes. A built-in minimum for `cli`, `mcp`, or `sdk` names the oldest client release that works correctly against this registry. Raise it when the merged diff since the previous tag removes or changes an endpoint, a wire member, or the delivery record that an older client uses, and otherwise leave it as it is; an absent minimum admits every release. Record the minimums in the release's upgrade notes. Set a built-in minimum equal to the release being prepared in the prep commit with the version bump, because an untagged build reports the previous release's version, and the registry would refuse the clients built from the same source. The prep of a pre-release such as `vX.Y.Z-rc.1` sets that minimum to the pre-release version, `X.Y.Z-rc.1`, because Semantic Versioning orders it below `X.Y.Z` and a minimum of `X.Y.Z` would refuse the pre-release's own clients. The prep of the release sets it to `X.Y.Z`. `TestBuiltinMinimums_TrackTheRelease` fails when a built-in minimum is above `buildinfo.Version`, and from 0.8.0 on when the `mcp` minimum is below 0.8.0 or, for a 0.8.0 pre-release, below that pre-release. An operator can raise a minimum with `PODIUM_CLIENT_MIN_VERSIONS` and cannot lower it, so a built-in minimum set too high cannot be worked around without a new release. `.claude/rules/release-process.md` states the full step.
+3. **Review the built-in client minimums.** Check `pkg/clientfloor/builtin.go` against the release's breaking changes. A built-in minimum for `cli`, `mcp`, or `sdk` names the oldest client release that works correctly against this registry. Raise it when the merged diff since the previous tag removes or changes an endpoint, a wire member, or the delivery record that an older client uses, and otherwise leave it as it is; an absent minimum admits every release. Record the minimums in the release's upgrade notes. Set a built-in minimum equal to the release being prepared in the prep commit with the version bump, because an untagged build reports the previous release's version, and the registry would refuse the clients built from the same source. The prep of a pre-release such as `vX.Y.Z-rc.1` sets that minimum to the pre-release version, `X.Y.Z-rc.1`, because Semantic Versioning orders it below `X.Y.Z` and a minimum of `X.Y.Z` would refuse the pre-release's own clients. The prep of the release sets it to `X.Y.Z`. `TestBuiltinMinimums_TrackTheRelease` fails when a built-in minimum is above `buildinfo.Version`, and from 0.8.0 on when the `cli`, `mcp`, or `sdk` minimum is below 0.8.0 or, for a 0.8.0 pre-release, below that pre-release, because the registry serves no delivery record version 2, which the clients before 0.8.0 receive. An operator can raise a minimum with `PODIUM_CLIENT_MIN_VERSIONS` and cannot lower it, so a built-in minimum set too high cannot be worked around without a new release. `.claude/rules/release-process.md` states the full step.
 
    **Review the rollback floor** in the same step. Check `pkg/store/rollback_floor.go` against the merged diff since the previous tag, the release's `CHANGELOG.md` entries, and its upgrade notes. When the release adds a key migration or a stored-value rewrite, `RollbackFloor` and `FloorLevel` both name the version being prepared. When it changes only the form in which the store holds a value, `RollbackFloor` names the earliest version that reads the new form. When the release first reads a stored form that a later release will write, `FloorLevel` names the version being prepared. Otherwise both keep the values of the previous release. A pull request that added such a change and left the constants unchanged is fixed in the prep commit, because a release that ships the previous floor records it, and a rollback below the new floor over a store the release rewrote is then not refused. State the release's floor in its upgrade notes. `TestRollbackFloor_BuildValues` checks only that the floor does not exceed the floor level, so this review is the check that the values are right.
 
@@ -103,25 +106,27 @@ The patch branch carries the embedded Sigstore trusted root of the old tag, and 
 
 A push of `vX.Y.Z` triggers the release workflow. A `validate-tag` job runs first and rejects tags whose commit is not reachable from `main` or any `release/*` branch — a safety net that prevents publishing from a feature branch or stale fork.
 
-Once that gate passes, five test jobs run in parallel and every publish job lists all five in `needs:`, so a single failure blocks every artifact:
+Once that gate passes, the test jobs run in parallel and every publish job lists all of them in `needs:`, so a single failure blocks every artifact:
 
 | Job | Covers |
 |:--|:--|
 | `go` | Full Go suite: `make lint`, `make speccov-drift`, `make matrix-audit`, `make test`, `make coverage-budget`. It first runs `go run ./tools/sigstoreroot -check`, which fails when the embedded public-good Sigstore trusted root differs from the current target of the Sigstore TUF repository. |
-| `python` | `pytest` against `sdks/podium-py`. |
-| `typescript` | `vitest` against `sdks/podium-ts`. |
+| `python` | `pytest` against `sdks/podium-py` on `cryptography` 48 or later, which runs the ML-DSA-87 tests, then the delivery-check tests again on `cryptography` 47, which has no ML-DSA-87 and exercises the runtime refusal. |
+| `typescript` | `vitest` against `sdks/podium-ts` on Node 22, which has no ML-DSA-87: the ML-DSA-87 tests skip and the runtime refusal runs. |
+| `typescript-mldsa` | `vitest` against `sdks/podium-ts` on Node 24.15.0 or later, which runs the ML-DSA-87 tests. |
 | `postgres` | Live `pkg/store` and `pkg/vector` against a `pgvector/pgvector:pg16` service container. |
 | `s3` | Live `pkg/objectstore` against a MinIO service container. |
 
 Once every test job passes, the workflow:
 
-1. Cross-compiles the binaries for `linux/{amd64,arm64}`, `darwin/arm64`, and `windows/amd64`, refuses a binary whose build settings carry the `podiumtest` tag or that accepts its hidden test flag, and attests each binary with `actions/attest-build-provenance`. The build job alone holds `id-token: write` and `attestations: write` for that step. The workflow that `podium attest init` writes installs a release binary only after `gh attestation verify <file> --repo lennylabs/podium --cert-identity https://github.com/lennylabs/podium/.github/workflows/release.yml@refs/tags/vX.Y.Z --cert-oidc-issuer https://token.actions.githubusercontent.com --deny-self-hosted-runners` accepts it. That identity trusts whoever can push a `v*` tag of lennylabs/podium, because the release workflow runs on any such tag, so the `v*` tags are protected by a tag ruleset that restricts their creation, update, and deletion to the maintainers. A release whose binaries lack attestations cannot be installed by that workflow, so a release whose binaries lack attestations cannot be installed by it; `MinInstallVersion` in `pkg/attest/ghactions/workflow.go` names the first attested release, 0.8.0.
-2. Creates a GitHub Release named `vX.Y.Z` with the CHANGELOG section as the body. Pre-release tags (with a hyphen) are marked accordingly.
-3. Publishes `podium-sdk` (the PyPI distribution name; imports as `podium`) via Trusted Publishing.
-4. Publishes `@lennylabs/podium-sdk` to npm with provenance.
-5. Builds and pushes multi-arch container images to `ghcr.io/lennylabs/podium-server`.
+1. Cross-compiles the binaries for `linux/{amd64,arm64}`, `darwin/arm64`, and `windows/amd64`, refuses a binary whose build settings carry the `podiumtest` tag or that accepts its hidden test flag, and attests each binary with `actions/attest-build-provenance`. The build job alone holds `id-token: write` and `attestations: write` for that step. The workflow that `podium attest init` writes installs a release binary only after `gh attestation verify <file> --repo lennylabs/podium --cert-identity https://github.com/lennylabs/podium/.github/workflows/release.yml@refs/tags/vX.Y.Z --cert-oidc-issuer https://token.actions.githubusercontent.com --deny-self-hosted-runners` accepts it. That identity trusts whoever can push a `v*` tag of lennylabs/podium, because the release workflow runs on any such tag, so the `v*` tags are protected by a tag ruleset that restricts their creation, update, and deletion to the maintainers. The same workflow also verifies the release's ECDSA P-384 signature over `SHA384SUMS`, with the P-384 release key it carries, and the binary's line in that file. A release whose binaries lack attestations, or that publishes no signed `SHA384SUMS`, cannot be installed by that workflow; `MinInstallVersion` in `pkg/attest/ghactions/workflow.go` names the first release with both, 0.9.0.
+2. Builds and pushes multi-arch container images to `ghcr.io/lennylabs/podium-server`.
+3. Writes `SHA384SUMS` over the binaries, the archives, and `podium-server-image.txt`, which names the container image by its manifest digest, and signs it with the ML-DSA-87 and ECDSA P-384 keys in AWS KMS (the `sign` job). [Release signing keys](#release-signing-keys) describes the keys, the preflight that runs first, and what a signing failure leaves published.
+4. Creates a GitHub Release named `vX.Y.Z` with the CHANGELOG section as the body, the binaries, the archives, and the signature files. Pre-release tags (with a hyphen) are marked accordingly.
+5. Publishes `podium-sdk` (the PyPI distribution name; imports as `podium`) via Trusted Publishing, after the `sign` job.
+6. Publishes `@lennylabs/podium-sdk` to npm with provenance, after the `sign` job.
 
-The same five test jobs (minus the coverage budget and matrix audit, which are advisory) also run on `nightly.yml` against `main` at 03:00 UTC. A green nightly is the strongest signal that a release-from-`main` will succeed.
+The same test jobs (minus the coverage budget and matrix audit, which are advisory) also run on `nightly.yml` against `main` at 03:00 UTC. A green nightly is the strongest signal that a release-from-`main` will succeed.
 
 The workflow lives in `.github/workflows/release.yml`.
 
@@ -134,6 +139,7 @@ The publish jobs authenticate as follows:
 | `publish-py` | PyPI Trusted Publishing through the job's OIDC token and the `pypi` environment. No secret is stored. | No |
 | `publish-ts` | npm trusted publishing through the job's OIDC token. The trusted publisher of `@lennylabs/podium-sdk` names `lennylabs/podium` and `release.yml`. No secret is stored. | No |
 | `container` | The workflow's built-in `GITHUB_TOKEN`. | No |
+| `release-keys`, `sign` | The AWS IAM role that `RELEASE_SIGNING_AWS_ROLE_ARN` names, assumed through the job's OIDC token. No secret is stored. | No |
 | `publish-tap-bucket` | Repository secret `TAP_BUCKET_TOKEN`, a fine-grained personal access token with `contents: write` on `lennylabs/homebrew-tap` and `lennylabs/scoop-bucket`. | When created with an expiration date |
 
 A `publish-ts` failure with `npm error code E404` on the `PUT https://registry.npmjs.org/@lennylabs%2fpodium-sdk` request means npm did not accept the job's credential: npm reports an authorization failure as a missing package, and it logs the failed OIDC token exchange only at `--loglevel verbose`. The causes are a trusted publisher that expired before its first publish, one whose allowed actions omit `npm publish`, one that names another repository or workflow file, and a job without `id-token: write`. `npm trust list @lennylabs/podium-sdk` shows the configuration. A trusted publisher cannot be edited, so revoke it, create a new one as `OPERATIONS.md` describes, and re-run the job within 2 days.
@@ -144,13 +150,38 @@ The publish selects the npm dist-tag from the version: `next` for a pre-release,
 
 **Check the tap token before tagging.** `TAP_BUCKET_TOKEN` is the one publish credential that can expire. Confirm on the GitHub token settings page that it expires after the planned release date. `gh secret list` shows when each repository secret was last updated, which identifies the token in use.
 
-**Recover from a partial publish.** `publish-py` and `publish-ts` run independently after the test jobs, so one registry can hold the new version while the other still holds the previous one. Neither registry accepts a second upload of a version it already holds: PyPI rejects a file name it has already received, and npm rejects a version that was ever published, including an unpublished one. A re-run of the whole workflow therefore fails again on the job that already succeeded. The workflow has no `workflow_dispatch` trigger, so the recovery is a re-run of the failed jobs in the original tag run:
+**Recover from a partial publish.** `publish-py` and `publish-ts` run independently after the `sign` job, so one registry can hold the new version while the other still holds the previous one. Neither registry accepts a second upload of a version it already holds: PyPI rejects a file name it has already received, and npm rejects a version that was ever published, including an unpublished one. A re-run of the whole workflow therefore fails again on the job that already succeeded. The workflow has no `workflow_dispatch` trigger, so the recovery is a re-run of the failed jobs in the original tag run:
 
 1. Fix the cause. For a trusted publisher that expired or does not match, revoke it and create a new one on npmjs.com. For an expired `TAP_BUCKET_TOKEN`, generate a new token and store it with `gh secret set TAP_BUCKET_TOKEN`. A re-run reads the current configuration and secret values.
 2. Re-run only the failed jobs of the release run with `gh run rerun <run-id> --failed`, or a single job with `gh run rerun <run-id> --job <job-id>`. `gh run view <run-id> --json jobs` lists the job IDs. GitHub accepts re-runs for 30 days after the original run.
 3. Confirm that both registries report the version, for example with `npm view @lennylabs/podium-sdk version` and the project page at `https://pypi.org/project/podium-sdk/`.
 
 When the failure requires a change to the package contents rather than a credential, the failed registry cannot receive the same version with different contents. Cut a patch release instead, so both registries carry the next version.
+
+### Release signing keys
+
+Each release publishes `SHA384SUMS` with an ML-DSA-87 signature (`SHA384SUMS.ml-dsa-87.sig`) and an ECDSA P-384 signature (`SHA384SUMS.p384.sig`). [Verifying a release](docs/deployment/operations/verifying-releases.md) is the user-facing description. AWS KMS holds both private keys, and the release workflow reaches them through GitHub OIDC federation, so the tag-triggered workflow signs without a stored secret. `scripts/release-sign.sh` drives the KMS calls and `tools/releasesig` computes and checks the files.
+
+The public halves are committed in two places, which a test keeps identical:
+
+- `docs/assets/release-keys/podium-release-ml-dsa-87.pem` and `docs/assets/release-keys/podium-release-p384.pem`, which the documentation site publishes.
+- `pkg/attest/ghactions/release-p384.pem`, a copy of the P-384 key that the workflow of `podium attest init` carries, so a binary built from the commit writes workflows that check releases under that key.
+
+**The preflight.** The `release-keys` job runs after `validate-tag` and before every publish job. It fetches the public half of each KMS key and compares it with the committed key, and it fails when a repository variable is unset, when a committed key is a placeholder, or when a KMS key differs from the committed one. The `container`, `publish-py`, `publish-ts`, and `sign` jobs wait on it, so a release with missing or mismatched keys publishes nothing. The `sign` job repeats the comparison, signs, and verifies both signatures and every asset against the committed keys before the `release` job uploads the files.
+
+**A signing failure after the preflight.** The `container` job pushes the image before the `sign` job runs, because `SHA384SUMS` names the image's manifest digest. The `release`, `publish-py`, and `publish-ts` jobs wait on `sign`, and `publish-tap-bucket` waits on `release`. A `sign` failure, such as a failed `kms:Sign` call or a signature that does not verify against the committed keys, therefore leaves the image pushed to `ghcr.io/lennylabs/podium-server` under the tags `vX.Y.Z`, `X.Y.Z`, and `latest`, and publishes nothing else: no GitHub Release, no PyPI or npm package, and no tap or bucket update. Fix the cause and re-run the failed jobs of the original tag run with `gh run rerun <run-id> --failed`; the re-run signs the digest of the image already pushed and then publishes the rest. To abandon the release instead, delete the `vX.Y.Z` and `X.Y.Z` image versions from the package page and point `latest` back at the previous release's image, for example with `docker buildx imagetools create -t ghcr.io/lennylabs/podium-server:latest ghcr.io/lennylabs/podium-server:<previous X.Y.Z>`, so no tag names an image that `SHA384SUMS` does not cover.
+
+**One-time setup.**
+
+1. In AWS KMS, create two asymmetric signing keys in one region: key spec `ML_DSA_87` and key spec `ECC_NIST_P384`, each with key usage `SIGN_VERIFY`.
+2. Create an IAM OIDC identity provider for `https://token.actions.githubusercontent.com` with the audience `sts.amazonaws.com`, if the account has none.
+3. Create an IAM role whose trust policy admits `sts:AssumeRoleWithWebIdentity` from that provider when `token.actions.githubusercontent.com:aud` is `sts.amazonaws.com` and `token.actions.githubusercontent.com:sub` matches `repo:lennylabs/podium:ref:refs/tags/v*`. Grant the role `kms:GetPublicKey` and `kms:Sign` on the two keys and nothing else.
+4. Set the repository variables (Settings, Secrets and variables, Actions, Variables): `RELEASE_SIGNING_AWS_ROLE_ARN`, `RELEASE_SIGNING_AWS_REGION`, `RELEASE_SIGNING_ML_DSA_KEY_ID`, and `RELEASE_SIGNING_P384_KEY_ID`. The key IDs take a key ID or a key ARN.
+5. Write each public key as PEM, with `aws kms get-public-key --key-id <id> --query PublicKey --output text | base64 -d | openssl pkey -pubin -inform DER -out <file>` (OpenSSL 3.5 or later for the ML-DSA-87 key), over the placeholder files: `docs/assets/release-keys/podium-release-ml-dsa-87.pem`, `docs/assets/release-keys/podium-release-p384.pem`, and `pkg/attest/ghactions/release-p384.pem`. The files hold the PEM block alone, with no placeholder line.
+6. Regenerate the golden workflows, which carry the P-384 key, with `UPDATE_GOLDEN=1 go test ./pkg/attest/ghactions/`, replace the key block in the two install steps of the workflow that `docs/signing-and-attestation/authors/github-actions.md` shows, and run `go test ./tools/releasesig/ ./pkg/attest/ghactions/ ./test/e2e/ -run 'Release|AttestInit'`.
+7. Run `scripts/release-sign.sh check-keys` with the four variables exported and AWS credentials that may read the keys. It prints one `matches` line per key.
+
+**Changing a key.** Replace the committed public key in the same pull request that changes the repository variable. A workflow that an earlier `podium attest init` wrote installs the release that wrote it, which the earlier key signed, so it keeps working. A workflow written by a binary with the new key checks releases under the new key.
 
 ### Sigstore live tests are manual
 

@@ -65,7 +65,7 @@ func (p Ollama) client() *http.Client {
 	if p.Client != nil {
 		return p.Client
 	}
-	return httpClient
+	return httpClient()
 }
 
 // Embed serially calls the Ollama endpoint once per text. Errors

@@ -77,7 +77,7 @@ func base64Vectors(t *testing.T) []base64Vector {
 type envelopeCase struct {
 	name     string
 	envelope string
-	keys     []ed25519.PublicKey
+	keys     []sign.PublicKey
 	ok       bool
 }
 
@@ -141,19 +141,19 @@ func m(name, value string) member { return member{str(name), value} }
 // verifyingEnvelopes are the envelope cases that verify under §4.7.9.
 func verifyingEnvelopes(t *testing.T, hash string, sig []byte) []envelopeCase {
 	pubA, pubB := publicKey(seedAHex), publicKey(seedBHex)
-	idA := str(sign.KeyIDFor(pubA))
+	idA := str(sign.PublicKey(pubA).KeyID())
 	sigA := str(b64(sig))
-	valid, err := sign.RegistryManagedKey{PrivateKey: privateKey(seedAHex)}.Sign(context.Background(), hash)
+	valid, err := sign.RegistryManagedKey{PrivateKey: sign.PrivateKey(privateKey(seedAHex))}.Sign(context.Background(), hash)
 	if err != nil {
 		t.Fatalf("sign envelope hash: %v", err)
 	}
 	hashBytes, _ := hex.DecodeString(strings.TrimPrefix(hash, "sha256:"))
 	sigB := str(b64(ed25519.Sign(privateKey(seedBHex), hashBytes)))
-	a := []ed25519.PublicKey{pubA}
+	a := []sign.PublicKey{sign.PublicKey(pubA)}
 	return []envelopeCase{
 		{"valid", valid, a, true},
 		{"signature by a second key under a key_id naming the first",
-			env(m("key_id", idA), m("signature", sigB)), []ed25519.PublicKey{pubA, pubB}, true},
+			env(m("key_id", idA), m("signature", sigB)), []sign.PublicKey{sign.PublicKey(pubA), sign.PublicKey(pubB)}, true},
 		{"absent key_id", env(m("signature", sigA)), a, true},
 		{"null key_id", env(m("key_id", "null"), m("signature", sigA)), a, true},
 		{"unknown key_id", env(m("key_id", str("0000000000000000")), m("signature", sigA)), a, true},
@@ -171,16 +171,16 @@ func verifyingEnvelopes(t *testing.T, hash string, sig []byte) []envelopeCase {
 // materialize.signature_invalid.
 func refusedEnvelopes(hash string, sig []byte) []envelopeCase {
 	pubA, pubB := publicKey(seedAHex), publicKey(seedBHex)
-	idA := str(sign.KeyIDFor(pubA))
+	idA := str(sign.PublicKey(pubA).KeyID())
 	enc := b64(sig)
 	sigA := str(enc)
-	a := []ed25519.PublicKey{pubA}
+	a := []sign.PublicKey{sign.PublicKey(pubA)}
 	withSig := func(value string) string { return env(m("key_id", idA), m("signature", value)) }
 	tampered := append([]byte(nil), sig...)
 	tampered[0] ^= 0x01
 	cases := []envelopeCase{
 		{"tampered signature", withSig(str(b64(tampered))), a, false},
-		{"wrong key set", withSig(sigA), []ed25519.PublicKey{pubB}, false},
+		{"wrong key set", withSig(sigA), []sign.PublicKey{sign.PublicKey(pubB)}, false},
 		{"malformed JSON", `{"signature":`, a, false},
 		{"JSON null", "null", a, false},
 		{"JSON array", "[]", a, false},

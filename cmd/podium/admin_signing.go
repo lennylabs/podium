@@ -1,8 +1,6 @@
 package main
 
 import (
-	"crypto/ed25519"
-	"crypto/rand"
 	"encoding/base64"
 	"errors"
 	"flag"
@@ -40,45 +38,83 @@ func adminSigningKeyCmd(args []string) int {
 	}
 }
 
+// signingKeyOptions holds the parsed flags of a signing-key subcommand.
+type signingKeyOptions struct {
+	// path is the --key-file value.
+	path string
+	// algorithm is the --algorithm value, or "" when the flag is absent and
+	// the subcommand's default applies.
+	algorithm sign.Algorithm
+}
+
 // signingKeyFlags parses the subcommand's flags. --key-file has no default:
 // on an operator's shell PODIUM_SIGN_KEY_PATH is usually unset, and the
 // standalone default path would then name the operator's personal key, so
-// a bare invocation must not resolve one. ok is false on a parse or usage
-// failure, and code is then the exit status.
-func signingKeyFlags(name, description string, args []string, stderr io.Writer, staged *string) (path string, code int, ok bool) {
+// a bare invocation must not resolve one. --algorithm takes ed25519 or
+// ml-dsa-87, and any other value is a usage error refused before any file is
+// read or written. ok is false on a parse or usage failure, and code is then
+// the exit status.
+//
+// Spec: §13.12 (Signing).
+func signingKeyFlags(name, description string, args []string, stderr io.Writer, staged *string) (opts signingKeyOptions, code int, ok bool) {
 	flags := flag.NewFlagSet("admin signing-key "+name, flag.ContinueOnError)
 	setUsage(flags, description)
 	flags.SetOutput(stderr)
 	keyFile := flags.String("key-file", "", "path to the registry signing key file (required)")
+	algorithm := flags.String("algorithm", "", algorithmUsage(name))
 	if staged != nil {
 		flags.StringVar(staged, "staged-out", "", "also write the previous file plus a verify: line for the new key, for a multi-replica roll")
 	}
 	if err := flags.Parse(args); err != nil {
-		return "", parseExit(err), false
+		return opts, parseExit(err), false
 	}
 	if flags.NArg() > 0 {
 		_, _ = fmt.Fprintf(stderr, "error: unexpected argument %q\n", flags.Arg(0))
 		flags.Usage()
-		return "", 2, false
+		return opts, 2, false
 	}
 	if *keyFile == "" {
 		_, _ = fmt.Fprintln(stderr, "error: --key-file is required")
 		flags.Usage()
-		return "", 2, false
+		return opts, 2, false
 	}
-	return *keyFile, 0, true
+	switch alg := sign.Algorithm(*algorithm); alg {
+	case "", sign.AlgorithmEd25519, sign.AlgorithmMLDSA87:
+		opts.algorithm = alg
+	default:
+		_, _ = fmt.Fprintf(stderr, "error: --algorithm %q is not %s or %s\n", *algorithm, sign.AlgorithmEd25519, sign.AlgorithmMLDSA87)
+		flags.Usage()
+		return opts, 2, false
+	}
+	opts.path = *keyFile
+	return opts, 0, true
+}
+
+// algorithmUsage is the --algorithm help text, which names the subcommand's
+// default.
+func algorithmUsage(name string) string {
+	if name == "rotate" {
+		return "algorithm of the new signing key: ed25519 or ml-dsa-87 (default: the algorithm of the key it replaces)"
+	}
+	return "algorithm of the signing key: ed25519 or ml-dsa-87 (default " + string(sign.DefaultAlgorithm) + ")"
 }
 
 // signingKeyGenerate writes a new key file and refuses to replace an existing
-// one, because the key it holds may have signed stored rows.
+// one, because the key it holds may have signed stored rows. --algorithm
+// defaults to ml-dsa-87; an operator whose consumers cannot read record
+// version 4 passes --algorithm ed25519.
 //
-//	podium admin signing-key generate --key-file F
+//	podium admin signing-key generate --key-file F [--algorithm ed25519|ml-dsa-87]
 //
-// Spec: §4.7.9.
+// Spec: §4.7.9, §13.12 (Signing).
 func signingKeyGenerate(args []string, stdout, stderr io.Writer) int {
-	path, code, ok := signingKeyFlags("generate", "Write a new registry signing key file.", args, stderr, nil)
+	opts, code, ok := signingKeyFlags("generate", "Write a new registry signing key file.", args, stderr, nil)
 	if !ok {
 		return code
+	}
+	path, alg := opts.path, opts.algorithm
+	if alg == "" {
+		alg = sign.DefaultAlgorithm
 	}
 	_, err := os.Lstat(path)
 	if err == nil {
@@ -89,7 +125,7 @@ func signingKeyGenerate(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
 		return 1
 	}
-	kf, err := newSigningKeyFile(nil)
+	kf, err := newSigningKeyFile(alg, nil)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
 		return 1
@@ -108,15 +144,19 @@ func signingKeyGenerate(args []string, stdout, stderr io.Writer) int {
 // first writes the previous file plus a verify: line for the new key, which a
 // multi-replica roll deploys to every replica before the rotated file.
 //
-//	podium admin signing-key rotate --key-file F [--staged-out S]
+// --algorithm names the new key's algorithm and defaults to that of the key it
+// replaces, and the command warns on stderr when it writes an Ed25519 key.
 //
-// Spec: §4.7.9.
+//	podium admin signing-key rotate --key-file F [--staged-out S] [--algorithm ed25519|ml-dsa-87]
+//
+// Spec: §4.7.9, §13.12 (Signing).
 func signingKeyRotate(args []string, stdout, stderr io.Writer) int {
 	var staged string
-	path, code, ok := signingKeyFlags("rotate", "Replace the signing key and keep the previous keys as verify: lines.", args, stderr, &staged)
+	opts, code, ok := signingKeyFlags("rotate", "Replace the signing key and keep the previous keys as verify: lines.", args, stderr, &staged)
 	if !ok {
 		return code
 	}
+	path := opts.path
 	if staged != "" && filepath.Clean(staged) == filepath.Clean(path) {
 		_, _ = fmt.Fprintln(stderr, "error: --staged-out must name a file other than --key-file")
 		return 1
@@ -126,14 +166,18 @@ func signingKeyRotate(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
 		return 1
 	}
-	next, err := newSigningKeyFile(append([]ed25519.PublicKey{prev.Public}, prev.Verify...))
+	alg := opts.algorithm
+	if alg == "" {
+		alg = prev.Public.Algorithm()
+	}
+	next, err := newSigningKeyFile(alg, append([]sign.PublicKey{prev.Public}, prev.Verify...))
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
 		return 1
 	}
 	if staged != "" {
 		stagedFile := prev
-		stagedFile.Verify = append(append([]ed25519.PublicKey(nil), prev.Verify...), next.Public)
+		stagedFile.Verify = append(append([]sign.PublicKey(nil), prev.Verify...), next.Public)
 		if err := sign.WriteKeyFile(staged, stagedFile); err != nil {
 			_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
 			return 1
@@ -144,19 +188,22 @@ func signingKeyRotate(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	printKeySet(stdout, next)
+	if alg == sign.AlgorithmEd25519 {
+		_, _ = fmt.Fprintln(stderr, "warning: the new signing key is an Ed25519 key; rotate to ML-DSA-87 with --algorithm ml-dsa-87 once every consumer runs a release that implements delivery record version 4")
+	}
 	return 0
 }
 
-// newSigningKeyFile generates a keypair and returns a key file that signs
-// under it and lists verify as its verification-only keys.
-func newSigningKeyFile(verify []ed25519.PublicKey) (sign.KeyFile, error) {
+// newSigningKeyFile generates a keypair of alg and returns a key file that
+// signs under it and lists verify as its verification-only keys.
+func newSigningKeyFile(alg sign.Algorithm, verify []sign.PublicKey) (sign.KeyFile, error) {
 	// crypto/rand.Reader does not return an error on the supported
 	// platforms, so the error branch has no test.
-	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	priv, err := sign.GenerateKey(alg)
 	if err != nil {
 		return sign.KeyFile{}, fmt.Errorf("generate signing key: %w", err)
 	}
-	return sign.KeyFile{Private: priv, Public: pub, Verify: verify}, nil
+	return sign.KeyFile{Private: priv, Public: priv.Public(), Verify: verify}, nil
 }
 
 // printKeySet writes the key file's verification key set as one
@@ -164,7 +211,7 @@ func newSigningKeyFile(verify []ed25519.PublicKey) (sign.KeyFile, error) {
 // a consumer's PODIUM_SIGNATURE_VERIFY_KEY takes, and then one line per key
 // naming its key_id and role.
 func printKeySet(w io.Writer, kf sign.KeyFile) {
-	keys := append([]ed25519.PublicKey{kf.Public}, kf.Verify...)
+	keys := append([]sign.PublicKey{kf.Public}, kf.Verify...)
 	encoded := make([]string, len(keys))
 	for i, k := range keys {
 		encoded[i] = base64.StdEncoding.EncodeToString(k)
@@ -175,6 +222,6 @@ func printKeySet(w io.Writer, kf sign.KeyFile) {
 		if i == 0 {
 			role = "signing"
 		}
-		_, _ = fmt.Fprintf(w, "key_id=%s role=%s\n", sign.KeyIDFor(k), role)
+		_, _ = fmt.Fprintf(w, "key_id=%s role=%s\n", k.KeyID(), role)
 	}
 }

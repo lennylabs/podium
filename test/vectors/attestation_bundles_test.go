@@ -34,8 +34,10 @@ const bundleCorpusDescription = "Cross-language vectors for author attestation b
 	"reports; an SDK whose library refuses the bundle at another step reports its own refusal. " +
 	"attested_time is the earliest verified time of an accepted bundle, in RFC 3339. The sample " +
 	"cases carry real bundles and the trusted roots of their instances from 2026-11-26. Each " +
-	"subjects entry states whether the statement lists a subject with that name and that " +
-	"sha256 value under the §4.7.11 subject rules. The bundles carry no time later than the " +
+	"subjects entry states whether the statement lists a subject with that name, that " +
+	"sha256 value, and the sha384 value of the /2 form when the entry has one (a verifier " +
+	"that holds no /2 form when it has none), under the §4.7.11 subject rules. The bundles " +
+	"carry no time later than the " +
 	"fixture clock, so they verify at any later date."
 
 // bundleCorpusFile is the layout of attestation-bundles.json.
@@ -73,6 +75,9 @@ type attestationSigner struct {
 type subjectCheck struct {
 	Name   string `json:"name"`
 	SHA256 string `json:"sha256"`
+	// SHA384 is the hexadecimal part of the /2 form the verifier holds,
+	// absent for a verifier that holds none.
+	SHA384 string `json:"sha384,omitempty"`
 	Listed bool   `json:"listed"`
 }
 
@@ -98,6 +103,8 @@ const (
 	vecDigest   = "9f2c3a00000000000000000000000000000000000000000000000000000000e1"
 	vecLayer    = "c07d0000000000000000000000000000000000000000000000000000000000b3"
 	vecArtifact = "finance/close-books@1.4.0"
+	// vecDigest384 is the hexadecimal part of a /2 package digest.
+	vecDigest384 = "5e1a000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000c4"
 )
 
 // vecSource is the source of a run of acme/skills on main.
@@ -190,6 +197,19 @@ func generateAttestationFile(t *testing.T) bundleCorpusFile {
 		{Name: "subject digest in uppercase", Category: "bundle", Instance: "github",
 			Bundle: gh(stmt(sh.Subject{Name: vecArtifact, SHA256: upper})), Signer: emailVecSigner(), Accepted: true,
 			AttestedTime: clock, Subjects: []subjectCheck{{Name: vecArtifact, SHA256: vecDigest}, {Name: vecArtifact, SHA256: upper}}},
+		// Spec: §4.7.11 (Subject digest) — a subject with a sha384 member
+		// lists the digest only when the member equals the /2 form the
+		// verifier holds, in lowercase; a verifier with no /2 form matches
+		// no such subject.
+		{Name: "subject with a sha384 member", Category: "bundle", Instance: "github",
+			Bundle: gh(stmt(sh.Subject{Name: vecArtifact, SHA256: vecDigest, SHA384: vecDigest384}, sh.Subject{Name: ".podium/layer", SHA256: vecLayer, SHA384: strings.ToUpper(vecDigest384)})),
+			Signer: emailVecSigner(), Accepted: true, AttestedTime: clock, Subjects: []subjectCheck{
+				{Name: vecArtifact, SHA256: vecDigest, SHA384: vecDigest384, Listed: true},
+				{Name: vecArtifact, SHA256: vecDigest, SHA384: vecDigest384[:95] + "0"},
+				{Name: vecArtifact, SHA256: vecDigest},
+				{Name: ".podium/layer", SHA256: vecLayer, SHA384: vecDigest384},
+				{Name: ".podium/layer", SHA256: vecLayer, SHA384: strings.ToUpper(vecDigest384)},
+			}},
 		{Name: "subject name with a line feed", Category: "bundle", Instance: "github",
 			Bundle: gh(stmt(sh.Subject{Name: "finance/close\nbooks@1.4.0", SHA256: vecDigest})), Signer: emailVecSigner(),
 			Accepted: true, AttestedTime: clock, Subjects: []subjectCheck{{Name: "finance/close\nbooks@1.4.0", SHA256: vecDigest}}},
@@ -374,8 +394,8 @@ func checkAttestationCase(t *testing.T, inst sign.AttestationInstance, c attesta
 		t.Errorf("attested time = %s, want %s", got, c.AttestedTime)
 	}
 	for _, s := range c.Subjects {
-		if got := v.Statement.Lists(s.Name, s.SHA256); got != s.Listed {
-			t.Errorf("Lists(%q, %q) = %v, want %v", s.Name, s.SHA256, got, s.Listed)
+		if got := v.Statement.Lists(s.Name, s.SHA256, s.SHA384); got != s.Listed {
+			t.Errorf("Lists(%q, %q, %q) = %v, want %v", s.Name, s.SHA256, s.SHA384, got, s.Listed)
 		}
 	}
 }

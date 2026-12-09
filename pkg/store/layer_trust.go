@@ -38,8 +38,8 @@ type TrustSigner struct {
 	SourceRepositoryRef     string `json:"source_repository_ref,omitempty"`
 	AnyRef                  bool   `json:"any_ref,omitempty"`
 	Instance                string `json:"instance,omitempty"`
-	// PublicKey is the PEM block of a key-based signer's ECDSA P-256 key,
-	// stored as given.
+	// PublicKey is the PEM block of a key-based signer's ECDSA P-256, ECDSA
+	// P-384, or ML-DSA-87 key, stored as given.
 	PublicKey string `json:"public_key,omitempty"`
 }
 

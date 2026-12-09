@@ -28,7 +28,7 @@ func newDeliverySigner(t *testing.T) deliverySigner {
 	if err != nil {
 		t.Fatalf("GenerateKey: %v", err)
 	}
-	return deliverySigner{key: sign.RegistryManagedKey{PrivateKey: priv, PublicKey: pub}}
+	return deliverySigner{key: sign.RegistryManagedKey{PrivateKey: sign.PrivateKey(priv), PublicKey: sign.PublicKey(pub)}}
 }
 
 // check returns a DeliveryCheckFunc that verifies under always with this
@@ -37,7 +37,7 @@ func (s deliverySigner) check() DeliveryCheckFunc {
 	return func() (*sign.DeliveryCheck, error) {
 		return &sign.DeliveryCheck{
 			Policy:   sign.PolicyAlways,
-			Verifier: sign.RegistryManagedKey{Trusted: []ed25519.PublicKey{s.key.PublicKey}},
+			Verifier: sign.RegistryManagedKey{Trusted: []sign.PublicKey{s.key.PublicKey}},
 		}, nil
 	}
 }

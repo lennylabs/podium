@@ -9,6 +9,7 @@ import (
 
 	"github.com/lennylabs/podium/internal/clock"
 	"github.com/lennylabs/podium/pkg/attest"
+	"github.com/lennylabs/podium/pkg/cryptoprofile"
 	"github.com/lennylabs/podium/pkg/layer"
 	"github.com/lennylabs/podium/pkg/layer/source"
 	"github.com/lennylabs/podium/pkg/sign"
@@ -168,6 +169,11 @@ type AttestationConfig struct {
 	// refresh of that instance's trusted root there, so a registry that never
 	// verifies on public-good makes no request to the TUF repository.
 	OnPublicGood func()
+	// Profile is the registry's cryptography profile. Under cnsa2 a layer
+	// whose resolved mode is above none and whose policy names a signer the
+	// profile refuses is refused with the constraint crypto_profile. The
+	// zero value is the default profile.
+	Profile cryptoprofile.Settings
 }
 
 // LineageFunc sends the §9.1 lineage query of a cycle for the snapshot
@@ -344,8 +350,30 @@ func (a *AttestationCycle) policyFailure() *AttestationError {
 		return attestFailure(CodeAttestationPolicyInvalid, "policy_rule",
 			fmt.Sprintf("the trust policy of layer %s breaks a rule: %v", a.layer.ID, err))
 	}
+	return a.profileFailure()
+}
+
+// profileFailure refuses a policy that names a signer the registry's cnsa2
+// profile refuses, which the trust policy registration rules admit because
+// they do not read the profile.
+//
+// Spec: §4.7.11 (Cryptography profile, Policy that became invalid)
+func (a *AttestationCycle) profileFailure() *AttestationError {
+	for _, req := range a.layer.TrustRequirements {
+		for _, s := range req.Signers {
+			signer := layer.VerifierSigner(s)
+			if !a.cfg.Profile.Admits(cryptoprofile.Attestation, signer.ProfileClass()) {
+				return attestFailure(CodeAttestationPolicyInvalid, ConstraintCryptoProfile,
+					fmt.Sprintf("the trust policy of layer %s names %s, which the registry's cnsa2 profile refuses", a.layer.ID, signer.ProfileName()))
+			}
+		}
+	}
 	return nil
 }
+
+// ConstraintCryptoProfile is the constraint of a policy that names a signer
+// the registry's cnsa2 profile refuses.
+const ConstraintCryptoProfile = "crypto_profile"
 
 // modeFailure applies the rules of a mode above none: a mode the registry
 // can read, a requirement, and configured instances.
