@@ -74,15 +74,11 @@ func (p *Policy) PostgresConnector(cfg pq.Config) (driver.Connector, error) {
 	if err != nil {
 		return nil, err
 	}
-	host := ""
-	if mode == pq.SSLModeVerifyFull {
-		host = cfg.Host
-	}
 	tlsCfg := p.TLSConfig(cryptoprofile.Postgres)
 	// lib/pq verifies nothing for a registered configuration; the chain and
 	// the host name are verified in VerifyConnection below.
 	tlsCfg.InsecureSkipVerify = true
-	tlsCfg.VerifyConnection = p.verifier(cryptoprofile.Postgres, postgresChainCheck(roots, host, p.s.Level(cryptoprofile.Postgres) == cryptoprofile.CNSA1Entry))
+	tlsCfg.VerifyConnection = p.postgresVerifier(cfg, roots)
 	name := postgresConfigName(cfg)
 	if err := pq.RegisterTLSConfig(name, tlsCfg); err != nil {
 		return nil, fmt.Errorf("register the postgres TLS configuration: %w", err)
@@ -92,6 +88,38 @@ func (p *Policy) PostgresConnector(cfg pq.Config) (driver.Connector, error) {
 	// into a configuration that verifies nothing.
 	cfg.SSLRootCert = ""
 	return pq.NewConnectorConfig(cfg)
+}
+
+// postgresVerifier returns the VerifyConnection callback of the registered
+// configuration of cfg. One configuration serves every host of a
+// multi-host DSN, and lib/pq sets the server name of each connection to
+// the host it dials, so verify-full checks the session's own server name.
+// A host that is an IP address sends no server name (RFC 6066), so the
+// session carries none: a single-host DSN then checks its one host, and a
+// multi-host DSN, where the dialled host cannot be told, refuses the
+// session rather than skip the check.
+//
+// Spec: §13.12 (Postgres under cnsa2)
+func (p *Policy) postgresVerifier(cfg pq.Config, roots *x509.CertPool) func(tls.ConnectionState) error {
+	cnsa1 := p.s.Level(cryptoprofile.Postgres) == cryptoprofile.CNSA1Entry
+	var name func(tls.ConnectionState) (string, error)
+	if cfg.SSLMode == pq.SSLModeVerifyFull {
+		only := ""
+		if len(cfg.Multi) == 0 {
+			only = cfg.Host
+		}
+		name = func(cs tls.ConnectionState) (string, error) {
+			switch {
+			case cs.ServerName != "":
+				return cs.ServerName, nil
+			case only != "":
+				return only, nil
+			}
+			return "", &RefusalError{Surface: cryptoprofile.Postgres, Host: peerName(cs),
+				Check: "sslmode=verify-full on a multi-host DSN, and the session carries no server name to check"}
+		}
+	}
+	return p.verifier(cryptoprofile.Postgres, postgresChainCheck(roots, name, cnsa1))
 }
 
 // postgresConfigName names the registered configuration of one connection,
@@ -155,12 +183,20 @@ func postgresRootPEM(cfg pq.Config) ([]byte, error) {
 }
 
 // postgresChainCheck verifies the server's chain against roots, and its
-// host name when host is set, and applies the profile's chain checks to the
+// host name against the name hostName returns when hostName is set, and
+// applies the profile's chain checks to the
 // chains it verified. With no roots it verifies nothing.
-func postgresChainCheck(roots *x509.CertPool, host string, cnsa1 bool) func(tls.ConnectionState) error {
+func postgresChainCheck(roots *x509.CertPool, hostName func(tls.ConnectionState) (string, error), cnsa1 bool) func(tls.ConnectionState) error {
 	return func(cs tls.ConnectionState) error {
 		if roots == nil || len(cs.PeerCertificates) == 0 {
 			return nil
+		}
+		host := ""
+		if hostName != nil {
+			var err error
+			if host, err = hostName(cs); err != nil {
+				return err
+			}
 		}
 		opts := x509.VerifyOptions{Roots: roots, DNSName: host, Intermediates: x509.NewCertPool()}
 		for _, c := range cs.PeerCertificates[1:] {

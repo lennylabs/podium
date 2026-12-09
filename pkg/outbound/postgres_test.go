@@ -2,9 +2,11 @@ package outbound
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
+	"fmt"
 	"net"
 	"net/smtp"
 	"os"
@@ -106,23 +108,23 @@ func TestPostgresChainCheck(t *testing.T) {
 	cs := func(leaf *testCert) tls.ConnectionState {
 		return tls.ConnectionState{ServerName: "127.0.0.1", PeerCertificates: []*x509.Certificate{leaf.cert}}
 	}
-	if err := postgresChainCheck(pool(mlCA), "127.0.0.1", false)(cs(mlLeaf)); err != nil {
+	if err := postgresChainCheck(pool(mlCA), fixedHost("127.0.0.1"), false)(cs(mlLeaf)); err != nil {
 		t.Fatalf("an ML-DSA-87 chain: %v", err)
 	}
-	if err := postgresChainCheck(pool(mlCA), "db.other.com", false)(cs(mlLeaf)); err == nil {
+	if err := postgresChainCheck(pool(mlCA), fixedHost("db.other.com"), false)(cs(mlLeaf)); err == nil {
 		t.Fatal("a host name mismatch was admitted")
 	}
-	if err := postgresChainCheck(pool(p384CA), "", false)(cs(mlLeaf)); err == nil {
+	if err := postgresChainCheck(pool(p384CA), nil, false)(cs(mlLeaf)); err == nil {
 		t.Fatal("a chain to another root was admitted")
 	}
-	err := postgresChainCheck(pool(p384CA), "", false)(cs(p384Leaf))
+	err := postgresChainCheck(pool(p384CA), nil, false)(cs(p384Leaf))
 	if r, ok := AsRefusal(err); !ok || r.Surface != cryptoprofile.Postgres {
 		t.Fatalf("a P-384 chain at no entry: %v", err)
 	}
-	if err := postgresChainCheck(pool(p384CA), "", true)(cs(p384Leaf)); err != nil {
+	if err := postgresChainCheck(pool(p384CA), nil, true)(cs(p384Leaf)); err != nil {
 		t.Fatalf("a P-384 chain at :cnsa1: %v", err)
 	}
-	if err := postgresChainCheck(nil, "", false)(cs(mlLeaf)); err != nil {
+	if err := postgresChainCheck(nil, nil, false)(cs(mlLeaf)); err != nil {
 		t.Fatalf("no roots verifies nothing: %v", err)
 	}
 }
@@ -235,5 +237,112 @@ func TestStrictTransport_ConnectsToACompliantServer(t *testing.T) {
 	}
 	if state.CurveID != tls.SecP384r1MLKEM1024 || state.CipherSuite != tls.TLS_AES_256_GCM_SHA384 {
 		t.Fatalf("negotiated %s and %s", state.CurveID, tls.CipherSuiteName(state.CipherSuite))
+	}
+}
+
+// fixedHost returns a host-name source that always names host.
+func fixedHost(host string) func(tls.ConnectionState) (string, error) {
+	return func(tls.ConnectionState) (string, error) { return host, nil }
+}
+
+// hostCert issues an ML-DSA-87 leaf for dnsName alone under parent.
+func hostCert(t *testing.T, dnsName string, parent *testCert) *testCert {
+	t.Helper()
+	leaf := issue(t, dnsName, newKey(t, "mldsa"), parent, false)
+	tmpl := *leaf.cert
+	tmpl.DNSNames, tmpl.IPAddresses = []string{dnsName}, nil
+	der, err := x509.CreateCertificate(rand.Reader, &tmpl, parent.cert, leaf.key.Public(), parent.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &testCert{cert: cert, key: leaf.key}
+}
+
+// Spec: §13.12 (Postgres under cnsa2) — verify-full checks the name of the
+// host each connection dials. One registered configuration serves every
+// host of a multi-host DSN, so the check reads the session's server name:
+// the second host's own certificate is admitted, the first host's
+// certificate presented by the second host is refused, and a multi-host
+// session without a server name is refused rather than left unchecked.
+func TestPostgresVerifier_MultiHostVerifyFull(t *testing.T) {
+	ca := issue(t, "ml-ca", newKey(t, "mldsa"), nil, true)
+	rootFile := filepath.Join(t.TempDir(), "root.crt")
+	if err := writeFile(rootFile, string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ca.cert.Raw}))); err != nil {
+		t.Fatal(err)
+	}
+	db1, db2 := hostCert(t, "db1.acme.com", ca), hostCert(t, "db2.acme.com", ca)
+	p := New(settings(t, "cnsa2", ""))
+	multi := pqConfig(t, "host=db1.acme.com,db2.acme.com sslmode=verify-full sslrootcert="+rootFile)
+	if _, err := p.PostgresConnector(multi); err != nil {
+		t.Fatal(err)
+	}
+	roots, err := postgresRoots(multi, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verify := p.postgresVerifier(multi, roots)
+	at := func(leaf *testCert, serverName string) tls.ConnectionState {
+		cs := state(leaf)
+		cs.ServerName = serverName
+		return cs
+	}
+	if err := verify(at(db2, "db2.acme.com")); err != nil {
+		t.Fatalf("the second host's own certificate: %v", err)
+	}
+	if err := verify(at(db1, "db1.acme.com")); err != nil {
+		t.Fatalf("the first host's own certificate: %v", err)
+	}
+	if err := verify(at(db1, "db2.acme.com")); err == nil {
+		t.Fatal("the second host presented the first host's certificate and was admitted")
+	}
+	if _, ok := AsRefusal(verify(at(db1, ""))); !ok {
+		t.Fatal("a multi-host session without a server name was not refused")
+	}
+	// A single host that is an IP address sends no server name, and the
+	// check falls back to that one host.
+	single := pqConfig(t, "host=127.0.0.1 sslmode=verify-full sslrootcert="+rootFile)
+	ipLeaf := issue(t, "ip", newKey(t, "mldsa"), ca, false)
+	if err := p.postgresVerifier(single, roots)(at(ipLeaf, "")); err != nil {
+		t.Fatalf("a single IP host: %v", err)
+	}
+	if err := p.postgresVerifier(single, roots)(at(db1, "")); err == nil {
+		t.Fatal("a single IP host admitted a certificate for another name")
+	}
+	// verify-ca checks no host name.
+	ca2 := pqConfig(t, "host=db1.acme.com,db2.acme.com sslmode=verify-ca sslrootcert="+rootFile)
+	if err := p.postgresVerifier(ca2, roots)(at(db1, "db2.acme.com")); err != nil {
+		t.Fatalf("verify-ca: %v", err)
+	}
+}
+
+// Spec: §13.12 (Evaluation: at use) — a Postgres session that the chain
+// check refuses is logged with the surface, the host, and the check, as a
+// session that the session checks refuse is.
+func TestPostgresVerifier_LogsChainRefusal(t *testing.T) {
+	rsaRoot := issue(t, "rsa-root", newKey(t, "rsa"), nil, true)
+	leaf := issue(t, "db.acme.com", newKey(t, "mldsa"), rsaRoot, false)
+	pool := x509.NewCertPool()
+	pool.AddCert(rsaRoot.cert)
+	var logged []string
+	p := New(settings(t, "cnsa2", ""), WithRefusalLog(func(f string, a ...any) { logged = append(logged, fmt.Sprintf(f, a...)) }))
+	err := p.verifier(cryptoprofile.Postgres, postgresChainCheck(pool, nil, false))(state(leaf))
+	if _, ok := AsRefusal(err); !ok {
+		t.Fatalf("an RSA chain was not refused: %v", err)
+	}
+	if len(logged) != 1 || !strings.Contains(logged[0], "db.acme.com") || !strings.Contains(logged[0], "postgres") || !strings.Contains(logged[0], "RSA") {
+		t.Fatalf("logged %q, want one line naming the host, the surface, and the check", logged)
+	}
+	// A chain that does not verify fails without a refusal log line, as a
+	// connection to an unreachable peer fails.
+	logged = nil
+	other := issue(t, "other", newKey(t, "mldsa"), nil, true)
+	otherPool := x509.NewCertPool()
+	otherPool.AddCert(other.cert)
+	if err := p.verifier(cryptoprofile.Postgres, postgresChainCheck(otherPool, nil, false))(state(leaf)); err == nil || len(logged) != 0 {
+		t.Fatalf("a chain to another root: err %v, logged %q", err, logged)
 	}
 }
