@@ -1351,6 +1351,7 @@ The `identity` is the URI or email entry of the subject alternative name. The so
 | `source_binding` | A source binding member or the source commit is malformed, a member the signer names is absent or differs, or a signer with a URI identity names no source binding |
 | `ref_binding` | The source repository ref is malformed, a ref the signer names is absent or differs, or a bound signer names no ref binding |
 | `predicate_type` | The statement's predicate type differs from the type the requirement names |
+| `crypto_profile` | The bundle meets every other condition, and the `cnsa2` profile (**Cryptography profile** below) refuses its signer, or admits its signer only with `sha384` subject digests and a subject of its statement carries no `sha384` member |
 
 Where the signers of a policy refuse one bundle for different reasons, the reported reason is the one that comes last in this list.
 
