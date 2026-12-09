@@ -26,6 +26,12 @@ const MLDSA_OIDS: Record<string, string> = {
   "2.16.840.1.101.3.4.3.19": "ML-DSA-87",
 };
 const MLDSA87_PUBLIC_KEY_SIZE = 2592;
+// The DER bytes that precede the key in the one encoding of an ML-DSA-87
+// SubjectPublicKeyInfo: SEQUENCE { SEQUENCE { OID 2.16.840.1.101.3.4.3.19 }
+// BIT STRING { 0x00 || key } } with no algorithm parameters (RFC 9881). A
+// comparison with these bytes refuses every other encoding, such as an OID
+// written with a padded subidentifier, which Go's parser refuses.
+const MLDSA87_SPKI_PREFIX = Uint8Array.from(Buffer.from("30820a32300b060960864801650304031303820a2100", "hex"));
 const ACCEPTED_KEYS = "a key-based signer takes an ECDSA P-256, ECDSA P-384, or ML-DSA-87 key";
 
 // tlv reads one DER TLV at pos and returns its tag and content bounds.
@@ -77,25 +83,14 @@ function spkiAlgorithm(der: Uint8Array): string {
 }
 
 // checkMldsa87 checks the encoding of an ML-DSA-87 SubjectPublicKeyInfo in
-// Podium code: SEQUENCE { SEQUENCE { OID } BIT STRING { 0x00 || key } } with
-// no algorithm parameters and a 2592-byte key. The check reads no runtime
-// algorithm, so a runtime without ML-DSA-87 loads the policy and refuses it
-// with config.signature_provider_unavailable (§7.6.3) rather than as a key
-// that does not decode.
+// Podium code by comparing it with the fixed prefix followed by a 2592-byte
+// key. The check reads no runtime algorithm, so a runtime without ML-DSA-87
+// loads the policy and refuses it with config.signature_provider_unavailable
+// (§7.6.3) rather than as a key that does not decode.
 function checkMldsa87(der: Uint8Array): void {
-  try {
-    const top = tlv(der, 0);
-    const alg = tlv(der, top.start);
-    const oid = tlv(der, alg.start);
-    const bits = tlv(der, alg.end);
-    if (top.tag === 0x30 && top.end === der.length && oid.end === alg.end && bits.tag === 0x03 && bits.end === top.end &&
-      bits.end - bits.start === MLDSA87_PUBLIC_KEY_SIZE + 1 && der[bits.start] === 0) {
-      return;
-    }
-  } catch {
-    // Reported below.
+  if (der.length !== MLDSA87_SPKI_PREFIX.length + MLDSA87_PUBLIC_KEY_SIZE || MLDSA87_SPKI_PREFIX.some((b, i) => der[i] !== b)) {
+    throw new Error("the PEM block does not hold the DER encoding of an ML-DSA-87 key");
   }
-  throw new Error("the PEM block does not hold the DER encoding of an ML-DSA-87 key");
 }
 
 function count(s: string, sub: string): number {
@@ -170,7 +165,9 @@ export async function parsePublicKey(text: string): Promise<AttestationPublicKey
   if (algorithm === undefined) {
     throw new Error(`the key is on the ${String(curve)} curve; ${ACCEPTED_KEYS}`);
   }
-  const canonical = new Uint8Array(key.export({ type: "spki", format: "der" }));
+  // OpenSSL keeps the point form a key was read in, so the SPKI of the key
+  // rebuilt from its coordinates is the uncompressed encoding.
+  const canonical = new Uint8Array(createPublicKey({ key: key.export({ format: "jwk" }), format: "jwk" }).export({ type: "spki", format: "der" }));
   if (canonical.length !== der.length || canonical.some((b, i) => b !== der[i])) {
     throw new Error("the PEM block does not hold the DER encoding of the key with an uncompressed point");
   }

@@ -70,6 +70,7 @@ REASONS = (
     "source_binding",
     "ref_binding",
     "predicate_type",
+    "crypto_profile",
 )
 
 # Fulcio extensions read by exact OID (§4.7.11 Certificate fields).
@@ -779,6 +780,12 @@ _OID_MLDSA = {
     "2.16.840.1.101.3.4.3.19": ALGORITHM_MLDSA87,
 }
 _MLDSA87_PUBLIC_KEY_SIZE = 2592
+# The DER bytes that precede the key in the one encoding of an ML-DSA-87
+# SubjectPublicKeyInfo: SEQUENCE { SEQUENCE { OID 2.16.840.1.101.3.4.3.19 }
+# BIT STRING { 0x00 || key } } with no algorithm parameters (RFC 9881). A
+# comparison with these bytes refuses every other encoding, such as an OID
+# written with a padded subidentifier, which Go's parser refuses.
+_MLDSA87_SPKI_PREFIX = bytes.fromhex("30820a32300b060960864801650304031303820a2100")
 _ACCEPTED_KEYS = "a key-based signer takes an ECDSA P-256, ECDSA P-384, or ML-DSA-87 key"
 
 
@@ -870,27 +877,9 @@ def _parse_mldsa_key(der: bytes, name: str, key_id: str) -> PublicKey:
     """
     if name != ALGORITHM_MLDSA87:
         raise ValueError(f"the key is an {name} key; {_ACCEPTED_KEYS}")
-    # SEQUENCE { SEQUENCE { OID id-ml-dsa-87 } BIT STRING { 0x00 || key } }
-    # with no algorithm parameters (RFC 9881).
-    try:
-        tag, start, end = _tlv(der, 0)
-        tag_alg, alg_start, alg_end = _tlv(der, start)
-        _, _, oid_end = _tlv(der, alg_start)
-        tag_bits, bits_start, bits_end = _tlv(der, alg_end)
-    except _DERError as exc:
-        raise ValueError("the PEM block holds no SubjectPublicKeyInfo that decodes") from exc
-    if (
-        tag != 0x30
-        or end != len(der)
-        or tag_alg != 0x30
-        or oid_end != alg_end
-        or tag_bits != 0x03
-        or bits_end != end
-        or bits_end - bits_start != _MLDSA87_PUBLIC_KEY_SIZE + 1
-        or der[bits_start] != 0
-    ):
+    if len(der) != len(_MLDSA87_SPKI_PREFIX) + _MLDSA87_PUBLIC_KEY_SIZE or not der.startswith(_MLDSA87_SPKI_PREFIX):
         raise ValueError("the PEM block does not hold the DER encoding of an ML-DSA-87 key")
-    raw = der[bits_start + 1 : bits_end]
+    raw = der[len(_MLDSA87_SPKI_PREFIX) :]
     if not _delivery.mldsa_available():
         return PublicKey(None, key_id, ALGORITHM_MLDSA87)
     from cryptography.hazmat.primitives.asymmetric import mldsa

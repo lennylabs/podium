@@ -20,7 +20,7 @@ import type { TrustedRoot } from "./roots.js";
 export const REASONS = [
   "parse", "media_type", "payload", "reserved_subject", "timestamp_condition", "time", "chain",
   "certificate_timestamp", "log_entry", "signature", "issuer", "identity", "source_binding",
-  "ref_binding", "predicate_type",
+  "ref_binding", "predicate_type", "crypto_profile",
 ] as const;
 export type Reason = (typeof REASONS)[number];
 

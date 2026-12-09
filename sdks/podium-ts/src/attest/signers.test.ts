@@ -14,7 +14,7 @@ import { parsePublicKey } from "./keys.js";
 import { parsePolicyDocument, Policy, type PolicyFile, newPolicyFile } from "./policy.js";
 import { parseTrustedRoot } from "./roots.js";
 import { checkMldsaSigners } from "./sources.js";
-import { acceptsSigner, AttestationRefusal, verifyCertificateBundle, verifyKeySignedBundle } from "./verify.js";
+import { acceptsSigner, AttestationRefusal, laterReason, REASONS, verifyCertificateBundle, verifyKeySignedBundle } from "./verify.js";
 import type { Signer } from "./policy.js";
 
 const SIGNERS = JSON.parse(readFileSync(new URL("../../../../test/vectors/attestation-signers.json", import.meta.url), "utf-8"));
@@ -97,6 +97,25 @@ describe("public keys", () => {
     }
   });
 
+  // Spec: §4.7.11 (Key-based signers: Identifier)
+  it("refuses an ML-DSA-87 key whose OID is not minimally encoded", async () => {
+    const mldsaCase = SIGNERS.cases.find((x: { name: string }) => x.name === "ML-DSA-87 key under the empty context");
+    const key = Buffer.from((await parsePublicKey(mldsaCase.signer.public_key)).der);
+    // The last subidentifier of 2.16.840.1.101.3.4.3.19 written as 0x80 0x13.
+    const padded = Buffer.concat([Buffer.from("30820a33300c060a608648016503040380" + "13", "hex"), key.subarray(17)]);
+    await expect(parsePublicKey(pemOf(padded))).rejects.toThrow(/DER encoding of an ML-DSA-87 key/);
+  });
+
+  // Spec: §4.7.11 (Key-based signers: Identifier)
+  it("refuses an ECDSA key whose point is compressed", async () => {
+    const { ECDH } = await import("node:crypto");
+    const pub = generateKeyPairSync("ec", { namedCurve: "secp384r1" }).publicKey;
+    const raw = Buffer.from(pub.export({ type: "spki", format: "der" })).subarray(-97);
+    const compressed = ECDH.convertKey(raw, "secp384r1", undefined, undefined, "compressed") as Buffer;
+    const spki = Buffer.concat([Buffer.from("3046301006072a8648ce3d020106052b81040022033200", "hex"), compressed]);
+    await expect(parsePublicKey(pemOf(spki))).rejects.toThrow(/uncompressed point/);
+  });
+
   it.skipIf(!MLDSA)("refuses ML-DSA-44 and ML-DSA-65 keys", async () => {
     for (const name of ["ML-DSA-44", "ML-DSA-65"]) {
       const pair = (await globalThis.crypto.subtle.generateKey({ name }, true, ["sign", "verify"])) as CryptoKeyPair;
@@ -164,5 +183,17 @@ describe("policy timestamp option", () => {
     expect(user.instance("public-good")?.timestampRequired).toBe(true);
     expect(user.instance("acme")?.timestampRequired).toBe(true);
     expect(repo.instance("acme")).toBeUndefined();
+  });
+});
+
+function pemOf(der: Buffer): string {
+  return `-----BEGIN PUBLIC KEY-----\n${der.toString("base64").replace(/(.{64})/g, "$1\n")}\n-----END PUBLIC KEY-----\n`;
+}
+
+// Spec: §4.7.11 (Refusal reasons)
+describe("refusal reasons", () => {
+  it("end with crypto_profile", () => {
+    expect(REASONS.slice(-2)).toEqual(["predicate_type", "crypto_profile"]);
+    expect(laterReason("predicate_type", "crypto_profile")).toBe("crypto_profile");
   });
 });

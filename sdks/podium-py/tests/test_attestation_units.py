@@ -105,6 +105,12 @@ def test_statement_lists_only_well_formed_subjects():
     assert ab.later_reason("", "time") == "time"
 
 
+# Spec: §4.7.11 (Refusal reasons)
+def test_refusal_reasons_end_with_crypto_profile():
+    assert ab.REASONS[-2:] == ("predicate_type", "crypto_profile")
+    assert ab.later_reason("predicate_type", "crypto_profile") == "crypto_profile"
+
+
 # Spec: §4.7.11 (Key-based signers)
 def test_public_key_rules():
     key = SigningKey()

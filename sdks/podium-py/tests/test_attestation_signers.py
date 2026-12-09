@@ -166,5 +166,17 @@ def test_spki_reading_edges():
     truncated = b"\x30" + bytes([len(body)]) + body
     assert ab._spki_algorithm(truncated) == "2.16.840.1.101.3.4.3.19"
     pem = "-----BEGIN PUBLIC KEY-----\n" + base64.encodebytes(truncated).decode() + "-----END PUBLIC KEY-----\n"
-    with pytest.raises(ValueError, match="no SubjectPublicKeyInfo"):
+    with pytest.raises(ValueError, match="DER encoding of an ML-DSA-87 key"):
+        ab.parse_public_key(pem)
+
+
+# Spec: §4.7.11 (Key-based signers: Identifier)
+def test_mldsa_key_with_padded_oid(monkeypatch):
+    monkeypatch.setattr(_delivery, "mldsa_available", lambda: False)
+    der = base64.b64decode("".join(_mldsa_case()["signer"]["public_key"].splitlines()[1:-1]))
+    # The last subidentifier of 2.16.840.1.101.3.4.3.19 written as 0x80 0x13.
+    padded = bytes.fromhex("30820a33300c060a60864801650304038013") + der[17:]
+    assert ab._spki_algorithm(padded) == "2.16.840.1.101.3.4.3.19"
+    pem = "-----BEGIN PUBLIC KEY-----\n" + base64.encodebytes(padded).decode() + "-----END PUBLIC KEY-----\n"
+    with pytest.raises(ValueError, match="DER encoding of an ML-DSA-87 key"):
         ab.parse_public_key(pem)
