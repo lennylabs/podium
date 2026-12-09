@@ -467,7 +467,7 @@ The startup log names the wired provider in a `notification provider:` line. An 
 | Variable | Provider | Meaning |
 |:--|:--|:--|
 | `PODIUM_NOTIFICATION_WEBHOOK_URL` | `webhook` | The URL that receives each notification. Required. |
-| `PODIUM_NOTIFICATION_WEBHOOK_SECRET` | `webhook` | A key for the HMAC signatures of the request body. When set, the `X-Podium-Signature` header carries `sha256=` and the hex HMAC-SHA256, and the `X-Podium-Signature-384` header carries `sha384=` and the hex HMAC-SHA-384. A receiver verifies them as it [verifies an outbound webhook delivery](outbound-webhooks#verify-a-delivery). When unset, the request carries neither header. |
+| `PODIUM_NOTIFICATION_WEBHOOK_SECRET` | `webhook` | A key for the HMAC signatures of the request body. When set, the `X-Podium-Signature` header carries `sha256=` and the hex HMAC-SHA256, and the `X-Podium-Signature-384` header carries `sha384=` and the hex HMAC-SHA-384. A receiver verifies them as it [verifies an outbound webhook delivery](outbound-webhooks#verify-a-delivery). Under the `cnsa2` cryptography profile the request omits `X-Podium-Signature` unless `PODIUM_CRYPTO_EXCEPTIONS` names `webhooks`. When unset, the request carries neither header. |
 | `PODIUM_NOTIFICATION_SMTP_HOST` | `email` | The SMTP relay host. Required. |
 | `PODIUM_NOTIFICATION_SMTP_PORT` | `email` | The relay port. Default `587`. |
 | `PODIUM_NOTIFICATION_SMTP_FROM` | `email` | The sender address. Required. |

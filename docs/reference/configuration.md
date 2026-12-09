@@ -652,7 +652,20 @@ Under `cnsa2`, the registry refuses to start with `config.crypto_profile_violati
 
 The refusal comes before the registry binds its listener or writes anything. A key file that does not exist yet passes, because the registry generates it as an ML-DSA-87 key. A layer registered at run time whose stored trust policy names a signer the profile refuses is named in the start log and refused at ingest rather than at the start.
 
-`podium-mcp` refuses to start with the same code when its policy is above `never` and its verification key set holds an Ed25519 key, and when the client certificate of its local audit stream holds a key the profile refuses.
+`podium-mcp` refuses to start with the same code when its policy is above `never` and its verification key set holds an Ed25519 key, when a signer of its attestation policy files is one the profile refuses, and when the client certificate of its local audit stream holds a key the profile refuses. `podium sync` and `podium verify` refuse a signer of their policy files the same way and exit 2. A certificate signer and an ECDSA P-256 key-based signer need a bare `attestation` entry, an ECDSA P-384 key-based signer needs `attestation:cnsa1`, and an ML-DSA-87 key-based signer needs none.
+
+### Refusals at use
+
+Under `cnsa2`, a process also refuses cryptography that it meets while it runs. A consumer reports such a refusal with `materialize.crypto_profile_violation` and names the surface in `details.surface`:
+
+- A consumer whose verification policy is above `never` refuses a version 3 delivery record, whose signature is Ed25519, on the `signing` surface. A registry whose signing key is ML-DSA-87 serves version 4. `podium-mcp` treats a cached version 3 record as a cache miss.
+- `podium-mcp` refuses a `load_artifact` call whose version is a `sha256:` content pin, and `podium artifact show` refuses such a `--version`, before either sends a request (`content-pin`). The registry answers a `load_artifact` request or a batch item that carries a `sha256:` pin with `400` and the same code. A `sha384:` pin passes everywhere.
+- `podium sign --content-hash` and `podium verify --content-hash` refuse a `sha256:` value with exit status 1 (`content-pin`). Both refuse an Ed25519 registry-managed key, and the `sigstore-keyless` provider without a bare `attestation` entry, with `config.crypto_profile_violation` and exit status 2.
+- A consumer's attestation check does not count a bundle of a signer the profile refuses, and does not count a bundle of an ML-DSA-87 or ECDSA P-384 key-based signer that lists a subject without a `sha384` digest, unless `attestation` has a bare entry. When that leaves a requirement unmet, the failure carries `materialize.crypto_profile_violation` with the surface `attestation`, and it is a warning under `warn`. Sign with `podium attest`, which writes both digests.
+
+The registry applies the same rules on its own side. Each ingest cycle of a layer whose stored trust policy names a signer the profile refuses, and whose resolved mode is above `none`, fails with `ingest.attestation_policy_invalid` and the constraint `crypto_profile`. The registry skips a JWKS key that the profile refuses on `identity`: every key other than an `AKP` key for `ML-DSA-87`, with `identity:cnsa1` also admitting an `EC` key on P-384 for `ES384` and an `RSA` key of at least 3072 bits for `RS384` and `RS512`. A token under a skipped key, or under an admitted key with an algorithm the profile refuses, such as `RS256`, fails with `auth.untrusted_token`, and a key set with no usable key left is a failed fetch whose message names the profile. Outbound webhook deliveries and notification webhook requests carry `X-Podium-Signature-384` alone unless `webhooks` has a bare entry, so move every receiver to that header before removing the entry.
+
+A registry and a `podium-mcp` local audit stream under `cnsa2` write `audit-event.v2` records, and the registry records the audit marker, which keeps it on version 2 after the profile is removed. An offline `podium admin erase` or `podium admin retention` run under `cnsa2` re-chains under version 2, so run the offline forms with the registry's own settings.
 
 ### Posture
 
@@ -670,7 +683,7 @@ The states are `cnsa2`, `excepted:cnsa1`, `excepted`, `by protocol`, `no cryptog
 
 Under both profiles the table warns about each configured use of a 256-bit elliptic curve: an Ed25519 registry or anchor key, a `podium-mcp` key set that holds an Ed25519 key beside an ML-DSA-87 key, an ECDSA P-256 key-based signer in a trust policy, an `ES256` or `EdDSA` runtime key, and a P-256 or Ed25519 client certificate key. It also warns while a registry's audit chain is version 1. Under `default` these warnings refuse nothing. The registry reports its posture through its log alone.
 
-The log also records what a process observes after the start: an Ed25519 or ECDSA P-256 key that the SSH agent offers for a Git fetch logs a warning at its first use, and a refresh of the `public-good` trusted root that changes its set of certificate-authority, timestamp-authority, or log keys logs a notice.
+The log also records what a process observes after the start: a JWKS key that is an `EC` key on P-256 or an `OKP` key on Ed25519 logs a warning the first time its key ID is fetched, an Ed25519 or ECDSA P-256 key that the SSH agent offers for a Git fetch logs a warning at its first use, an accepted attestation bundle whose only verified time is the signed entry timestamp of its log entry logs a line once per signer and instance, and a refresh of the `public-good` trusted root that changes its set of certificate-authority, timestamp-authority, or log keys logs a notice.
 
 ### Outbound TLS
 

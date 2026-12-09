@@ -1016,7 +1016,7 @@ podium artifact show <id> [--version <semver>]
 
 | Flag | Effect |
 |:--|:--|
-| `--version <semver>` | Version to show. Default: the latest version. |
+| `--version <semver>` | Version to show. Default: the latest version. Under `PODIUM_CRYPTO_PROFILE=cnsa2`, a `sha256:` content pin is refused with `materialize.crypto_profile_violation` and exit status 1 before the request unless `PODIUM_CRYPTO_EXCEPTIONS` names `content-pin`. |
 | `--layer <layer-id>` | Layer whose copy to show, as the raw layer ID. Default: the copy of the highest-precedence layer the caller can see that holds the ID. A layer that holds no copy the caller can see answers `registry.not_found`. |
 | `--session-id <uuid>` | Session ID, for consistent resolution of `latest`. |
 | `--json` | JSON output. See [JSON output](#json-output). |
@@ -2006,6 +2006,8 @@ The `registry-managed` provider uses one signing keypair per registry deployment
 
 `podium verify <artifact> --signature <envelope>` checks the envelope the `<artifact>` form prints against the value that form signed.
 
+Under `PODIUM_CRYPTO_PROFILE=cnsa2`, `podium sign` evaluates its key and its value before it signs or sends a request. An Ed25519 registry-managed key, unless `PODIUM_CRYPTO_EXCEPTIONS` names `signing`, and the `sigstore-keyless` provider, unless it names `attestation`, refuse the command with `config.crypto_profile_violation` and exit status 2. A `sha256:` value given to `--content-hash` is refused with `materialize.crypto_profile_violation` and exit status 1 unless the entries name `content-pin`; pass the `sha384:` content digest instead. `podium verify` applies the same checks to its verification key set and its value. See [Refusals at use](configuration#refusals-at-use).
+
 #### Sigstore keyless signing
 
 The `sigstore-keyless` provider signs in three steps:
@@ -2049,7 +2051,7 @@ podium verify --content-hash <sha256:hex or sha384:hex> --signature <envelope> [
 |:--|:--|
 | `0` | The signature is valid, and in the `<artifact>` form the request binding passed and the author attestation check did not refuse the record. |
 | `1` | Mismatch or other error, a record that does not reproduce its delivery hash, an ID that breaks the well-formed rule, a failed request binding, or a refusal of the attestation check under `require`. Standard error then carries a `verify failed:` or `error:` line, and `verify ok` appears only on exit status `0`. |
-| `2` | Usage error, or a consumer trust policy that does not load (`config.attestation_policy_unavailable`). |
+| `2` | Usage error, a consumer trust policy that does not load (`config.attestation_policy_unavailable`), or, under `cnsa2`, a key set, provider, or policy signer the profile refuses (`config.crypto_profile_violation`). |
 
 The `<artifact>` form names delivery record version 4, the highest version this release implements. A version 2 record, which a registry before 0.8.0 serves, prints `request binding: refused:` with `materialize.request_mismatch` and the constraint `delivery_record`, and the command exits 1.
 
@@ -2269,9 +2271,9 @@ OAuth provider notes:
 
 When `PODIUM_AUDIT_SINK` is set, `podium-mcp` also reads the audit transport and queue variables that [Configuration](configuration#audit) lists: `PODIUM_AUDIT_HEADERS_FILE`, `PODIUM_AUDIT_TLS_CA_FILE`, `PODIUM_AUDIT_TLS_CERT_FILE`, `PODIUM_AUDIT_TLS_KEY_FILE`, and `PODIUM_AUDIT_QUEUE_MAX_BYTES`.
 
-When `PODIUM_AUDIT_SINK` is set, `podium-mcp` also reads `PODIUM_AUDIT_SCHEMA`. The local stream writes version 1 audit records unless `PODIUM_AUDIT_SCHEMA=2` is set or its first record chains from a version 2 record in its file destination, as [Schema versions](audit-events#schema-versions) describes. Any value other than `2` or no value refuses startup with `config.invalid` naming the variable. `podium-mcp` set to version 2 on a file that a registry also writes, such as `~/.podium/audit.log`, moves that registry to version 2 at its next start.
+When `PODIUM_AUDIT_SINK` is set, `podium-mcp` also reads `PODIUM_AUDIT_SCHEMA`. The local stream writes version 1 audit records unless `PODIUM_AUDIT_SCHEMA=2` or the `cnsa2` profile is set or its first record chains from a version 2 record in its file destination, as [Schema versions](audit-events#schema-versions) describes. Any value other than `2` or no value refuses startup with `config.invalid` naming the variable. `podium-mcp` set to version 2 on a file that a registry also writes, such as `~/.podium/audit.log`, moves that registry to version 2 at its next start.
 
-`podium-mcp` reads `PODIUM_CRYPTO_PROFILE` and `PODIUM_CRYPTO_EXCEPTIONS` at start and logs a posture table on standard error under both profiles, as [Cryptography profile](configuration#cryptography-profile) describes. The table warns while the verification key set holds an Ed25519 key beside an ML-DSA-87 key. Under `cnsa2`, a policy above `never` with an Ed25519 key in the set refuses the start with `config.crypto_profile_violation` unless `PODIUM_CRYPTO_EXCEPTIONS` names `signing`.
+`podium-mcp` reads `PODIUM_CRYPTO_PROFILE` and `PODIUM_CRYPTO_EXCEPTIONS` at start and logs a posture table on standard error under both profiles, as [Cryptography profile](configuration#cryptography-profile) describes. The table warns while the verification key set holds an Ed25519 key beside an ML-DSA-87 key. Under `cnsa2`, a policy above `never` with an Ed25519 key in the set refuses the start with `config.crypto_profile_violation` unless `PODIUM_CRYPTO_EXCEPTIONS` names `signing`, and so does a signer of the attestation policy files that the profile refuses, unless the entries admit it. When the policy files name signers, the table carries an `attestation` row that warns about each ECDSA P-256 key-based signer. Under `cnsa2`, `podium-mcp` also refuses a version 3 delivery record, a `sha256:` content pin, and an attestation bundle that the profile keeps from meeting a requirement, as [Refusals at use](configuration#refusals-at-use) describes.
 
 `PODIUM_AUDIT_SINK` refuses `podium-mcp` startup with `config.audit_sink_unavailable` in these cases:
 

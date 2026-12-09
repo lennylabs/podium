@@ -146,6 +146,13 @@ value refuses the start.
   still runs. This policy fits only a registry that runs with `PODIUM_SIGN=none`
   and therefore signs nothing.
 
+Under `PODIUM_CRYPTO_PROFILE=cnsa2`, a policy of `always` accepts a version 4
+record alone and refuses a version 3 record, whose signature is Ed25519, with
+`materialize.crypto_profile_violation` and the surface `signing`, unless
+`PODIUM_CRYPTO_EXCEPTIONS` names `signing`. The MCP server treats a cached
+version 3 record as a cache miss. See
+[Refusals at use](../../reference/configuration#refusals-at-use).
+
 When `defaults.verify_signatures: never` in a `sync.yaml` file turns
 verification off, the MCP server writes a `WARN:` line to standard error that
 names the file.

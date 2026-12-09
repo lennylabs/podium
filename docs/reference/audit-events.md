@@ -56,7 +56,7 @@ A receiver validates each record against the schema its `schema_version` names, 
 
 - A deployment first started on 0.9.0 or later writes version 2. Its store holds no manifest row and no data-migration record when it is first opened, so the first command that records a rollback floor in it, whether a start, `podium-server layer-keys migrate`, or `sign-stored-rows`, records the marker in the same transaction.
 - A deployment upgraded from an earlier release keeps writing version 1 to every destination, the `stdout`, HTTP, and OTLP destinations included, even when it holds no artifact.
-- `PODIUM_AUDIT_SCHEMA=2` moves a registry to version 2 and records the marker, so removing the setting later keeps version 2. A rollback leaves the marker in place.
+- `PODIUM_AUDIT_SCHEMA=2` and the `cnsa2` [cryptography profile](configuration#cryptography-profile) each move a registry to version 2 and record the marker, so removing the setting or the profile later keeps version 2. A rollback leaves the marker in place.
 - A registry whose file destination ends with a version 2 record writes version 2 and records the marker at its start. A `podium-mcp` set to version 2 on a file it shares with a registry, such as `~/.podium/audit.log`, therefore moves that registry, with every destination of its stream, to version 2 at the registry's next start.
 - A metadata store that keeps nothing across restarts, such as the in-memory test store, counts as new at every start.
 - `podium admin migrate-to-standard` sets the marker on its target when the source holds it and removes it when the source does not.
@@ -64,9 +64,9 @@ A receiver validates each record against the schema its `schema_version` names, 
 
 The registry logs the version it writes at startup, in a line such as `registry start: audit records use schema version 2 (audit-event.v2)`.
 
-**`podium-mcp`.** `podium-mcp` has no metadata store, so it writes its local stream as version 1 unless `PODIUM_AUDIT_SCHEMA=2` is set or its first record chains from a version 2 record in its file destination. A local stream with no file destination returns to version 1 when the setting is removed.
+**`podium-mcp`.** `podium-mcp` has no metadata store, so it writes its local stream as version 1 unless `PODIUM_AUDIT_SCHEMA=2` or the `cnsa2` profile is set or its first record chains from a version 2 record in its file destination. A local stream with no file destination returns to version 1 when the setting and the profile are removed.
 
-**Retention and erasure.** A retention or erasure rewrite of a file re-chains every record it keeps, and its closing event, under the higher of the file's highest version and the version of the process that runs it, and sets each record's `schema_version` to that version. An offline rewrite by `podium admin erase --local` or `podium admin retention` runs as version 2 when `PODIUM_AUDIT_SCHEMA=2` is set and as version 1 otherwise. A version 2 offline rewrite of a registry's file moves that registry to version 2, so run the offline commands with the registry's own settings.
+**Retention and erasure.** A retention or erasure rewrite of a file re-chains every record it keeps, and its closing event, under the higher of the file's highest version and the version of the process that runs it, and sets each record's `schema_version` to that version. An offline rewrite by `podium admin erase --local` or `podium admin retention` runs as version 2 when `PODIUM_AUDIT_SCHEMA=2` or the `cnsa2` profile is set and as version 1 otherwise. A version 2 offline rewrite of a registry's file moves that registry to version 2, so run the offline commands with the registry's own settings.
 
 **Releases before 0.9.0.** A release before 0.9.0 reads a version 2 record as a hash-chain gap, appends version 1 records after version 2 records in a file it shares, and rewrites version 2 records with SHA-256 in a retention or erasure pass, after which the file no longer verifies. Upgrade every Podium binary that writes an audit file before that file holds a version 2 record.
 

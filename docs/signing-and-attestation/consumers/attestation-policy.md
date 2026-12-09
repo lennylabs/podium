@@ -172,6 +172,15 @@ Under `required` a consumer does not accept the integrated time of a Rekor v1 si
 - The `timestamp` of an instance object applies to the rules of the file that lists the instance.
 - A `podium sync` or SDK release before 0.9.0 refuses a policy file that holds either member, because a policy file refuses unknown members. A team adds the option once every member runs 0.9.0 or later.
 
+### Cryptography profile
+
+Under `PODIUM_CRYPTO_PROFILE=cnsa2`, a consumer accepts a bundle for a certificate signer or an ECDSA P-256 key-based signer only when `PODIUM_CRYPTO_EXCEPTIONS` names `attestation`, and for an ECDSA P-384 key-based signer only with `attestation` or `attestation:cnsa1`. An ML-DSA-87 key-based signer needs no entry. Unless the entries name `attestation`, a bundle of an ML-DSA-87 or P-384 signer counts only when every subject of its statement carries a `sha384` digest, which `podium attest` writes.
+
+- A signer that a policy file names and the profile refuses refuses the start of `podium-mcp`, and a `podium sync` or `podium verify` invocation, with `config.crypto_profile_violation`.
+- When the profile keeps a bundle from meeting a requirement, the check fails with `materialize.crypto_profile_violation` and `details.surface` `attestation`. Under `warn` the failure is a warning, as every failure of the check is.
+
+[Refusals at use](../../reference/configuration#refusals-at-use) lists every refusal of the profile.
+
 ---
 
 ## Policy sources
