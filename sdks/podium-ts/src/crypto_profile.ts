@@ -187,8 +187,10 @@ export function fromEnv(env: Env): Settings {
 // envProxyOn reports whether Node's environment-proxy mode counts as on:
 // when NODE_USE_ENV_PROXY holds a value other than empty and 0, or the text
 // --use-env-proxy appears anywhere in an element of process.execArgv or in
-// NODE_OPTIONS, so a form with a value or with quotes, such as
-// --use-env-proxy=true or "--use-env-proxy", counts. The rule can count the
+// NODE_OPTIONS after each _ is replaced with -, so a form with a value, with
+// quotes, or with underscores, such as --use-env-proxy=true,
+// "--use-env-proxy", or --use_env_proxy, counts, because Node treats _ and -
+// in option names alike. The rule can count the
 // mode as on when Node leaves it off, which refuses construction rather than
 // admit a proxy whose TLS the SDK cannot restrict.
 //
@@ -197,8 +199,9 @@ export function envProxyOn(env: Env, execArgv: readonly string[]): boolean {
   const flag = "--use-env-proxy";
   const value = env.NODE_USE_ENV_PROXY;
   if (value !== undefined && value !== "" && value !== "0") return true;
-  if (execArgv.some((arg) => arg.includes(flag))) return true;
-  return (env.NODE_OPTIONS ?? "").includes(flag);
+  const names = (text: string) => text.replaceAll("_", "-");
+  if (execArgv.some((arg) => names(arg).includes(flag))) return true;
+  return names(env.NODE_OPTIONS ?? "").includes(flag);
 }
 
 const PROXY_VARIABLES = ["https_proxy", "HTTPS_PROXY", "http_proxy", "HTTP_PROXY"];

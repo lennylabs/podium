@@ -196,7 +196,8 @@ describe("settings (§7.6.3, §13.12)", () => {
   // Spec: §7.6.3 (Node's environment proxy) — the mode counts as on when
   // NODE_USE_ENV_PROXY holds a value other than empty and 0, or the text
   // --use-env-proxy appears anywhere in an element of process.execArgv or in
-  // NODE_OPTIONS, with a value or with quotes included, and while it is on
+  // NODE_OPTIONS after each _ is replaced with -, with a value, with quotes, or
+  // with underscores included, and while it is on
   // construction is refused when a proxy variable names an https:// proxy.
   it("detects the environment-proxy mode and refuses an https:// proxy", async () => {
     for (const value of ["1", "true", "yes", " "]) expect(envProxyOn({ NODE_USE_ENV_PROXY: value }, []), value).toBe(true);
@@ -207,6 +208,11 @@ describe("settings (§7.6.3, §13.12)", () => {
     expect(envProxyOn({}, ["--max-old-space-size=64"])).toBe(false);
     expect(envProxyOn({ NODE_OPTIONS: "--max-old-space-size=64 --use-env-proxy" }, [])).toBe(true);
     expect(envProxyOn({ NODE_OPTIONS: "--use-env-proxy=true" }, [])).toBe(true);
+    // Node treats _ and - in option names alike.
+    expect(envProxyOn({ NODE_OPTIONS: "--use_env_proxy" }, [])).toBe(true);
+    expect(envProxyOn({ NODE_OPTIONS: "--use-env_proxy=1" }, [])).toBe(true);
+    expect(envProxyOn({}, ["--use_env_proxy"])).toBe(true);
+    expect(envProxyOn({}, ["--use_env_proxy=true"])).toBe(true);
     expect(envProxyOn({ NODE_OPTIONS: '"--use-env-proxy"' }, [])).toBe(true);
     expect(envProxyOn({ NODE_OPTIONS: "--max-old-space-size=64" }, [])).toBe(false);
     for (const name of ["https_proxy", "HTTPS_PROXY", "http_proxy", "HTTP_PROXY"]) {
