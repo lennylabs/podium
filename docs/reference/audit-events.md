@@ -52,7 +52,7 @@ Both versions have the members in the table above. They differ in how `hash` and
 
 A receiver validates each record against the schema its `schema_version` names, and a chain verifier hashes each record under its own version. A file can hold both versions: when a registry moves to version 2, its first version 2 record links to the last version 1 record with 64 digits.
 
-**Which version a registry writes.** A registry writes version 2 when its metadata store holds the audit marker, a record named `audit-schema-2` in the store's table of completed data migrations, and version 1 otherwise. The version only rises:
+**Which version a registry writes.** A registry's version is set per deployment by the audit marker, a record named `audit-schema-2` in the metadata store's table of completed data migrations. With the marker the registry writes version 2. Without it, the registry writes version 1 unless one of the rules below moves it to version 2, and each such rule records the marker. The version only rises:
 
 - A deployment first started on 0.9.0 or later writes version 2. Its store holds no manifest row and no data-migration record when it is first opened, so the first command that records a rollback floor in it, whether a start, `podium-server layer-keys migrate`, or `sign-stored-rows`, records the marker in the same transaction.
 - A deployment upgraded from an earlier release keeps writing version 1 to every destination, the `stdout`, HTTP, and OTLP destinations included, even when it holds no artifact.
