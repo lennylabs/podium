@@ -1584,7 +1584,7 @@ func (e *LayerEndpoint) erase(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "registry.invalid_argument", "user_id is required")
 		return
 	}
-	// spec §8.5: the tombstone is redacted-<sha256(user_id+salt)>;
+	// spec §8.5: the tombstone is redacted-<sha384(user_id+salt)>;
 	// an empty salt makes it guessable, so reject it.
 	if body.Salt == "" {
 		writeError(w, http.StatusBadRequest, "registry.invalid_argument", "salt is required")

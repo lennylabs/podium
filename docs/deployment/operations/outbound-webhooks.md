@@ -62,7 +62,7 @@ Delivery is at least once for a receiver that answers with a 2xx response within
 
 ### Verify a delivery
 
-A receiver verifies either signature header. A receiver that already verifies `X-Podium-Signature` keeps working, and a receiver that needs a CNSA 2.0 algorithm verifies `X-Podium-Signature-384`. A registry under `PODIUM_CRYPTO_PROFILE=cnsa2` omits `X-Podium-Signature` unless `PODIUM_CRYPTO_EXCEPTIONS` names `webhooks`, so move every receiver to `X-Podium-Signature-384` before such a registry removes that entry ([Refusals at use](../../reference/configuration#refusals-at-use)). To verify a delivery, compute the HMAC of the raw request body under the receiver's secret, prefix it with the algorithm name, and compare the result with the header in constant time. Compute it over the bytes as received, before any JSON parsing.
+A receiver verifies either signature header. A receiver that already verifies `X-Podium-Signature` keeps working, and a receiver that needs a CNSA 2.0 algorithm verifies `X-Podium-Signature-384`. A registry under `PODIUM_CRYPTO_PROFILE=cnsa2` omits `X-Podium-Signature` unless `PODIUM_CRYPTO_EXCEPTIONS` holds a bare `webhooks` entry, and a `webhooks:cnsa1` entry does not keep the header, so move every receiver to `X-Podium-Signature-384` before such a registry removes that entry ([Refusals at use](../../reference/configuration#refusals-at-use)). To verify a delivery, compute the HMAC of the raw request body under the receiver's secret, prefix it with the algorithm name, and compare the result with the header in constant time. Compute it over the bytes as received, before any JSON parsing.
 
 The following Python receiver verifies the SHA-384 header:
 
