@@ -857,6 +857,9 @@ func (k jwk) akpPublicKey() (any, error) {
 	if len(pub) != mldsa.MLDSA87PublicKeySize {
 		return nil, fmt.Errorf("akp pub is %d bytes, want %d", len(pub), mldsa.MLDSA87PublicKeySize)
 	}
+	// NewPublicKey accepts every encoding of the right length, because each
+	// packed coefficient of an ML-DSA public key is in range; the error is
+	// kept for a future library that checks more, and no test can reach it.
 	key, err := mldsa.NewPublicKey(mldsa.MLDSA87(), pub)
 	if err != nil {
 		return nil, fmt.Errorf("akp pub: %w", err)

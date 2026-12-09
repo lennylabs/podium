@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto"
 	"flag"
 	"io"
 	"os"
@@ -96,5 +97,42 @@ func TestMint_MLDSA87(t *testing.T) {
 	}
 	if _, _, _, err := loadOrCreateKey(dir, "RS256"); err == nil {
 		t.Error("a non-PKCS#8 private key file loaded")
+	}
+}
+
+// TestLoadOrCreateKey_Reload covers the reload of an existing keypair for each
+// algorithm and the refusal of a key file that holds the other algorithm's key.
+func TestLoadOrCreateKey_Reload(t *testing.T) {
+	dir := t.TempDir()
+	for _, alg := range []string{"RS256", "ML-DSA-87"} {
+		first, _, created, err := loadOrCreateKey(dir, alg)
+		if err != nil || !created {
+			t.Fatalf("%s create: created=%v err=%v", alg, created, err)
+		}
+		again, _, created, err := loadOrCreateKey(dir, alg)
+		if err != nil || created {
+			t.Fatalf("%s reload: created=%v err=%v", alg, created, err)
+		}
+		if !again.Public().(interface{ Equal(crypto.PublicKey) bool }).Equal(first.Public()) {
+			t.Errorf("%s reload returned another key", alg)
+		}
+	}
+	rsaPriv, _ := keyFileNames("RS256")
+	pqPriv, _ := keyFileNames("ML-DSA-87")
+	pq, err := os.ReadFile(filepath.Join(dir, pqPriv))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, rsaPriv), pq, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := loadOrCreateKey(dir, "RS256"); err == nil || !strings.Contains(err.Error(), "does not hold a RS256 key") {
+		t.Errorf("RS256 load of an ML-DSA-87 file = %v, want a refusal", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, rsaPriv), []byte("not pem"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := loadOrCreateKey(dir, "RS256"); err == nil {
+		t.Error("a file without a PEM block loaded")
 	}
 }
