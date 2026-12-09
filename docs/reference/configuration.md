@@ -621,7 +621,7 @@ A surface is the unit of an exception.
 | `signing` | The registry signing key and its `verify:` keys, the audit anchor key, a consumer's verification key set and the delivery record version it accepts, and the key of `podium sign` and `podium verify` | bare |
 | `content-pin` | `sha256:` content pins in requests, and `sha256:` values given to `podium sign --content-hash` and `podium verify --content-hash` | bare |
 | `identity` | OIDC and runtime token signatures, and the TLS of OIDC discovery, the JWKS, the device flow, and the web UI code exchange | bare or `:cnsa1` |
-| `objectstore` | The TLS of the S3 object store and its IAM credentials client, and of a consumer's presigned fetches | bare or `:cnsa1` |
+| `objectstore` | The TLS of the S3 object store and its IAM credentials client, and of a consumer's presigned and `manifest_body_url` fetches to an origin other than the registry's | bare or `:cnsa1` |
 | `postgres` | The TLS of the metadata store and pgvector, their client certificate, and `sslmode=prefer` and `allow` | bare or `:cnsa1`; `prefer` and `allow` need a bare entry |
 | `git-transport` | Git over HTTPS and over SSH for `git` layer sources | bare or `:cnsa1`; SSH needs a bare entry |
 | `attestation` | Certificate signers and key-based signers whose key is not ML-DSA-87, and the bundles they accept | bare or `:cnsa1` |
@@ -632,7 +632,7 @@ A surface is the unit of an exception.
 | `tracing` | The TLS of OTLP trace export and its client certificate | bare or `:cnsa1` |
 | `embedding` | The TLS of the embedding provider | bare or `:cnsa1` |
 | `vector` | The TLS of an external vector backend | bare or `:cnsa1` |
-| `registry-client` | A consumer's connection to the registry | bare or `:cnsa1` |
+| `registry-client` | A consumer's connection to the registry, a presigned or `manifest_body_url` fetch from the registry's own origin included | bare or `:cnsa1` |
 | `url-probes` | The URL probes of ingest and `podium lint` | bare or `:cnsa1` |
 
 A bare entry admits what the surface does under `default`. A `:cnsa1` entry admits CNSA 1.0 cryptography on its surface: on a TLS surface, TLS 1.3 with `TLS_AES_256_GCM_SHA384`, a group based on P-384 or ML-KEM-1024, a P-384 or ML-DSA-87 leaf key, and certificate-authority keys and signatures under P-384, RSA of at least 3072 bits, or ML-DSA-87; on `identity`, `ES384` tokens and `RS384` and `RS512` tokens under RSA keys of at least 3072 bits; and on `attestation`, key-based signers with a P-384 key. A `:cnsa1` entry never admits SHA-256 or MD5 as a signature or MAC digest, HMAC-SHA256, TLS 1.2, or a 256-bit elliptic curve.
