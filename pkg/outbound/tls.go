@@ -98,7 +98,9 @@ func (p *Policy) verifier(surface cryptoprofile.Surface, extra func(tls.Connecti
 	groups := p.groups(surface)
 	return func(cs tls.ConnectionState) error {
 		if check := sessionCheck(cs, groups, cnsa1); check != "" {
-			return p.logRefusal(&RefusalError{Surface: surface, Host: peerName(cs), Check: check})
+			r := &RefusalError{Surface: surface, Host: peerName(cs), Check: check}
+			p.logRefusal(r)
+			return r
 		}
 		if extra == nil {
 			return nil
@@ -131,14 +133,13 @@ func (p *Policy) RefuseSSH(surface cryptoprofile.Surface, host string) (string, 
 }
 
 // logRefusal logs the surface, the peer's host, and the failed check of a
-// refused session, and returns r.
+// refused session.
 //
 // Spec: §13.12 (Evaluation: at use)
-func (p *Policy) logRefusal(r *RefusalError) error {
+func (p *Policy) logRefusal(r *RefusalError) {
 	if p.refusalLog != nil {
 		p.refusalLog("cnsa2: refused the TLS session with %s on the %s surface: %s", r.Host, r.Surface, r.Check)
 	}
-	return r
 }
 
 // sessionCheck returns the check a session fails, or "" when it meets every
