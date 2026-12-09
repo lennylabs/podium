@@ -19,7 +19,8 @@ import {
   checkManifestBody,
   expectedSubjectName,
   fileDigest,
-  packageDigestCandidates,
+  packageDigestPairs,
+  type Candidate,
   readLifecycle,
   readReferences,
   type CheckedRecord,
@@ -189,20 +190,21 @@ export class Checker {
     checkDocumentSlots(d.record);
     checkManifestBody(d.record);
     const life = readLifecycle(d.members);
-    res.candidates = await packageDigestCandidates(d.record, life);
+    const pairs = await packageDigestPairs(d.record, life);
+    res.candidates = pairs.map((c) => c.digest);
     res.subjectName = expectedSubjectName(d.request.id, d.record);
     const bundles = await this.fetch(d.members);
-    for (const m of p.plan.enforced) await this.applyRule(m, bundles, res);
+    for (const m of p.plan.enforced) await this.applyRule(m, bundles, res, pairs);
     for (const m of p.plan.reported) {
       try {
-        await this.applyRule(m, bundles, res);
+        await this.applyRule(m, bundles, res, pairs);
       } catch (err) {
         res.warnings.push(asFailure(err));
       }
     }
   }
 
-  private async applyRule(m: RuleMatch, bundles: Fetched[], res: CheckResult): Promise<void> {
+  private async applyRule(m: RuleMatch, bundles: Fetched[], res: CheckResult, pairs: Candidate[]): Promise<void> {
     // Step 9: a rule whose signer names public-good fails while that root is
     // past its maximum age.
     const pg = m.file.instance(PUBLIC_GOOD);
@@ -217,7 +219,7 @@ export class Checker {
     //
     // Spec: §4.7.11 (Attestation check, step 10), §7.5.3 (Attestation members)
     for (const req of ruleOf(m).requirements) {
-      const met = await this.meetRequirement(m.file, req, bundles, res.subjectName, res.candidates);
+      const met = await this.meetRequirement(m.file, req, bundles, res.subjectName, pairs);
       if (res.packageDigest === "") {
         res.packageDigest = res.candidates.find((c) => met.some((a) => a.candidate === c)) ?? "";
       }
@@ -276,7 +278,7 @@ export class Checker {
     req: Requirement,
     bundles: Fetched[],
     name: string,
-    candidates: string[],
+    candidates: Candidate[],
   ): Promise<Array<{ candidate: string; bundle: AcceptedBundle }>> {
     const obs: Observation[] = [];
     const met: Array<{ candidate: string; bundle: AcceptedBundle }> = [];
@@ -311,7 +313,7 @@ export class Checker {
     s: Signer,
     b: Fetched,
     name: string,
-    candidates: string[],
+    candidates: Candidate[],
   ): Promise<{ obs: Observation; met?: { candidate: string; bundle: AcceptedBundle } }> {
     let v: Verified;
     try {
@@ -327,7 +329,9 @@ export class Checker {
       accepted = false;
     }
     const predicateType = accepted && (req.predicateType === "" || v.statement.predicateType === req.predicateType);
-    const candidate = candidates.find((c) => lists(v.statement, name, c.slice("sha256:".length)));
+    // Spec: §4.7.11 (Subject digest) — the sha256 member is compared with
+    // the /1 form and a sha384 member with the /2 form.
+    const candidate = candidates.find((c) => lists(v.statement, name, c.digest.slice("sha256:".length), c.digest2.slice("sha384:".length)))?.digest;
     const obs: Observation = { verified: true, accepted, predicateType, subject: Boolean(predicateType && candidate) };
     if (!predicateType || !candidate) return { obs };
     return {

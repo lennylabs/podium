@@ -84,6 +84,9 @@ class Result:
     resolution: policy.Resolution
     checked: bool = False
     candidates: list[str] = field(default_factory=list)
+    # candidates2 maps each candidate to its /2 form, empty when the record
+    # yields none (§4.7.11 step 5).
+    candidates2: dict[str, str] = field(default_factory=dict)
     subject_name: str = ""
     package_digest: str = ""
     accepted: list[Accepted] = field(default_factory=list)
@@ -391,7 +394,9 @@ class Checker:
         record.check_document_slots(rec)
         record.check_manifest_body(rec)
         deprecated, replaced_by = record.read_lifecycle(members)
-        res.candidates = record.package_digest_candidates(rec, deprecated, replaced_by)
+        pairs = record.package_digest_pairs(rec, deprecated, replaced_by)
+        res.candidates = [d for d, _ in pairs]
+        res.candidates2 = dict(pairs)
         res.subject_name = record.expected_subject_name(requested_id, rec)
         fetched = self._fetch(members)
         for m in enforced:
@@ -482,7 +487,7 @@ class Checker:
         """
         self._check_root_age(m)
         for req in m.rule.requirements:
-            met = self._meet_requirement(m.file, req, fetched, res.subject_name, res.candidates)
+            met = self._meet_requirement(m.file, req, fetched, res.subject_name, res.candidates, res.candidates2)
             if not res.package_digest:
                 listed = {digest for digest, _ in met}
                 res.package_digest = next((c for c in res.candidates if c in listed), "")
@@ -512,7 +517,13 @@ class Checker:
                 raise
 
     def _meet_requirement(
-        self, f: policy.PolicyFile, req: policy.Requirement, fetched: list[tuple[str, bytes]], name: str, candidates: list[str]
+        self,
+        f: policy.PolicyFile,
+        req: policy.Requirement,
+        fetched: list[tuple[str, bytes]],
+        name: str,
+        candidates: list[str],
+        candidates2: Mapping[str, str] | None = None,
     ) -> list[tuple[str, Accepted]]:
         """Apply step 10 to one requirement.
 
@@ -534,7 +545,7 @@ class Checker:
         for digest, raw in fetched:
             for ps in req.signers:
                 try:
-                    o, acc = self._observe(f, req, ps, digest, raw, name, candidates)
+                    o, acc = self._observe(f, req, ps, digest, raw, name, candidates, candidates2 or {})
                 except AttestationFailure as exc:
                     if exc.code == CODE_POLICY_UNAVAILABLE:
                         raise
@@ -561,6 +572,7 @@ class Checker:
         raw: bytes,
         name: str,
         candidates: list[str],
+        candidates2: Mapping[str, str],
     ) -> tuple[Observation, tuple[str, Accepted] | None]:
         """Verify one bundle for one signer of a requirement.
 
@@ -583,7 +595,12 @@ class Checker:
         except bundles.BundleRefusal:
             pass
         o.predicate_type = o.accepted and (not req.predicate_type or v.statement.predicate_type == req.predicate_type)
-        listed = next((c for c in candidates if v.statement.lists(name, c[len("sha256:") :])), "")
+        # Spec: §4.7.11 (Subject digest) — the sha256 member is compared with
+        # the /1 form and a sha384 member with the /2 form.
+        listed = next(
+            (c for c in candidates if v.statement.lists(name, c[len("sha256:") :], candidates2.get(c, "")[len("sha384:") :])),
+            "",
+        )
         o.subject = o.predicate_type and bool(listed)
         if not o.subject:
             return o, None

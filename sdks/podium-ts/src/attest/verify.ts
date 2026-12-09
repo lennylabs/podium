@@ -158,13 +158,20 @@ export interface Statement {
 }
 
 // lists reports whether the statement lists a subject named name whose
-// sha256 member equals hexDigest, 64 lowercase hex digits. A name that
-// breaks the subject name character rule matches nothing.
+// sha256 member equals hexDigest, 64 lowercase hex digits, and whose sha384
+// member, when it carries one, equals hexDigest2, the /2 form. Every digest
+// the verifier recognizes must match, so a sha384 member of another form or
+// value matches nothing, and so does any sha384 member when hexDigest2 is
+// empty. A name that breaks the subject name character rule matches nothing.
 //
-// Spec: §4.7.6, §4.7.11
-export function lists(st: Statement, name: string, hexDigest: string): boolean {
+// Spec: §4.7.6, §4.7.11 (Subject digest)
+export function lists(st: Statement, name: string, hexDigest: string, hexDigest2 = ""): boolean {
   if (!validSubjectName(name) || !/^[0-9a-f]{64}$/.test(hexDigest)) return false;
-  return st.subjects.some((s) => s.name === name && s.digest.get("sha256") === hexDigest);
+  return st.subjects.some((s) => {
+    if (s.name !== name || s.digest.get("sha256") !== hexDigest) return false;
+    const second = s.digest.get("sha384");
+    return second === undefined || (hexDigest2 !== "" && /^[0-9a-f]{96}$/.test(second) && second === hexDigest2);
+  });
 }
 
 function parseSubject(v: JsonValue): Subject | undefined {

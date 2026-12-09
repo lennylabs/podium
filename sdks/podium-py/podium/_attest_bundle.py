@@ -36,6 +36,7 @@ import re
 import urllib.parse
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from collections.abc import Mapping
 from typing import Any
 
 from . import _delivery
@@ -196,6 +197,19 @@ def _is_lower_hex64(s: str) -> bool:
     return len(s) == 64 and all(ch in "0123456789abcdef" for ch in s)
 
 
+def _lists_sha384(digest: Mapping[str, str], hex_digest2: str) -> bool:
+    """Apply the sha384 half of the §4.7.11 subject digest rule.
+
+    A subject without a ``sha384`` member lists the digest, and one with a
+    member lists it only when the member is 96 lowercase hexadecimal digits
+    equal to ``hex_digest2``.
+    """
+    second = digest.get("sha384")
+    if second is None:
+        return True
+    return bool(hex_digest2) and len(second) == 96 and all(ch in "0123456789abcdef" for ch in second) and second == hex_digest2
+
+
 @dataclass
 class Statement:
     """An in-toto Statement v1: its predicate type and its subjects."""
@@ -203,17 +217,22 @@ class Statement:
     predicate_type: str
     subjects: list[tuple[str, dict[str, str]]] = field(default_factory=list)
 
-    def lists(self, name: str, hex_digest: str) -> bool:
+    def lists(self, name: str, hex_digest: str, hex_digest2: str = "") -> bool:
         """Report whether the statement lists a subject with name and digest.
 
-        A name that breaks the §4.7.6 subject name rule, and a digest that is
-        not 64 lowercase hexadecimal digits, match nothing.
+        The subject's ``sha256`` member equals ``hex_digest``, the /1 form,
+        and its ``sha384`` member, when it carries one, equals
+        ``hex_digest2``, the /2 form. Every digest the verifier recognizes
+        must match, so a ``sha384`` member of another form or value matches
+        nothing, and so does any ``sha384`` member when ``hex_digest2`` is
+        empty. A name that breaks the §4.7.6 subject name rule, and a digest
+        that is not 64 lowercase hexadecimal digits, match nothing.
 
-        Spec: §4.7.6, §4.7.11 (Subject format)
+        Spec: §4.7.6, §4.7.11 (Subject format, Subject digest)
         """
         if not _valid_subject_name(name) or not _is_lower_hex64(hex_digest):
             return False
-        return any(n == name and d.get("sha256") == hex_digest for n, d in self.subjects)
+        return any(n == name and d.get("sha256") == hex_digest and _lists_sha384(d, hex_digest2) for n, d in self.subjects)
 
 
 def _parse_subject(raw: Any) -> tuple[str, dict[str, str]] | None:

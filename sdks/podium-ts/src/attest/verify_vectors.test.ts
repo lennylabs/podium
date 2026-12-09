@@ -76,7 +76,7 @@ describe("bundle vectors (§4.7.11)", () => {
       expect(reason === "").toBe(c.accepted);
       if (c.accepted) {
         expect(verified?.attestedTime?.toISOString().replace(".000Z", "Z")).toBe(c.attested_time);
-        for (const s of c.subjects ?? []) expect(lists(verified!.statement, s.name, s.sha256)).toBe(s.listed);
+        for (const s of c.subjects ?? []) expect(lists(verified!.statement, s.name, s.sha256, s.sha384 ?? "")).toBe(s.listed);
         return;
       }
       expect(reason).toBe(LIBRARY_REASONS[c.name]?.reason ?? c.reason);
