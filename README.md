@@ -69,7 +69,7 @@ scoop bucket add lennylabs https://github.com/lennylabs/scoop-bucket
 scoop install podium
 ```
 
-**Direct binary download:** download `podium-<os>-<arch>`, or the `.tar.gz` or `.zip` bundle that includes every binary, from the [latest release](https://github.com/lennylabs/podium/releases/latest).
+**Direct binary download:** download `podium-<os>-<arch>`, or the `.tar.gz` or `.zip` bundle that includes every binary, from the [latest release](https://github.com/lennylabs/podium/releases/latest). [Verifying a release](docs/deployment/operations/verifying-releases.md) gives the commands that check a download against the release's signed `SHA384SUMS` file.
 
 **Container** (for the registry server): `docker pull ghcr.io/lennylabs/podium-server:latest`.
 

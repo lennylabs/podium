@@ -397,6 +397,7 @@ rm -rf "$WORK"
 | S189 | Outbound TLS under `cnsa2`: an audit destination that selects AES-128-GCM or presents a P-384 chain is refused and logged, `:cnsa1` admits the P-384 chain, and a `default` registry negotiates `SecP384r1MLKEM1024` with a server that accepts only that group | standalone | none | none | OpenSSL 3.5 or later, `curl` |
 | S190 | Refusals at use under `cnsa2`: the registry and `podium artifact show` refuse a `sha256:` content pin and serve a `sha384:` pin, `podium sign` refuses a `sha256:` value and an Ed25519 key, `podium verify` refuses a version 3 record, `podium sync` refuses a P-256 policy signer, and the registry writes `audit-event.v2` | standalone | none | none | `curl`, `openssl` |
 | S191 | The cryptography profile in the SDKs: under `cnsa2` both SDKs refuse an `https` registry without `registry-client` and admit it with the entry, refuse a redirect to `https`, and refuse an `https://` proxy under Node's environment-proxy mode | none | none | none | Python 3.10 or later, Node 24.15 or later, `npm` |
+| S192 | Release signatures: a published release's `SHA384SUMS` verifies under the ML-DSA-87 and P-384 release keys with OpenSSL, lists the downloaded binary and the container image digest, and fails for a changed file | none | none | none | GitHub (`gh`), a published release of 0.9.0 or later, OpenSSL 3.5 or later, Docker |
 
 ---
 
@@ -18950,7 +18951,7 @@ on `PATH`. The scenario makes no outside call: `attest init` runs with
     verification of the downloaded `podium` binary.
 
     ```bash
-    python3 - .github/workflows/podium-attest.yml <<'PY'
+    python3 - .github/workflows/podium-attest.yml "$PODIUM_REPO/docs/assets/release-keys/podium-release-p384.pem" <<'PY'
     import re, sys
     lines = open(sys.argv[1]).read().split("\n")
     job, in_jobs, perms = None, False, {}
@@ -18969,6 +18970,8 @@ on `PATH`. The scenario makes no outside call: `attest init` runs with
     uses = re.findall(r"uses: ([^@\s]+)@(\S+) # (\S+)", text)
     print("all actions pinned:", bool(uses) and all(re.fullmatch(r"[0-9a-f]{40}", c) for _, c, _ in uses), sorted({a for a, _, _ in uses}))
     print("verify:", "gh attestation verify" in text, "release.yml@refs/tags/$PODIUM_VERSION" in text, "--deny-self-hosted-runners" in text)
+    print("release signature:", text.count('openssl dgst -sha384 -verify "$dir/release-p384.pem" -signature "$dir/SHA384SUMS.p384.sig" "$dir/SHA384SUMS"'), "PLACEHOLDER" in text,
+          open(sys.argv[2]).read().split("-----BEGIN PUBLIC KEY-----")[1].split()[0] in text)
     print("version:", re.findall(r"PODIUM_VERSION: (\S+)", text))
     print("attest/import:", "podium attest --commit HEAD --root" in text, "podium attest import --root" in text)
     PY
@@ -18984,9 +18987,12 @@ on `PATH`. The scenario makes no outside call: `attest init` runs with
     cancel-in-progress: ['false']` or `absent`: no run of the group cancels a
     run in progress. Every `uses:` names a 40-digit commit with
     its tag in a comment (`all actions pinned: True`), among them
-    `actions/attest-build-provenance`. `verify: True True True`. `version:`
-    names the release whose binaries the workflow installs, and `attest/import:
-    True True`.
+    `actions/attest-build-provenance`. `verify: True True True`.
+    `release signature: 2 False True`: both install steps verify the P-384
+    signature over the release's `SHA384SUMS` with the published P-384 release
+    key, which the file carries without its placeholder line. `version:`
+    names the release whose binaries the workflow installs, `v0.9.0` or the
+    version of the build when it is later, and `attest/import: True True`.
 
 11. Run `podium attest init` again, with `--force`, with conflicting flags, below
     the top of the tree, and against a remote that is not on `github.com`.
@@ -22436,12 +22442,16 @@ trusted root that TUF serves.
    **Expect.** `Wrote .github/workflows/podium-attest.yml`, `Commit the file
    and push it to main. Then register the layer:`, and
    `podium layer register --id <id> --repo https://github.com/<owner>/<repo> --root skills --trust-preset github-actions`,
-   then `exit=0`. The settings are `PODIUM_VERSION: v0.8.0` (or the version of
+   then `exit=0`. The settings are `PODIUM_VERSION: v0.9.0` (or the version of
    the build when it is later), `PODIUM_ROOTS: skills`, `PODIUM_MAIN_BRANCH:
    main`, and `PODIUM_SIGNED_REF: podium/signed`. The last line names the
    release or the prerelease and ends in `0`. A line that ends in another
    number means the workflow would fail to install `podium`; stop and run the
-   scenario once the release or a prerelease is published.
+   scenario once the release or a prerelease is published. The install step
+   also verifies the release's P-384 signature with the key the workflow
+   carries, so the build under test must carry the published key: a build
+   whose `pkg/attest/ghactions/release-p384.pem` is still a placeholder writes
+   a workflow whose run fails at that check.
 
 4. Push the workflow, wait for its run, and read the signed branch.
 
@@ -29914,4 +29924,93 @@ rm -rf "$WORK"
 
 ---
 
+## S192: Release signatures: a published release's `SHA384SUMS` verifies under the ML-DSA-87 and P-384 release keys with OpenSSL, lists the downloaded binary and the container image digest, and fails for a changed file
 
+**Goal.** Validate the release signature files that the release workflow
+publishes, from a user's point of view: the `SHA384SUMS` file of a published
+release verifies under the ML-DSA-87 and ECDSA P-384 public keys committed in
+the repository, with the commands that
+`docs/deployment/operations/verifying-releases.md` gives; it lists the
+downloaded binary with its SHA-384 digest; `podium-server-image.txt` names the
+image that the release's tag points at; and a changed binary or a changed
+`SHA384SUMS` fails the check.
+
+**Covers.** §7.3.5 (Writing the signing workflow): the `SHA384SUMS` file, its
+two signatures, and the container image file that it lists.
+
+**Why by hand.** The release workflow signs through AWS KMS, which no
+automated suite reaches, and the tests sign their fixtures with local keys. A
+release whose KMS keys differ from the committed keys, or whose signature
+files are missing from the GitHub Release, passes every automated test and
+fails here.
+
+**Prerequisites.** `gh` signed in to GitHub, OpenSSL 3.5 or later as
+`openssl`, `sha384sum` (or `shasum` on macOS), Docker with `buildx`, and a
+published release of 0.9.0 or later, a prerelease included. Set
+`PODIUM_RELEASE` to its tag, for example `v0.9.0`.
+
+**Steps.**
+
+1. Run the isolation block. Download the release's Linux binary, its signature
+   files, and its image file, and copy the committed release keys next to them.
+
+   ```bash
+   V="${PODIUM_RELEASE:-v0.9.0}"; mkdir -p "$WORK/rel" && cd "$WORK/rel"
+   gh release download "$V" --repo lennylabs/podium \
+     --pattern 'podium-linux-amd64' --pattern 'SHA384SUMS*' --pattern podium-server-image.txt; echo "exit=$?"
+   cp "$PODIUM_REPO"/docs/assets/release-keys/podium-release-*.pem .
+   grep -c PLACEHOLDER podium-release-*.pem
+   ls
+   ```
+
+   **Expect.** `exit=0`. Both key files report `0`: a key file that reports
+   `1` is a placeholder, and the branch under test cannot have published the
+   release. `ls` lists `SHA384SUMS`, `SHA384SUMS.ml-dsa-87.sig`,
+   `SHA384SUMS.p384.sig`, `podium-linux-amd64`, `podium-release-ml-dsa-87.pem`,
+   `podium-release-p384.pem`, and `podium-server-image.txt`.
+
+2. Run the verification commands of the documentation page.
+
+   ```bash
+   openssl pkeyutl -verify -pubin -inkey podium-release-ml-dsa-87.pem -rawin -in SHA384SUMS -sigfile SHA384SUMS.ml-dsa-87.sig
+   openssl dgst -sha384 -verify podium-release-p384.pem -signature SHA384SUMS.p384.sig SHA384SUMS
+   sha384sum --check --ignore-missing SHA384SUMS 2>/dev/null || shasum -a 384 --check --ignore-missing SHA384SUMS
+   grep -c -E '  podium-(server-image\.txt|linux-amd64|linux-arm64|darwin-arm64|windows-amd64\.exe)$' SHA384SUMS
+   ```
+
+   **Expect.** `Signature Verified Successfully`, `Verified OK`,
+   `podium-linux-amd64: OK`, `podium-server-image.txt: OK`, and `5`: the file
+   lists the image file and the `podium` binary of each platform.
+
+3. Compare the image file with the digest the release's tag points at.
+
+   ```bash
+   cat podium-server-image.txt
+   docker buildx imagetools inspect "ghcr.io/lennylabs/podium-server:$V" --format '{{json .Manifest.Digest}}'
+   ```
+
+   **Expect.** The file holds one line,
+   `ghcr.io/lennylabs/podium-server@sha256:<digest>`, and the second command
+   prints the same `sha256:<digest>` in quotes.
+
+4. Negative controls: change the binary, then change `SHA384SUMS`, and run the
+   checks again.
+
+   ```bash
+   printf 'x' >> podium-linux-amd64
+   { sha384sum --check --ignore-missing SHA384SUMS 2>/dev/null || shasum -a 384 --check --ignore-missing SHA384SUMS; } | grep amd64
+   printf '\n' >> SHA384SUMS
+   openssl dgst -sha384 -verify podium-release-p384.pem -signature SHA384SUMS.p384.sig SHA384SUMS; echo "p384 exit=$?"
+   openssl pkeyutl -verify -pubin -inkey podium-release-ml-dsa-87.pem -rawin -in SHA384SUMS -sigfile SHA384SUMS.ml-dsa-87.sig; echo "ml-dsa exit=$?"
+   ```
+
+   **Expect.** `podium-linux-amd64: FAILED`, then `Verification failure` with
+   `p384 exit=1`, and `Signature Verification Failure` with `ml-dsa exit=1`.
+
+**Cleanup.**
+
+```bash
+rm -rf "$WORK"
+```
+
+---

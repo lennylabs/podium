@@ -60,6 +60,8 @@ pages:
     slug: D-vector-backends
   - path: docs/deployment/operations/outbound-webhooks.md
     slug: D-webhook-signature-verification
+  - path: docs/deployment/operations/verifying-releases.md
+    slug: D-release-signatures
   - path: docs/managing/usage.md
     slug: D-usage
   - path: docs/signing-and-attestation/authors/github-actions.md

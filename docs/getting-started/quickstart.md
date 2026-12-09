@@ -50,7 +50,7 @@ scoop install podium
 podium version
 ```
 
-**Direct binary download:** download `podium-<os>-<arch>`, or the `.tar.gz` or `.zip` bundle that includes every binary, from the [latest release](https://github.com/lennylabs/podium/releases/latest).
+**Direct binary download:** download `podium-<os>-<arch>`, or the `.tar.gz` or `.zip` bundle that includes every binary, from the [latest release](https://github.com/lennylabs/podium/releases/latest). [Verifying a release](../deployment/operations/verifying-releases) gives the commands that check a download against the release's signed `SHA384SUMS` file.
 
 **From source** (Go 1.27.4+ required):
 

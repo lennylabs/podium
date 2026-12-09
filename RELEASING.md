@@ -2,7 +2,10 @@
 
 Maintainer-facing notes for cutting a Podium release.
 
-One-time setup steps (PyPI and npm trusted publishing, GHCR access) live in [`OPERATIONS.md`](OPERATIONS.md). The release workflow assumes those are in place.
+One-time setup steps (PyPI and npm trusted publishing, GHCR access) live in [`OPERATIONS.md`](OPERATIONS.md). The release signing keys are set up as [Release signing keys](#release-signing-keys) describes. The release workflow assumes those are in place.
+
+> [!IMPORTANT]
+> **Required before merge.** The release public keys committed under `docs/assets/release-keys/` are placeholders, marked on the line before each PEM block, until the owner creates the AWS KMS keys and the IAM role and replaces them, as [Release signing keys](#release-signing-keys) describes. The release workflow refuses to sign, and so publishes nothing, while a committed key is a placeholder. Remove this note in the commit that replaces the placeholders.
 
 ## Versioning
 
@@ -116,11 +119,12 @@ Once that gate passes, the test jobs run in parallel and every publish job lists
 
 Once every test job passes, the workflow:
 
-1. Cross-compiles the binaries for `linux/{amd64,arm64}`, `darwin/arm64`, and `windows/amd64`, refuses a binary whose build settings carry the `podiumtest` tag or that accepts its hidden test flag, and attests each binary with `actions/attest-build-provenance`. The build job alone holds `id-token: write` and `attestations: write` for that step. The workflow that `podium attest init` writes installs a release binary only after `gh attestation verify <file> --repo lennylabs/podium --cert-identity https://github.com/lennylabs/podium/.github/workflows/release.yml@refs/tags/vX.Y.Z --cert-oidc-issuer https://token.actions.githubusercontent.com --deny-self-hosted-runners` accepts it. That identity trusts whoever can push a `v*` tag of lennylabs/podium, because the release workflow runs on any such tag, so the `v*` tags are protected by a tag ruleset that restricts their creation, update, and deletion to the maintainers. A release whose binaries lack attestations cannot be installed by that workflow, so a release whose binaries lack attestations cannot be installed by it; `MinInstallVersion` in `pkg/attest/ghactions/workflow.go` names the first attested release, 0.8.0.
-2. Creates a GitHub Release named `vX.Y.Z` with the CHANGELOG section as the body. Pre-release tags (with a hyphen) are marked accordingly.
-3. Publishes `podium-sdk` (the PyPI distribution name; imports as `podium`) via Trusted Publishing.
-4. Publishes `@lennylabs/podium-sdk` to npm with provenance.
-5. Builds and pushes multi-arch container images to `ghcr.io/lennylabs/podium-server`.
+1. Cross-compiles the binaries for `linux/{amd64,arm64}`, `darwin/arm64`, and `windows/amd64`, refuses a binary whose build settings carry the `podiumtest` tag or that accepts its hidden test flag, and attests each binary with `actions/attest-build-provenance`. The build job alone holds `id-token: write` and `attestations: write` for that step. The workflow that `podium attest init` writes installs a release binary only after `gh attestation verify <file> --repo lennylabs/podium --cert-identity https://github.com/lennylabs/podium/.github/workflows/release.yml@refs/tags/vX.Y.Z --cert-oidc-issuer https://token.actions.githubusercontent.com --deny-self-hosted-runners` accepts it. That identity trusts whoever can push a `v*` tag of lennylabs/podium, because the release workflow runs on any such tag, so the `v*` tags are protected by a tag ruleset that restricts their creation, update, and deletion to the maintainers. The same workflow also verifies the release's ECDSA P-384 signature over `SHA384SUMS`, with the P-384 release key it carries, and the binary's line in that file. A release whose binaries lack attestations, or that publishes no signed `SHA384SUMS`, cannot be installed by that workflow; `MinInstallVersion` in `pkg/attest/ghactions/workflow.go` names the first release with both, 0.9.0.
+2. Writes `SHA384SUMS` over the binaries, the archives, and `podium-server-image.txt`, which names the container image by its manifest digest, and signs it with the ML-DSA-87 and ECDSA P-384 keys in AWS KMS (the `sign` job). [Release signing keys](#release-signing-keys) describes the keys and the preflight that runs first.
+3. Creates a GitHub Release named `vX.Y.Z` with the CHANGELOG section as the body, the binaries, the archives, and the signature files. Pre-release tags (with a hyphen) are marked accordingly.
+4. Publishes `podium-sdk` (the PyPI distribution name; imports as `podium`) via Trusted Publishing.
+5. Publishes `@lennylabs/podium-sdk` to npm with provenance.
+6. Builds and pushes multi-arch container images to `ghcr.io/lennylabs/podium-server`.
 
 The same test jobs (minus the coverage budget and matrix audit, which are advisory) also run on `nightly.yml` against `main` at 03:00 UTC. A green nightly is the strongest signal that a release-from-`main` will succeed.
 
@@ -135,6 +139,7 @@ The publish jobs authenticate as follows:
 | `publish-py` | PyPI Trusted Publishing through the job's OIDC token and the `pypi` environment. No secret is stored. | No |
 | `publish-ts` | npm trusted publishing through the job's OIDC token. The trusted publisher of `@lennylabs/podium-sdk` names `lennylabs/podium` and `release.yml`. No secret is stored. | No |
 | `container` | The workflow's built-in `GITHUB_TOKEN`. | No |
+| `release-keys`, `sign` | The AWS IAM role that `RELEASE_SIGNING_AWS_ROLE_ARN` names, assumed through the job's OIDC token. No secret is stored. | No |
 | `publish-tap-bucket` | Repository secret `TAP_BUCKET_TOKEN`, a fine-grained personal access token with `contents: write` on `lennylabs/homebrew-tap` and `lennylabs/scoop-bucket`. | When created with an expiration date |
 
 A `publish-ts` failure with `npm error code E404` on the `PUT https://registry.npmjs.org/@lennylabs%2fpodium-sdk` request means npm did not accept the job's credential: npm reports an authorization failure as a missing package, and it logs the failed OIDC token exchange only at `--loglevel verbose`. The causes are a trusted publisher that expired before its first publish, one whose allowed actions omit `npm publish`, one that names another repository or workflow file, and a job without `id-token: write`. `npm trust list @lennylabs/podium-sdk` shows the configuration. A trusted publisher cannot be edited, so revoke it, create a new one as `OPERATIONS.md` describes, and re-run the job within 2 days.
@@ -152,6 +157,29 @@ The publish selects the npm dist-tag from the version: `next` for a pre-release,
 3. Confirm that both registries report the version, for example with `npm view @lennylabs/podium-sdk version` and the project page at `https://pypi.org/project/podium-sdk/`.
 
 When the failure requires a change to the package contents rather than a credential, the failed registry cannot receive the same version with different contents. Cut a patch release instead, so both registries carry the next version.
+
+### Release signing keys
+
+Each release publishes `SHA384SUMS` with an ML-DSA-87 signature (`SHA384SUMS.ml-dsa-87.sig`) and an ECDSA P-384 signature (`SHA384SUMS.p384.sig`). [Verifying a release](docs/deployment/operations/verifying-releases.md) is the user-facing description. AWS KMS holds both private keys, and the release workflow reaches them through GitHub OIDC federation, so the tag-triggered workflow signs without a stored secret. `scripts/release-sign.sh` drives the KMS calls and `tools/releasesig` computes and checks the files.
+
+The public halves are committed in two places, which a test keeps identical:
+
+- `docs/assets/release-keys/podium-release-ml-dsa-87.pem` and `docs/assets/release-keys/podium-release-p384.pem`, which the documentation site publishes.
+- `pkg/attest/ghactions/release-p384.pem`, a copy of the P-384 key that the workflow of `podium attest init` carries, so a binary built from the commit writes workflows that check releases under that key.
+
+**The preflight.** The `release-keys` job runs after `validate-tag` and before every publish job. It fetches the public half of each KMS key and compares it with the committed key, and it fails when a repository variable is unset, when a committed key is a placeholder, or when a KMS key differs from the committed one. The `container`, `publish-py`, `publish-ts`, and `sign` jobs wait on it, so a release with missing or mismatched keys publishes nothing. The `sign` job repeats the comparison, signs, and verifies both signatures and every asset against the committed keys before the `release` job uploads the files.
+
+**One-time setup.**
+
+1. In AWS KMS, create two asymmetric signing keys in one region: key spec `ML_DSA_87` and key spec `ECC_NIST_P384`, each with key usage `SIGN_VERIFY`.
+2. Create an IAM OIDC identity provider for `https://token.actions.githubusercontent.com` with the audience `sts.amazonaws.com`, if the account has none.
+3. Create an IAM role whose trust policy admits `sts:AssumeRoleWithWebIdentity` from that provider when `token.actions.githubusercontent.com:aud` is `sts.amazonaws.com` and `token.actions.githubusercontent.com:sub` matches `repo:lennylabs/podium:ref:refs/tags/v*`. Grant the role `kms:GetPublicKey` and `kms:Sign` on the two keys and nothing else.
+4. Set the repository variables (Settings, Secrets and variables, Actions, Variables): `RELEASE_SIGNING_AWS_ROLE_ARN`, `RELEASE_SIGNING_AWS_REGION`, `RELEASE_SIGNING_ML_DSA_KEY_ID`, and `RELEASE_SIGNING_P384_KEY_ID`. The key IDs take a key ID or a key ARN.
+5. Write each public key as PEM, with `aws kms get-public-key --key-id <id> --query PublicKey --output text | base64 -d | openssl pkey -pubin -inform DER -out <file>` (OpenSSL 3.5 or later for the ML-DSA-87 key), over the placeholder files: `docs/assets/release-keys/podium-release-ml-dsa-87.pem`, `docs/assets/release-keys/podium-release-p384.pem`, and `pkg/attest/ghactions/release-p384.pem`. The files hold the PEM block alone, with no placeholder line.
+6. Regenerate the golden workflows, which carry the P-384 key, with `UPDATE_GOLDEN=1 go test ./pkg/attest/ghactions/`, and run `go test ./tools/releasesig/ ./pkg/attest/ghactions/ ./test/e2e/ -run 'Release|AttestInit'`.
+7. Run `scripts/release-sign.sh check-keys` with the four variables exported and AWS credentials that may read the keys. It prints one `matches` line per key.
+
+**Changing a key.** Replace the committed public key in the same pull request that changes the repository variable. A workflow that an earlier `podium attest init` wrote installs the release that wrote it, which the earlier key signed, so it keeps working. A workflow written by a binary with the new key checks releases under the new key.
 
 ### Sigstore live tests are manual
 

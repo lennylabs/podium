@@ -139,6 +139,16 @@ Outbound webhook deliveries and signed notification webhook requests carry a sec
 
 **Rolling back to 0.8.0.** 0.8.0 sends only `X-Podium-Signature: sha256=`, so re-enable SHA-256 verification on each receiver that verifies only the SHA-384 header before reverting. 0.8.0 ignores `PODIUM_NOTIFICATION_SMTP_TLS` and sends notification email over opportunistic STARTTLS, so treat notification email as opportunistic until 0.9.0 runs again.
 
+### Signed release checksums
+
+0.9.0 is the first release that publishes `SHA384SUMS` with an ML-DSA-87 signature and an ECDSA P-384 signature. Nothing has to change on a deployment.
+
+- Verify a download against `SHA384SUMS` with OpenSSL, as [Verifying a release](verifying-releases) describes. OpenSSL 3.5 or later verifies the ML-DSA-87 signature, and earlier releases verify the P-384 signature.
+- The workflow that `podium attest init` 0.9.0 writes installs `podium` only after it verifies the release's P-384 signature and the binary's line in `SHA384SUMS`, beside the build provenance check. A workflow that 0.8.0 wrote keeps installing 0.8.0 with the build provenance check alone, and works as before. Run `podium attest init --force` with 0.9.0 to move a repository to the new check.
+- A `podium` binary built from source before the 0.9.0 tag writes a workflow that installs 0.9.0, which fails until 0.9.0 is published.
+
+**Rolling back to 0.8.0.** Nothing to undo. A workflow written by 0.9.0 keeps installing 0.9.0.
+
 ## 0.8.1 (unreleased)
 
 ### The cryptography profile and the posture table
