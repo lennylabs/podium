@@ -56,6 +56,48 @@ The first seven entries are design choices the agent applied while fixing review
     - Options: (a) a floor N from 3 to the highest implemented version refuses every record below N, and a value above it is refused as unsupported; (b) a value from 3 to the implemented version reads as the version 3 floor; (c) keep the 0.8.0 rule that refuses every value above 3, which contradicts the 0.8.0 text naming the implemented version once a client implements 4.
     - Recommendation: (a), applied on the branch.
 
+Entries 18 to 30 arose while building the steps on `change/0072-pqc-cnsa2`. The branch follows each recommendation until the owner settles it.
+
+18. The key management service that holds the release signing keys of T1.10 (0072.S13).
+    - Options: (a) AWS KMS, whose `ML_DSA_87` and `ECC_NIST_P384` key specs and `EXTERNAL_MU` signing mode cover both signatures, reached through the AWS CLI with GitHub OIDC federation and named in repository variables; (b) another provider with ML-DSA-87 keys.
+    - Recommendation: (a).
+19. What the release workflow does when the KMS keys are not configured (0072.S13).
+    - Options: (a) fail closed: a preflight job compares the KMS public keys with the committed public keys and stops the release on a difference or a missing key; (b) publish without the signatures and warn.
+    - Recommendation: (a).
+20. Which release public keys the branch commits before the owner creates the KMS keys and the IAM role (0072.S13).
+    - Options: (a) placeholder keys, which the preflight of entry 19 refuses, replaced with the real keys before the merge; (b) hold 0072.S13 until the keys exist.
+    - Recommendation: (a).
+21. How an empty `PODIUM_NOTIFICATION_SMTP_TLS` reads (0072.S12).
+    - Options: (a) as unset, under the §13.12 white-space class rule, with a white-space value refusing startup; (b) an empty value refuses startup, as an exception to the class rule.
+    - Recommendation: (a), applied on the branch; the operator table in `change.md` now says so.
+22. The version of a retention or erasure rewrite, and how a verifier reads a `schema_version` above 2 (0072.S8).
+    - Options: (a) the rewrite uses the higher of the file's highest version and the process's version, and a `schema_version` above 2 is a broken link; (b) the rewrite keeps each record's version.
+    - Recommendation: (a), applied on the branch.
+23. The details of SHA-384 digests and content pins (0072.S7): the request-binding constraint is named `content_digest`, the lock records the `/2` package digest when an accepted subject carries a `sha384` member, and the plan digest frames each row's content digest when the signing key is ML-DSA-87.
+    - Options: (a) adopt; (b) revisit any of them.
+    - Recommendation: (a), applied on the branch.
+24. The details of the identity key rules (0072.S10): the runtime algorithm list is exact, so an unknown or lowercase algorithm refuses startup; `podium admin runtime register` refuses a key below the minimum; the JWK `alg` member binds only an `AKP` key; and only a skipped RSA key below 2048 bits is logged.
+    - Options: (a) adopt; (b) revisit any of them.
+    - Recommendation: (a), applied on the branch.
+25. The removal of `require_layer_verification` with the end of record version 2 (0072.S6): the environment variable, the SDK argument, the `sync.yaml` key, and the MCP flag are removed, and a user or machine `sync.yaml` that still sets the key refuses to start, with a **Required:** upgrade-notes item.
+    - Options: (a) adopt; (b) keep the key as an ignored setting for one release.
+    - Recommendation: (a), applied on the branch.
+26. The details of the key-based author signers (0072.S11): `podium attest check` treats every Sigstore instance as `optional`, so it can pass a layer that a registry with `timestamp: required` refuses; an imported signature is read as raw bytes; and an SDK checks for ML-DSA-87 only when a rule above `none` names an ML-DSA-87 signer.
+    - Options: (a) adopt; (b) make `podium attest check` read the instance options.
+    - Recommendation: (a), applied on the branch.
+27. The details of the `cnsa2` profile (0072.S9): a malformed setting is `config.invalid`; exceptions are validated under `default`; `podium version` never fails; the registry refuses a `sha256:` pin with `400 materialize.crypto_profile_violation` and a batch error entry; `podium sign` and `podium verify` exit 2 for a key violation and 1 for a `sha256:` value; the outbound policy is one process-wide value set at start.
+    - Options: (a) adopt; (b) revisit any of them.
+    - Recommendation: (a), applied on the branch.
+28. How the registry reports a bundle that the `cnsa2` profile refuses for a missing `sha384` subject digest, since the §4.7.11 refusal-reason list was closed (0072.S9).
+    - Options: (a) reuse `signature`; (b) a new reason `crypto_profile`, last in the list; (c) refuse it without a reason.
+    - Recommendation: (b), applied on the branch.
+29. What the web UI sign-in does with an ML-DSA-87 access token, which is larger than a browser cookie holds (raised while building 0072.S10). Today the browser drops the cookie and the session stays anonymous.
+    - Options: (a) refuse the sign-in with a clear message in §6.3.4, in a later change; (b) store the token server-side in this change.
+    - Recommendation: (a); the branch documents the limit.
+30. How the spec treats peers whose certificate chains are all ML-DSA-87 (raised while building 0072.S9). Go 1.27.4 lists ML-DSA in `signature_algorithms` and leaves it out of `signature_algorithms_cert`, so an OpenSSL 3.6 server with an ML-DSA-87 CA refuses the handshake, and in practice a peer needs a P-384 CA and the `:cnsa1` exception.
+    - Options: (a) state the limit in the documentation and in T3.1, and lift it when Go advertises ML-DSA for certificates; (b) add a spec note in §13.12 now.
+    - Recommendation: (a); the branch documents the limit and its tests pin it.
+
 ## Decisions
 
 1. Changes are classified by backward compatibility and ecosystem compatibility only. Owner, 2026-12-03, this session (https://claude.ai/code/session_013fHJ7MPNbQ3Tx7hXAhBZHG): "It doesn't matter if something has been built or if it's in the spec, the only considerations for prioritizing and classifying the changes should be: 1. Backwards compatibility 2. Ecosystem compatibility."
