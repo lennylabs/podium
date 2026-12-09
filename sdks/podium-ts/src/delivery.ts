@@ -25,6 +25,7 @@
 // algorithm experimental and prints an ExperimentalWarning once per process
 // on its first use.
 
+import { configViolation, useViolation, type Settings as CryptoSettings } from "./crypto_profile.js";
 import { C, CODE_REQUEST_MISMATCH, fail } from "./attest/failure.js";
 import { RECORD_VERSION_IMPLEMENTED, RECORD_VERSION_MAX, RecordVersionUnsupported, RegistryError } from "./errors.js";
 import type { LargeResourceLink } from "./index.js";
@@ -981,6 +982,24 @@ export async function verifyDeliverySignature(served: Served, keys: Uint8Array[]
 export interface Verification {
   policy: VerifyPolicy;
   keys: Uint8Array[];
+  // requireV4 refuses a record below version 4, whose signature is Ed25519:
+  // the cnsa2 profile without a signing entry (§4.7.9).
+  requireV4?: boolean;
+}
+
+// applyProfile is the cnsa2 rule of a resolved verification: under a policy
+// above never without a signing entry, an Ed25519 key of the set is refused
+// with config.crypto_profile_violation and the check requires version 4.
+//
+// Spec: §4.7.9, §7.6.3
+export async function applyProfile(v: Verification, crypto: CryptoSettings): Promise<Verification> {
+  if (v.policy === "never" || !crypto.strict("signing")) return v;
+  for (const k of v.keys) {
+    if (keyAlgorithm(k) === ALGORITHM_ED25519) {
+      throw configViolation("signing", `the verification key set holds the Ed25519 key ${await keyIdOf(k)}`);
+    }
+  }
+  return { ...v, requireV4: true };
 }
 
 // checkDelivery runs the §4.7.10 step 7 comparison and applies the §4.7.9
@@ -992,6 +1011,14 @@ export async function checkDelivery(served: Served, verification: Verification):
   const got = await deliveryHash(served.record);
   if (got !== served.hash) throw malformed(`recomputed delivery hash ${got} does not match served ${served.hash}`);
   if (verification.policy === "never") return;
+  // Spec: §4.7.9, §7.6.3 — under cnsa2 a client that verifies accepts only
+  // version 4 records, refused before the signature check.
+  if (verification.requireV4 && served.record.record_version !== RECORD_V4) {
+    throw useViolation(
+      "signing",
+      `the cnsa2 profile refuses delivery record version ${served.record.record_version}, whose signature is Ed25519; the registry serves version 4 once its signing key is ML-DSA-87`,
+    );
+  }
   if (!served.signature) {
     throw new RegistryError(CODE_SIGNATURE_MISSING, `policy "${verification.policy}" requires a signature`);
   }

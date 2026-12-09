@@ -3,6 +3,7 @@
 // check, after the §4.7.10 delivery check and before the client returns,
 // caches, or writes any byte of the record. Mirrors pkg/attest/consumer.go.
 
+import { CODE_USE_VIOLATION, Settings as CryptoSettings, profileRefusal } from "../crypto_profile.js";
 import {
   AttestationFailure,
   C,
@@ -90,6 +91,9 @@ export interface Observation {
   accepted: boolean;
   predicateType: boolean;
   subject: boolean;
+  // profile is why the cryptography profile kept a bundle that met the
+  // requirement otherwise from meeting it.
+  profile?: string;
 }
 
 // requirementFailure chooses the outcome of a requirement from its
@@ -113,6 +117,20 @@ export function requirementFailure(obs: Observation[]): AttestationFailure | und
   return fail(CODE_ATTESTATION_INVALID, reason || "signature", "no bundle verifies for a signer of the requirement");
 }
 
+// profileFailure is the failure of a check that the cnsa2 profile kept a
+// bundle from meeting: materialize.crypto_profile_violation with
+// details.surface attestation, a warning under warn as every failure is.
+//
+// Spec: §4.7.11 (Cryptography profile), §6.10
+export function profileFailure(detail: string): AttestationFailure {
+  return new AttestationFailure(
+    CODE_USE_VIOLATION,
+    "",
+    `${detail}; add attestation to PODIUM_CRYPTO_EXCEPTIONS, or sign with an ML-DSA-87 key and sha384 subject digests`,
+    { surface: "attestation" },
+  );
+}
+
 interface Fetched {
   digest: string;
   raw: Uint8Array;
@@ -132,6 +150,7 @@ export class Checker {
     readonly policy: Policy | undefined,
     readonly bundles: BundleSource | undefined,
     readonly maxBytes = DEFAULT_MAX_BUNDLE_BYTES,
+    readonly crypto: CryptoSettings = new CryptoSettings(),
   ) {}
 
   // resolve returns the resolution of an ID, none when the checker holds no
@@ -301,6 +320,10 @@ export class Checker {
     }
     if (met.length > 0) return met.sort((x, y) => (x.bundle.digest < y.bundle.digest ? -1 : x.bundle.digest > y.bundle.digest ? 1 : 0));
     if (hard !== undefined) throw hard;
+    // Spec: §4.7.11 (Cryptography profile) — a failure the profile caused
+    // carries materialize.crypto_profile_violation with the surface.
+    const kept = obs.find((o) => o.profile);
+    if (kept?.profile) throw profileFailure(kept.profile);
     throw requirementFailure(obs);
   }
 
@@ -334,6 +357,11 @@ export class Checker {
     const candidate = candidates.find((c) => lists(v.statement, name, c.digest.slice("sha256:".length), c.digest2.slice("sha384:".length)))?.digest;
     const obs: Observation = { verified: true, accepted, predicateType, subject: Boolean(predicateType && candidate) };
     if (!predicateType || !candidate) return { obs };
+    // Spec: §4.7.11 (Cryptography profile) — under cnsa2 a bundle of a signer
+    // the profile refuses, or of a CNSA key-based signer whose statement
+    // lists a subject without sha384, meets nothing.
+    const why = profileRefusal(this.crypto, s, v.statement.subjects);
+    if (why) return { obs: { ...obs, subject: false, profile: why } };
     return {
       obs,
       met: {

@@ -6,6 +6,18 @@
 
 import { resolveRegistry, resolveVerification } from "./config.js";
 import {
+  checkEnvProxy,
+  checkPin,
+  checkPolicySigners,
+  configViolation,
+  fromEnv as cryptoFromEnv,
+  isProfileRefusal,
+  loadNodeModules,
+  profileFetch,
+  type Settings as CryptoSettings,
+  type Surface,
+} from "./crypto_profile.js";
+import {
   POLICIES,
   checkDelivery,
   checkLinked,
@@ -21,6 +33,7 @@ import {
   type ParsedLoad,
   type Verification,
   type VerifyPolicy,
+  applyProfile,
 } from "./delivery.js";
 import {
   ClientVersionUnsupported,
@@ -744,6 +757,25 @@ async function confinedTarget(rootReal: string, target: string, file: boolean): 
 interface Ownership {
   policy?: Policy;
   staleAfterMs: number;
+  // crypto is the client's cryptography profile, which a presigned fetch
+  // applies (§7.6.3).
+  crypto?: CryptoSettings;
+}
+
+// presignedFetcher returns the fetch of a presigned URL: under cnsa2 the
+// client's own objectstore transport, and a caller-supplied fetcher only when
+// objectstore has an entry, because it can follow redirects the client does
+// not see.
+//
+// Spec: §7.6.3 (Caller-supplied fetch functions)
+function presignedFetcher(ownership: Ownership | undefined, fetcher: typeof fetch | undefined): typeof fetch {
+  const crypto = ownership?.crypto;
+  if (!crypto?.cnsa2) return fetcher ?? fetch;
+  if (fetcher) {
+    crypto.checkFetcher(["objectstore"], "a caller-supplied fetcher");
+    return fetcher;
+  }
+  return profileFetch(crypto, "objectstore");
 }
 
 // ownershipOf holds the ownership context of each LoadedArtifact and
@@ -930,7 +962,7 @@ export class LoadedArtifact {
       skillRaw: this.skill_raw ?? "",
       inline: decodeInlineForMaterialize(this.resources ?? {}, this.resources_base64),
       large: this.large_resources ?? {},
-      fetcher: opts.fetcher ?? fetch,
+      fetcher: presignedFetcher(ownershipOf.get(this), opts.fetcher),
       ownership: ownershipOf.get(this),
     });
   }
@@ -1062,7 +1094,7 @@ export class BatchResult {
       skillRaw: this.skill_raw ?? "",
       inline,
       large,
-      fetcher: opts.fetcher ?? fetch,
+      fetcher: presignedFetcher(ownershipOf.get(this), opts.fetcher),
       ownership: ownershipOf.get(this),
     });
   }
@@ -1430,6 +1462,10 @@ export class Client {
   readonly clientName: string;
   readonly harness: string;
   private readonly fetcher: typeof fetch;
+  // crypto is the §13.12 cryptography profile the client read at
+  // construction, and callerFetcher the fetcher the caller supplied.
+  private readonly crypto: CryptoSettings;
+  private readonly callerFetcher?: typeof fetch;
   private token: string;
   private readonly explicitVerification: { verifySignatures?: string; verifyKeys?: string };
   // The memoized §4.7.9 resolution; resolvedPolicy is set once it settles.
@@ -1458,7 +1494,22 @@ export class Client {
     // The explicit/env overlay candidate; the <CWD>/.podium/overlay/ fallback
     // is applied lazily on the first overlay read (§6.4).
     this.overlayPath = opts.overlayPath ?? process.env.PODIUM_OVERLAY_PATH;
-    this.fetcher = opts.fetcher ?? fetch;
+    // Spec: §7.6.3 (Cryptography profile in the SDKs) — the profile is read
+    // first; under cnsa2 an https registry needs registry-client, Node's
+    // environment-proxy mode with an https:// proxy is refused, and a
+    // caller-supplied fetcher needs an entry for every surface it serves.
+    const proc = globalThis.process;
+    this.crypto = cryptoFromEnv(proc?.env ?? {});
+    if (this.crypto.cnsa2) {
+      if (this.crypto.strict("registry-client") && new URL(this.registry).protocol === "https:") {
+        throw configViolation("registry-client", `the registry URL ${this.registry} uses TLS, which the SDK cannot restrict`);
+      }
+      checkEnvProxy(this.crypto, proc?.env ?? {}, proc?.execArgv ?? []);
+      if (!loadNodeModules()) throw configViolation("registry-client", "node:http and node:https cannot be loaded");
+      if (opts.fetcher) this.crypto.checkFetcher(["registry-client", "identity", "objectstore"], "a caller-supplied fetcher");
+    }
+    this.callerFetcher = opts.fetcher;
+    this.fetcher = this.fetchOn("registry-client");
     this.token = opts.token ?? "";
     this.clientName = opts.clientName ?? "";
     this.harness = opts.harness ?? "";
@@ -1499,6 +1550,31 @@ export class Client {
     this.attestationOptions = { attestationPolicy: opts.attestationPolicy, attestationPolicyFile: opts.attestationPolicyFile };
   }
 
+  // fetchOn returns the fetch of a surface: the caller's fetcher or the
+  // global fetch under default, and under cnsa2 the client's own transport
+  // unless the caller supplied a fetcher, which construction admitted.
+  //
+  // Spec: §7.6.3 (Cryptography profile in the SDKs)
+  private fetchOn(surface: Surface): typeof fetch {
+    if (this.callerFetcher || !this.crypto.cnsa2) return this.callerFetcher ?? fetch;
+    return profileFetch(this.crypto, surface);
+  }
+
+  // loginFetcher is the fetch of the device flow: under cnsa2 a request to
+  // the registry's origin is the registry-client surface, and a request to
+  // any other origin, such as a discovered identity endpoint, the identity
+  // surface.
+  private loginFetcher(): typeof fetch {
+    if (this.callerFetcher || !this.crypto.cnsa2) return this.fetcher;
+    const registry = new URL(this.registry).origin;
+    const reg = profileFetch(this.crypto, "registry-client");
+    const idp = profileFetch(this.crypto, "identity");
+    return ((input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : input.toString());
+      return (url.origin === registry ? reg : idp)(input, init);
+    }) as typeof fetch;
+  }
+
   // attestation resolves the §4.7.11 policy sources and loads every policy
   // file once, before the client's first registry request. A policy above
   // none also loads the optional Sigstore libraries, and a client that
@@ -1515,6 +1591,9 @@ export class Client {
           proc ? proc.cwd() : "",
           proc ? (proc.env.HOME ?? proc.env.USERPROFILE) : undefined,
         );
+        // Spec: §4.7.11 (Cryptography profile), §7.6.3 — a policy source that
+        // names a signer the profile refuses fails the client where it loads.
+        checkPolicySigners(this.crypto, settings.policy.signers());
         if (settings.policy.aboveNone()) {
           await checkMldsaSigners(settings.policy);
           try {
@@ -1527,7 +1606,7 @@ export class Client {
             );
           }
         }
-        return { settings, checker: new Checker(settings.policy, this.bundleSource(), this.maxBundleBytes) };
+        return { settings, checker: new Checker(settings.policy, this.bundleSource(), this.maxBundleBytes, this.crypto) };
       })();
     }
     return this.attestationPromise;
@@ -1535,7 +1614,7 @@ export class Client {
 
   // ownership is the §6.6 context the client's materialize calls write under.
   private async ownership(): Promise<Ownership> {
-    return { policy: (await this.attestation()).settings.policy, staleAfterMs: this.lockStaleAfterMs };
+    return { policy: (await this.attestation()).settings.policy, staleAfterMs: this.lockStaleAfterMs, crypto: this.crypto };
   }
 
   // bundleSource fetches bundles from GET /v1/attestations/{digest} with the
@@ -1598,7 +1677,8 @@ export class Client {
         headers,
         signal,
       });
-    } catch {
+    } catch (e) {
+      if (isProfileRefusal(e)) throw e;
       throw fail(CODE_REGISTRY_UNREACHABLE, "", "the bundle fetch did not reach the registry");
     }
     answered.status = resp.status;
@@ -1669,10 +1749,12 @@ export class Client {
         proc?.env ?? {},
         proc ? proc.cwd() : "",
         proc ? (proc.env.HOME ?? proc.env.USERPROFILE) : undefined,
-      ).then((v) => {
-        this.resolvedPolicy = v.policy;
-        return v;
-      });
+      )
+        .then((v) => applyProfile(v, this.crypto))
+        .then((v) => {
+          this.resolvedPolicy = v.policy;
+          return v;
+        });
     }
     return this.verificationPromise;
   }
@@ -1710,7 +1792,7 @@ export class Client {
       // §7.4 cache mode, shared with the MCP server and podium sync.
       cacheMode: (process.env.PODIUM_CACHE_MODE as CacheMode) || "always-revalidate",
     });
-    client.verificationPromise = Promise.resolve(verification);
+    client.verificationPromise = Promise.resolve(await applyProfile(verification, client.crypto));
     client.resolvedPolicy = verification.policy;
     return client;
   }
@@ -1833,7 +1915,7 @@ export class Client {
     if (!deviceUrl) {
       // Discovery is a registry request, so the §4.7.9 resolution precedes it.
       await this.verification();
-      const discovered = await discoverIdp(this.registry, this.fetcher);
+      const discovered = await discoverIdp(this.registry, this.loginFetcher());
       deviceUrl = discovered.deviceUrl;
       if (!tokenUrl) tokenUrl = discovered.tokenUrl;
     }
@@ -1852,9 +1934,9 @@ export class Client {
       flow.clientID,
       flow.scopes,
       flow.audience,
-      this.fetcher,
+      this.loginFetcher(),
     );
-    return createPendingLogin(auth, flow.tokenUrl, flow.clientID, this.fetcher, Date.now);
+    return createPendingLogin(auth, flow.tokenUrl, flow.clientID, this.loginFetcher(), Date.now);
   }
 
   // Spec: §6.3 — finishLogin() is the finish call. It polls until the user
@@ -2229,6 +2311,9 @@ export class Client {
     }
     const layer = opts.layer ?? "";
     const params: Record<string, unknown> = { id };
+    // Spec: §4.7.6, §7.6.3 — under cnsa2 a sha256: content pin is refused
+    // before the request unless content-pin has an entry.
+    if (version) checkPin(this.crypto, version);
     if (version) params.version = version;
     if (opts.sessionID) params.session_id = opts.sessionID;
     if (layer) params.layer = layer;
@@ -2241,7 +2326,7 @@ export class Client {
       await this.getRaw("/v1/load_artifact", params, { [DELIVERY_RECORD_HEADER]: String(RECORD_VERSION_IMPLEMENTED) }),
     );
     if (parsed.manifestLink) {
-      await this.placeManifestBody(parsed, opts.fetcher ?? fetch);
+      await this.placeManifestBody(parsed, presignedFetcher({ staleAfterMs: 0, crypto: this.crypto }, opts.fetcher));
     }
     const verification = await this.verification();
     await checkDelivery(parsed.served, verification);
@@ -2312,6 +2397,9 @@ export class Client {
     // spec: §4.7.11 — every requested ID meets the well-formed rule before
     // the request is sent.
     for (const id of ids) checkRequestedID(id);
+    // Spec: §4.7.6, §7.6.3 — a sha256: content pin is refused under cnsa2
+    // before any request unless content-pin has an entry.
+    for (const pin of Object.values(opts.versionPins ?? {})) checkPin(this.crypto, pin);
     // spec: §7.6.3 — resolve the §4.7.9 policy before the registry request.
     const verification = await this.verification();
     // §7.4 offline-only short-circuit before any network request.
@@ -2338,6 +2426,7 @@ export class Client {
           body: JSON.stringify(body),
         });
       } catch (e) {
+        if (isProfileRefusal(e)) throw e;
         // spec: §7.4 — an unreachable registry on the batch path also surfaces
         // the structured no-cache error.
         throw this.unreachableError(e);
@@ -2438,6 +2527,7 @@ export class Client {
     try {
       resp = await this.fetcher(url.toString(), { headers: await this.apiHeaders() });
     } catch (e) {
+      if (isProfileRefusal(e)) throw e;
       // spec: §7.4 — an unreachable registry on the event stream surfaces the
       // structured no-cache error.
       throw this.unreachableError(e);
@@ -2489,6 +2579,7 @@ export class Client {
     try {
       resp = await this.fetcher(url.toString(), { headers: await this.apiHeaders(extra) });
     } catch (e) {
+      if (isProfileRefusal(e)) throw e;
       // spec: §7.4 — a rejected fetch (no Response) is the always-revalidate
       // no-cache case.
       throw this.unreachableError(e);

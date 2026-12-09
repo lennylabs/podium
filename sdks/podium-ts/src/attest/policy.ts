@@ -513,6 +513,14 @@ export class Policy {
     }
   }
 
+  // signers lists every signer the policy's files name, with the file, in
+  // file, rule, and requirement order, whatever the mode of the rule.
+  signers(): Array<{ path: string; signer: Signer }> {
+    return this.files.flatMap((ref) =>
+      ref.file.document.rules.flatMap((r) => r.requirements.flatMap((req) => req.signers.map((signer) => ({ path: ref.file.path, signer })))),
+    );
+  }
+
   // ruleModes returns each rule with its mode: its own or the default mode,
   // raised to the user default mode for a repository-source file.
   //

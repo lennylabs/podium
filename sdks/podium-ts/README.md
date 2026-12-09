@@ -41,6 +41,18 @@ later; to run it on Node 22, write an Ed25519 key file with
 `podium admin signing-key generate --algorithm ed25519` before the registry's
 first start (§13.12).
 
+The client reads `PODIUM_CRYPTO_PROFILE` and `PODIUM_CRYPTO_EXCEPTIONS` at
+construction (§7.6.3, §13.12). Under `cnsa2` it refuses an `https` registry
+URL without a `registry-client` entry, refuses each `https` request and each
+request through an `https://` proxy on a surface without an entry, sends its
+requests through `node:http` and `node:https` and follows redirects itself
+under the §7.6.3 rules, refuses a `fetcher` unless the surfaces it serves have
+entries, and refuses construction while Node's environment-proxy mode is on
+and a proxy variable names an `https://` proxy. It also refuses an Ed25519 key
+set, a version 3 record, a `sha256:` content pin, and a policy signer the
+profile refuses, and applies the profile to each attestation bundle. Under
+`default` it keeps the global `fetch`.
+
 Every load names delivery record version 4, the highest version the client
 implements, and the registry's signing key decides between version 3, which
 carries an Ed25519 delivery signature, and version 4, which carries an

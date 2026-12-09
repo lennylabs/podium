@@ -292,6 +292,8 @@ export const VERIFY_VARIABLES = [
   "PODIUM_ATTESTATION_MAX_BYTES",
   "PODIUM_ATTESTATION_FETCH_TIMEOUT",
   "PODIUM_LOCK_STALE_AFTER",
+  "PODIUM_CRYPTO_PROFILE",
+  "PODIUM_CRYPTO_EXCEPTIONS",
 ];
 
 // Isolation holds the current test's HOME and working directory.
