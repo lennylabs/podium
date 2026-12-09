@@ -149,8 +149,6 @@ Outbound webhook deliveries and signed notification webhook requests carry a sec
 
 **Rolling back to 0.8.0.** Nothing to undo. A workflow written by 0.9.0 keeps installing 0.9.0.
 
-## 0.8.1 (unreleased)
-
 ### The cryptography profile and the posture table
 
 `PODIUM_CRYPTO_PROFILE` takes `default` or `cnsa2`, and `PODIUM_CRYPTO_EXCEPTIONS` names the surfaces where a `cnsa2` process accepts other cryptography. A deployment that sets neither variable runs as `default`, and nothing changes for it apart from the posture table. [Cryptography profile](../../reference/configuration#cryptography-profile) describes both settings.
@@ -166,6 +164,8 @@ Outbound webhook deliveries and signed notification webhook requests carry a sec
 - A release before 0.9.0 ignores both variables and runs as `default` without a warning.
 
 **Rolling back to 0.8.0.** 0.8.0 ignores `PODIUM_CRYPTO_PROFILE=cnsa2`, so treat a rolled-back deployment as not under `cnsa2` until it runs 0.9.0 again.
+
+## 0.8.1 (unreleased)
 
 ### Stored tenant floors that break a floor rule
 
