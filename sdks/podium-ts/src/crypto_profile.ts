@@ -419,3 +419,19 @@ export function checkPolicySigners(settings: Settings, signers: ReadonlyArray<{ 
     }
   }
 }
+
+// originRoutedFetch returns the cnsa2 transport that sends a request to the
+// registry's origin on registry-client and any other request on other. An
+// empty registry sends every request on other.
+//
+// Spec: §13.12 (Surfaces), §7.6.3
+export function originRoutedFetch(crypto: Settings, registry: string, other: Surface): typeof fetch {
+  const rest = profileFetch(crypto, other);
+  if (!registry) return rest;
+  const origin = new URL(registry).origin;
+  const reg = profileFetch(crypto, "registry-client");
+  return ((input: string | URL | Request, init?: RequestInit) => {
+    const url = new URL(input instanceof Request ? input.url : input.toString());
+    return (url.origin === origin ? reg : rest)(input, init);
+  }) as typeof fetch;
+}

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import datetime
 import http.server
+import io
 import ipaddress
 import json
 import ssl
@@ -249,6 +250,26 @@ def test_redirect_origin_rules(hop):
     _open(_settings(), f"{_base(a)}/loop0")
 
 
+# Spec: §7.6.3 (Redirects) — a redirect target gets the Host header and the
+# body headers of its own hop rather than those urllib derived for the first
+# hop, so a cross-origin target sees its own virtual host.
+def test_redirect_derives_host_per_hop(hop):
+    a, b = hop(), hop()
+    a.routes["/away"] = (302, {"Location": f"{_base(b)}/to"})
+    a.routes["/body"] = (307, {"Location": "/to"})
+    _open(_settings(), f"{_base(a)}/away")
+    assert b.seen[-1][2].get("Host") == f"127.0.0.1:{b.server_address[1]}"
+    # A body without a caller's Content-Type takes urllib's default on each
+    # hop, and the Content-Length of the body it carries.
+    _open(_settings(), f"{_base(a)}/body", data=b"abc", method="POST")
+    headers = a.seen[-1][2]
+    assert (a.seen[-1][1], headers.get("Content-Length"), headers.get("Content-Type")) == (
+        "/to",
+        "3",
+        "application/x-www-form-urlencoded",
+    )
+
+
 # Spec: §7.6.3 (Redirects, TLS) — an https redirect target of an http request
 # is refused on a surface without an entry; with the entry the client follows
 # it and drops credentials on the change of scheme; a redirect from https to
@@ -358,6 +379,29 @@ def test_presigned_url(monkeypatch):
     with pytest.raises(RegistryError) as exc:
         Client("http://127.0.0.1:1")._owner.fetcher(None)("https://bucket.acme.com/obj?X-Amz-Signature=s")
     assert _code(exc) == ("materialize.crypto_profile_violation", {"surface": "objectstore"})
+
+
+# Spec: §13.12 (Surfaces), §7.6.3 — a presigned fetch to the registry's
+# origin is the registry-client surface and a fetch to any other origin the
+# objectstore surface, so a registry-client entry admits the filesystem
+# backend's /objects route on the registry while objectstore stays refused.
+def test_presigned_url_routes_by_origin(monkeypatch):
+    _profile(monkeypatch, "registry-client")
+    seen = []
+
+    def record(settings, surface, req, timeout=None):
+        settings.check_url(surface, req.full_url)
+        seen.append(surface)
+        return io.BytesIO(b"doc")
+
+    monkeypatch.setattr(_crypto_profile, "urlopen", record)
+    fetch = Client("https://Registry.acme.com:443/")._owner.fetcher(None)
+    assert fetch("https://registry.acme.com/objects/abc") == b"doc"
+    with pytest.raises(RegistryError) as exc:
+        fetch("https://registry.acme.com:8443/objects/abc")
+    assert _code(exc) == ("materialize.crypto_profile_violation", {"surface": "objectstore"})
+    assert seen == ["registry-client"]
+    assert _crypto_profile.fetch_surface("", "https://registry.acme.com/x") == "objectstore"
 
 
 # Spec: §7.6.3 (TLS), §4.7.11 — the trusted root refresh of the sigstore

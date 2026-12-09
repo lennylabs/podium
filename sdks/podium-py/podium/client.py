@@ -243,12 +243,18 @@ def _open_browser(url: str) -> None:
 
 
 def _fetch_bytes(
-    url: str, headers: dict[str, str] | None = None, crypto: _crypto_profile.Settings | None = None
+    url: str,
+    headers: dict[str, str] | None = None,
+    crypto: _crypto_profile.Settings | None = None,
+    registry: str = "",
 ) -> bytes:
-    # Spec: §7.6.3 — a presigned fetch is the objectstore surface of the
-    # cryptography profile.
+    # Spec: §7.6.3, §13.12 (Surfaces) — a presigned or manifest_body_url
+    # fetch to the registry's origin is the registry-client surface of the
+    # cryptography profile, and a fetch to any other origin the objectstore
+    # surface.
     req = urllib.request.Request(url, headers=headers or {})
-    with _crypto_profile.urlopen(crypto or _crypto_profile.Settings(), _crypto_profile.OBJECTSTORE, req) as resp:
+    surface = _crypto_profile.fetch_surface(registry, url)
+    with _crypto_profile.urlopen(crypto or _crypto_profile.Settings(), surface, req) as resp:
         return resp.read()
 
 
@@ -311,6 +317,9 @@ class _Owner:
     stale_after: float = _attest_config.DEFAULT_STALE_AFTER
     # The client's cryptography profile, which a presigned fetch applies.
     crypto: _crypto_profile.Settings = field(default_factory=_crypto_profile.Settings)
+    # The registry URL, whose origin a presigned fetch routes to
+    # registry-client.
+    registry: str = ""
 
     def fetcher(self, fetch: Callable[[str], bytes] | None) -> Callable[[str], bytes]:
         """Return the presigned fetch of a materialize call.
@@ -322,7 +331,7 @@ class _Owner:
         if fetch is not None:
             self.crypto.check_fetcher((_crypto_profile.OBJECTSTORE,), "a caller-supplied fetch function")
             return fetch
-        return lambda url: _fetch_bytes(url, None, self.crypto)
+        return lambda url: _fetch_bytes(url, None, self.crypto, self.registry)
 
 
 _NO_OWNER = _Owner(_attest_policy.no_policy())
@@ -1056,7 +1065,7 @@ class Client:
             os.path.expanduser("~"),
             crypto=self._crypto,
         )
-        self._owner = _Owner(self._attestation.policy, self._attestation.stale_after, self._crypto)
+        self._owner = _Owner(self._attestation.policy, self._attestation.stale_after, self._crypto, self.registry)
         self._checker = _attest_check.Checker(
             self._attestation.policy,
             _attest_check.http_bundle_fetcher(
@@ -1917,7 +1926,8 @@ class Client:
                 self._crypto.check_fetcher((_crypto_profile.OBJECTSTORE,), "a caller-supplied fetch function")
             _apply_manifest_body_url(
                 served,
-                fetch or (lambda u: _fetch_bytes(u, {} if _presigned_sigv4(u) else self._headers(), self._crypto)),
+                fetch
+                or (lambda u: _fetch_bytes(u, {} if _presigned_sigv4(u) else self._headers(), self._crypto, self.registry)),
             )
         _delivery.check_delivery(served, self._verification)
         # spec: §4.7.11 — the well-formed rule, the request binding, and the

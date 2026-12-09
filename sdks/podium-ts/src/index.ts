@@ -13,6 +13,7 @@ import {
   fromEnv as cryptoFromEnv,
   isProfileRefusal,
   loadNodeModules,
+  originRoutedFetch,
   profileFetch,
   type Settings as CryptoSettings,
   type Surface,
@@ -758,16 +759,20 @@ interface Ownership {
   policy?: Policy;
   staleAfterMs: number;
   // crypto is the client's cryptography profile, which a presigned fetch
-  // applies (§7.6.3).
+  // applies (§7.6.3), and registry the registry URL, whose origin it routes
+  // to registry-client.
   crypto?: CryptoSettings;
+  registry?: string;
 }
 
-// presignedFetcher returns the fetch of a presigned URL: under cnsa2 the
-// client's own objectstore transport, and a caller-supplied fetcher only when
-// objectstore has an entry, because it can follow redirects the client does
-// not see.
+// presignedFetcher returns the fetch of a presigned URL or a
+// manifest_body_url: under cnsa2 the client's own transport, which sends a
+// request to the registry's origin on registry-client and any other request
+// on objectstore, as the Go consumers route it, and a caller-supplied fetcher
+// only when objectstore has an entry, because it can follow redirects the
+// client does not see.
 //
-// Spec: §7.6.3 (Caller-supplied fetch functions)
+// Spec: §7.6.3 (Caller-supplied fetch functions), §13.12 (Surfaces)
 function presignedFetcher(ownership: Ownership | undefined, fetcher: typeof fetch | undefined): typeof fetch {
   const crypto = ownership?.crypto;
   if (!crypto?.cnsa2) return fetcher ?? fetch;
@@ -775,7 +780,7 @@ function presignedFetcher(ownership: Ownership | undefined, fetcher: typeof fetc
     crypto.checkFetcher(["objectstore"], "a caller-supplied fetcher");
     return fetcher;
   }
-  return profileFetch(crypto, "objectstore");
+  return originRoutedFetch(crypto, ownership?.registry ?? "", "objectstore");
 }
 
 // ownershipOf holds the ownership context of each LoadedArtifact and
@@ -1566,13 +1571,7 @@ export class Client {
   // surface.
   private loginFetcher(): typeof fetch {
     if (this.callerFetcher || !this.crypto.cnsa2) return this.fetcher;
-    const registry = new URL(this.registry).origin;
-    const reg = profileFetch(this.crypto, "registry-client");
-    const idp = profileFetch(this.crypto, "identity");
-    return ((input: string | URL | Request, init?: RequestInit) => {
-      const url = new URL(input instanceof Request ? input.url : input.toString());
-      return (url.origin === registry ? reg : idp)(input, init);
-    }) as typeof fetch;
+    return originRoutedFetch(this.crypto, this.registry, "identity");
   }
 
   // attestation resolves the §4.7.11 policy sources and loads every policy
@@ -1614,7 +1613,7 @@ export class Client {
 
   // ownership is the §6.6 context the client's materialize calls write under.
   private async ownership(): Promise<Ownership> {
-    return { policy: (await this.attestation()).settings.policy, staleAfterMs: this.lockStaleAfterMs, crypto: this.crypto };
+    return { policy: (await this.attestation()).settings.policy, staleAfterMs: this.lockStaleAfterMs, crypto: this.crypto, registry: this.registry };
   }
 
   // bundleSource fetches bundles from GET /v1/attestations/{digest} with the
@@ -2326,7 +2325,7 @@ export class Client {
       await this.getRaw("/v1/load_artifact", params, { [DELIVERY_RECORD_HEADER]: String(RECORD_VERSION_IMPLEMENTED) }),
     );
     if (parsed.manifestLink) {
-      await this.placeManifestBody(parsed, presignedFetcher({ staleAfterMs: 0, crypto: this.crypto }, opts.fetcher));
+      await this.placeManifestBody(parsed, presignedFetcher({ staleAfterMs: 0, crypto: this.crypto, registry: this.registry }, opts.fetcher));
     }
     const verification = await this.verification();
     await checkDelivery(parsed.served, verification);

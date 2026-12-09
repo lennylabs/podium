@@ -216,7 +216,12 @@ class _RedirectHandler(urllib.request.HTTPRedirectHandler):
         self._settings.check_url(surface, newurl)
         if code == 303 and method not in ("GET", "HEAD") or code in (301, 302) and method == "POST":
             method, data = "GET", None
-        hdrs = {k: v for k, v in list(req.header_items())}
+        # The headers the request was given, without the unredirected ones
+        # that urllib derives for each hop, such as Host and the body's
+        # Content-Length, so the target gets its own. A Host of the first hop
+        # would send the target the wrong virtual host and break a presigned
+        # URL's signature.
+        hdrs = {k: v for k, v in req.headers.items() if k.lower() != "host"}
         if data is None:
             hdrs = {k: v for k, v in hdrs.items() if k.lower() not in ("content-type", "content-length")}
         if not same_origin:
@@ -234,6 +239,21 @@ def _origin_key(parts: urllib.parse.SplitResult) -> tuple[str, str, int]:
 def origin_key(url: str) -> tuple[str, str, int]:
     """Return the scheme, host, and port that name the origin of url."""
     return _origin_key(urllib.parse.urlsplit(url))
+
+
+def fetch_surface(registry: str, url: str) -> str:
+    """Return the surface of a consumer's fetch of url, such as a presigned URL.
+
+    A request to the registry's origin, such as the filesystem backend's
+    ``/objects`` route, is the registry-client surface, and a request to any
+    other origin is the objectstore surface, as the Go consumers route it. An
+    empty registry routes every fetch to objectstore.
+
+    Spec: §13.12 (Surfaces), §7.6.3 (Cryptography profile in the SDKs)
+    """
+    if registry and origin_key(url) == origin_key(registry):
+        return REGISTRY_CLIENT
+    return OBJECTSTORE
 
 
 def check_pin(settings: Settings, pin: str) -> None:
