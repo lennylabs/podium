@@ -62,13 +62,9 @@ highest version the client implements, and the registry's signing key decides
 between version 3, signed under Ed25519, and version 4, signed under ML-DSA-87.
 Both versions frame the serving layer, and the result reports it in `layer`, the record
 version in `delivery_record`, and the overridden layers that the registry names
-in `overrides`, which the delivery record does not cover. A load that names a layer refuses a version 2
-record, which a registry before 0.8.0 serves, and a record of another layer
-with `materialize.request_mismatch`. The `require_layer_verification` argument
-(a `bool`) makes every load refuse a version 2 record. It resolves ahead of
-`PODIUM_REQUIRE_LAYER_VERIFICATION` and `defaults.require_layer_verification`,
-defaults to `False`, and an invalid value from any source raises `ValueError`
-at construction.
+in `overrides`, which the delivery record does not cover. Every load refuses a version 2
+record, which a registry before 0.8.0 serves, with `materialize.request_mismatch`,
+and a load that names a layer refuses a record of another layer the same way.
 
 The client checks author attestations under the consumer trust policy of
 §4.7.11 (§7.6.3). On every registry-served record it applies the well-formed

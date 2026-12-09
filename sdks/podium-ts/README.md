@@ -48,21 +48,13 @@ ML-DSA-87 one (§4.7.10). Both versions frame the serving layer, and the client
 verifies each signature only under the keys of its algorithm. `loadArtifact(id, version, { layer })` loads the named layer's
 copy of an ID, and `loadArtifacts(ids, { layerPins })` maps an ID to the layer
 of its copy; an empty or absent value loads the copy of the caller's serving
-layer. A call that names a layer refuses a version 2 record, and a record of
-another layer, with `materialize.request_mismatch`. A registry before 0.8.0
-ignores the request and serves version 2, which the client accepts on a call
-that names no layer. The `requireLayerVerification` option (a boolean) refuses
-a version 2 record on every call. It takes precedence over
-`PODIUM_REQUIRE_LAYER_VERIFICATION` and `defaults.require_layer_verification`,
-which take `true` or `false`; an empty value counts as unset, any other value
-fails the client's resolution, and the default is `false`. The client resolves
-the setting with the signature policy.
+layer. Every call refuses a version 2 record, which a registry before 0.8.0
+serves, with `materialize.request_mismatch`, and a call that names a layer
+refuses a record of another layer the same way.
 
 A loaded artifact and an `ok` batch item name the copy they hold.
-`deliveryRecord` is the delivery record version, `4`, `3`, or `2`. `layer` is
-the serving layer: for a version 3 or 4 record the layer the record frames, which the
-delivery hash covers, and for a version 2 record the unattested `layer` member
-of the response, `undefined` when the response omits it. `overrides` lists the
+`deliveryRecord` is the delivery record version, `4` or `3`. `layer` is
+the serving layer that the record frames, which the delivery hash covers. `overrides` lists the
 visible layers below the serving layer that hold the ID, highest first, and is
 `undefined` when the response omits the member. An overlay load carries none of
 the three.

@@ -322,10 +322,10 @@ describe("record version 4", () => {
     expect(err.details).toEqual({ constraint: "layer" });
   });
 
-  // Spec: §4.7.10 (Layer verification setting) — a version 4 record frames a
-  // layer, so the setting accepts it as it accepts version 3.
-  it("accepts a version 4 record under layer verification", async () => {
-    const art = await client(await served(await rule()), { requireLayerVerification: true }).c.loadArtifact("acme/rule");
+  // Spec: §4.7.10 — a version 4 record frames a layer, which a load that
+  // names that layer accepts as it accepts version 3.
+  it("accepts a version 4 record of the named layer", async () => {
+    const art = await client(await served(await rule())).c.loadArtifact("acme/rule", undefined, { layer: "team-finance" });
     expect(art.deliveryRecord).toBe(4);
     expect(art.layer).toBe("team-finance");
   });

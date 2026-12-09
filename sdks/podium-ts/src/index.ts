@@ -7,7 +7,6 @@
 import { resolveRegistry, resolveVerification } from "./config.js";
 import {
   POLICIES,
-  framesLayer,
   checkDelivery,
   checkLinked,
   decodeBase64,
@@ -490,8 +489,8 @@ function mergeSubdomains(
 export interface LargeResourceLink {
   url: string;
   content_hash?: string;
-  // content_digest is the §4.7.10 resource content digest a version 3
-  // response serves for the linked bytes, absent in a version 2 response.
+  // content_digest is the §4.7.10 resource content digest the response
+  // serves for the linked bytes.
   content_digest?: string;
   size?: number;
   content_type?: string;
@@ -885,11 +884,9 @@ export class LoadedArtifact {
   delivery_hash?: string;
   delivery_signature?: string;
   // spec: §4.6 (Same-ID copies), §4.7.10, §7.2 — the copy the registry
-  // served. deliveryRecord is the delivery record version, 4, 3, or 2. layer
-  // is the serving layer: for a version 3 or 4 record the layer the record
-  // frames,
-  // which the delivery hash covers, and for a version 2 record the
-  // unattested layer member, absent when the response omits it. overrides
+  // served. deliveryRecord is the delivery record version, 4 or 3. layer is
+  // the serving layer the record frames, which the delivery hash covers.
+  // overrides
   // lists the visible layers below the serving layer that hold the ID,
   // highest first, outside the record and absent when the response omits
   // the member. A §6.4 workspace-overlay load carries the layer `overlay`
@@ -982,11 +979,9 @@ export class BatchResult {
   delivery_hash?: string;
   delivery_signature?: string;
   // spec: §4.6 (Same-ID copies), §4.7.10, §7.2 — the copy the registry
-  // served. deliveryRecord is the delivery record version, 4, 3, or 2. layer
-  // is the serving layer: for a version 3 or 4 record the layer the record
-  // frames,
-  // which the delivery hash covers, and for a version 2 record the
-  // unattested layer member, absent when the response omits it. overrides
+  // served. deliveryRecord is the delivery record version, 4 or 3. layer is
+  // the serving layer the record frames, which the delivery hash covers.
+  // overrides
   // lists the visible layers below the serving layer that hold the ID,
   // highest first, outside the record and absent when the response omits
   // the member. A batch entry is always registry-served; the workspace
@@ -1083,20 +1078,18 @@ function recordText(value: string | Uint8Array): string {
 // load_artifact body. Every path-keyed object is a plain-object copy built with
 // Object.fromEntries, so a "__proto__" path stays an own property.
 // servedCopyOf returns the members that name the copy a verified response or
-// ok batch entry served: the record version, the serving layer, which a
-// version 3 or version 4 record attests and a version 2 response asserts in
-// its layer member, and overrides. A member outside the record is copied only when it
-// has its §7.2 JSON type, and otherwise is absent without a refusal.
+// ok batch entry served: the record version, the serving layer, which the
+// version 3 or version 4 record attests, and overrides. overrides lies
+// outside the record and is copied only when it has its §7.2 JSON type, and
+// otherwise is absent without a refusal.
 //
 // Spec: §4.6 (Same-ID copies), §4.7.10, §7.2 (Other response members)
 function servedCopyOf(
   served: ParsedLoad["served"],
   members: Map<string, unknown>,
 ): { layer?: string; deliveryRecord: number; overrides?: string[] } {
-  const attested = framesLayer(served.record.record_version);
-  const deliveryRecord = attested ? (served.record.record_version as number) : 2;
-  const member = members.get("layer");
-  const layer = attested ? (served.record.layer ?? "") : typeof member === "string" ? member : undefined;
+  const deliveryRecord = served.record.record_version as number;
+  const layer = served.record.layer ?? "";
   const raw = members.get("overrides");
   const overrides = Array.isArray(raw) && raw.every((v) => typeof v === "string") ? (raw as string[]) : undefined;
   return { layer, deliveryRecord, overrides };
@@ -1137,7 +1130,7 @@ async function batchResultFrom(
   checker?: Checker,
   pin = "",
   binding?: Error,
-  request: { layer?: string; requireLayerVerification?: boolean } = {},
+  request: { layer?: string } = {},
 ): Promise<BatchResult> {
   if (!entry.served && !entry.error) {
     const envelope = plainJson(entry.members.get("error"));
@@ -1291,12 +1284,6 @@ export interface ClientOptions {
   // spec: §4.7.9 — a PODIUM_SIGNATURE_VERIFY_KEY key list that takes
   // precedence over the variable and the key file.
   verifyKeys?: string;
-  // spec: §4.7.10 / §7.6.3 — the layer verification setting, which takes
-  // precedence over PODIUM_REQUIRE_LAYER_VERIFICATION and
-  // defaults.require_layer_verification. When it resolves to true, the
-  // client refuses every response that carries no version 3 delivery record.
-  // Unset, the default is false.
-  requireLayerVerification?: boolean;
   // spec: §7.2.2, §8.7 — the client name and harness the program reports in
   // X-Podium-Client, so the usage report counts its calls under its own name.
   // Unset, the SDK reports the name "sdk" and no harness.
@@ -1443,11 +1430,10 @@ export class Client {
   readonly harness: string;
   private readonly fetcher: typeof fetch;
   private token: string;
-  private readonly explicitVerification: { verifySignatures?: string; verifyKeys?: string; requireLayerVerification?: boolean };
+  private readonly explicitVerification: { verifySignatures?: string; verifyKeys?: string };
   // The memoized §4.7.9 resolution; resolvedPolicy is set once it settles.
   private verificationPromise?: Promise<Verification>;
   private resolvedPolicy?: VerifyPolicy;
-  private resolvedLayerVerification?: boolean;
   // spec §6.4 — the overlay index is read on demand and cached per
   // session_id ("cached for the duration of a session_id"). The empty-string
   // key holds the most recent no-session read, which is refreshed each call.
@@ -1495,14 +1481,9 @@ export class Client {
         `verifySignatures must be one of ${POLICIES.join(" | ")}, got ${String(opts.verifySignatures)}`,
       );
     }
-    // spec: §4.7.10 / §7.6.3 — the layer verification setting is a boolean.
-    if (opts.requireLayerVerification !== undefined && typeof opts.requireLayerVerification !== "boolean") {
-      throw new Error(`requireLayerVerification must be a boolean, got ${String(opts.requireLayerVerification)}`);
-    }
     this.explicitVerification = {
       verifySignatures: opts.verifySignatures,
       verifyKeys: opts.verifyKeys,
-      requireLayerVerification: opts.requireLayerVerification,
     };
     // spec: §6.6.2, §13.12 — PODIUM_LOCK_STALE_AFTER and
     // PODIUM_ATTESTATION_MAX_BYTES are validated at construction with
@@ -1668,12 +1649,6 @@ export class Client {
     return this.resolvedPolicy;
   }
 
-  // requireLayerVerification is the resolved §4.7.10 layer verification
-  // setting, or undefined before the client has resolved it.
-  get requireLayerVerification(): boolean | undefined {
-    return this.resolvedLayerVerification;
-  }
-
   // verification resolves the §4.7.9 policy and key set once and memoizes the
   // result, a rejection included. Every method that sends a request to the
   // registry awaits it before the request, so an unusable key refuses the call
@@ -1694,7 +1669,6 @@ export class Client {
         proc ? (proc.env.HOME ?? proc.env.USERPROFILE) : undefined,
       ).then((v) => {
         this.resolvedPolicy = v.policy;
-        this.resolvedLayerVerification = v.requireLayerVerification ?? false;
         return v;
       });
     }
@@ -1736,7 +1710,6 @@ export class Client {
     });
     client.verificationPromise = Promise.resolve(verification);
     client.resolvedPolicy = verification.policy;
-    client.resolvedLayerVerification = verification.requireLayerVerification ?? false;
     return client;
   }
 
@@ -2270,12 +2243,12 @@ export class Client {
     }
     const verification = await this.verification();
     await checkDelivery(parsed.served, verification);
-    // spec: §4.7.11 — the request binding, which names the requested layer
-    // and the layer verification setting, and, under a mode above none, the
+    // spec: §4.7.11 — the request binding, which names the requested layer,
+    // and, under a mode above none, the
     // attestation check run on the verified record before it is returned.
     const { checker } = await this.attestation();
     const result = await checker.verify({
-      request: { id, pin: version ?? "", layer, requireLayerVerification: verification.requireLayerVerification },
+      request: { id, pin: version ?? "", layer },
       record: checkedRecordOf(parsed.served.record),
       members: parsed.members,
     });
@@ -2391,7 +2364,6 @@ export class Client {
     // one, becomes an error result.
     const pins = opts.versionPins ?? {};
     const layerPins = opts.layerPins ?? {};
-    const requireLayerVerification = verification.requireLayerVerification;
     const decoded = entries.filter((e) => e.served && !e.error);
     const bound = bindBatch(
       ids,
@@ -2407,7 +2379,7 @@ export class Client {
           layer: rec.layer,
         };
       }),
-      { layerPins, requireLayerVerification },
+      { layerPins },
     );
     const binding = new Map(decoded.map((e, i) => [e, bound[i]]));
     const { checker } = await this.attestation();
@@ -2420,7 +2392,7 @@ export class Client {
         checker,
         Object.hasOwn(pins, entry.id) ? pins[entry.id] : "",
         binding.get(entry),
-        { layer: Object.hasOwn(layerPins, entry.id) ? layerPins[entry.id] : "", requireLayerVerification },
+        { layer: Object.hasOwn(layerPins, entry.id) ? layerPins[entry.id] : "" },
       );
       ownershipOf.set(result, ownership);
       out.push(result);

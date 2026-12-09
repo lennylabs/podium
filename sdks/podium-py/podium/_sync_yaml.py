@@ -32,8 +32,15 @@ USER_ONLY = ("trusted_root_file", "root_max_age", "overlay", "layer_roots")
 
 # The keys of the sync.yaml schema at the top level and under defaults
 # (pkg/sync.SyncConfig and pkg/sync.Defaults), which the user's own file is
-# checked against.
+# checked against, and the remedy for a key an earlier release read
+# (pkg/sync.removedKeys).
 TOP_KEYS = ("defaults", "listing_budgets", "profiles", "targets")
+REMOVED_KEYS = {
+    "defaults.require_layer_verification": (
+        "it was removed in 0.9.0, which refuses every delivery record of version 2 whatever the setting held; "
+        "delete the key"
+    ),
+}
 DEFAULTS_KEYS = (
     "registry",
     "harness",
@@ -41,7 +48,6 @@ DEFAULTS_KEYS = (
     "profile",
     "identity",
     "verify_signatures",
-    "require_layer_verification",
     "on_unparseable",
     "min_server_version",
     "attestation",
@@ -498,6 +504,9 @@ def _check_known(top) -> None:
         if _is_mapping(v):
             for dk, _ in v.value:
                 if not _is_scalar(dk) or dk.value not in DEFAULTS_KEYS:
+                    remedy = REMOVED_KEYS.get(f"defaults.{getattr(dk, 'value', '')}") if _is_scalar(dk) else None
+                    if remedy:
+                        raise BlockError(f"unknown key 'defaults.{dk.value}': {remedy}")
                     raise BlockError(
                         f"unknown key 'defaults.{getattr(dk, 'value', '?')}'; the keys under defaults are {', '.join(DEFAULTS_KEYS)}"
                     )
@@ -641,67 +650,3 @@ def read_attestation_block(path: str, user: bool = False) -> Block | None:
         raise
     except Exception as exc:  # noqa: BLE001 - no failure of the reader escapes without a code
         raise BlockError(f"the file cannot be read as a sync.yaml: {type(exc).__name__}") from exc
-
-
-def layer_verification_node(raw: bytes) -> tuple[bool, Any]:
-    """Return ``defaults.require_layer_verification`` of one sync.yaml.
-
-    The first member reports whether Go's config reader loads the file
-    (``ReadConfigFile``), and the second is the key's node, ``None`` when the
-    file does not set it. A file that does not load contributes nothing, as
-    it contributes nothing to ``defaults.verify_signatures``.
-
-    Spec: §4.7.10 (Layer verification setting), §7.5.2
-    """
-    try:
-        doc = _compose(raw, stream_check=False)
-        _schema.decode(doc)
-    except Exception:  # noqa: BLE001 - every failure of the reader is a file that does not load
-        return False, None
-    if doc is None or not _is_mapping(doc):
-        return True, None
-    defaults = _find(doc, "defaults")
-    if defaults is None or not _is_mapping(defaults):
-        return True, None
-    return True, _find(defaults, "require_layer_verification")
-
-
-def layer_verification_value(node: Any, source: str) -> bool | None:
-    """Read the node of ``defaults.require_layer_verification``.
-
-    The port of ``pkg/sync.layerVerificationNode``. An untagged null and an
-    untagged empty string are unset (``None``). An untagged YAML boolean is its
-    value, and an untagged string is ``true`` or ``false`` exactly. A scalar
-    with an explicit tag is accepted only as ``!!bool`` with a core spelling.
-    Every other scalar, a sequence, and a mapping raise ``ValueError`` naming
-    the value and ``source``.
-
-    Spec: §4.7.10 (Layer verification setting)
-    """
-    prefix = "the layer verification setting must be true | false"
-    if node is None:
-        return None
-    if _is_sequence(node) or _is_mapping(node):
-        kind = "sequence" if _is_sequence(node) else "mapping"
-        raise ValueError(f"{prefix}, got a YAML {kind} from {source}")
-    core = _CORE_BOOLEANS.get(node.value)
-    if getattr(node, "explicit", False):
-        if node.tag == _BOOL and core is not None:
-            return core
-    elif node.tag == _NULL:
-        return None
-    elif node.tag == _BOOL and core is not None:
-        return core
-    elif node.tag == _STR:
-        if node.value == "":
-            return None
-        if node.value in ("true", "false"):
-            return node.value == "true"
-    raise ValueError(f"{prefix}, got {node.value!r} from {source}")
-
-
-# The YAML 1.2 core spellings of a boolean, which yaml.v3 decodes.
-_CORE_BOOLEANS = {
-    **{v: True for v in ("true", "True", "TRUE")},
-    **{v: False for v in ("false", "False", "FALSE")},
-}

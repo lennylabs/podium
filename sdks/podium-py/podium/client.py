@@ -351,9 +351,8 @@ class LoadedArtifact:
     # requirement lists, set when the attestation check ran and met one.
     package_digest: str = ""
     # spec: §4.6 (Same-ID copies), §4.7.10, §7.2 — the serving layer and the
-    # delivery record version of the response. A version 3 or version 4 record
-    # frames the layer, so the delivery check attests it; a version 2 record attests no
-    # layer, and the layer is then the unattested §7.2 member. A §6.4
+    # delivery record version of the response. The record, of version 3 or
+    # version 4, frames the layer, so the delivery check attests it. A §6.4
     # workspace-overlay load carries the layer ``overlay`` (§6.4 Overlay layer
     # label), whatever the overlay directory is called, and the version 0.
     layer: str = ""
@@ -688,18 +687,12 @@ def _batch_result_from(
 
 
 def served_layer(served: _delivery.Served) -> str:
-    """Return the serving layer of a verified response or entry.
+    """Return the serving layer of a verified response or entry, the layer its
+    version 3 or version 4 record frames.
 
-    A version 3 or version 4 record frames the layer. A version 2 record attests none, so
-    the layer is the §7.2 ``layer`` member, returned unattested, and empty
-    when the member is absent or not a string.
-
-    Spec: §4.7.10, §7.2 (Other response members)
+    Spec: §4.7.10, §7.2 (Record fields)
     """
-    if _delivery.frames_layer(served.record.get("record_version")):
-        return served.record.get("layer") or ""
-    member = served.members.get("layer")
-    return member if isinstance(member, str) else ""
+    return served.record.get("layer") or ""
 
 
 def served_overrides(served: _delivery.Served) -> list[str]:
@@ -961,13 +954,9 @@ class Client:
     ``RegistryError`` with ``config.signature_provider_unavailable``. A key is
     an Ed25519 key or an ML-DSA-87 key, told apart by its length.
 
-    ``require_layer_verification`` (a ``bool``) is the §4.7.10 layer
-    verification setting. It resolves before the delivery policy from the
-    argument, ``PODIUM_REQUIRE_LAYER_VERIFICATION``, and
-    ``defaults.require_layer_verification``, in that order, and defaults to
-    ``False``. An invalid value from any source raises ``ValueError``. When
-    it is true, every load refuses a response that carries no version 3
-    delivery record with ``materialize.request_mismatch``.
+    Every load refuses a response that carries a version 2 delivery record,
+    which a registry before 0.8.0 serves, with ``materialize.request_mismatch``
+    and the constraint ``delivery_record`` (§4.7.10).
     """
 
     def __init__(
@@ -984,7 +973,6 @@ class Client:
         harness: str = "",
         attestation_policy_file: str | list[str] | None = None,
         attestation_policy: str | None = None,
-        require_layer_verification: bool | None = None,
     ) -> None:
         self.registry = registry.rstrip("/")
         # spec: §7.2.2, §8.7 — the client name and harness the program reports
@@ -1018,15 +1006,6 @@ class Client:
                 f"cache_mode must be one of {_CACHE_MODES}, got {cache_mode!r}"
             )
         self.cache_mode = cache_mode
-        # spec: §4.7.10 (Layer verification setting), §7.6.3 — the argument,
-        # PODIUM_REQUIRE_LAYER_VERIFICATION, defaults.require_layer_verification,
-        # then false. An invalid value from any source refuses construction.
-        self.require_layer_verification = _delivery.resolve_layer_verification(
-            require_layer_verification,
-            os.environ,
-            os.getcwd(),
-            os.path.expanduser("~"),
-        )
         # spec: §4.7.9 / §7.6.3 — the argument, PODIUM_VERIFY_SIGNATURES,
         # defaults.verify_signatures, then the SDK default, which is always
         # when a verification key is configured and never otherwise.
@@ -1223,9 +1202,7 @@ class Client:
 
         Spec: §4.7.11 (Request binding, Attestation check)
         """
-        res = self._checker.verify(
-            requested_id, pin, served.record, served.members, layer, self.require_layer_verification
-        )
+        res = self._checker.verify(requested_id, pin, served.record, served.members, layer)
         for w in res.warnings:
             warnings.warn(w.warning_text(requested_id), AttestationWarning, stacklevel=3)
         return res
@@ -1996,7 +1973,6 @@ class Client:
             pins,
             [(k, e.served.record if k else None) for k, e in zip(ok, entries)],
             layers,
-            self.require_layer_verification,
         )
         for i, (entry, failure) in enumerate(zip(entries, bound)):
             if not ok[i]:

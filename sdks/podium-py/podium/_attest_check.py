@@ -348,22 +348,20 @@ class Checker:
         rec: Mapping[str, Any],
         members: Mapping[str, Any],
         layer: str = "",
-        require_layer_verification: bool = False,
     ) -> Result:
         """Run the procedure on one record and return its result.
 
         ``rec`` is the delivery record with ``resources`` mapping each path to
         its content hash, and ``members`` the response's members by exact
         name. ``layer`` is the layer the request named, empty when it named
-        none, and ``require_layer_verification`` the client's §4.7.10 layer
-        verification setting. Every refusal raises ``AttestationFailure``.
+        none. Every refusal raises ``AttestationFailure``.
 
         Spec: §4.7.11 (Well-formed requests and records, Request binding,
         Attestation check)
         """
         _wellformed.check_requested_id(requested_id)
         _wellformed.check_record_paths((rec.get("resources") or {}).keys())
-        _wellformed.bind_request(requested_id, pin, rec, layer, require_layer_verification)
+        _wellformed.bind_request(requested_id, pin, rec, layer)
         res = Result(self.policy.resolve(requested_id))
         if not policy.above_none(res.resolution.mode):
             return res

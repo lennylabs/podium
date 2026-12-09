@@ -254,20 +254,20 @@ describe("delivery vectors", () => {
   it("refuses a batch body that is not an array of objects", async () => {
     await expectCode(parseBatchResponse(enc("{}")), MISMATCH);
     await expectCode(parseBatchResponse(enc("[1]")), MISMATCH);
-    const [entry] = await parseBatchResponse(enc('[{"status":"ok","resources":{}}]'));
+    const [entry] = await parseBatchResponse(enc('[{"status":"ok","delivery_record":3,"resources":{}}]'));
     expect(entry.error?.code).toBe(MISMATCH);
   });
 
   // Spec: §4.7.10
   it("refuses a malformed resource map and link", async () => {
-    await expectCode(parseLoadResponse(enc('{"resources":{"a":5}}')), MISMATCH);
-    await expectCode(parseLoadResponse(enc('{"resources":[]}')), MISMATCH);
-    await expectCode(parseLoadResponse(enc('{"large_resources":{"a":"x"}}')), MISMATCH);
-    await expectCode(parseLoadResponse(enc('{"resources_base64":5}')), MISMATCH);
-    await expectCode(parseLoadResponse(enc('{"manifest_body_url":{"presigned_url":5}}')), MISMATCH);
-    const [entry] = await parseBatchResponse(enc('[{"status":"ok","resources":[5]}]'));
+    await expectCode(parseLoadResponse(enc('{"delivery_record":3,"resources":{"a":5}}')), MISMATCH);
+    await expectCode(parseLoadResponse(enc('{"delivery_record":3,"resources":[]}')), MISMATCH);
+    await expectCode(parseLoadResponse(enc('{"delivery_record":3,"large_resources":{"a":"x"}}')), MISMATCH);
+    await expectCode(parseLoadResponse(enc('{"delivery_record":3,"resources_base64":5}')), MISMATCH);
+    await expectCode(parseLoadResponse(enc('{"delivery_record":3,"manifest_body_url":{"presigned_url":5}}')), MISMATCH);
+    const [entry] = await parseBatchResponse(enc('[{"status":"ok","delivery_record":3,"resources":[5]}]'));
     expect(entry.error?.code).toBe(MISMATCH);
-    const nulls = await parseLoadResponse(enc('{"resources":{"a":null},"large_resources":{"b":null}}'));
+    const nulls = await parseLoadResponse(enc('{"delivery_record":3,"resources":{"a":null},"large_resources":{"b":null}}'));
     expect(nulls.served.record.resources.size).toBe(0);
   });
 
@@ -287,10 +287,10 @@ describe("delivery vectors", () => {
   // Spec: §4.7.10 — a high surrogate escape followed by an escape outside
   // DC00 to DFFF is unpaired, and a short \u escape fails the parse.
   it("refuses a broken surrogate pair and a short escape", async () => {
-    await expectCode(parseLoadResponse(enc('{"frontmatter":"\\ud800\\u0041"}')), MISMATCH);
-    await expectCode(parseLoadResponse(enc('{"frontmatter":"\\ud800\\n"}')), MISMATCH);
-    await expectCode(parseLoadResponse(enc('{"frontmatter":"\\u12"}')), MISMATCH);
-    const ok = await parseLoadResponse(enc('{"frontmatter":"\\ud83d\\ude00 \\\\ \\"x\\""}'));
+    await expectCode(parseLoadResponse(enc('{"delivery_record":3,"frontmatter":"\\ud800\\u0041"}')), MISMATCH);
+    await expectCode(parseLoadResponse(enc('{"delivery_record":3,"frontmatter":"\\ud800\\n"}')), MISMATCH);
+    await expectCode(parseLoadResponse(enc('{"delivery_record":3,"frontmatter":"\\u12"}')), MISMATCH);
+    const ok = await parseLoadResponse(enc('{"delivery_record":3,"frontmatter":"\\ud83d\\ude00 \\\\ \\"x\\""}'));
     expect(ok.served.record.frontmatter).toBe('😀 \\ "x"');
   });
 
@@ -600,7 +600,7 @@ describe("single loads", () => {
   // Spec: §4.7.10
   it("covers a manifest link with an empty hash by the delivery hash", async () => {
     const doc = enc("---\nname: big\n---\nBig body.\n");
-    const c = client(loadStub(await manifestUrlResponse(doc, { content_hash: "" })));
+    const c = client(loadStub(await manifestUrlResponse(doc, { content_hash: "", content_digest: "" })));
     const ok = objectStore({ "http://store/objects/doc.md": doc });
     const art = await c.loadArtifact("acme/rule", undefined, { fetcher: ok.fetcher });
     expect([art.frontmatter, art.manifest_body]).toEqual(["---\nname: big\n---\nBig body.\n", "Big body.\n"]);
@@ -755,9 +755,9 @@ describe("batch loads", () => {
     const [result] = await client(batchStub([e])).loadArtifacts(["acme/a"]);
     expect(result.status).toBe("ok");
     const [linkRef, inlineRef] = result.resources ?? [];
-    expect(Object.keys(linkRef).sort()).toEqual(["content_hash", "path", "presigned_url"]);
+    expect(Object.keys(linkRef).sort()).toEqual(["content_digest", "content_hash", "path", "presigned_url"]);
     expect("inline" in linkRef).toBe(false);
-    expect(Object.keys(inlineRef).sort()).toEqual(["content_hash", "inline", "inline_base64", "path"]);
+    expect(Object.keys(inlineRef).sort()).toEqual(["content_digest", "content_hash", "inline", "inline_base64", "path"]);
     expect(inlineRef).toMatchObject({ path: "a.md", inline: "A", inline_base64: false });
   });
 

@@ -151,17 +151,15 @@ def public_key_of(seed: bytes) -> str:
 
 def _record_of(body: dict[str, Any]) -> dict[str, Any]:
     rec = {name: body.get(name, "") for name in _delivery._RECORD_FIELDS}
-    # A body that carries delivery_record 3 or 4 frames its layer and its
-    # content digest (§4.7.10).
-    if _delivery.frames_layer(body.get("delivery_record")):
-        rec["record_version"] = body["delivery_record"]
-        rec["layer"] = body.get("layer", "")
-        rec["content_digest"] = body.get("content_digest", "")
+    # Spec: §4.7.10 — the record frames its layer and its content digest.
+    rec["record_version"] = body.get("delivery_record")
+    rec["layer"] = body.get("layer", "")
+    rec["content_digest"] = body.get("content_digest", "")
     return rec
 
 
 def _v3(body: dict[str, Any]) -> bool:
-    return _delivery.frames_layer(body.get("delivery_record"))
+    return body.get("delivery_record") in (_delivery.RECORD_V3, _delivery.RECORD_V4)
 
 
 def _fill_link(link: dict[str, Any], fetched: dict[str, bytes], v3: bool = False) -> str:
@@ -235,7 +233,11 @@ def served(
     ``status``. A link or reference without a ``content_hash`` gets the digest
     of its body: the bytes ``fetched`` serves at its URL, or its inline value.
     In a version 3 body, one without a ``content_digest`` gets the SHA-384
-    digest of the same bytes.
+    digest of the same bytes. A body that names no ``delivery_record`` is a
+    version 3 body, the version a registry of this release serves under an
+    Ed25519 key, and one whose ``delivery_record`` is ``None`` is served as
+    a version 2 body with no ``delivery_record`` member, which a registry
+    before 0.9.0 serves and every client refuses.
     A ``manifest_body_url`` document is taken from ``fetched`` and framed as
     §4.7.10 frames it. ``sign_with`` signs the delivery hash with that
     Ed25519 seed, and ``sign_with_mldsa`` with that ML-DSA-87 seed under the
@@ -243,6 +245,10 @@ def served(
     """
     out = copy.deepcopy(body)
     fetched = fetched or {}
+    if "delivery_record" not in out:
+        out["delivery_record"] = _delivery.RECORD_V3
+    elif out["delivery_record"] is None:
+        del out["delivery_record"]
     rec = _entry_record(out, fetched) if "status" in out else _load_record(out, fetched)
     out["delivery_hash"] = _delivery.delivery_hash(rec)
     if sign_with is not None:

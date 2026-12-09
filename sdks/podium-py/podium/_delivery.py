@@ -41,6 +41,7 @@ from functools import lru_cache
 from typing import Any, Mapping
 
 from . import _config
+from ._attest_failure import C_DELIVERY_RECORD, CODE_REQUEST_MISMATCH, fail
 from ._errors import RECORD_VERSION_IMPLEMENTED, RECORD_VERSION_MAX, RecordVersionUnsupported, RegistryError
 
 # Error codes the SDK raises for the delivery check (§6.10).
@@ -61,11 +62,12 @@ _POLICIES = (POLICY_NEVER, POLICY_ALWAYS)
 # content digest after the content hash, frames a resource content digest after
 # each resource content hash, and is hashed with SHA-384. A version 4 record
 # holds the fields of version 3 under its own tag and carries an ML-DSA-87
-# delivery signature where version 3 carries an Ed25519 one.
+# delivery signature where version 3 carries an Ed25519 one. RECORD_V2 names
+# the version a registry before 0.9.0 serves to some requests, which every
+# consumer refuses; it appears only in the details of that refusal.
 RECORD_V2 = 2
 RECORD_V3 = 3
 RECORD_V4 = 4
-_RECORD_TAG = "podium/delivery-record/2"
 _RECORD_TAG_V3 = "podium/delivery-record/3"
 _RECORD_TAG_V4 = "podium/delivery-record/4"
 _RECORD_FIELDS = (
@@ -347,19 +349,6 @@ def check_linked(body: bytes, want: str, what: str, want_digest: str = "") -> No
             raise _malformed(f"{what}: content digest {got} does not match {want_digest}")
 
 
-def frames_layer(record_version: Any) -> bool:
-    """Report whether a record of ``record_version`` frames the serving layer.
-
-    Version 3 and version 4 frame the layer, the content digest, and the
-    resource content digests, and version 2 frames none of them. Every rule
-    that names a version 3 record applies to version 4, so code that branches
-    on the record version tests this rather than equality with version 3.
-
-    Spec: §4.7.10
-    """
-    return record_version in (RECORD_V3, RECORD_V4)
-
-
 def _framed(value: str | bytes) -> bytes:
     data = value.encode("utf-8") if isinstance(value, str) else bytes(value)
     return struct.pack(">Q", len(data)) + data
@@ -370,13 +359,12 @@ def delivery_hash(record: Mapping[str, Any]) -> str:
 
     ``record`` maps each name in ``_RECORD_FIELDS`` to a ``str``, framed as
     its UTF-8 encoding, or ``bytes``, framed as is, and ``resources`` to a
-    path-to-content-hash map. A ``record_version`` of 3 or 4 frames the tag
-    of that version, ``layer`` after the ID, ``content_digest`` after the
-    content hash, and each path's entry of ``resource_digests`` after its
-    content hash, and the result is ``sha384:<hex>``; any other value frames
-    version 2, which
-    frames none of them, and the result is ``sha256:<hex>``. A path that only
-    one of the two resource maps names frames an empty value for the other.
+    path-to-content-hash map. The stream frames the tag of version 4 for a
+    ``record_version`` of 4 and of version 3 otherwise, ``layer`` after the
+    ID, ``content_digest`` after the content hash, and each path's entry of
+    ``resource_digests`` after its content hash, and the result is
+    ``sha384:<hex>``. A path that only one of the two resource maps names
+    frames an empty value for the other.
     ``sorted`` orders paths by code point, which is UTF-8 byte order for text
     that holds no unpaired surrogate, and the step 1 JSON rule refuses every
     body that would carry one.
@@ -384,15 +372,6 @@ def delivery_hash(record: Mapping[str, Any]) -> str:
     Spec: §4.7.10
     """
     resources = record.get("resources") or {}
-    if not frames_layer(record.get("record_version")):
-        h = hashlib.sha256()
-        h.update(_framed(_RECORD_TAG))
-        for name in _RECORD_FIELDS:
-            h.update(_framed(record.get(name) or ""))
-        for path in sorted(resources):
-            h.update(_framed(path))
-            h.update(_framed(resources[path]))
-        return "sha256:" + h.hexdigest()
     digests = record.get("resource_digests") or {}
     h = hashlib.sha384()
     h.update(_framed(_RECORD_TAG_V4 if record.get("record_version") == RECORD_V4 else _RECORD_TAG_V3))
@@ -454,11 +433,36 @@ class BatchEntry:
     error: Exception | None = None
 
 
+VERSION2_MESSAGE = (
+    "the registry served a version 2 delivery record, which attests no layer and which this client "
+    "refuses; a registry serves no version 3 record when it runs a release before 0.8.0 or when a "
+    "party on the network path removed the request header from a request to a 0.8.0 registry"
+)
+
+
+def version2_refusal() -> RegistryError:
+    """Return the refusal of a version 2 record.
+
+    It is the ``materialize.request_mismatch`` failure with the constraint
+    ``delivery_record``, ``details.served`` 2, ``details.required`` 3, and a
+    message that names both causes: a registry before 0.8.0, and a party on
+    the network path that removed the request header.
+
+    Spec: §4.7.10 (Verification procedure step 2), §6.10
+    """
+    failure = fail(CODE_REQUEST_MISMATCH, C_DELIVERY_RECORD, VERSION2_MESSAGE)
+    failure.details.update({"served": RECORD_V2, "required": RECORD_V3})
+    return failure
+
+
 def _record_version(m: Mapping[str, Any]) -> int:
     """Read ``delivery_record``, which §4.7.10 step 2 reads first.
 
-    An absent or null member is a version 2 record, and the number 3 or 4 a
-    record of that version. The number is compared by value, as
+    An absent or null member is a version 2 record, which a registry of a
+    release before 0.9.0 serves and which raises the
+    ``materialize.request_mismatch`` failure with the constraint
+    ``delivery_record`` before any other member is read; the number 3 or 4 is
+    a record of that version. The number is compared by value, as
     ``pkg/version`` compares it, so ``3.0`` and ``4e0`` are 3 and 4. An
     integer above 4 and at most
     2147483647 is a record version this release does not implement and
@@ -469,7 +473,7 @@ def _record_version(m: Mapping[str, Any]) -> int:
     """
     v = m.get("delivery_record")
     if v is None:
-        return RECORD_V2
+        raise version2_refusal()
     # The JSON parser admitted v.text as a number, so float() reads it; a
     # literal beyond the double range reads as an infinity, which is not 3
     # and is no integer.
@@ -489,11 +493,8 @@ def _read_record_members(m: Mapping[str, Any]) -> Served:
     record_version = _record_version(m)
     record: dict[str, Any] = {name: _opt_str(m, name) for name in _RECORD_FIELDS}
     record["record_version"] = record_version
-    # A version 2 record frames no layer and no digest, so its layer and
-    # content_digest members stay outside the record whatever they hold.
-    v3 = frames_layer(record["record_version"])
-    record["layer"] = _opt_str(m, "layer") if v3 else ""
-    record["content_digest"] = _opt_str(m, "content_digest") if v3 else ""
+    record["layer"] = _opt_str(m, "layer")
+    record["content_digest"] = _opt_str(m, "content_digest")
     record["resource_digests"] = {}
     return Served(
         record=record,
@@ -506,30 +507,20 @@ def _read_record_members(m: Mapping[str, Any]) -> Served:
     )
 
 
-def _parse_link(raw: Any, where: str, v3: bool) -> dict[str, Any]:
-    """Decode one link object; ``v3`` reads its ``content_digest``.
-
-    A version 2 link's ``content_digest`` lies outside the record, so it is
-    dropped rather than type-checked, and no caller can check a body against
-    it.
-    """
+def _parse_link(raw: Any, where: str) -> dict[str, Any]:
+    """Decode one link object, type-checking its ``content_digest``."""
     if not isinstance(raw, dict):
         raise _malformed(f"{where} is not an object")
     url = _opt_str(raw, "presigned_url", where + ".")
     _opt_str(raw, "content_hash", where + ".")
-    if v3:
-        _opt_str(raw, "content_digest", where + ".")
+    _opt_str(raw, "content_digest", where + ".")
     if not url:
         raise _malformed(f"{where} has no presigned_url")
-    link = plain_json(raw)
-    if not v3:
-        link.pop("content_digest", None)
-    return link
+    return plain_json(raw)
 
 
 def _read_load_resources(m: Mapping[str, Any], s: Served) -> None:
     b64 = _opt_bool(m, "resources_base64")
-    v3 = frames_layer(s.record["record_version"])
     hashes: dict[str, str] = {}
     digests: dict[str, str] = {}
     for path, value in _opt_object(m, "resources").items():
@@ -540,18 +531,16 @@ def _read_load_resources(m: Mapping[str, Any], s: Served) -> None:
         body = _body_of(value, b64)
         s.resources[path] = body if b64 else value
         hashes[path] = resource_digest(body)
-        if v3:
-            digests[path] = resource_content_digest(body)
+        digests[path] = resource_content_digest(body)
     for path, raw in _opt_object(m, "large_resources").items():
         if raw is None:
             continue
-        link = _parse_link(raw, f"large_resources[{path!r}]", v3)
+        link = _parse_link(raw, f"large_resources[{path!r}]")
         if path in s.resources:
             raise _malformed(f"resource {path!r} is in both resources and large_resources")
         s.links[path] = link
         hashes[path] = link.get("content_hash") or ""
-        if v3:
-            digests[path] = link.get("content_digest") or ""
+        digests[path] = link.get("content_digest") or ""
     s.record["resources"] = hashes
     s.record["resource_digests"] = digests
 
@@ -561,8 +550,10 @@ def parse_load_response(raw: bytes) -> Served:
 
     The port of ``version.ParseLoadResponse``. A body that carries
     ``manifest_body_url`` returns with ``manifest_link`` set and the document
-    unplaced. Every refusal raises ``RegistryError`` with
-    ``materialize.content_hash_mismatch``.
+    unplaced. A version 2 record raises the ``materialize.request_mismatch``
+    failure of ``version2_refusal``, a record of a later version
+    ``RecordVersionUnsupported``, and every other refusal ``RegistryError``
+    with ``materialize.content_hash_mismatch``.
 
     Spec: §4.7.10
     """
@@ -573,7 +564,7 @@ def parse_load_response(raw: bytes) -> Served:
     _read_load_resources(m, s)
     link = m.get("manifest_body_url")
     if link is not None:
-        s.manifest_link = _parse_link(link, "manifest_body_url", frames_layer(s.record["record_version"]))
+        s.manifest_link = _parse_link(link, "manifest_body_url")
     return s
 
 
@@ -591,12 +582,8 @@ def place_manifest_document(served: Served, doc: bytes, body: bytes) -> None:
     served.record["manifest_body"] = bytes(body)
 
 
-def _read_reference(ref: Any, i: int, seen: set[str], v3: bool) -> tuple[str, str, str, dict[str, Any]]:
-    """Decode one batch reference and return its path, hash, digest, and public form.
-
-    The digest is the reference's ``content_digest`` in a version 3 entry and
-    empty in a version 2 entry, which ignores the member.
-    """
+def _read_reference(ref: Any, i: int, seen: set[str]) -> tuple[str, str, str, dict[str, Any]]:
+    """Decode one batch reference and return its path, hash, digest, and public form."""
     where = f"resources[{i}]."
     if not isinstance(ref, dict):
         raise _malformed(f"resources[{i}] is not an object")
@@ -609,27 +596,24 @@ def _read_reference(ref: Any, i: int, seen: set[str], v3: bool) -> tuple[str, st
     url = _opt_str(ref, "presigned_url", where)
     inline = _opt_str(ref, "inline", where)
     b64 = _opt_bool(ref, "inline_base64", where)
-    digest = _opt_str(ref, "content_digest", where) if v3 else ""
+    digest = _opt_str(ref, "content_digest", where)
     if url:
         public: dict[str, Any] = {"path": path, "presigned_url": url, "content_hash": content_hash}
     else:
         check_linked(_body_of(inline, b64), content_hash, f"resource {path!r}", digest)
         public = {"path": path, "content_hash": content_hash, "inline": inline, "inline_base64": b64}
-    if v3:
-        public["content_digest"] = digest
+    public["content_digest"] = digest
     return path, content_hash, digest, public
 
 
 def _parse_ok_entry(m: Mapping[str, Any]) -> Served:
     s = _read_record_members(m)
-    v3 = frames_layer(s.record["record_version"])
     hashes: dict[str, str] = {}
     digests: dict[str, str] = {}
     for i, ref in enumerate(_opt_array(m, "resources")):
-        path, content_hash, digest, public = _read_reference(ref, i, hashes.keys(), v3)
+        path, content_hash, digest, public = _read_reference(ref, i, hashes.keys())
         hashes[path] = content_hash
-        if v3:
-            digests[path] = digest
+        digests[path] = digest
         s.references.append(public)
     s.record["resources"] = hashes
     s.record["resource_digests"] = digests
@@ -1150,38 +1134,6 @@ def resolve_verification(
     keys = _resolve_keys(verify_keys, environ, home)
     _load_ed25519()
     return Verification(POLICY_ALWAYS, tuple(keys))
-
-
-# The environment variable of the §4.7.10 layer verification setting.
-LAYER_VERIFICATION_ENV = "PODIUM_REQUIRE_LAYER_VERIFICATION"
-
-
-def resolve_layer_verification(explicit: bool | None, environ: Mapping[str, str], cwd: str, home: str) -> bool:
-    """Resolve the §4.7.10 layer verification setting in the SDK order.
-
-    The order is the ``require_layer_verification`` argument,
-    ``PODIUM_REQUIRE_LAYER_VERIFICATION``, ``defaults.require_layer_verification``
-    across the §7.5.2 scopes, and then ``False``. An argument that is not a
-    ``bool`` raises ``ValueError``. The variable takes ``true`` or ``false``;
-    the empty string counts as unset, and any other value raises
-    ``ValueError`` naming it and its source rather than falling through to
-    the next source.
-
-    Spec: §4.7.10 (Layer verification setting), §7.6.3
-    """
-    if explicit is not None:
-        if not isinstance(explicit, bool):
-            raise ValueError(f"require_layer_verification must be a bool, got {explicit!r}")
-        return explicit
-    env = environ.get(LAYER_VERIFICATION_ENV) or ""
-    if env:
-        if env not in ("true", "false"):
-            raise ValueError(
-                f"the layer verification setting must be true | false, got {env!r} from {LAYER_VERIFICATION_ENV}"
-            )
-        return env == "true"
-    value, _ = _config.read_layer_verification(cwd, home)
-    return bool(value)
 
 
 def check_delivery(served: Served, verification: Verification) -> None:

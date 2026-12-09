@@ -112,9 +112,7 @@ def test_request_binding(case):
         "record_version": case["served_record_version"],
         "layer": case["served_layer"],
     }
-    bind = lambda: _wellformed.bind_request(  # noqa: E731
-        case["requested_id"], case["pin"], rec, case["layer"], case["require_layer_verification"]
-    )
+    bind = lambda: _wellformed.bind_request(case["requested_id"], case["pin"], rec, case["layer"])  # noqa: E731
     assert _constraint(bind) == case["constraint"]
 
 
@@ -126,7 +124,6 @@ def test_batch_binding(case):
         case["version_pins"],
         [(True, e) for e in case["entries"]],
         case["layer_pins"],
-        case["require_layer_verification"],
     )
     assert [f.constraint if f else "" for f in out] == case["constraints"]
 

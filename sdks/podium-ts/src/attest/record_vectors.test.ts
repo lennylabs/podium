@@ -100,7 +100,7 @@ describe("request binding vectors (§4.7.11)", () => {
     it(c.name, async () => {
       const [, constraint] = await failureOf(() =>
         bindRequest(
-          { id: c.requested_id, pin: c.pin, layer: c.layer, requireLayerVerification: c.require_layer_verification },
+          { id: c.requested_id, pin: c.pin, layer: c.layer },
           {
             id: c.served_id,
             version: c.served_version,
@@ -129,7 +129,7 @@ describe("batch binding vectors (§4.7.11)", () => {
           recordVersion: e.record_version,
           layer: e.layer,
         })),
-        { layerPins: c.layer_pins, requireLayerVerification: c.require_layer_verification },
+        { layerPins: c.layer_pins },
       );
       expect(got.map((e) => (e instanceof AttestationFailure ? e.constraint : ""))).toEqual(c.constraints);
     });

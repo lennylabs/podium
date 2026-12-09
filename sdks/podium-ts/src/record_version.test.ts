@@ -70,30 +70,26 @@ function expectNotice(err: unknown): void {
 
 describe("a later delivery record version", () => {
   for (const policy of ["never", "always"] as const) {
-    for (const strict of [false, true]) {
-      // Spec: §4.7.10 step 2, §6.10, §7.6 — a single load of a version 5
-      // record throws RecordVersionUnsupported, a RegistryError, under every
-      // signature policy and either layer verification setting, for a bare
-      // and a layer-qualified load.
-      // Matrix: §6.10 (materialize.record_version_unsupported)
-      it(`throws the upgrade notice under ${policy}, layer verification ${strict}`, async () => {
-        const body = later(await served(v3Body("team/x"), { signWith: VECTOR_KEY }));
-        const c = new Client({
-          registry: "http://reg",
-          fetcher: answering(() => body),
-          verifySignatures: policy,
-          verifyKeys: policy === "always" ? VECTOR_PUBLIC_KEY : undefined,
-          requireLayerVerification: strict,
-        });
-        for (const layer of ["", "team-finance"]) {
-          const err = await c.loadArtifact("team/x", undefined, { layer }).then(
-            () => undefined,
-            (e: unknown) => e,
-          );
-          expectNotice(err);
-        }
+    // Spec: §4.7.10 step 2, §6.10, §7.6 — a single load of a version 5
+    // record throws RecordVersionUnsupported, a RegistryError, under every
+    // signature policy, for a bare and a layer-qualified load.
+    // Matrix: §6.10 (materialize.record_version_unsupported)
+    it(`throws the upgrade notice under ${policy}`, async () => {
+      const body = later(await served(v3Body("team/x"), { signWith: VECTOR_KEY }));
+      const c = new Client({
+        registry: "http://reg",
+        fetcher: answering(() => body),
+        verifySignatures: policy,
+        verifyKeys: policy === "always" ? VECTOR_PUBLIC_KEY : undefined,
       });
-    }
+      for (const layer of ["", "team-finance"]) {
+        const err = await c.loadArtifact("team/x", undefined, { layer }).then(
+          () => undefined,
+          (e: unknown) => e,
+        );
+        expectNotice(err);
+      }
+    });
   }
 
   // Spec: §7.6.2, §7.6 — a batch entry of a version 5 record becomes an

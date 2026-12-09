@@ -25,7 +25,6 @@ from ._attest_failure import (
     C_BATCH_ENTRY,
     C_CONTENT_DIGEST,
     C_CONTENT_HASH,
-    C_DELIVERY_RECORD,
     C_ID,
     C_LAYER,
     C_ID_FORM,
@@ -259,37 +258,24 @@ def _bind_numbers(served: str, want: tuple[int, ...]) -> None:
         raise refuse("the served version does not meet the pin")
 
 
-# The record versions of §4.7.10, as ``_delivery`` reads them. Version 3 and
-# version 4 frame the serving layer, and every rule that names a version 3
-# record applies to version 4.
-_RECORD_V2 = 2
-_RECORD_V3 = 3
-_RECORDS_WITH_LAYER = (3, 4)
-
-
-def bind_request(
-    requested_id: str,
-    pin: str,
-    record: Mapping[str, Any],
-    layer: str = "",
-    require_layer_verification: bool = False,
-) -> None:
+def bind_request(requested_id: str, pin: str, record: Mapping[str, Any], layer: str = "") -> None:
     """Apply the request binding to a record the §4.7.10 procedure verified.
 
     The served ID equals the requested ID byte for byte, the served version or
-    content hash meets the pin as the registry's own pin rule reads it, the
-    record is of version 3 or 4 where the request names a ``layer`` or the
-    client requires layer verification, and the layer such a record frames
-    equals a ``layer`` the request names. A failure raises
-    ``materialize.request_mismatch`` with the constraint ``id``, ``version``,
-    ``content_hash``, ``content_digest``, ``delivery_record``, or ``layer``.
+    content hash meets the pin as the registry's own pin rule reads it, and
+    the layer the record frames equals a ``layer`` the request names. A
+    failure raises ``materialize.request_mismatch`` with the constraint
+    ``id``, ``version``, ``content_hash``, ``content_digest``, or ``layer``.
+    Every record here is of version 3 or 4, because the §4.7.10 decoding
+    refuses a version 2 record first.
 
-    Spec: §4.7.11 (Request binding), §4.7.10 (Layer verification setting)
+    Spec: §4.7.11 (Request binding), §4.7.10 (Record version negotiation)
     """
     if record.get("id") != requested_id:
         raise fail(CODE_REQUEST_MISMATCH, C_ID, "the served ID differs from the requested ID")
     _bind_pin(pin, record)
-    _bind_layer(record, layer, require_layer_verification)
+    if layer and (record.get("layer") or "") != layer:
+        raise fail(CODE_REQUEST_MISMATCH, C_LAYER, "the served layer differs from the requested layer")
 
 
 def _bind_pin(pin: str, record: Mapping[str, Any]) -> None:
@@ -305,15 +291,6 @@ def _bind_pin(pin: str, record: Mapping[str, Any]) -> None:
             raise fail(CODE_REQUEST_MISMATCH, C_CONTENT_HASH, "the served content hash differs from the content pin")
         return
     if kind == "digest":
-        # Spec: §4.7.11 (Request binding) — a version 2 record carries no
-        # content digest, so it answers no sha384: pin.
-        if record.get("record_version") not in _RECORDS_WITH_LAYER:
-            raise fail(
-                CODE_REQUEST_MISMATCH,
-                C_CONTENT_DIGEST,
-                "a sha384: content pin needs a delivery record of version 3 or later, and the registry served a "
-                "version 2 record, which carries no content digest",
-            )
         if record.get("content_digest") != "sha384:" + str(value).lower():
             raise fail(CODE_REQUEST_MISMATCH, C_CONTENT_DIGEST, "the served content digest differs from the content pin")
         return
@@ -324,36 +301,11 @@ def _bind_pin(pin: str, record: Mapping[str, Any]) -> None:
     _bind_numbers(served_version, value)  # type: ignore[arg-type]
 
 
-def _bind_layer(record: Mapping[str, Any], layer: str, require_layer_verification: bool) -> None:
-    """Apply the two layer conditions of the binding.
-
-    A version 2 record attests no layer, so a request that needs one refuses
-    it with ``details.served`` 2 and ``details.required`` 3, and the message
-    names both causes §6.10 gives: a registry that runs a release before
-    0.8.0, and a party on the network path that removed the request header.
-
-    Spec: §4.7.10 (Record version negotiation), §4.7.11 (Request binding)
-    """
-    if (layer or require_layer_verification) and record.get("record_version") not in _RECORDS_WITH_LAYER:
-        failure = fail(
-            CODE_REQUEST_MISMATCH,
-            C_DELIVERY_RECORD,
-            "the registry served a version 2 delivery record, which attests no layer; a registry "
-            "serves no version 3 record when it runs a release before 0.8.0 or when a party on the "
-            "network path removed the request header",
-        )
-        failure.details.update({"served": _RECORD_V2, "required": _RECORD_V3})
-        raise failure
-    if layer and (record.get("layer") or "") != layer:
-        raise fail(CODE_REQUEST_MISMATCH, C_LAYER, "the served layer differs from the requested layer")
-
-
 def bind_batch(
     requested: list[str],
     pins: Mapping[str, str],
     entries: list[tuple[bool, Mapping[str, Any] | None]],
     layer_pins: Mapping[str, str] | None = None,
-    require_layer_verification: bool = False,
 ) -> list[AttestationFailure | None]:
     """Apply the batch rule to the entries of one batch response.
 
@@ -379,13 +331,7 @@ def bind_batch(
             out.append(fail(CODE_REQUEST_MISMATCH, C_BATCH_ENTRY, "the entry answers no requested ID, or repeats one"))
             continue
         try:
-            bind_request(
-                entry_id,
-                pins.get(entry_id, ""),
-                rec,
-                (layer_pins or {}).get(entry_id, ""),
-                require_layer_verification,
-            )
+            bind_request(entry_id, pins.get(entry_id, ""), rec, (layer_pins or {}).get(entry_id, ""))
         except AttestationFailure as exc:
             out.append(exc)
             continue

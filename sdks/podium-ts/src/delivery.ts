@@ -25,6 +25,7 @@
 // algorithm experimental and prints an ExperimentalWarning once per process
 // on its first use.
 
+import { C, CODE_REQUEST_MISMATCH, fail } from "./attest/failure.js";
 import { RECORD_VERSION_IMPLEMENTED, RECORD_VERSION_MAX, RecordVersionUnsupported, RegistryError } from "./errors.js";
 import type { LargeResourceLink } from "./index.js";
 
@@ -46,24 +47,15 @@ export const POLICIES: readonly VerifyPolicy[] = ["never", "always"];
 // content digest after each resource content hash, and is hashed with
 // SHA-384. A version 4 record holds the fields of version 3 under its own tag
 // and carries an ML-DSA-87 delivery signature where version 3 carries an
-// Ed25519 one.
-export const RECORD_TAG = "podium/delivery-record/2";
+// Ed25519 one. RECORD_V2 names the version a registry before 0.9.0 serves to
+// some requests, which every client refuses; it appears only in the details
+// of that refusal.
 export const RECORD_TAG_V3 = "podium/delivery-record/3";
 export const RECORD_TAG_V4 = "podium/delivery-record/4";
 export const RECORD_V2 = 2;
 export const RECORD_V3 = 3;
 export const RECORD_V4 = 4;
 
-// framesLayer reports whether a record of recordVersion frames the serving
-// layer, the content digest, and the resource content digests: version 3 and
-// version 4 do, and version 2 does not. Every rule that names a version 3
-// record applies to version 4, so code that branches on the record version
-// tests this rather than equality with version 3.
-//
-// Spec: §4.7.10
-export function framesLayer(recordVersion: number | undefined): boolean {
-  return recordVersion === RECORD_V3 || recordVersion === RECORD_V4;
-}
 export const RECORD_FIELDS = [
   "id",
   "version",
@@ -80,10 +72,9 @@ type RecordField = (typeof RECORD_FIELDS)[number];
 
 // A record field is served text, framed as its UTF-8 encoding, or the bytes
 // of a fetched manifest document, framed as is. record_version is the
-// §4.7.10 record version, 4, 3, or 2, and an absent value is a version 2
-// record; layer, content_digest, and resource_digests are the serving layer,
-// the content digest, and each resource content digest a version 3 or
-// version 4 record frames, and a version 2 record frames none of them.
+// §4.7.10 record version, 4 or 3, and an absent value hashes as version 3;
+// layer, content_digest, and resource_digests are the serving layer, the
+// content digest, and each resource content digest the record frames.
 export type DeliveryRecord = Record<RecordField, string | Uint8Array> & {
   resources: Map<string, string>;
   record_version?: number;
@@ -360,31 +351,29 @@ function asBytes(value: string | Uint8Array): Uint8Array {
   return typeof value === "string" ? encoder.encode(value) : value;
 }
 
-// deliveryHash returns the §4.7.10 delivery hash of record: sha256:<hex> for a
-// version 2 record and sha384:<hex> for a version 3 or version 4 record, which
-// frames the tag of its version and also frames
-// the layer after the identity, the content digest after the content hash,
-// and each path's resource content digest after its content hash. A path that
+// deliveryHash returns the §4.7.10 delivery hash of record, sha384:<hex>. The
+// stream frames the tag of version 4 for a version 4 record and of version 3
+// otherwise, the layer after the identity, the content digest after the
+// content hash, and each path's resource content digest after its content
+// hash. A path that
 // only one of the two resource maps names frames an empty value for the
 // other. Paths are sorted by their UTF-8 encodings, because the default string
 // sort orders UTF-16 code units and places a path in U+E000 to U+FFFF after a
 // non-BMP path.
 export async function deliveryHash(record: DeliveryRecord): Promise<string> {
-  const v3 = framesLayer(record.record_version);
-  const digests = v3 ? (record.resource_digests ?? new Map<string, string>()) : new Map<string, string>();
-  const tag = record.record_version === RECORD_V4 ? RECORD_TAG_V4 : v3 ? RECORD_TAG_V3 : RECORD_TAG;
+  const digests = record.resource_digests ?? new Map<string, string>();
+  const tag = record.record_version === RECORD_V4 ? RECORD_TAG_V4 : RECORD_TAG_V3;
   const parts: Uint8Array[] = [encoder.encode(tag)];
   for (const name of RECORD_FIELDS) {
     parts.push(asBytes(record[name] ?? ""));
-    if (v3 && name === "id") parts.push(encoder.encode(record.layer ?? ""));
-    if (v3 && name === "content_hash") parts.push(encoder.encode(record.content_digest ?? ""));
+    if (name === "id") parts.push(encoder.encode(record.layer ?? ""));
+    if (name === "content_hash") parts.push(encoder.encode(record.content_digest ?? ""));
   }
   const paths = [...new Set([...record.resources.keys(), ...digests.keys()])]
     .map((p) => ({ p, b: encoder.encode(p) }))
     .sort((x, y) => compareBytes(x.b, y.b));
   for (const { p, b } of paths) {
-    parts.push(b, encoder.encode(record.resources.get(p) ?? ""));
-    if (v3) parts.push(encoder.encode(digests.get(p) ?? ""));
+    parts.push(b, encoder.encode(record.resources.get(p) ?? ""), encoder.encode(digests.get(p) ?? ""));
   }
   const size = parts.reduce((n, part) => n + 8 + part.length, 0);
   const stream = new Uint8Array(size);
@@ -395,7 +384,7 @@ export async function deliveryHash(record: DeliveryRecord): Promise<string> {
     stream.set(part, off + 8);
     off += 8 + part.length;
   }
-  return v3 ? "sha384:" + hex(await sha384(stream)) : "sha256:" + hex(await sha256(stream));
+  return "sha384:" + hex(await sha384(stream));
 }
 
 // Lifecycle holds the §4.7.4 members each load and batch entry carries, each
@@ -424,7 +413,6 @@ export interface Served {
 }
 
 // ManifestLink is the manifest_body_url link, read by exact name.
-// content_digest is empty in a version 2 response.
 export interface ManifestLink {
   presigned_url: string;
   content_hash: string;
@@ -445,9 +433,25 @@ export interface ParsedLoad {
   members: Members;
 }
 
+// VERSION2_MESSAGE is the §6.10 message of a refused version 2 record, which
+// names both causes: a registry before 0.8.0, and a party on the network path
+// that removed the request header from a request to a 0.8.0 registry.
+export const VERSION2_MESSAGE =
+  "the registry served a version 2 delivery record, which attests no layer and which this client refuses; a registry serves no version 3 record when it runs a release before 0.8.0 or when a party on the network path removed the request header from a request to a 0.8.0 registry";
+
+// version2Refusal returns the refusal of a version 2 record: the
+// materialize.request_mismatch failure with the constraint delivery_record,
+// details.served 2, and details.required 3.
+//
+// Spec: §4.7.10 (Verification procedure step 2), §6.10
+export function version2Refusal(): RegistryError {
+  return fail(CODE_REQUEST_MISMATCH, C.deliveryRecord, VERSION2_MESSAGE, { served: RECORD_V2, required: RECORD_V3 });
+}
+
 // readRecordVersion reads the delivery_record member that §4.7.10 step 2 reads
 // first, the port of pkg/version readRecordVersion: an absent or null member
-// is a version 2 record, the number 3 or 4 is a record of that version, an
+// is a version 2 record, which throws the materialize.request_mismatch
+// refusal of version2Refusal, the number 3 or 4 is a record of that version, an
 // integer above 4 and at most 2147483647 is a record version this release
 // does not implement and throws RecordVersionUnsupported, the upgrade notice,
 // and any other value, the string "4" and a boolean included, is refused as
@@ -457,8 +461,8 @@ export interface ParsedLoad {
 // Spec: §4.7.10 (Record version negotiation, Verification procedure step 2)
 function readRecordVersion(m: Members): number {
   const v = m.get("delivery_record");
-  if (v === undefined || v === null) return RECORD_V2;
-  if (typeof v === "number" && framesLayer(v)) return v;
+  if (v === undefined || v === null) throw version2Refusal();
+  if (v === RECORD_V3 || v === RECORD_V4) return v;
   if (typeof v === "number" && Number.isInteger(v) && v > RECORD_VERSION_IMPLEMENTED && v <= RECORD_VERSION_MAX) {
     throw new RecordVersionUnsupported(v);
   }
@@ -473,52 +477,43 @@ function readRecordMembers(m: Members): Served {
   const record = Object.fromEntries(RECORD_FIELDS.map((name) => [name, optStr(m, name)])) as unknown as DeliveryRecord;
   record.resources = new Map();
   record.record_version = recordVersion;
-  // A version 2 record frames no layer and no digest, so its layer and
-  // content_digest members stay outside the record.
-  const v3 = framesLayer(record.record_version);
-  record.layer = v3 ? optStr(m, "layer") : "";
-  record.content_digest = v3 ? optStr(m, "content_digest") : "";
+  record.layer = optStr(m, "layer");
+  record.content_digest = optStr(m, "content_digest");
   record.resource_digests = new Map();
   return { record, hash: optStr(m, "delivery_hash"), signature: optStr(m, "delivery_signature") };
 }
 
-// parseLink decodes one link object; v3 type-checks its content_digest. A
-// version 2 link's content_digest lies outside the record.
-function parseLink(raw: unknown, where: string, v3: boolean): Members {
+// parseLink decodes one link object, type-checking its content_digest.
+function parseLink(raw: unknown, where: string): Members {
   if (!(raw instanceof Map)) throw malformed(`${where} is not an object`);
   const url = optStr(raw, "presigned_url", where + ".");
   optStr(raw, "content_hash", where + ".");
-  if (v3) optStr(raw, "content_digest", where + ".");
+  optStr(raw, "content_digest", where + ".");
   if (!url) throw malformed(`${where} has no presigned_url`);
   return raw;
 }
 
-// linkDigest returns the content_digest of a version 3 link or reference and
-// the empty value for a version 2 one, which carries no attested digest.
-function linkDigest(link: Members, v3: boolean): string {
-  return v3 ? optStr(link, "content_digest") : "";
-}
-
-function publicLink(link: Members, v3: boolean): LargeResourceLink {
+function publicLink(link: Members): LargeResourceLink {
   const out: LargeResourceLink = {
     url: optStr(link, "presigned_url"),
     content_hash: typed<string>(link, "content_hash", "string"),
     size: typed<number>(link, "size", "number"),
     content_type: typed<string>(link, "content_type", "string"),
   };
-  if (v3) out.content_digest = linkDigest(link, v3);
+  out.content_digest = optStr(link, "content_digest");
   return out;
 }
 
 // parseLoadResponse applies §4.7.10 steps 1 to 5 to a load_artifact body, the
 // port of version.ParseLoadResponse. A body that carries manifest_body_url
-// returns with manifestLink set and the document unplaced. Every refusal is a
-// RegistryError with materialize.content_hash_mismatch.
+// returns with manifestLink set and the document unplaced. A version 2 record
+// throws the materialize.request_mismatch refusal of version2Refusal, a
+// record of a later version RecordVersionUnsupported, and every other refusal
+// is a RegistryError with materialize.content_hash_mismatch.
 export async function parseLoadResponse(bytes: Uint8Array): Promise<ParsedLoad> {
   const m = decodeJsonText(bytes);
   if (!(m instanceof Map)) throw malformed("top-level value is not an object");
   const served = readRecordMembers(m);
-  const v3 = framesLayer(served.record.record_version);
   const b64 = optBool(m, "resources_base64");
   const hashes = served.record.resources;
   const digests = served.record.resource_digests as Map<string, string>;
@@ -529,18 +524,18 @@ export async function parseLoadResponse(bytes: Uint8Array): Promise<ParsedLoad> 
     resources.push([path, value]);
     const body = bodyOf(value, b64);
     hashes.set(path, await resourceDigest(body));
-    if (v3) digests.set(path, await resourceContentDigest(body));
+    digests.set(path, await resourceContentDigest(body));
   }
   const large: Array<[string, LargeResourceLink]> = [];
   for (const [path, raw] of optObject(m, "large_resources")) {
     if (raw === null) continue;
-    const link = parseLink(raw, `large_resources[${JSON.stringify(path)}]`, v3);
+    const link = parseLink(raw, `large_resources[${JSON.stringify(path)}]`);
     if (hashes.has(path)) {
       throw malformed(`resource ${JSON.stringify(path)} is in both resources and large_resources`);
     }
-    large.push([path, publicLink(link, v3)]);
+    large.push([path, publicLink(link)]);
     hashes.set(path, optStr(link, "content_hash"));
-    if (v3) digests.set(path, linkDigest(link, v3));
+    digests.set(path, optStr(link, "content_digest"));
   }
   const out: ParsedLoad = {
     served,
@@ -552,11 +547,11 @@ export async function parseLoadResponse(bytes: Uint8Array): Promise<ParsedLoad> 
   };
   const mbu = m.get("manifest_body_url");
   if (mbu !== undefined && mbu !== null) {
-    const link = parseLink(mbu, "manifest_body_url", v3);
+    const link = parseLink(mbu, "manifest_body_url");
     out.manifestLink = {
       presigned_url: optStr(link, "presigned_url"),
       content_hash: optStr(link, "content_hash"),
-      content_digest: linkDigest(link, v3),
+      content_digest: optStr(link, "content_digest"),
     };
   }
   return out;
@@ -573,10 +568,10 @@ export function placeManifestDocument(served: Served, doc: Uint8Array, body: Uin
 }
 
 // BatchReference is a batch reference holding only the members step 2 reads
-// for its class. A reference of a version 3 entry also holds content_digest.
+// for its class, content_digest included.
 export type BatchReference =
-  | { path: string; presigned_url: string; content_hash: string; content_digest?: string }
-  | { path: string; content_hash: string; inline: string; inline_base64: boolean; content_digest?: string };
+  | { path: string; presigned_url: string; content_hash: string; content_digest: string }
+  | { path: string; content_hash: string; inline: string; inline_base64: boolean; content_digest: string };
 
 // BatchEntry is one element of a §7.6.2 batch body. served is set for an ok
 // entry that decoded; error is the step 2 to 6 refusal of an ok entry.
@@ -591,14 +586,12 @@ export interface BatchEntry {
 }
 
 // readReference decodes one batch reference into the record's resource maps:
-// seen takes its content hash and, for a version 3 entry, digests takes its
-// content digest.
+// seen takes its content hash and digests its content digest.
 async function readReference(
   ref: unknown,
   i: number,
   seen: Map<string, string>,
   digests: Map<string, string>,
-  v3: boolean,
 ): Promise<BatchReference> {
   const where = `resources[${i}].`;
   if (!(ref instanceof Map)) throw malformed(`resources[${i}] is not an object`);
@@ -610,13 +603,12 @@ async function readReference(
   const url = optStr(ref, "presigned_url", where);
   const inline = optStr(ref, "inline", where);
   const b64 = optBool(ref, "inline_base64", where);
-  const digest = v3 ? optStr(ref, "content_digest", where) : "";
+  const digest = optStr(ref, "content_digest", where);
   seen.set(path, contentHash);
-  if (v3) digests.set(path, digest);
-  const extra = v3 ? { content_digest: digest } : {};
-  if (url) return { path, presigned_url: url, content_hash: contentHash, ...extra };
+  digests.set(path, digest);
+  if (url) return { path, presigned_url: url, content_hash: contentHash, content_digest: digest };
   await checkLinked(bodyOf(inline, b64), contentHash, `resource ${JSON.stringify(path)}`, digest);
-  return { path, content_hash: contentHash, inline, inline_base64: b64, ...extra };
+  return { path, content_hash: contentHash, inline, inline_base64: b64, content_digest: digest };
 }
 
 async function parseBatchEntry(m: Members): Promise<BatchEntry> {
@@ -632,11 +624,10 @@ async function parseBatchEntry(m: Members): Promise<BatchEntry> {
     entry.status = optStr(m, "status");
     if (entry.status !== STATUS_OK) return entry;
     const served = readRecordMembers(m);
-    const v3 = framesLayer(served.record.record_version);
     const digests = served.record.resource_digests as Map<string, string>;
     const refs = optArray(m, "resources");
     for (let i = 0; i < refs.length; i++) {
-      entry.references.push(await readReference(refs[i], i, served.record.resources, digests, v3));
+      entry.references.push(await readReference(refs[i], i, served.record.resources, digests));
     }
     entry.served = served;
   } catch (e) {
@@ -957,7 +948,7 @@ export async function verifyEnvelope(
 }
 
 // deliveryAlgorithm returns the algorithm of the delivery signature a record
-// version carries: ML-DSA-87 for version 4, and Ed25519 for versions 3 and 2.
+// version carries: ML-DSA-87 for version 4, and Ed25519 for version 3.
 //
 // Spec: §4.7.10 (Delivery signature envelope)
 export function deliveryAlgorithm(recordVersion: number | undefined): KeyAlgorithm {
@@ -966,7 +957,7 @@ export function deliveryAlgorithm(recordVersion: number | undefined): KeyAlgorit
 
 // verifyDeliverySignature verifies the delivery signature of a served record
 // under the keys of its algorithm: a version 4 envelope only under the
-// ML-DSA-87 keys of the set, under the delivery context, and a version 2 or 3
+// ML-DSA-87 keys of the set, under the delivery context, and a version 3
 // envelope only under its Ed25519 keys, so a signature that a key of the other
 // algorithm would verify is refused. A set that holds keys but none of the
 // record's algorithm refuses with materialize.signature_invalid; this is the
@@ -974,7 +965,7 @@ export function deliveryAlgorithm(recordVersion: number | undefined): KeyAlgorit
 //
 // Spec: §4.7.10 (Delivery signature envelope, Record version changes)
 export async function verifyDeliverySignature(served: Served, keys: Uint8Array[]): Promise<string> {
-  const version = served.record.record_version ?? RECORD_V2;
+  const version = served.record.record_version ?? RECORD_V3;
   const alg = deliveryAlgorithm(version);
   const narrowed = keys.filter((k) => keyAlgorithm(k) === alg);
   if (keys.length > 0 && narrowed.length === 0) {
@@ -986,12 +977,10 @@ export async function verifyDeliverySignature(served: Served, keys: Uint8Array[]
 }
 
 // Verification is a client's resolved §4.7.9 policy and verification key set,
-// each key the raw public key (32 bytes for Ed25519, 2592 for ML-DSA-87), and
-// its §4.7.10 layer verification setting, false when absent.
+// each key the raw public key (32 bytes for Ed25519, 2592 for ML-DSA-87).
 export interface Verification {
   policy: VerifyPolicy;
   keys: Uint8Array[];
-  requireLayerVerification?: boolean;
 }
 
 // checkDelivery runs the §4.7.10 step 7 comparison and applies the §4.7.9

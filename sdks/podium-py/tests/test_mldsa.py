@@ -182,11 +182,11 @@ def test_version_4_record_of_a_substituted_layer_is_refused(stub_server):
     assert err.details == {"constraint": "layer"}
 
 
-# Spec: §4.7.10 (Layer verification setting) — a version 4 record frames a
-# layer, so the setting accepts it as it accepts version 3.
-def test_version_4_record_passes_layer_verification(stub_server):
+# Spec: §4.7.10 — a version 4 record frames a layer, which a load that names
+# that layer accepts as it accepts version 3.
+def test_version_4_record_frames_the_layer(stub_server):
     stub_server.next_response = served(_rule())
-    art = _client(stub_server, require_layer_verification=True).load_artifact("acme/rule")
+    art = _client(stub_server).load_artifact("acme/rule", layer="team-finance")
     assert art.delivery_record == 4 and art.layer == "team-finance"
 
 

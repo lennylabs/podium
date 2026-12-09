@@ -416,6 +416,7 @@ describe("Client", () => {
       manifest_body: "",
       frontmatter: "",
       manifest_body_url: { content_hash: "sha256:abc" },
+      delivery_record: 3,
       delivery_hash: "sha256:abc",
     });
     const c = new Client({ registry: "http://reg", fetcher });

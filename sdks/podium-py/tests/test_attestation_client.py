@@ -359,4 +359,3 @@ def test_subject_digest_rule_compares_the_sha384_member(stub_server, signing_key
     assert load(v3, d2).package_digest == _signed_digest(v3)
     assert load(v3, "").package_digest == _signed_digest(v3)
     assert _code(lambda: load(v3, "e" * 96)) == ("materialize.attestation_mismatch", "subject")
-    assert _code(lambda: load(_body(), d2)) == ("materialize.attestation_mismatch", "subject")

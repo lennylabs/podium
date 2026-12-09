@@ -174,14 +174,12 @@ def _record_entries384(record: Mapping[str, Any]) -> dict[str, bytes] | None:
 
     Each resource path takes its resource content digest, and the served
     ``SKILL.md`` when it is not empty takes the SHA-384 of its bytes. A
-    version 2 record frames no resource content digest, and a record with a
-    path whose resource content digest is absent or not ``sha384:`` and 96
-    lowercase hexadecimal digits yields none, so no /2 form is computed.
+    record with a path whose resource content digest is absent or not
+    ``sha384:`` and 96 lowercase hexadecimal digits yields none, so no /2 form
+    is computed.
 
     Spec: §4.7.11 (Attestation check step 5)
     """
-    if record.get("record_version") not in (3, 4):
-        return None
     digests = record.get("resource_digests") or {}
     out: dict[str, bytes] = {}
     for path in record.get("resources") or {}:

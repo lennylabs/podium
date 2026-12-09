@@ -18,7 +18,6 @@ import { afterEach, beforeEach, vi } from "vitest";
 import {
   CONTEXT_DELIVERY,
   deliveryHash,
-  framesLayer,
   keyIdOf,
   manifestBodyOf,
   mldsaAvailable,
@@ -146,6 +145,12 @@ function recordOf(body: Body): DeliveryRecord {
   return rec;
 }
 
+// isV3 reports whether a stub record is of version 3 or version 4, whose
+// links and references carry a content digest.
+function isV3(recordVersion: number | undefined): boolean {
+  return recordVersion === 3 || recordVersion === 4;
+}
+
 // fillLink gives a link without a content_hash, and a version 3 link without a
 // content_digest, the digest of the bytes its URL serves.
 async function fillLink(link: Body, fetched: Record<string, Uint8Array>, v3 = false): Promise<string> {
@@ -156,7 +161,7 @@ async function fillLink(link: Body, fetched: Record<string, Uint8Array>, v3 = fa
 
 async function loadRecord(out: Body, fetched: Record<string, Uint8Array>): Promise<DeliveryRecord> {
   const rec = recordOf(out);
-  const v3 = framesLayer(rec.record_version);
+  const v3 = isV3(rec.record_version);
   const digests = rec.resource_digests as Map<string, string>;
   for (const [path, value] of Object.entries((out.resources ?? {}) as Record<string, string>)) {
     const body = out.resources_base64 ? unb64(value) : new TextEncoder().encode(value);
@@ -179,7 +184,7 @@ async function loadRecord(out: Body, fetched: Record<string, Uint8Array>): Promi
 
 async function entryRecord(out: Body, fetched: Record<string, Uint8Array>): Promise<DeliveryRecord> {
   const rec = recordOf(out);
-  const v3 = framesLayer(rec.record_version);
+  const v3 = isV3(rec.record_version);
   const digests = rec.resource_digests as Map<string, string>;
   for (const ref of (out.resources ?? []) as Body[]) {
     const body = (): Uint8Array => {
@@ -200,7 +205,11 @@ async function entryRecord(out: Body, fetched: Record<string, Uint8Array>): Prom
 // link or reference without a content_hash gets the digest of its body: the
 // bytes fetched serves at its URL, or its inline value; in a version 3 body,
 // one without a content_digest gets the SHA-384 digest of the same bytes. A
-// manifest_body_url
+// body that names no delivery_record is a version 3 body, the version a
+// registry of this release serves under an Ed25519 key, and one whose
+// delivery_record is null is served as a version 2 body with no
+// delivery_record member, which a registry before 0.9.0 serves and every
+// client refuses. A manifest_body_url
 // document is taken from fetched and framed as §4.7.10 frames it. signWith
 // signs the delivery hash with that Ed25519 key, and signWithMldsa with that
 // ML-DSA-87 seed under the delivery context.
@@ -210,6 +219,8 @@ export async function served(
 ): Promise<Body> {
   const out = structuredClone(body);
   const fetched = opts.fetched ?? {};
+  if (!("delivery_record" in out)) out.delivery_record = 3;
+  else if (out.delivery_record === null) delete out.delivery_record;
   const rec = "status" in out ? await entryRecord(out, fetched) : await loadRecord(out, fetched);
   out.delivery_hash = await deliveryHash(rec);
   if (opts.signWith) out.delivery_signature = await signEnvelope(opts.signWith, out.delivery_hash as string);
@@ -275,7 +286,6 @@ export const VERIFY_VARIABLES = [
   "PODIUM_SIGNATURE_VERIFY_KEY",
   "PODIUM_SIGN_KEY_PATH",
   "PODIUM_VERIFY_SIGNATURES",
-  "PODIUM_REQUIRE_LAYER_VERIFICATION",
   "PODIUM_ATTESTATION_POLICY",
   "PODIUM_ATTESTATION_POLICY_FILE",
   "PODIUM_ATTESTATION_TRUSTED_ROOT_FILE",

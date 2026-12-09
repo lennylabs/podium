@@ -70,15 +70,14 @@ def _assert_notice(err: BaseException) -> None:
 
 # Spec: §4.7.10 step 2, §6.10, §7.6 — a single load of a version 5 record
 # raises RecordVersionUnsupported, which a caller that catches RegistryError
-# also catches, under every signature policy and either layer verification
-# setting, for a bare and a layer-qualified load.
+# also catches, under every signature policy, for a bare and a
+# layer-qualified load.
 # Matrix: §6.10 (materialize.record_version_unsupported)
 @pytest.mark.parametrize("policy", ["never", "always"])
-@pytest.mark.parametrize("strict", [False, True])
-def test_load_of_a_later_record_version_raises_the_upgrade_notice(stub_server, policy, strict):
+def test_load_of_a_later_record_version_raises_the_upgrade_notice(stub_server, policy):
     seed = os.urandom(32)
     stub_server.next_response = _later(served(_v3_body(), sign_with=seed))
-    kwargs = {"verify_signatures": policy, "require_layer_verification": strict}
+    kwargs = {"verify_signatures": policy}
     if policy == "always":
         kwargs["verify_keys"] = public_key_of(seed)
     client = _client(stub_server, **kwargs)

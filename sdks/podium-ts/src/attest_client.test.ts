@@ -472,9 +472,8 @@ describe("subject digest rule through the client (§4.7.11 Subject digest)", () 
 
   // Spec: §4.7.11 (Subject digest, Attestation check steps 5 and 10) — a
   // subject that carries the /2 form of a version 3 record's package digest
-  // passes; one whose sha384 member names another value, and any sha384
-  // member against a version 2 record, fail with attestation_mismatch
-  // (subject).
+  // passes; one whose sha384 member names another value fails with
+  // attestation_mismatch (subject).
   it("compares a sha384 member with the /2 form of the record", async () => {
     const v3 = ruleBody("team/rule", { delivery_record: 3, layer: "team", content_digest: "sha384:" + "2".repeat(96) });
     const d2 = (await digest2OfBody(v3)).slice("sha384:".length);
@@ -486,6 +485,5 @@ describe("subject digest rule through the client (§4.7.11 Subject digest)", () 
     expect(await load(v3, d2)).toEqual(["", undefined]);
     expect(await load(v3, "")).toEqual(["", undefined]);
     expect(await load(v3, "e".repeat(96))).toEqual(["materialize.attestation_mismatch", "subject"]);
-    expect(await load(ruleBody("team/rule"), d2)).toEqual(["materialize.attestation_mismatch", "subject"]);
   });
 });
