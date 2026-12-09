@@ -7,35 +7,55 @@ import (
 )
 
 // CurrentSubjects maps the name of each current subject of a layer to the
-// hexadecimal digits of its digest: the layer subject of the layer root with
-// the layer digest, and each package's subject with its package digest.
-type CurrentSubjects map[string]string
+// hexadecimal digits of its digest in the /1 and /2 forms: the layer subject
+// of the layer root with the layer digest, and each package's subject with
+// its package digest.
+type CurrentSubjects map[string]SubjectHex
+
+// SubjectHex is the hexadecimal part of a digest in its /1 form and in its /2
+// form, empty when the caller holds no /2 form.
+type SubjectHex struct {
+	SHA256, SHA384 string
+}
+
+// HexOf returns the hexadecimal parts of the two forms of s's digest.
+func HexOf(s Subject) SubjectHex {
+	return SubjectHex{SHA256: strings.TrimPrefix(s.Digest, digestPrefix), SHA384: strings.TrimPrefix(s.Digest2, digestPrefix384)}
+}
+
+// Lists reports whether st lists name with the digest whose hexadecimal
+// parts h holds, under the §4.7.11 subject digest rule.
+func (h SubjectHex) Lists(st sign.AttestationStatement, name string) bool {
+	return st.Lists(name, h.SHA256, h.SHA384)
+}
 
 // NewCurrentSubjects returns the current subjects of a layer from its layer
-// subject and its artifact subjects, each with a sha256:<hex> digest.
+// subject and its artifact subjects, each with its sha256:<hex> digest and
+// its sha384:<hex> /2 form.
 //
 // Spec: §7.3.5
 func NewCurrentSubjects(layer Subject, artifacts []Subject) CurrentSubjects {
 	cur := make(CurrentSubjects, len(artifacts)+1)
-	cur[layer.Name] = strings.TrimPrefix(layer.Digest, digestPrefix)
+	cur[layer.Name] = HexOf(layer)
 	for _, s := range artifacts {
-		cur[s.Name] = strings.TrimPrefix(s.Digest, digestPrefix)
+		cur[s.Name] = HexOf(s)
 	}
 	return cur
 }
 
 // Matching returns the names of the subjects of st that match a current
-// subject: the same name, and a sha256 member equal to the current digest
-// under the §4.7.11 subject rules. Each name appears once, in statement
+// subject: the same name and the current digest under the §4.7.11 subject
+// digest rule, which compares the sha256 member with the /1 form and a
+// sha384 member with the /2 form. Each name appears once, in statement
 // order.
 //
-// Spec: §7.3.5
+// Spec: §7.3.5, §4.7.11 (Subject digest)
 func (c CurrentSubjects) Matching(st sign.AttestationStatement) []string {
 	var out []string
 	seen := map[string]bool{}
 	for _, s := range st.Subjects {
 		hex, ok := c[s.Name]
-		if !ok || seen[s.Name] || !st.Lists(s.Name, hex) {
+		if !ok || seen[s.Name] || !hex.Lists(st, s.Name) {
 			continue
 		}
 		seen[s.Name] = true
@@ -110,9 +130,9 @@ func pruneSigner(b sign.BundleSummary) ([3]string, bool) {
 }
 
 // anyLists reports whether a statement of group lists name with hex.
-func anyLists(group []sign.AttestationStatement, name, hex string) bool {
+func anyLists(group []sign.AttestationStatement, name string, hex SubjectHex) bool {
 	for _, st := range group {
-		if st.Lists(name, hex) {
+		if hex.Lists(st, name) {
 			return true
 		}
 	}

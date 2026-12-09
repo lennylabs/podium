@@ -72,7 +72,7 @@ func (a *AttestationCycle) layerStep(ctx context.Context, files fs.FS, all []fil
 		return nil, nil, fmt.Errorf("ingest: layer digest: %w", err)
 	}
 	digest := attest.LayerDigest(input)
-	candidates, f := a.selectCandidates(bundles, covering, name, digest, input, all)
+	candidates, f := a.selectCandidates(bundles, covering, name, digest, attest.LayerDigest2(input), input, all)
 	if f != nil {
 		return nil, f, nil
 	}
@@ -169,7 +169,7 @@ func subjectNameFailure(all []filesystem.ArtifactRecord) *AttestationError {
 // requirement, at position covering, accepts, those listing the layer
 // subject name; among them, the candidates, which list it with the
 // snapshot's layer digest.
-func (a *AttestationCycle) selectCandidates(bundles []*snapshotBundle, covering int, name, digest string, input attest.Layer, all []filesystem.ArtifactRecord) ([]*snapshotBundle, *AttestationError) {
+func (a *AttestationCycle) selectCandidates(bundles []*snapshotBundle, covering int, name, digest, digest2 string, input attest.Layer, all []filesystem.ArtifactRecord) ([]*snapshotBundle, *AttestationError) {
 	var accepted, named, candidates []*snapshotBundle
 	for _, b := range bundles {
 		v := b.covering
@@ -181,7 +181,7 @@ func (a *AttestationCycle) selectCandidates(bundles []*snapshotBundle, covering 
 			continue
 		}
 		named = append(named, b)
-		if lists(v, name, digest) {
+		if lists(v, name, digest, digest2) {
 			candidates = append(candidates, b)
 		}
 	}
@@ -353,7 +353,7 @@ func (a *AttestationCycle) lineageAnswers(ctx context.Context, candidates []*sna
 func completeness(bundles []*snapshotBundle, covering int, subjects []attest.Subject) *AttestationError {
 	var missing []string
 	for _, s := range subjects {
-		if !coveredBy(bundles, covering, s.Name, s.Digest) {
+		if !coveredBy(bundles, covering, s.Name, s.Digest, s.Digest2) {
 			missing = append(missing, s.Name)
 		}
 	}
@@ -367,10 +367,10 @@ func completeness(bundles []*snapshotBundle, covering int, subjects []attest.Sub
 }
 
 // coveredBy reports whether a bundle requirement r accepts lists name with
-// digest.
-func coveredBy(bundles []*snapshotBundle, r int, name, digest string) bool {
+// digest and its /2 form digest2.
+func coveredBy(bundles []*snapshotBundle, r int, name, digest, digest2 string) bool {
 	for _, b := range bundles {
-		if v := b.accepted[r]; v != nil && lists(v, name, digest) {
+		if v := b.accepted[r]; v != nil && lists(v, name, digest, digest2) {
 			return true
 		}
 	}

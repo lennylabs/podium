@@ -237,15 +237,51 @@ func TestAttestationStatement_Lists(t *testing.T) {
 		{"", digestA, false},
 		{"finance/\xff@1.0.0", digestA, false},
 	} {
-		if got := st.Lists(tc.name, tc.digest); got != tc.want {
+		if got := st.Lists(tc.name, tc.digest, ""); got != tc.want {
 			t.Errorf("Lists(%q, %q) = %v, want %v", tc.name, tc.digest, got, tc.want)
 		}
 	}
 	for _, r := range []rune{0x00, 0x1f, ' ', 0x7f, 0x9f, 0xa0, 0x1680, 0x2000, 0x200a, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000, 0xfeff, '\\'} {
 		name := "a" + string(r) + "b"
 		st := sign.AttestationStatement{Subjects: []sign.AttestationSubject{{Name: name, Digest: map[string]string{"sha256": digestA}}}}
-		if st.Lists(name, digestA) {
+		if st.Lists(name, digestA, "") {
 			t.Errorf("a name with U+%04X matched", r)
+		}
+	}
+}
+
+// Spec: §4.7.11 (Subject digest) — a subject lists a digest when its sha256
+// member equals the /1 form and its sha384 member, when it carries one,
+// equals the /2 form; a sha384 member of another value or another form, and
+// any sha384 member against a verifier that holds no /2 form, match nothing;
+// a subject without a sha384 member still matches.
+func TestAttestationStatement_ListsTheSHA384Member(t *testing.T) {
+	t.Parallel()
+	d384 := strings.Repeat("ab", 48)
+	st := sign.AttestationStatement{Subjects: []sign.AttestationSubject{
+		{Name: "both@1.0.0", Digest: map[string]string{"sha256": digestA, "sha384": d384}},
+		{Name: "only256@1.0.0", Digest: map[string]string{"sha256": digestA}},
+		{Name: "upper384@1.0.0", Digest: map[string]string{"sha256": digestA, "sha384": strings.ToUpper(d384)}},
+		{Name: "short384@1.0.0", Digest: map[string]string{"sha256": digestA, "sha384": d384[:64]}},
+		{Name: "empty384@1.0.0", Digest: map[string]string{"sha256": digestA, "sha384": ""}},
+		{Name: "only384@1.0.0", Digest: map[string]string{"sha384": d384}},
+	}}
+	for _, tc := range []struct {
+		name, d2 string
+		want     bool
+	}{
+		{"both@1.0.0", d384, true},
+		{"both@1.0.0", d384[:94] + "00", false},
+		{"both@1.0.0", "", false},
+		{"only256@1.0.0", d384, true},
+		{"only256@1.0.0", "", true},
+		{"upper384@1.0.0", d384, false},
+		{"short384@1.0.0", d384, false},
+		{"empty384@1.0.0", d384, false},
+		{"only384@1.0.0", d384, false},
+	} {
+		if got := st.Lists(tc.name, digestA, tc.d2); got != tc.want {
+			t.Errorf("Lists(%q, d1, %q) = %v, want %v", tc.name, tc.d2, got, tc.want)
 		}
 	}
 }

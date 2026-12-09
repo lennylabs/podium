@@ -43,24 +43,39 @@ type AttestationSubject struct {
 	Digest map[string]string
 }
 
-// Lists reports whether the statement lists a subject named name whose
-// sha256 member equals hexDigest, under the §4.7.11 subject rules: names
-// compare byte for byte, the sha256 member is 64 lowercase hexadecimal
-// characters, and a name that breaks the subject name character rule
-// matches nothing. hexDigest is the hexadecimal part of a package or layer
-// digest, which is lowercase.
+// Lists reports whether the statement lists a subject named name with a
+// package or layer digest, under the §4.7.11 subject rules: names compare
+// byte for byte, a name that breaks the subject name character rule matches
+// nothing, the subject's sha256 member equals hexDigest, the hexadecimal part
+// of the /1 form, and its sha384 member, when it carries one, equals
+// hexDigest2, the hexadecimal part of the /2 form. Every digest the verifier
+// recognizes must match, so a sha384 member of another form or another value
+// matches nothing, and so does any sha384 member when hexDigest2 is empty,
+// which is a caller that holds no /2 form. Both digests are lowercase.
 //
-// Spec: §4.7.11.
-func (s AttestationStatement) Lists(name, hexDigest string) bool {
+// Spec: §4.7.11 (Subject digest).
+func (s AttestationStatement) Lists(name, hexDigest, hexDigest2 string) bool {
 	if !validSubjectName(name) || !isLowerHex64(hexDigest) {
 		return false
 	}
 	for _, sub := range s.Subjects {
-		if sub.Name == name && sub.Digest["sha256"] == hexDigest {
+		if sub.Name == name && sub.Digest["sha256"] == hexDigest && listsSHA384(sub, hexDigest2) {
 			return true
 		}
 	}
 	return false
+}
+
+// listsSHA384 applies the sha384 half of the §4.7.11 subject digest rule to a
+// subject whose sha256 member matched: a subject without a sha384 member
+// lists the digest, and one with a member lists it only when the member is
+// 96 lowercase hexadecimal digits equal to hexDigest2.
+func listsSHA384(sub AttestationSubject, hexDigest2 string) bool {
+	v, ok := sub.Digest["sha384"]
+	if !ok {
+		return true
+	}
+	return hexDigest2 != "" && len(v) == 96 && isLowerHex(v) && v == hexDigest2
 }
 
 // validSubjectName applies the §4.7.11 subject name character rule: valid
@@ -89,15 +104,7 @@ func excludedSubjectRune(r rune) bool {
 
 // isLowerHex64 reports whether s is 64 lowercase hexadecimal characters.
 func isLowerHex64(s string) bool {
-	if len(s) != 64 {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		if c := s[i]; (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return false
-		}
-	}
-	return true
+	return len(s) == 64 && isLowerHex(s)
 }
 
 // parseAttestationBundle decodes raw as a Sigstore bundle and applies the

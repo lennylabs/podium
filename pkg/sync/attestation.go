@@ -169,7 +169,7 @@ func (l *fsLayer) attestation(att *Attestation) *attest.LocalLayer {
 	// name is always set.
 	local.SubjectName, _ = attest.LayerSubjectName(att.LayerRoots[l.layer.ID])
 	if in, err := filesystem.LayerDigestInput(l.records, l.fsys); err == nil {
-		local.Digest = attest.LayerDigest(in)
+		local.Digest, local.Digest2 = attest.LayerDigest(in), attest.LayerDigest2(in)
 	}
 	local.Bundles, local.Err = attest.ReadBundleDirectory(l.fsys, att.Limits)
 	l.local = local
@@ -182,7 +182,7 @@ func localCheck(c *attest.Checker, att *Attestation, l *fsLayer, rec filesystem.
 		if err := att.layerListed(l.layer.ID, rec.ID); err != nil {
 			return attest.Result{}, err
 		}
-		p := attest.LocalPackage{ID: rec.ID, PackageDigest: rec.PackageDigest}
+		p := attest.LocalPackage{ID: rec.ID, PackageDigest: rec.PackageDigest, PackageDigest2: rec.PackageDigest2}
 		p.SubjectName, p.SubjectErr = rec.SubjectName()
 		if att.aboveNone() {
 			p.Layer = l.attestation(att)

@@ -3,8 +3,11 @@ package attest
 import (
 	"bytes"
 	"crypto/sha256"
+	"crypto/sha512"
+	"encoding/hex"
 	"encoding/json"
 	"sort"
+	"strings"
 
 	"github.com/lennylabs/podium/pkg/manifest"
 	"github.com/lennylabs/podium/pkg/version"
@@ -149,6 +152,43 @@ func IsSynthesizedDocument(rec version.DeliveryRecord) bool {
 //
 // Spec: §4.7.11 (Attestation check, step 5), §4.7.6
 func PackageDigestCandidates(rec version.DeliveryRecord, life Lifecycle) ([]string, error) {
+	pairs, err := PackageDigestPairs(rec, life)
+	if err != nil {
+		return nil, err
+	}
+	return candidateDigests(pairs), nil
+}
+
+// Candidate is one package digest candidate of step 5 in both forms: the /1
+// form, sha256:<hex>, and the /2 form, sha384:<hex>, empty when the record
+// yields none.
+type Candidate struct {
+	Digest  string
+	Digest2 string
+}
+
+// candidateDigests returns the /1 forms of pairs, in order.
+func candidateDigests(pairs []Candidate) []string {
+	out := make([]string, len(pairs))
+	for i, p := range pairs {
+		out[i] = p.Digest
+	}
+	return out
+}
+
+// PackageDigestPairs applies step 5 of the §4.7.11 attestation check as
+// PackageDigestCandidates does and also computes the /2 form of each
+// candidate from the same members, with the SHA-384 digest of the served
+// ARTIFACT.md document and SKILL.md and the resource content digest that a
+// version 3 or version 4 record frames for each resource path. A version 2
+// record frames no resource content digest, and a record that frames one
+// that is not sha384: followed by 96 lowercase hexadecimal digits, or none
+// for a path, yields no /2 form: each candidate's Digest2 is then empty, and
+// the subject digest rule matches no subject that carries a sha384 member to
+// it. The candidates are in ascending order of their /1 form.
+//
+// Spec: §4.7.11 (Attestation check, step 5), §4.7.6 (SHA-384 forms)
+func PackageDigestPairs(rec version.DeliveryRecord, life Lifecycle) ([]Candidate, error) {
 	entries := make(map[string]Sum, len(rec.Resources)+2)
 	for p, h := range rec.Resources {
 		sum, err := parseStoredSum(h)
@@ -160,6 +200,7 @@ func PackageDigestCandidates(rec version.DeliveryRecord, life Lifecycle) ([]stri
 	if rec.SkillRaw != "" {
 		entries[manifest.SkillFile] = sha256.Sum256([]byte(rec.SkillRaw))
 	}
+	files384 := recordSums384(rec)
 	withDoc := cloneEntries(entries)
 	withDoc[manifest.ArtifactFile] = sha256.Sum256([]byte(rec.Frontmatter))
 	entrySets := []map[string]Sum{withDoc}
@@ -171,23 +212,63 @@ func PackageDigestCandidates(rec version.DeliveryRecord, life Lifecycle) ([]stri
 		replacements = append(replacements, "")
 	}
 	seen := map[string]bool{}
-	var out []string
+	var out []Candidate
 	for _, es := range entrySets {
 		for _, rb := range replacements {
-			d := PackageDigest(Package{Resolved: true, Entries: es, Fields: manifest.ResolvedFields{
+			p := Package{Resolved: true, Entries: es, Fields: manifest.ResolvedFields{
 				Type:        manifest.ArtifactType(rec.Type),
 				Sensitivity: manifest.Sensitivity(rec.Sensitivity),
 				Deprecated:  life.Deprecated,
 				ReplacedBy:  rb,
-			}})
+			}}
+			d := PackageDigest(p)
 			if !seen[d] {
 				seen[d] = true
-				out = append(out, d)
+				out = append(out, Candidate{Digest: d, Digest2: PackageDigest2(p.WithSHA384(files384))})
 			}
 		}
 	}
-	sort.Strings(out)
+	sort.Slice(out, func(i, j int) bool { return out[i].Digest < out[j].Digest })
 	return out, nil
+}
+
+// recordSums384 returns the SHA-384 digest of each file a record frames: the
+// served ARTIFACT.md document, a non-empty served SKILL.md, and each resource
+// path's resource content digest. It returns nil for a record of version 2,
+// which frames no resource content digest, and for one with a path whose
+// resource content digest is absent or not sha384: followed by 96 lowercase
+// hexadecimal digits, so no /2 form is computed for it.
+//
+// Spec: §4.7.11 (Attestation check, step 5)
+func recordSums384(rec version.DeliveryRecord) map[string]Sum384 {
+	if !version.FramesLayer(rec.RecordVersion) {
+		return nil
+	}
+	files := make(map[string]Sum384, len(rec.Resources)+2)
+	for p := range rec.Resources {
+		sum, ok := parseSum384(rec.ResourceDigests[p])
+		if !ok {
+			return nil
+		}
+		files[p] = sum
+	}
+	if rec.SkillRaw != "" {
+		files[manifest.SkillFile] = sha512.Sum384([]byte(rec.SkillRaw))
+	}
+	files[manifest.ArtifactFile] = sha512.Sum384([]byte(rec.Frontmatter))
+	return files
+}
+
+// parseSum384 reads a resource content digest in the one form a version 3
+// record frames, sha384: followed by 96 lowercase hexadecimal digits.
+func parseSum384(d string) (Sum384, bool) {
+	var sum Sum384
+	hexPart, ok := strings.CutPrefix(d, digestPrefix384)
+	if !ok || len(hexPart) != 2*len(sum) || strings.ToLower(hexPart) != hexPart {
+		return sum, false
+	}
+	_, err := hex.Decode(sum[:], []byte(hexPart))
+	return sum, err == nil
 }
 
 // cloneEntries returns a copy of an entry map.

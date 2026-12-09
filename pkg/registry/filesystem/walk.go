@@ -48,6 +48,9 @@ type ArtifactRecord struct {
 	// sha256:<hex>. Both walks set it on every record, an unparseable one
 	// included, so the layer digest lists every package discovery finds.
 	PackageDigest string
+	// PackageDigest2 is the /2 form of the package digest, written
+	// sha384:<hex>, computed from the same files (§4.7.6 SHA-384 forms).
+	PackageDigest2 string
 	// Fields are the §4.7.6 resolved fields the package digest frames. They
 	// are the zero value for an unresolved package, which Unparseable marks.
 	Fields manifest.ResolvedFields
@@ -56,6 +59,9 @@ type ArtifactRecord struct {
 	// digest was computed from. `podium attest check --commit` compares
 	// them between a working tree and a commit.
 	FileSums map[string]attest.Sum
+	// FileSums384 holds the SHA-384 digest of each file of FileSums, which
+	// the /2 form frames.
+	FileSums384 map[string]attest.Sum384
 	// entryPathErr is the attest.CheckEntryPath error of a package that holds
 	// a file whose path is not valid UTF-8, which leaves it with no subject
 	// name. NewPackageRecord sets it.

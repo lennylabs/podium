@@ -323,7 +323,7 @@ func attestLayerSubjects(ctx context.Context, layerName string, records []filesy
 	if err != nil {
 		return attest.Subject{}, attest.Layer{}, err
 	}
-	return attest.Subject{Name: layerName, Digest: attest.LayerDigest(content)}, content, nil
+	return attest.Subject{Name: layerName, Digest: attest.LayerDigest(content), Digest2: attest.LayerDigest2(content)}, content, nil
 }
 
 // writeAttestFiles creates --out, removes the subject files an earlier run

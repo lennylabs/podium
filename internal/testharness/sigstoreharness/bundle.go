@@ -364,6 +364,8 @@ func PAE(payloadType string, payload []byte) []byte {
 type Subject struct {
 	Name   string
 	SHA256 string
+	// SHA384 is the subject's sha384 member, written only when non-empty.
+	SHA384 string
 }
 
 // statementJSON is an in-toto Statement v1.
@@ -385,7 +387,11 @@ func Statement(t testing.TB, predicateType string, subjects ...Subject) []byte {
 	t.Helper()
 	st := statementJSON{Type: "https://in-toto.io/Statement/v1", PredicateType: predicateType}
 	for _, s := range subjects {
-		st.Subject = append(st.Subject, subjectJSON{Name: s.Name, Digest: map[string]string{"sha256": s.SHA256}})
+		digest := map[string]string{"sha256": s.SHA256}
+		if s.SHA384 != "" {
+			digest["sha384"] = s.SHA384
+		}
+		st.Subject = append(st.Subject, subjectJSON{Name: s.Name, Digest: digest})
 	}
 	out, err := json.Marshal(st)
 	must(t, err)

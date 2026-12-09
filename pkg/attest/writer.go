@@ -68,7 +68,7 @@ var ErrMaxSubjectsSignedTime = errors.New("attest: a file with --signed-time hol
 
 // SignedTimeSubject returns the §4.7.11 signed-time subject of a run at t
 // for the layer whose layer subject is layer: .podium/signed-at/<seconds>
-// with the layer digest.
+// with the layer digest in both forms.
 //
 // Spec: §4.7.11 (Key-based signers), §7.3.5
 func SignedTimeSubject(t time.Time, layer Subject) (Subject, error) {
@@ -76,7 +76,7 @@ func SignedTimeSubject(t time.Time, layer Subject) (Subject, error) {
 	if err != nil {
 		return Subject{}, err
 	}
-	return Subject{Name: name, Digest: layer.Digest}, nil
+	return Subject{Name: name, Digest: layer.Digest, Digest2: layer.Digest2}, nil
 }
 
 // Format is a §7.3.5 output format of `podium attest`.
@@ -308,11 +308,14 @@ type statementSubject struct {
 }
 
 // WriteStatement writes subjects as one in-toto Statement v1 document with
-// predicateType and an empty predicate, followed by a line feed. It refuses a
-// predicate type CheckPredicateType refuses and the subjects WriteChecksums
-// refuses, so both formats list one set, and writes nothing when it refuses.
+// predicateType and an empty predicate, followed by a line feed. Each subject
+// carries its digest's /1 form in its sha256 member and, when the subject
+// holds one, its /2 form in its sha384 member. It refuses a predicate type
+// CheckPredicateType refuses, the subjects WriteChecksums refuses, and a /2
+// form that is not sha384: followed by 96 lowercase hexadecimal digits, so
+// both formats list one set, and writes nothing when it refuses.
 //
-// Spec: §7.3.5
+// Spec: §7.3.5, §4.7.6 (SHA-384 forms)
 func WriteStatement(w io.Writer, predicateType string, subjects []Subject) error {
 	if err := CheckPredicateType(predicateType); err != nil {
 		return err
@@ -323,7 +326,15 @@ func WriteStatement(w io.Writer, predicateType string, subjects []Subject) error
 		if err != nil {
 			return err
 		}
-		st.Subject = append(st.Subject, statementSubject{Name: s.Name, Digest: map[string]string{"sha256": hexDigest}})
+		digest := map[string]string{"sha256": hexDigest}
+		if s.Digest2 != "" {
+			hex384, ok := strings.CutPrefix(s.Digest2, digestPrefix384)
+			if !ok || len(hex384) != 96 || strings.Trim(hex384, "0123456789abcdef") != "" {
+				return fmt.Errorf("attest: subject %q: digest %q is not sha384: and 96 lowercase hexadecimal digits", s.Name, s.Digest2)
+			}
+			digest["sha384"] = hex384
+		}
+		st.Subject = append(st.Subject, statementSubject{Name: s.Name, Digest: digest})
 	}
 	var b strings.Builder
 	enc := json.NewEncoder(&b)

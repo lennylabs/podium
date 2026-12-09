@@ -3,6 +3,7 @@ package vectors_test
 import (
 	"bytes"
 	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
@@ -31,7 +32,9 @@ const attestationDescription = "Cross-language vectors for author attestation (ย
 	"byte-wise UTF-8 path order, the serialization in standard base64, and the package digest. A consumer " +
 	"frames the resolution and the entries; it reads no YAML. layer_digest cases give the subjects of a layer " +
 	"with their package digests, its layer files with their bytes, the serialization, and the layer digest. " +
-	"Later phases add sections to this file."
+	"The members suffixed _2 give the /2 form of ยง4.7.6 SHA-384 forms beside each value: each file's sha384: " +
+	"digest, the entries and the serialization of the /2 form, and the package digest and layer digest in the /2 " +
+	"form. Later phases add sections to this file."
 
 // attestationFile is the layout of attestation.json. Every section is sorted
 // by case name.
@@ -56,6 +59,7 @@ type fileVector struct {
 	Path          string `json:"path"`
 	ContentBase64 string `json:"content_base64"`
 	Digest        string `json:"digest"`
+	Digest2       string `json:"digest_2"`
 }
 
 // digestEntryVector is one entry of a serialization: a path and its file digest.
@@ -72,11 +76,15 @@ type packageDigestVector struct {
 	Entries             []digestEntryVector `json:"entries"`
 	SerializationBase64 string              `json:"serialization_base64"`
 	PackageDigest       string              `json:"package_digest"`
+	Entries2            []digestEntryVector `json:"entries_2"`
+	Serialization2      string              `json:"serialization_2_base64"`
+	PackageDigest2      string              `json:"package_digest_2"`
 }
 
 type subjectVector struct {
-	Name          string `json:"name"`
-	PackageDigest string `json:"package_digest"`
+	Name           string `json:"name"`
+	PackageDigest  string `json:"package_digest"`
+	PackageDigest2 string `json:"package_digest_2"`
 }
 
 type layerDigestVector struct {
@@ -85,6 +93,8 @@ type layerDigestVector struct {
 	LayerFiles          []fileVector    `json:"layer_files"`
 	SerializationBase64 string          `json:"serialization_base64"`
 	LayerDigest         string          `json:"layer_digest"`
+	Serialization2      string          `json:"serialization_2_base64"`
+	LayerDigest2        string          `json:"layer_digest_2"`
 }
 
 // packageForm declares one package case: its files, and the resolution and
@@ -249,6 +259,17 @@ func (s *vecStream) digest() string {
 	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
+func (s *vecStream) digest2() string {
+	sum := sha512.Sum384(s.Bytes())
+	return "sha384:" + hex.EncodeToString(sum[:])
+}
+
+// fileDigest2 is the sha384: file digest of b, which the /2 forms frame.
+func fileDigest2(b []byte) string {
+	sum := sha512.Sum384(b)
+	return "sha384:" + hex.EncodeToString(sum[:])
+}
+
 func fileVectors(files map[string]string) []fileVector {
 	out := make([]fileVector, 0, len(files))
 	for _, p := range sortedKeys(files) {
@@ -256,6 +277,7 @@ func fileVectors(files map[string]string) []fileVector {
 			Path:          p,
 			ContentBase64: base64.StdEncoding.EncodeToString([]byte(files[p])),
 			Digest:        attest.FileDigest([]byte(files[p])),
+			Digest2:       fileDigest2([]byte(files[p])),
 		})
 	}
 	return out
@@ -281,13 +303,15 @@ func buildPackageVector(t *testing.T, f packageForm) packageDigestVector {
 			f.name, res.Resolved, res.Fields, res.SkillDocument(), f.resolved, f.fields, f.skillDoc)
 	}
 	sums := map[string]attest.Sum{}
+	sums384 := map[string]attest.Sum384{}
 	for p, b := range f.files {
-		sums[p] = sha256.Sum256([]byte(b))
+		sums[p], sums384[p] = sha256.Sum256([]byte(b)), sha512.Sum384([]byte(b))
 	}
-	pkg := attest.NewPackage(res, sums)
+	pkg := attest.NewPackage(res, sums).WithSHA384(sums384)
 
-	var s vecStream
+	var s, s2 vecStream
 	s.frame("podium/package-digest/1")
+	s2.frame("podium/package-digest/2")
 	rv := resolutionVector{State: "unresolved"}
 	if f.resolved {
 		rv = resolutionVector{
@@ -297,13 +321,16 @@ func buildPackageVector(t *testing.T, f packageForm) packageDigestVector {
 			Deprecated:  &f.fields.Deprecated,
 			ReplacedBy:  strp(f.fields.ReplacedBy),
 		}
-		s.frame("resolved")
-		s.frame(*rv.Type)
-		s.frame(*rv.Sensitivity)
-		s.frame(strconv.FormatBool(f.fields.Deprecated))
-		s.frame(*rv.ReplacedBy)
+		for _, st := range []*vecStream{&s, &s2} {
+			st.frame("resolved")
+			st.frame(*rv.Type)
+			st.frame(*rv.Sensitivity)
+			st.frame(strconv.FormatBool(f.fields.Deprecated))
+			st.frame(*rv.ReplacedBy)
+		}
 	} else {
 		s.frame("unresolved")
+		s2.frame("unresolved")
 	}
 	paths := make([]string, 0, len(pkg.Entries))
 	for p := range pkg.Entries {
@@ -311,15 +338,23 @@ func buildPackageVector(t *testing.T, f packageForm) packageDigestVector {
 	}
 	sort.Strings(paths)
 	entries := make([]digestEntryVector, 0, len(paths))
+	entries2 := make([]digestEntryVector, 0, len(paths))
 	for _, p := range paths {
-		d := attest.FileDigest([]byte(f.files[p]))
+		d, d2 := attest.FileDigest([]byte(f.files[p])), fileDigest2([]byte(f.files[p]))
 		s.frame(p)
 		s.frame(d)
+		s2.frame(p)
+		s2.frame(d2)
 		entries = append(entries, digestEntryVector{Path: p, Digest: d})
+		entries2 = append(entries2, digestEntryVector{Path: p, Digest: d2})
 	}
 	digest := attest.PackageDigest(pkg)
 	if digest != s.digest() {
 		t.Errorf("%s: PackageDigest = %s, the hand-framed serialization gives %s", f.name, digest, s.digest())
+	}
+	digest2 := attest.PackageDigest2(pkg)
+	if digest2 != s2.digest2() {
+		t.Errorf("%s: PackageDigest2 = %s, the hand-framed serialization gives %s", f.name, digest2, s2.digest2())
 	}
 	return packageDigestVector{
 		Name:                f.name,
@@ -329,6 +364,9 @@ func buildPackageVector(t *testing.T, f packageForm) packageDigestVector {
 		Entries:             entries,
 		SerializationBase64: base64.StdEncoding.EncodeToString(s.Bytes()),
 		PackageDigest:       digest,
+		Entries2:            entries2,
+		Serialization2:      base64.StdEncoding.EncodeToString(s2.Bytes()),
+		PackageDigest2:      digest2,
 	}
 }
 
@@ -354,10 +392,13 @@ func buildLayerVector(t *testing.T, f layerForm) layerDigestVector {
 	if attest.LayerDigest(fsl) != attest.LayerDigest(l) {
 		t.Errorf("%s: the filesystem walk gives %s, the ingest walk %s", f.name, attest.LayerDigest(fsl), attest.LayerDigest(l))
 	}
+	if attest.LayerDigest2(fsl) != attest.LayerDigest2(l) || attest.LayerDigest2(l) == "" {
+		t.Errorf("%s: the filesystem walk gives the /2 form %s, the ingest walk %s", f.name, attest.LayerDigest2(fsl), attest.LayerDigest2(l))
+	}
 
 	subjects := make([]subjectVector, 0, len(l.Subjects))
 	for _, s := range l.Subjects {
-		subjects = append(subjects, subjectVector{Name: s.Name, PackageDigest: s.Digest})
+		subjects = append(subjects, subjectVector{Name: s.Name, PackageDigest: s.Digest, PackageDigest2: s.Digest2})
 	}
 	sort.Slice(subjects, func(i, j int) bool { return subjects[i].Name < subjects[j].Name })
 	layerFiles := map[string]string{}
@@ -365,21 +406,31 @@ func buildLayerVector(t *testing.T, f layerForm) layerDigestVector {
 		layerFiles[p] = f.files[p]
 	}
 
-	var s vecStream
+	var s, s2 vecStream
 	s.frame("podium/layer-digest/1")
 	s.frame(strconv.Itoa(len(subjects)))
+	s2.frame("podium/layer-digest/2")
+	s2.frame(strconv.Itoa(len(subjects)))
 	for _, sub := range subjects {
 		s.frame(sub.Name)
 		s.frame(sub.PackageDigest)
+		s2.frame(sub.Name)
+		s2.frame(sub.PackageDigest2)
 	}
 	files := fileVectors(layerFiles)
 	for _, fv := range files {
 		s.frame(fv.Path)
 		s.frame(fv.Digest)
+		s2.frame(fv.Path)
+		s2.frame(fv.Digest2)
 	}
 	digest := attest.LayerDigest(l)
 	if digest != s.digest() {
 		t.Errorf("%s: LayerDigest = %s, the hand-framed serialization gives %s", f.name, digest, s.digest())
+	}
+	digest2 := attest.LayerDigest2(l)
+	if digest2 != s2.digest2() {
+		t.Errorf("%s: LayerDigest2 = %s, the hand-framed serialization gives %s", f.name, digest2, s2.digest2())
 	}
 	return layerDigestVector{
 		Name:                f.name,
@@ -387,6 +438,8 @@ func buildLayerVector(t *testing.T, f layerForm) layerDigestVector {
 		LayerFiles:          files,
 		SerializationBase64: base64.StdEncoding.EncodeToString(s.Bytes()),
 		LayerDigest:         digest,
+		Serialization2:      base64.StdEncoding.EncodeToString(s2.Bytes()),
+		LayerDigest2:        digest2,
 	}
 }
 

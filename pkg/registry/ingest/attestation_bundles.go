@@ -245,9 +245,12 @@ func signerReason(v *sign.VerifiedAttestation, s store.TrustSigner, req store.Tr
 }
 
 // lists reports whether the bundle's statement lists name with the digest
-// digest, written sha256:<hex>.
-func lists(v *sign.VerifiedAttestation, name, digest string) bool {
-	return v.Statement.Lists(name, trimDigest(digest))
+// digest, written sha256:<hex>, and its /2 form digest2, written
+// sha384:<hex>, under the §4.7.11 subject digest rule.
+//
+// Spec: §4.7.11 (Subject digest)
+func lists(v *sign.VerifiedAttestation, name, digest, digest2 string) bool {
+	return attest.HexOf(attest.Subject{Digest: digest, Digest2: digest2}).Lists(v.Statement, name)
 }
 
 // trimDigest returns the hexadecimal part of a sha256:<hex> digest.
