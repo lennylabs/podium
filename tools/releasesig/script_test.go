@@ -189,12 +189,21 @@ func TestReleaseSignScript_FailsClosed(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(f.dist, "SHA384SUMS")); err == nil {
 		t.Error("SHA384SUMS was written although the key check failed")
 	}
-	published, err := filepath.Abs(filepath.Join("..", "..", "docs", "assets", "release-keys"))
-	if err != nil {
+	// The fixture's own keys marked as placeholders, so the check does not
+	// depend on the committed keys, which the release keys replace.
+	placeholders := filepath.Join(f.base, "placeholder-keys")
+	if err := os.MkdirAll(placeholders, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if code, out := f.script([]string{"RELEASE_KEYS_DIR=" + published}, "check-keys"); code != 1 || !strings.Contains(out, "placeholder") {
-		t.Errorf("the committed placeholder keys passed: exit %d:\n%s", code, out)
+	for _, name := range []string{"podium-release-ml-dsa-87.pem", "podium-release-p384.pem"} {
+		key, err := os.ReadFile(filepath.Join(f.pub, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		write(t, filepath.Join(placeholders, name), placeholderMarker+": not a Podium release key.\n"+string(key))
+	}
+	if code, out := f.script([]string{"RELEASE_KEYS_DIR=" + placeholders}, "check-keys"); code != 1 || !strings.Contains(out, "placeholder") {
+		t.Errorf("placeholder keys passed: exit %d:\n%s", code, out)
 	}
 	if code, _ := f.script(nil, "sign"); code != 1 {
 		t.Errorf("sign without a directory exited %d, want 1", code)
