@@ -5,8 +5,6 @@ package audit
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"sort"
 	"strconv"
@@ -15,9 +13,10 @@ import (
 	"time"
 )
 
-// SchemaVersion is the §8.1 record format version a Stream stamps on every
-// event it chains. A record that carries 0 predates the member and hashes
-// as it did before the member existed.
+// SchemaVersion is the §8.1 record format version 1, whose hash and
+// prev_hash are SHA-256 values. A Stream stamps it, or SchemaVersion2, on
+// every event it chains. A record that carries 0 predates the member and
+// hashes as it did before the member existed.
 //
 // Spec: §8.1
 const SchemaVersion = 1
@@ -93,6 +92,13 @@ const (
 	// holding an external anchor of the prior head can reconcile it with
 	// the truncated log (§8.6). spec: §8.4, §8.6.
 	EventRetentionEnforced EventType = "audit.retention_enforced"
+	// EventAuditVersionRegressed records a v1 record whose prev_hash names a
+	// v2 record, which a writer of a release before 0.9.0 appends to a file
+	// it shares with a later release. The periodic verification appends one
+	// per regressing record, with that record's hash as Target.
+	//
+	// Spec: §8.6 (Link lengths and version regressions)
+	EventAuditVersionRegressed EventType = "audit.version_regressed"
 )
 
 // AllEventTypes returns every audit EventType this package defines. The
@@ -131,6 +137,7 @@ func AllEventTypes() []EventType {
 		EventAuditAnchorFailed,
 		EventAuditGapDetected,
 		EventRetentionEnforced,
+		EventAuditVersionRegressed,
 	}
 }
 
@@ -186,7 +193,8 @@ type Event struct {
 	// Spec: §8.1
 	SchemaVersion int
 
-	// Hash is the chain hash sha256(body || prev_hash).
+	// Hash is the chain hash H(body || prev_hash), where H is SHA-256 for a
+	// v1 record and SHA-384 for a v2 record (§8.6).
 	Hash     string
 	PrevHash string
 }
@@ -292,8 +300,7 @@ func (m *Memory) Append(_ context.Context, e Event) error {
 		e.Timestamp = time.Now().UTC()
 	}
 	e.PrevHash = m.lastHash
-	hash := sha256.Sum256(append(e.canonicalBody(), []byte(m.lastHash)...))
-	e.Hash = hex.EncodeToString(hash[:])
+	e.Hash = eventHash(e, m.lastHash)
 	m.events = append(m.events, e)
 	m.lastHash = e.Hash
 	return nil
@@ -308,8 +315,7 @@ func (m *Memory) Verify(_ context.Context) error {
 		if e.PrevHash != prev {
 			return errChainAt(ErrChainBroken, i, "PrevHash mismatch")
 		}
-		want := sha256.Sum256(append(e.canonicalBody(), []byte(prev)...))
-		if hex.EncodeToString(want[:]) != e.Hash {
+		if eventHash(e, prev) != e.Hash {
 			return errChainAt(ErrChainBroken, i, "Hash mismatch")
 		}
 		prev = e.Hash

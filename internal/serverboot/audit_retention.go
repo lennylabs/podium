@@ -120,10 +120,10 @@ var operationalEventTypes = []audit.EventType{
 // carry no default policy, so Enforce never drops them:
 //
 //   - The §8.6 chain-head anchor and integrity markers (audit.anchored /
-//     anchor_failed / gap_detected) and the §8.4/§8.6 audit.retention_enforced
-//     boundary marker record the chain state a verifier needs to reconcile
-//     an anchor it holds of a superseded head; aging them out would erase
-//     the reconciliation trail.
+//     anchor_failed / gap_detected / version_regressed) and the §8.4/§8.6
+//     audit.retention_enforced boundary marker record the chain state a
+//     verifier needs to reconcile an anchor it holds of a superseded head;
+//     aging them out would erase the reconciliation trail.
 //   - user.erased is the §8.5 GDPR right-to-erasure accountability record;
 //     it persists to prove the erasure was honored.
 //
@@ -135,6 +135,9 @@ var retainedIndefinitelyEventTypes = []audit.EventType{
 	audit.EventAuditAnchorFailed,
 	audit.EventAuditGapDetected,
 	audit.EventRetentionEnforced,
+	// Spec: §8.6 (Link lengths and version regressions) — §8.4 retention
+	// keeps audit.version_regressed as it keeps audit.gap_detected.
+	audit.EventAuditVersionRegressed,
 }
 
 // defaultRetentionPolicies builds the §8.4 per-event-type policy table.

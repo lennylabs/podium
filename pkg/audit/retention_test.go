@@ -3,7 +3,7 @@ package audit_test
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -234,7 +234,7 @@ func TestEraseUser_RedactsEmailAndGroups(t *testing.T) {
 		t.Errorf("transformed = %d, want 2", transformed)
 	}
 	want := func() string {
-		h := sha256.Sum256([]byte(sub + "tenant-salt"))
+		h := sha512.Sum384([]byte(sub + "tenant-salt"))
 		return "redacted-" + hex.EncodeToString(h[:])
 	}()
 	data, _ := readSinkBytes(path)
@@ -446,8 +446,8 @@ func parseEvents(t *testing.T, path string) []parsedEvent {
 }
 
 // Spec: §8.5 — the redaction value is
-// redacted-<sha256(user_id+salt)>: the redacted- prefix, the full 32-byte
-// (64 hex char) SHA-256 digest, and no delimiter inserted between user_id
+// redacted-<sha384(user_id+salt)>: the redacted- prefix, the full 48-byte
+// (96 hex char) SHA-384 digest, and no delimiter inserted between user_id
 // and salt.
 func TestEraseUser_TombstoneFormatMatchesSpec(t *testing.T) {
 	t.Parallel()
@@ -460,7 +460,7 @@ func TestEraseUser_TombstoneFormatMatchesSpec(t *testing.T) {
 		t.Fatalf("EraseUser: %v", err)
 	}
 	want := func() string {
-		h := sha256.Sum256([]byte("alice@acme.com" + "tenant-salt"))
+		h := sha512.Sum384([]byte("alice@acme.com" + "tenant-salt"))
 		return "redacted-" + hex.EncodeToString(h[:])
 	}()
 	data, _ := readSinkBytes(path)
@@ -472,20 +472,20 @@ func TestEraseUser_TombstoneFormatMatchesSpec(t *testing.T) {
 		t.Errorf("legacy erased: prefix still present")
 	}
 	wrongDelim := func() string {
-		h := sha256.Sum256([]byte("alice@acme.com" + "|" + "tenant-salt"))
+		h := sha512.Sum384([]byte("alice@acme.com" + "|" + "tenant-salt"))
 		return hex.EncodeToString(h[:])
 	}()
 	if containsBytes(data, []byte(wrongDelim)) {
 		t.Errorf("delimiter-bearing digest present; salt must be appended without a separator")
 	}
-	// 64 hex chars after the prefix = full SHA-256, not the 16-char truncation.
-	if len(want) != len("redacted-")+64 {
+	// 96 hex chars after the prefix = full SHA-384, not the 16-char truncation.
+	if len(want) != len("redacted-")+96 {
 		t.Fatalf("test bug: want length %d", len(want))
 	}
 }
 
 // Spec: §8.5 — an empty salt is rejected so the tombstone cannot
-// degrade to a guessable sha256(user_id).
+// degrade to a guessable sha384(user_id).
 func TestEraseUser_EmptySaltRejected(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "audit.log")
@@ -591,7 +591,7 @@ const (
 
 // aliceTombstone is the §8.5 tombstone for aliceSub under eraseSalt.
 func aliceTombstone() string {
-	h := sha256.Sum256([]byte(aliceSub + eraseSalt))
+	h := sha512.Sum384([]byte(aliceSub + eraseSalt))
 	return "redacted-" + hex.EncodeToString(h[:])
 }
 

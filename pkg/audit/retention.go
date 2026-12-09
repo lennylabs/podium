@@ -2,7 +2,7 @@ package audit
 
 import (
 	"context"
-	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -218,7 +218,7 @@ func (s EraseScope) includes(recTenant string) bool {
 // records scope selects: every directly-identifying field of the erased user
 // (the sub-claim Caller, the attached CallerEmail, the CallerGroups
 // membership, and any userID-bearing Context value) is replaced with the
-// salted tombstone redacted-<sha256(user_id+salt)> or, for group membership,
+// salted tombstone redacted-<sha384(user_id+salt)> or, for group membership,
 // cleared. The chain is then rewritten over every record, so out-of-scope
 // records keep their content and receive new hash and prev_hash values. The
 // salted tombstone preserves cross-event correlation for SIEM consumers that
@@ -246,7 +246,7 @@ func (s EraseScope) includes(recTenant string) bool {
 // unrelated tombstones, which is the desired property.
 //
 // salt must be non-empty (§8.5): an empty salt reduces the
-// tombstone to sha256(user_id), which is reversible by brute force or
+// tombstone to sha384(user_id), which is reversible by brute force or
 // dictionary over candidate user IDs and defeats de-identification. The zero
 // scope is refused with ErrEraseScope before the file is read.
 //
@@ -434,10 +434,13 @@ func EraseAliases(s *Stream, userID string, scope EraseScope) ([]string, error) 
 func Tombstone(userID, salt string) string { return tombstoneFor(userID, salt) }
 
 // tombstoneFor returns the §8.5 audit redaction value
-// redacted-<sha256(user_id+salt)>: the full 32-byte SHA-256 digest of the
-// user id concatenated with the salt, with no delimiter between them.
+// redacted-<sha384(user_id+salt)>: the full 48-byte SHA-384 digest of the
+// user id concatenated with the salt, with no delimiter between them, in
+// lowercase hexadecimal. Every tombstone this build writes takes this form,
+// whatever the schema_version of the record it redacts and in the change-event
+// log; a tombstone an earlier release wrote keeps its SHA-256 form.
 func tombstoneFor(userID, salt string) string {
-	h := sha256.Sum256([]byte(userID + salt))
+	h := sha512.Sum384([]byte(userID + salt))
 	return "redacted-" + hex.EncodeToString(h[:])
 }
 
@@ -465,9 +468,28 @@ func readAllEvents(path string) ([]Event, error) {
 	return out, nil
 }
 
-// rewriteWithChain writes events to path under a fresh hash chain.
-// Uses an atomic rename so partial writes don't corrupt the log.
-func rewriteWithChain(path string, events []Event) error {
+// rewriteVersion returns the version a rewrite of events re-chains under: the
+// higher of the highest version the events carry and version. A file that
+// holds a record of a version this build does not write refuses the rewrite,
+// because re-chaining it would lower that record's version.
+//
+// Spec: §8.6 (Audit schema version)
+func rewriteVersion(events []Event, version int) (int, error) {
+	for _, e := range events {
+		if v := recordVersion(e.SchemaVersion); v > version {
+			version = v
+		}
+	}
+	if err := checkSchemaVersion(version); err != nil {
+		return 0, err
+	}
+	return version, nil
+}
+
+// rewriteWithChain writes events to path under a fresh hash chain of
+// version, setting each record's schema_version to it (§8.6). Uses an
+// atomic rename so partial writes don't corrupt the log.
+func rewriteWithChain(path string, events []Event, version int) error {
 	tmp := path + ".tmp"
 	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
 	if err != nil {
@@ -475,9 +497,8 @@ func rewriteWithChain(path string, events []Event) error {
 	}
 	prev := ""
 	for i := range events {
-		events[i].PrevHash = prev
-		h := sha256.Sum256(append(events[i].canonicalBody(), []byte(prev)...))
-		events[i].Hash = hex.EncodeToString(h[:])
+		events[i].SchemaVersion = version
+		events[i] = chainEvent(events[i], prev)
 		prev = events[i].Hash
 		line, err := json.Marshal(eventForJSON(events[i]))
 		if err != nil {

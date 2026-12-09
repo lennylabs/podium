@@ -2081,8 +2081,8 @@ func TestCLI_AdminErase(t *testing.T) {
 	cliWantExit(t, res, 0, "admin erase")
 	body := readFile(t, logPath)
 	cliNotContains(t, body, "alice@acme.com", "caller redacted")
-	// spec §8.5: the tombstone is redacted-<sha256(user_id+salt)>.
-	cliContains(t, body, "redacted-", "tombstone identity")
+	// Spec: §8.5 — the tombstone is redacted-<sha384(user_id+salt)>.
+	cliContains(t, body, auditTombstone("alice@acme.com", "tenant-salt"), "SHA-384 tombstone identity")
 	cliContains(t, body, "user.erased", "erasure audit event")
 }
 
