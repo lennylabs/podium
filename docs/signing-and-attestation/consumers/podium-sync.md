@@ -110,6 +110,14 @@ sets `overlay: allow`.
 The lock file records version 2. For an artifact whose check accepted a
 bundle, each lock entry records the package digest that the sync computed and
 the bundles that met a requirement, with the signer that the sync verified.
+The package digest is the SHA-384 form, `sha384:` and 96 hexadecimal digits,
+when a subject that met a requirement carries a `sha384` member, as the
+statements of `podium attest --format statement` do, and the SHA-256 form
+otherwise, as for a bundle that the generated GitHub workflow signs over a
+checksums file. A filesystem-source sync and a server-source sync of one
+directory record the same value. Sync does not compare the value when it reads
+the lock, so a committed lock changes forms when team members on 0.8.0 and
+0.9.0 sync it.
 When the bundles of several signers meet one requirement, the entry records
 each of them, whatever order the registry serves them in. The sync copies
 nothing from the attestation members of a registry response.

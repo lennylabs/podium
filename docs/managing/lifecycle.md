@@ -35,6 +35,7 @@ A reference in `delegates_to:` or `mcpServers:` names its target in one of these
 | `<id>@1.2.3` | That exact version. |
 | `<id>@1.2.x` or `<id>@1.x` | The highest version in the range. A range never selects a registry-assigned version. |
 | `<id>@sha256:<hash>` | The version with that content hash. The hexadecimal digits match in either case. |
+| `<id>@sha384:<hash>` | The version with that SHA-384 content digest, 96 hexadecimal digits in either case. A consumer of 0.8.0 or earlier refuses this form, so write it in an authored reference only after every consumer that loads the reference runs 0.9.0 or later. |
 | `<id>@0.0.0-auto.<N>` | That registry-assigned version. |
 
 The `version` argument of `load_artifact` and `podium artifact show --version` take the same forms after the `@`, and `latest` applies when the argument is absent.

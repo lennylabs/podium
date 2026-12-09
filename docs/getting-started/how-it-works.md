@@ -426,7 +426,8 @@ References can pin versions in these forms:
 
 - An exact version, such as `@1.2.3`.
 - A minor or patch range, such as `@1.2.x` or `@1.x`.
-- A content hash, such as `@sha256:abc...`.
+- A content hash, such as `@sha256:abc...`, or a SHA-384 content digest, such
+  as `@sha384:abc...`.
 - `@0.0.0-auto.<N>`, which pins a registry-assigned version exactly. A range
   pin never selects a registry-assigned version.
 

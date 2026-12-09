@@ -104,7 +104,7 @@ Each manifest is markdown with YAML frontmatter.
 The directory path is the artifact's **canonical ID**, such as
 `finance/close-reporting/run-variance-analysis` above. Other artifacts
 reference it by that ID. A reference can pin a version with `@<semver>`,
-`@0.0.0-auto.<N>`, or `@sha256:<hash>`. A canonical ID is at most 1024
+`@0.0.0-auto.<N>`, `@sha256:<hash>`, or `@sha384:<hash>`. A canonical ID is at most 1024
 characters, and ingest and `podium lint` refuse an artifact whose ID is
 longer.
 

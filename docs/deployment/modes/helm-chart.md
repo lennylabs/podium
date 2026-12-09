@@ -81,7 +81,7 @@ The chart runs the migration as a Job, `podium-server sign-stored-rows`, rendere
 |:--|:--|:--|
 | `migration.mode` | `disabled` | `dry-run` lists every row the run would write and ends its log with the plan digest. `run` performs the rewrite and records its completion. `layer-keys` runs `podium-server layer-keys migrate`, the per-layer key migration of an upgrade from 0.7.0, and ignores `migration.includeUnsigned` and `migration.planDigest`. Each mode requires `replicaCount=0` and `migration.previousImage`. |
 | `migration.includeUnsigned` | `true` | Passes `--include-unsigned`, which signs the unsigned rows the run attests. The run uses the setting of the dry run whose digest it passes. `signing.mode=none` requires `false`. |
-| `migration.planDigest` | Empty | The `sha256:` value on the `dry-run: plan digest` line of the reviewed dry run. `run` requires it. |
+| `migration.planDigest` | Empty | The `sha384:` value on the `dry-run: plan digest` line of the reviewed dry run. `run` requires it. A render refuses a `sha256:` value, which is the form a dry run of 0.8.0 or an earlier release prints, with a message to run the dry-run step again with this release's image. |
 | `migration.previousImage` | Empty | The image the store's previous registry ran, such as `ghcr.io/lennylabs/podium-server:v0.4.0`. The render refuses to run the Job on that image. |
 | `migration.activeDeadlineSeconds` | `0` | The Job's deadline. `0` sets none. Pass Helm a `--timeout` larger than this value. |
 | `migration.resources`, `migration.podAnnotations`, and `migration.podLabels` | Empty | Per-key overrides for the Job pod, such as a larger memory limit or a service mesh sidecar opt-out. |
