@@ -3,6 +3,7 @@ package identity
 import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/mldsa"
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/json"
@@ -129,7 +130,7 @@ func (r *FilePersistedRuntimeKeyRegistry) save() error {
 // type ParsePublicKeyPEM accepts.
 func encodePublicKey(key any) ([]byte, error) {
 	switch key.(type) {
-	case *rsa.PublicKey, *ecdsa.PublicKey, ed25519.PublicKey:
+	case *rsa.PublicKey, *ecdsa.PublicKey, ed25519.PublicKey, *mldsa.PublicKey:
 	default:
 		return nil, fmt.Errorf("unsupported key type %T", key)
 	}

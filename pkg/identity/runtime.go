@@ -3,6 +3,7 @@ package identity
 import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/mldsa"
 	"crypto/rsa"
 	"errors"
 	"fmt"
@@ -14,12 +15,13 @@ import (
 )
 
 // RuntimeKey is one (issuer, public key) pair registered with the
-// registry per §6.3.2. The Algorithm field names the signing algorithm
-// (RS256, ES256, EdDSA, etc.) the runtime uses.
+// registry per §6.3.2. The Algorithm field names the JWS algorithm the
+// runtime signs with, one of RS256, RS384, RS512, ES256, ES384, ES512, EdDSA,
+// and ML-DSA-87.
 type RuntimeKey struct {
 	Issuer    string
 	Algorithm string
-	Key       any // *rsa.PublicKey | *ecdsa.PublicKey | ed25519.PublicKey
+	Key       any // *rsa.PublicKey | *ecdsa.PublicKey | ed25519.PublicKey | *mldsa.PublicKey
 }
 
 // UntrustedRuntimeError reports that an injected session token failed
@@ -87,9 +89,14 @@ func (r *RuntimeKeyRegistry) Register(rk RuntimeKey) error {
 		return errors.New("runtime: key required")
 	}
 	switch rk.Key.(type) {
-	case *rsa.PublicKey, *ecdsa.PublicKey, ed25519.PublicKey:
+	case *rsa.PublicKey, *ecdsa.PublicKey, ed25519.PublicKey, *mldsa.PublicKey:
 	default:
 		return fmt.Errorf("runtime: unsupported key type %T", rk.Key)
+	}
+	// Spec: §6.3.2 (Runtime key algorithms) — a key below the identity key
+	// minimum never enters the trusted set, whichever path registers it.
+	if err := CheckKeyMinimum(rk.Algorithm, rk.Key); err != nil {
+		return fmt.Errorf("runtime: %w", err)
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()

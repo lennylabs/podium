@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -47,7 +48,9 @@ func adminRuntimeRegister(args []string) int {
 	setUsage(fs, "Write a trusted runtime signing key into the registry's keys file.")
 	keysFile := fs.String("keys-file", "", "path to the registry's runtime keys file (required)")
 	issuer := fs.String("issuer", "", "issuer name (required)")
-	algorithm := fs.String("algorithm", "", "JWS algorithm (RS256, ES256, EdDSA, ...)")
+	// Spec: §6.3.2 (Runtime key algorithms) — the help names the
+	// recommended runtime algorithms.
+	algorithm := fs.String("algorithm", "", "JWS algorithm (required): RS256, RS384, RS512, ES256, ES384, ES512, EdDSA, or ML-DSA-87; ES384, RS256 with RSA of at least 2048 bits, and ML-DSA-87 are recommended")
 	keyFile := fs.String("public-key-file", "", "path to PEM-encoded public key (required)")
 	fs.SetOutput(os.Stderr)
 	if err := fs.Parse(args); err != nil {
@@ -67,7 +70,13 @@ func adminRuntimeRegister(args []string) int {
 	// can still fix it, instead of aborting the registry's next start.
 	pub, err := identity.ParsePublicKeyPEM(string(pemBytes), *algorithm)
 	if err != nil {
+		// Spec: §6.3.2 (Runtime key algorithms) — a key the registry would
+		// refuse at start is refused here, with the same reason, and the
+		// keys file is left unchanged.
 		fmt.Fprintf(os.Stderr, "error: parse %s: %v\n", *keyFile, err)
+		if errors.Is(err, identity.ErrKeyBelowMinimum) || errors.Is(err, identity.ErrUnsupportedKey) {
+			fmt.Fprintln(os.Stderr, "Use an ES384 key, an RS256 key of at least 2048 bits, or an ML-DSA-87 key, with the matching --algorithm.")
+		}
 		return 1
 	}
 	// LoadFilePersistedRuntimeKeyRegistry reads the existing records and

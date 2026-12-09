@@ -145,6 +145,12 @@ func loadRuntimeKeys(path string) (identity.RuntimeKeyVerifierStore, error) {
 		return identity.NewRuntimeKeyRegistry(), nil
 	}
 	persisted, err := identity.LoadFilePersistedRuntimeKeyRegistry(path)
+	if errors.Is(err, identity.ErrKeyBelowMinimum) || errors.Is(err, identity.ErrUnsupportedKey) {
+		// Spec: §6.3.2 (Runtime key algorithms) — a record that breaks the
+		// rule refuses the start, and the message names the record's issuer
+		// (in the wrapped error), the reason, and the remedy.
+		return nil, fmt.Errorf("config.runtime_keys_unavailable: PODIUM_RUNTIME_KEYS_PATH=%q holds a runtime record that breaks the runtime key rule: %w; replace the record's key with an ES384 key, an RS256 key of at least 2048 bits, or an ML-DSA-87 key (re-register it with 'podium admin runtime register --keys-file'), or remove the record, then restart the registry", path, err)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("config.runtime_keys_unavailable: PODIUM_RUNTIME_KEYS_PATH=%q could not be read as a trusted runtime key set: %w", path, err)
 	}
