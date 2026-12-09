@@ -388,6 +388,7 @@ rm -rf "$WORK"
 | S179 | Change events reach subscribers on every replica, resume after a reconnect to another replica, and expire after the retention | standard | none | none | Postgres, Docker (`haproxy:3.0` image) |
 | S180 | A rotation from an Ed25519 key to ML-DSA-87 serves delivery record version 4 that every 0.9.0 consumer verifies, and a consumer that keeps only the Ed25519 key is refused | standalone | none | none | `jq`; Python 3.10+, Node.js 22.22.2+, 24.15.0+, or 26+, and package-index access for step 6; OpenSSL 3.5 or later for step 8 |
 | S181 | A generated audit anchor key is ML-DSA-87, an ML-DSA-87 key replaces an Ed25519 anchor key, anchors the chain head under its context, verifies with OpenSSL, and is refused when it is also the registry signing key | standalone | none | none | `jq`, `xxd`; OpenSSL 3.5 or later for steps 5 and 6 |
+| S182 | SHA-384 digests: `podium attest` statements carry both digest forms, a `sha384:` content pin loads by content digest, the plan digest is `sha384:`, and an Ed25519 key refuses a `sha384:` `--content-hash` | standalone | none | none | `jq`, `python3`, `curl` |
 
 ---
 
@@ -1795,7 +1796,7 @@ registries bind 127.0.0.1:8129 and 127.0.0.1:8117.
    ```bash
    podium serve --strict --bind 127.0.0.1:8117; echo "exit=$?"
    podium admin sign-stored-rows --dry-run | tee "$WORK/dry-run.log"
-   DIGEST=$(sed -n 's/^dry-run: plan digest \(sha256:[0-9a-f]*\) over .*/\1/p' "$WORK/dry-run.log")
+   DIGEST=$(sed -n 's/^dry-run: plan digest \(sha384:[0-9a-f]*\) over .*/\1/p' "$WORK/dry-run.log")
    echo "digest=$DIGEST"
    podium admin sign-stored-rows --plan-digest "$DIGEST"; echo "exit=$?"
    ```
@@ -1804,8 +1805,8 @@ registries bind 127.0.0.1:8129 and 127.0.0.1:8117.
    `sign-stored-rows` and `--plan-digest`, and it serves nothing. The dry run
    lists the `deploy` row with `class=migrated signed_by=<key_id>`, because
    the standalone registry signed it under the same key, and its last line is
-   `dry-run: plan digest sha256:<64 hex> over <n> row(s)`, so `digest=` prints
-   that `sha256:` value. The run binds itself to the reviewed plan with
+   `dry-run: plan digest sha384:<96 hex> over <n> row(s)`, so `digest=` prints
+   that `sha384:` value. The run binds itself to the reviewed plan with
    `--plan-digest`, as the migration procedure directs, and prints `exit=0`.
    Step 5 then serves as written. A start that serves the migrated
    Postgres store before `sign-stored-rows` ran is a defect.
@@ -7640,7 +7641,7 @@ column confirms what the registry holds rather than what a load reports.
 
    ```bash
    podium admin sign-stored-rows --dry-run --include-unsigned | tee dry-run.log
-   digest=$(sed -n 's/^dry-run: plan digest \(sha256:[0-9a-f]*\) .*/\1/p' dry-run.log)
+   digest=$(sed -n 's/^dry-run: plan digest \(sha384:[0-9a-f]*\) .*/\1/p' dry-run.log)
    ```
 
    Second, store a second unsigned artifact after the review, then run with
@@ -7665,7 +7666,7 @@ column confirms what the registry holds rather than what a load reports.
 
    ```bash
    podium admin sign-stored-rows --dry-run --include-unsigned | tee dry-run.log
-   digest=$(sed -n 's/^dry-run: plan digest \(sha256:[0-9a-f]*\) .*/\1/p' dry-run.log)
+   digest=$(sed -n 's/^dry-run: plan digest \(sha384:[0-9a-f]*\) .*/\1/p' dry-run.log)
    podium admin sign-stored-rows --include-unsigned --plan-digest="$digest"; echo "exit=$?"
    load_http 0.1.0
    load_mcp 0.1.0
@@ -7676,7 +7677,7 @@ column confirms what the registry holds rather than what a load reports.
    `early@0.1.0` row with `sign=true signed_by=unsigned stored=sha256:...`, a
    `dry-run: plan mode=` line, a `dry-run: 0 unsigned left` line, which
    counts the rows the run would leave unsigned, and a last line `dry-run: plan digest
-   sha256:... over K row(s)` whose `K` equals the number of row lines without
+   sha384:... over K row(s)` whose `K` equals the number of row lines without
    `class=migrated`, and it changes nothing. The run with the reviewed digest
    prints a `plan:` line for `late@0.1.0`, prints `plan changed since the
    reviewed dry run` on stderr, and prints `exit=3`, and its `sqlite3` query
@@ -8597,7 +8598,7 @@ The isolation block's `HOME` also keeps the kind cluster's kubeconfig under
 
    ```bash
    grep -E '^dry-run: plan digest ' "$WORK/dry-run.log"
-   digest=$(sed -n 's/^dry-run: plan digest \(sha256:[0-9a-f]*\) .*/\1/p' "$WORK/dry-run.log")
+   digest=$(sed -n 's/^dry-run: plan digest \(sha384:[0-9a-f]*\) .*/\1/p' "$WORK/dry-run.log")
    ```
 
    **Expect.** The `helm upgrade` notes name `podium-podium-migrate` and the
@@ -8606,7 +8607,7 @@ The isolation block's `HOME` also keeps the kind cluster's kubeconfig under
    `idx_deps_from` index as additions of the schema. Both seeded skills appear on
    lines carrying `write=true sign=true signed_by=unsigned stored=sha256:...`.
    The log carries a `dry-run: plan mode=` header line, and its last line is
-   `dry-run: plan digest sha256:... over K row(s)`, whose `K` equals the
+   `dry-run: plan digest sha384:... over K row(s)`, whose `K` equals the
    number of row lines without `class=migrated`. The count of `class=` lines
    equals the planned count, and `record` prints `0`.
 
@@ -8721,7 +8722,7 @@ The isolation block's `HOME` also keeps the kind cluster's kubeconfig under
     its fresh digest.
 
     ```bash
-    digest=$(sed -n 's/^dry-run: plan digest \(sha256:[0-9a-f]*\) .*/\1/p' "$WORK/dry-run.log")
+    digest=$(sed -n 's/^dry-run: plan digest \(sha384:[0-9a-f]*\) .*/\1/p' "$WORK/dry-run.log")
     run_step4 "$digest"; echo "exit=$?"
     exit_code; grep 'rehash: 0 unsigned left' "$WORK/run.log"
     record
@@ -8799,7 +8800,7 @@ The isolation block's `HOME` also keeps the kind cluster's kubeconfig under
       sign-stored-rows --include-unsigned --dry-run | tee "$WORK/rerun.log"
     kubectl exec deployment/podium-podium -- /usr/local/bin/podium-server \
       sign-stored-rows --include-unsigned \
-      --plan-digest="$(sed -n 's/^dry-run: plan digest \(sha256:[0-9a-f]*\) .*/\1/p' "$WORK/rerun.log")"
+      --plan-digest="$(sed -n 's/^dry-run: plan digest \(sha384:[0-9a-f]*\) .*/\1/p' "$WORK/rerun.log")"
     ```
 
     **Expect.** The dry run lists no `signed_by=unsigned` row. The second
@@ -19112,7 +19113,8 @@ files on disk after each run, which is what a developer meets in a workspace.
        print(aid, "package_digest" if pd else "no package_digest", ["key A" if i == sys.argv[2] else i for i in ids])
    PY
    [ "$(grep -A9 'id: finance/close-books' "$WORK/ws/.podium/sync.lock" | awk '/package_digest:/{print $2}')" = \
-     "$({ podium artifact show finance/close-books >/dev/null; } 2>&1 | awk '/^package_digest:/{print $2}')" ] && echo "lock digest equals the registry's"
+     "sha384:$(python3 -c 'import json,sys; print([x["digest"]["sha384"] for x in json.load(open(sys.argv[1]))["subject"] if x["name"]=="finance/close-books@0.1.0"][0])' "$WORK/out/podium-statement-1.json")" ] && echo "lock digest equals the statement's sha384 form"
+   { podium artifact show finance/close-books >/dev/null; } 2>&1 | awk '/^package_digest:/{print substr($2, 1, 7)}'
    ```
 
    **Expect.** `exit=0`. The listing names `finance/close-books [finance]`,
@@ -19121,7 +19123,11 @@ files on disk after each run, which is what a developer meets in a workspace.
    ['key A']`, `finance/pay-invoice package_digest ['key A']`, and `team/notes
    no package_digest []`: the lock records the digest and the accepted bundle's
    signer for an artifact whose check accepted a bundle, and nothing for an ID
-   under `none`. `lock digest equals the registry's` follows.
+   under `none`. `lock digest equals the statement's sha384 form` follows: the
+   statements that `podium attest --format statement` wrote carry the SHA-384
+   form of each package digest, so the lock records that form, and `awk`
+   prints `sha256:`, because the registry stores and serves the SHA-256 form
+   alone.
 
 5. Check one artifact of each rule with `podium verify`.
 
@@ -19131,8 +19137,8 @@ files on disk after each run, which is what a developer meets in a workspace.
    ```
 
    **Expect.** For `finance/close-books`: `request binding: ok`, `attestation:
-   mode require`, `attestation: ok`, `package_digest: sha256:<hex>`,
-   `requirement 1: bundle sha256:<hex> signer instance="" issuer=""
+   mode require`, `attestation: ok`, `package_digest: sha384:<hex>`, the
+   SHA-384 form the lock records, `requirement 1: bundle sha256:<hex> signer instance="" issuer=""
    identity="<key A>" attested_time=<time>`, and `verify ok`. For `team/notes`:
    `request binding: ok`, `attestation: mode none`, a line that the check did
    not run because the ID resolves to `none`, and `verify ok`. Read each
@@ -22223,10 +22229,11 @@ timestamp, and the keys a published trusted root carries.
 
     **Expect.** `exit=0`, the listing names `finance/close-books [finance]`
     and `finance/pay-invoice [finance]`, and no `rejected:` line follows. The
-    lock entry carries `package_digest: sha256:<hex>`, `instance: staging`,
+    lock entry carries `package_digest: sha384:<hex>`, the SHA-384 form that
+    the signed statements list, `instance: staging`,
     `issuer: <ISSUER>`, and `identity: <IDENT>`. The verify
     prints `request binding: ok`, `attestation: mode require`, `attestation:
-    ok`, `package_digest: sha256:<hex>`, `requirement 1: bundle <D> signer
+    ok`, `package_digest: sha384:<hex>`, `requirement 1: bundle <D> signer
     instance="staging" issuer="<ISSUER>" identity="<IDENT>"
     attested_time=<TSA_TIME>`, and `verify ok`.
 
@@ -28588,5 +28595,91 @@ only where OpenSSL 3.5 or later is installed.
    before it binds.
 
 **Cleanup.** `stop` then `rm -rf "$WORK"`.
+
+---
+
+## S182: SHA-384 digests: `podium attest` statements carry both digest forms, a `sha384:` content pin loads by content digest, the plan digest is `sha384:`, and an Ed25519 key refuses a `sha384:` `--content-hash`
+
+**Goal.** Validate the SHA-384 forms that a user or an operator reads: the
+`sha256` and `sha384` members of each subject that `podium attest --format
+statement` writes beside the SHA-256-only checksums format, a load by a
+`sha384:` content pin in either case and its `404` for a digest no version
+carries, the `sha384:` plan digest of `sign-stored-rows` with the refusal of a
+0.8.0 `sha256:` plan digest, and the refusal of `podium sign --content-hash
+sha384:` under an Ed25519 registry key.
+
+**Covers.** §4.7.6 SHA-384 forms and content pins, §4.7.9 `--content-hash`
+forms, §4.7.11 subject digest, §7.3.5 output, and §13.4 plan digest.
+
+**Why by hand.** An operator reads the statement and the dry run before signing
+anything, and runs the CLI refusals with the messages a script sees.
+
+**Prerequisites.** `jq`, `python3`, and `curl`.
+
+**Steps.**
+
+1. Run the isolation block.
+
+2. Write an Ed25519 registry key and sign content hashes of both tags.
+
+   ```bash
+   podium admin signing-key generate --algorithm ed25519 --key-file "$PODIUM_SIGN_KEY_PATH" > /dev/null; echo "exit=$?"
+   podium sign --content-hash "sha384:$(printf 'ab%.0s' $(seq 48))"; echo "exit=$?"
+   podium sign --content-hash "sha256:$(printf 'ab%.0s' $(seq 32))" | jq -r 'keys | join(",")'
+   ```
+
+   **Expect.** `exit=0`. The `sha384:` signing prints nothing on standard
+   output, writes a `sign failed:` line that states an Ed25519 key does not
+   sign a `sha384:` value and names a `sha256:` value and
+   `podium admin signing-key rotate --algorithm ml-dsa-87` as remedies, and
+   prints `exit=1`. The `sha256:` signing prints `key_id,signature`.
+
+3. Write a layer with one skill and its subjects in both formats.
+
+   ```bash
+   podium artifact scaffold --type skill --description "Reconcile the ledger at month end" "$WORK/reg/finance/reconcile" > /dev/null
+   podium attest "$WORK/reg" --format statement --out "$WORK/st" > /dev/null; echo "exit=$?"
+   python3 -c 'import json,sys; [print(s["name"], sorted((k, len(v)) for k, v in s["digest"].items())) for s in json.load(open(sys.argv[1]))["subject"]]' "$WORK/st/podium-statement-1.json"
+   podium attest "$WORK/reg" --out "$WORK/ck" > /dev/null; awk '{print length($1), $2}' "$WORK/ck/podium-subjects-1.sha256"
+   ```
+
+   **Expect.** `exit=0`. The statement lists `.podium/layer` and
+   `finance/reconcile@<version>` or `finance/reconcile`, each with
+   `[('sha256', 64), ('sha384', 96)]`. The checksums file lists the same
+   subjects, each with a digest of `64` digits.
+
+4. Start the registry over the layer and load the skill by its content digest.
+
+   ```bash
+   podium serve --standalone --no-embeddings --layer-path "$WORK/reg" --bind 127.0.0.1:8182 > "$WORK/srv.log" 2>&1 & SRV=$!
+   curl -s --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:8182/healthz
+   server_alive "$SRV" "$WORK/srv.log"
+   D=$(curl -s -H 'X-Podium-Delivery-Record: 4' "http://127.0.0.1:8182/v1/load_artifact?id=finance/reconcile" | jq -r .content_digest)
+   echo "${#D} ${D%%:*}"
+   UP="sha384:$(printf '%s' "${D#sha384:}" | tr 'a-f' 'A-F')"
+   curl -s "http://127.0.0.1:8182/v1/load_artifact?id=finance/reconcile&version=$UP" | jq -r '.id + " " + .version'
+   curl -s -o /dev/null -w '%{http_code}\n' "http://127.0.0.1:8182/v1/load_artifact?id=finance/reconcile&version=sha384:$(printf 'e%.0s' $(seq 96))"
+   kill "$SRV"; wait "$SRV" 2>/dev/null
+   ```
+
+   **Expect.** `103 sha384`: the content digest is `sha384:` and 96
+   hexadecimal digits. The load at the uppercase `sha384:` pin prints
+   `finance/reconcile` and the skill's version. The load at a digest no
+   version carries prints `404`.
+
+5. Review the plan digest of `sign-stored-rows` and pass a 0.8.0 form.
+
+   ```bash
+   podium admin sign-stored-rows --dry-run | tail -n 1
+   podium admin sign-stored-rows --plan-digest="sha256:$(printf '0%.0s' $(seq 64))"; echo "exit=$?"
+   ```
+
+   **Expect.** The dry run's last line is `dry-run: plan digest
+   sha384:<96 hex> over <n> row(s)`. The run with a `sha256:` digest writes a
+   message that names the `sha256:` form of an earlier release and tells the
+   operator to run the dry run again, with the usage text, and prints
+   `exit=2`.
+
+**Cleanup.** `rm -rf "$WORK"`.
 
 ---
