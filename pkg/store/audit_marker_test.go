@@ -274,4 +274,18 @@ func TestAuditMarker_FloorOutsideAPartIsOneTransaction(t *testing.T) {
 	if want := "fault=true floor=false marker=false; retry=<nil> floor=true marker=true"; got != want {
 		t.Errorf("%s, want %s", got, want)
 	}
+	// The Postgres form, on a database of the test's own; it skips without
+	// PODIUM_POSTGRES_DSN.
+	t.Run("postgres", func(t *testing.T) {
+		p, err := OpenPostgres(pgDatabase(t, ""))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = p.Close() })
+		p.keyTxFault = func(ex keyTx) keyTx { return markerFault{ex} }
+		err = p.recordFloorNow(ctx)
+		if got := fmt.Sprintf("fault=%v %s", errors.Is(err, errStatementFault), markerRecords(t, p)); got != "fault=true floor=false marker=false" {
+			t.Errorf("%s, want fault=true floor=false marker=false", got)
+		}
+	})
 }
