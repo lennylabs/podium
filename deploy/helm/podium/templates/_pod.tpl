@@ -283,6 +283,17 @@ env:
     value: {{ printf "%ds" (int64 .Values.shutdown.drainDelaySeconds) | quote }}
   - name: PODIUM_SHUTDOWN_TIMEOUT
     value: {{ printf "%ds" (int64 .Values.shutdown.timeoutSeconds) | quote }}
+  {{- /* The cryptography profile (§13.12). An empty value renders nothing,
+  because the registry refuses an empty PODIUM_CRYPTO_PROFILE rather than
+  read it as unset (§13.1.2). */}}
+  {{- with .Values.crypto.profile }}
+  - name: PODIUM_CRYPTO_PROFILE
+    value: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.crypto.exceptions }}
+  - name: PODIUM_CRYPTO_EXCEPTIONS
+    value: {{ . | quote }}
+  {{- end }}
   {{- with .Values.extraEnv }}
   {{- toYaml . | nindent 2 }}
   {{- end }}

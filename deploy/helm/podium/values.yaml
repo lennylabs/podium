@@ -289,6 +289,18 @@ audit:
     name: ""
     keys: []
 
+# The cryptography profile (PODIUM_CRYPTO_PROFILE and PODIUM_CRYPTO_EXCEPTIONS).
+# profile is default or cnsa2; exceptions is a comma-separated list of
+# surfaces, each bare or followed by :cnsa1, such as
+# "identity,objectstore,postgres". The chart renders each variable on the
+# registry pods and the migrate Job only when its value is non-empty, because
+# the registry refuses an empty PODIUM_CRYPTO_PROFILE. The chart refuses no
+# value on behalf of the profile: the registry checks both at startup. The
+# bundled Postgres connects with sslmode=disable, so it needs no exception.
+crypto:
+  profile: ""
+  exceptions: ""
+
 # Persistent volume for filesystem object store (config.objectStore.type: filesystem).
 # Volume backing a filesystem object store. Every replica mounts the same
 # claim, and ReadWriteOnce binds it to one node, so a multi-node cluster needs
