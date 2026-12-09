@@ -50,8 +50,10 @@ func anchorJourney(t *testing.T, keyPath string) (string, anchoredEvent) {
 // Spec: §8.6 (Local chain-head anchoring), §13.12 (PODIUM_AUDIT_SIGNING_KEY_PATH),
 // §4.7.9 (Key formats) — an anchor key written with `podium admin signing-key
 // generate --algorithm ml-dsa-87` at a new path is accepted at start, and the
-// registry anchors the 64-digit chain head as sha256:<head> under the
-// podium/audit-anchor/v1 context: the anchor verifies under the key's public
+// registry anchors the chain head under the podium/audit-anchor/v1 context.
+// The registry starts on a new store, so its chain is audit schema version 2
+// and the head has 96 digits, anchored as sha384:<head> (§8.6 Audit schema
+// version): the anchor verifies under the key's public
 // half with that context, and not under the artifact or delivery context or
 // over another head. The documented OpenSSL commands verify the same anchor
 // and refuse it under another context string.
@@ -75,15 +77,15 @@ func TestAuditAnchor_MLDSA87KeyAnchorsTheChain(t *testing.T) {
 	}
 
 	auditPath, anchored := anchorJourney(t, keyPath)
-	if len(anchored.Target) != 64 {
-		t.Fatalf("anchored head %q is not a 64-digit head", anchored.Target)
+	if len(anchored.Target) != 96 {
+		t.Fatalf("anchored head %q is not the 96-digit head of a version 2 chain", anchored.Target)
 	}
-	value := "sha256:" + anchored.Target
+	value := anchoredValue(anchored.Target)
 	verifier := sign.RegistryManagedKey{PublicKey: kf.Public, Context: sign.ContextAuditAnchor}
 	if err := verifier.Verify(context.Background(), value, anchored.Envelope); err != nil {
 		t.Errorf("anchor does not verify under the ML-DSA-87 anchor key: %v", err)
 	}
-	if err := verifier.Verify(context.Background(), "sha256:"+flipLastHexNibble(anchored.Target), anchored.Envelope); err == nil {
+	if err := verifier.Verify(context.Background(), anchoredValue(flipLastHexNibble(anchored.Target)), anchored.Envelope); err == nil {
 		t.Error("anchor verified over another chain head")
 	}
 	for _, other := range []string{sign.ContextArtifact, sign.ContextDelivery} {
@@ -110,6 +112,18 @@ func TestAuditAnchor_MLDSA87KeyAnchorsTheChain(t *testing.T) {
 			t.Errorf("the anchor verified under the artifact context\nstdout:\n%s", res.Stdout)
 		}
 	})
+}
+
+// anchoredValue is the digest an anchor of head signs: sha256:<head> for the
+// 64-digit head of a version 1 chain and sha384:<head> for the 96-digit head
+// of a version 2 chain.
+//
+// Spec: §8.6 (Local chain-head anchoring, Audit schema version)
+func anchoredValue(head string) string {
+	if len(head) == 96 {
+		return "sha384:" + head
+	}
+	return "sha256:" + head
 }
 
 // anchorDocWorkDir returns a directory holding what the documented OpenSSL
@@ -145,7 +159,7 @@ func TestAuditAnchor_GeneratedKeyIsMLDSA87(t *testing.T) {
 	if kf.Private.Algorithm() != sign.AlgorithmMLDSA87 {
 		t.Fatalf("generated anchor key is %s, want ml-dsa-87", kf.Private.Algorithm())
 	}
-	value := "sha256:" + anchored.Target
+	value := anchoredValue(anchored.Target)
 	if err := (sign.RegistryManagedKey{PublicKey: kf.Public, Context: sign.ContextAuditAnchor}).Verify(context.Background(), value, anchored.Envelope); err != nil {
 		t.Errorf("anchor does not verify under the generated ML-DSA-87 key: %v", err)
 	}
@@ -170,7 +184,7 @@ func TestAuditAnchor_Ed25519KeyAnchorsTheChain(t *testing.T) {
 	if kf.Private.Algorithm() != sign.AlgorithmEd25519 {
 		t.Fatalf("anchor key is %s, want ed25519", kf.Private.Algorithm())
 	}
-	if err := (sign.RegistryManagedKey{PublicKey: kf.Public}).Verify(context.Background(), "sha256:"+anchored.Target, anchored.Envelope); err != nil {
+	if err := (sign.RegistryManagedKey{PublicKey: kf.Public}).Verify(context.Background(), anchoredValue(anchored.Target), anchored.Envelope); err != nil {
 		t.Errorf("anchor does not verify under the Ed25519 key: %v", err)
 	}
 

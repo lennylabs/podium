@@ -19,7 +19,8 @@ package e2e
 //
 //   - the exported audit log contains an Ed25519-signed audit.anchored event
 //     whose envelope verifies against the public key read back from the key
-//     file, over sha256:<chain head> (§8.6);
+//     file, over the chain head under its tag, sha384:<chain head> for the
+//     version 2 chain of a new store (§8.6);
 //   - the recorded search event redacts the email (§8.2);
 //   - the on-disk hash chain verifies (§8.6); and
 //   - a manually tampered entry breaks verification, which the running verify
@@ -90,7 +91,8 @@ func TestAuditSigningJourney_SignAnchorVerifyRedact(t *testing.T) {
 	}
 
 	// ---- A signed audit.anchored event covers the chain head (§8.6) ---------
-	// The anchor scheduler signs sha256:<chain head> with the persisted key,
+	// The anchor scheduler signs the chain head under the tag of its length
+	// with the persisted key,
 	// an ML-DSA-87 key the registry generated, under the anchor context.
 	// Poll until an anchored event lands after the search (the boot-time anchor
 	// was a no-op on the empty log).
@@ -110,12 +112,12 @@ func TestAuditSigningJourney_SignAnchorVerifyRedact(t *testing.T) {
 	if anchored.Target == "" {
 		t.Fatal("audit.anchored event has no chain-head target")
 	}
-	if err := verifier.Verify(context.Background(), "sha256:"+anchored.Target, anchored.Envelope); err != nil {
+	if err := verifier.Verify(context.Background(), anchoredValue(anchored.Target), anchored.Envelope); err != nil {
 		t.Errorf("anchored envelope does not verify against the persisted signing key: %v", err)
 	}
 	// A tampered chain head must not verify under the same envelope, confirming
 	// the signature binds to the specific head rather than verifying anything.
-	if err := verifier.Verify(context.Background(), "sha256:"+flipLastHexNibble(anchored.Target), anchored.Envelope); err == nil {
+	if err := verifier.Verify(context.Background(), anchoredValue(flipLastHexNibble(anchored.Target)), anchored.Envelope); err == nil {
 		t.Error("anchored envelope verified against a forged chain head; the signature is not head-bound")
 	}
 

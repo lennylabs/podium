@@ -28478,8 +28478,9 @@ only where OpenSSL 3.5 or later is installed.
 
    **Expect.** `awk` prints `44` and `3456`: the generated key file holds the
    32-byte seed and the 2592-byte public key of an ML-DSA-87 key. `anchors`
-   prints a number of 1 or more, and `jq` prints `64`, the digit count of the
-   anchored head.
+   prints a number of 1 or more, and `jq` prints `96`, the digit count of the
+   anchored head: the registry started on a new store, so its chain is audit
+   schema version 2.
 
 3. Write an Ed25519 anchor key at a new path with `--algorithm ed25519`, as
    a deployment that needs one does before anchoring first runs, restart, and
@@ -28548,8 +28549,8 @@ only where OpenSSL 3.5 or later is installed.
    cd "$WORK"
    ```
 
-   **Expect.** `wc` prints `32` and `4627`: the 32 bytes of a 64-digit head
-   and an ML-DSA-87 signature. The first `pkeyutl` prints `Signature Verified
+   **Expect.** `wc` prints `48` and `4627`: the 48 bytes of the 96-digit head
+   of a version 2 chain and an ML-DSA-87 signature. The first `pkeyutl` prints `Signature Verified
    Successfully`. The second prints `Signature Verification Failure`.
 
 6. Check an anchor of the Ed25519 period with the previous public key and no
