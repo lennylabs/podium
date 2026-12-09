@@ -142,6 +142,10 @@ def _proxy_for(parts: urllib.parse.SplitResult) -> str:
     return proxy
 
 
+# The characters trimmed around an exception entry (§13.12).
+_ENTRY_SPACE = " \t\n\v\f\r"
+
+
 def from_env(environ: Mapping[str, str]) -> Settings:
     """Read the settings from the environment.
 
@@ -158,7 +162,10 @@ def from_env(environ: Mapping[str, str]) -> Settings:
         raise RegistryError(CODE_INVALID, f'{ENV_PROFILE}="{profile}" is not default or cnsa2')
     levels: dict[str, str] = {}
     for raw in (environ.get(ENV_EXCEPTIONS) or "").split(","):
-        entry = raw.strip()
+        # §13.12 trims these ASCII characters alone, as Go and the
+        # TypeScript SDK do; str.strip() would also trim characters such as
+        # U+001F and U+00A0, which Go reads as part of the entry.
+        entry = raw.strip(_ENTRY_SPACE)
         if not entry:
             continue
         name, sep, level = entry.partition(":")

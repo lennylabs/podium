@@ -162,7 +162,10 @@ export function fromEnv(env: Env): Settings {
   }
   const levels = new Map<Surface, Level>();
   for (const raw of (env[ENV_EXCEPTIONS] ?? "").split(",")) {
-    const entry = raw.trim();
+    // §13.12 trims these ASCII characters alone, as Go and the Python SDK
+    // do; String.prototype.trim would also trim characters such as a BOM and
+    // U+00A0, which Go reads as part of the entry.
+    const entry = raw.replace(/^[ \t\n\v\f\r]+|[ \t\n\v\f\r]+$/g, "");
     if (!entry) continue;
     const colon = entry.indexOf(":");
     const name = (colon < 0 ? entry : entry.slice(0, colon)) as Surface;

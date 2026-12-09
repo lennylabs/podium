@@ -70,6 +70,18 @@ def test_settings_from_env():
     assert s.admits("signing", _crypto_profile.CLASS_CNSA2)
 
 
+# Spec: §13.12 — space, tab, line feed, vertical tab, form feed, and carriage
+# return around an entry are trimmed and no other character is, so an entry
+# with U+001F, a BOM, or U+00A0 around it names no surface, which the SDK
+# ignores.
+def test_entry_trim_set():
+    trimmed = _crypto_profile.from_env({**CNSA2, "PODIUM_CRYPTO_EXCEPTIONS": " \t\n\vsigning\f\r, identity "})
+    assert dict(trimmed.levels) == {"signing": "bare", "identity": "bare"}
+    for entry in ("\x1fsigning", "\ufeffsigning", "signing\u00a0", "\u0085signing"):
+        s = _crypto_profile.from_env({**CNSA2, "PODIUM_CRYPTO_EXCEPTIONS": entry})
+        assert dict(s.levels) == {}, repr(entry)
+
+
 # Spec: §7.6.3 — construction with an https registry URL is refused without
 # registry-client and succeeds with it and with an http URL; an invalid
 # profile fails construction with config.invalid.
