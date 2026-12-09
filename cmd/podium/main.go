@@ -1637,6 +1637,12 @@ func artifactShow(args []string) int {
 	}
 	params := map[string]string{"id": id}
 	if *version != "" {
+		// Spec: §4.7.6, §13.12 (Evaluation) — under cnsa2 a sha256: content
+		// pin is refused before the request unless content-pin is excepted.
+		if err := pinRefusal(*version); err != nil {
+			fmt.Fprintln(os.Stderr, "error:", err)
+			return 1
+		}
 		params["version"] = *version
 	}
 	if *sessionID != "" {

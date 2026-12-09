@@ -46,6 +46,7 @@ func (s *mcpServer) newAttestationChecker() *attest.Checker {
 	return &attest.Checker{
 		Policy:   a.policy,
 		MaxBytes: a.maxBytes,
+		Profile:  s.cfg.cryptoProfile,
 		Bundles: scopedBundles{
 			store: store,
 			source: attest.HTTPBundleSource{
@@ -166,6 +167,11 @@ func normalizeLoadArgs(args map[string]any) map[string]any {
 // the requested ID, and every other error keeps the code its message leads
 // with.
 func verifyFailureResult(err error, requestedID string) map[string]any {
+	// Spec: §13.12 (Evaluation) — a record, a pin, or a bundle the cnsa2
+	// profile refuses carries its surface.
+	if r := cryptoRefusalResult(err); r != nil {
+		return r
+	}
 	// Spec: §7.2.3 — a client version refusal of a bundle fetch is returned
 	// as the refusal, with the registry's rendered message and details.
 	var refusal *clientfloor.RefusalError

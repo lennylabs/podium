@@ -38,6 +38,11 @@ func signCmd(args []string) int {
 	}
 
 	hash, digest := *contentHash, ""
+	// Spec: §4.7.9, §13.12 (Evaluation) — under cnsa2 the key and the value
+	// are evaluated before the command signs or sends a request.
+	if code := signProfileCheck(os.Stderr, *providerName, *contentHash, keyForSign); code != 0 {
+		return code
+	}
 	if artifact != "" {
 		if *contentHash != "" {
 			fmt.Fprintln(os.Stderr, "error: pass either <artifact> or --content-hash, not both")
@@ -98,6 +103,15 @@ func verifyCmd(args []string) int {
 
 	hash := *contentHash
 	sig := *signature
+	// Spec: §4.7.9, §13.12 (Evaluation) — under cnsa2 the key set and the
+	// value are evaluated before the command verifies or sends a request.
+	uses := []keyUse{keyForVerify}
+	if artifact != "" {
+		uses = []keyUse{keyForDelivery}
+	}
+	if code := signProfileCheck(os.Stderr, *providerName, *contentHash, uses...); code != 0 {
+		return code
+	}
 	if artifact != "" {
 		if *contentHash != "" {
 			fmt.Fprintln(os.Stderr, "error: pass either <artifact> or --content-hash, not both")

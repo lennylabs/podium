@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/lennylabs/podium/pkg/attest"
 	"github.com/lennylabs/podium/pkg/audit"
 	"github.com/lennylabs/podium/pkg/cryptoprofile"
 	"github.com/lennylabs/podium/pkg/outbound"
@@ -26,7 +27,8 @@ func mcpKeySet(c *config) []sign.PublicKey {
 
 // mcpCryptoViolations is the §13.12 startup evaluation of the MCP server
 // under cnsa2: its verification key set while its policy is above never,
-// and the client certificate of its local audit stream.
+// the signers of its attestation policy files, and the client certificate
+// of its local audit stream.
 //
 // Spec: §6.2, §4.7.9, §13.12 (Evaluation)
 func mcpCryptoViolations(c *config) cryptoprofile.Violations {
@@ -41,6 +43,11 @@ func mcpCryptoViolations(c *config) cryptoprofile.Violations {
 			class = cryptoprofile.ClassCNSA2
 		}
 		v.Check(s, class, cryptoprofile.Violation{Surface: cryptoprofile.Signing, Setting: "the verification key set", Detail: fmt.Sprintf("holds the %s key %s", keyAlgorithmName(k.Algorithm()), k.KeyID())})
+	}
+	// Spec: §4.7.11 (Cryptography profile) — a signer the consumer's own
+	// policy files name is a startup violation.
+	if c.attestation != nil {
+		v = append(v, c.attestation.policy.ProfileViolations(s)...)
 	}
 	if c.auditSinkSet {
 		if path := os.Getenv("PODIUM_AUDIT_TLS_CERT_FILE"); path != "" {
@@ -90,6 +97,11 @@ func mcpPosture(c *config, stream *audit.Stream) cryptoprofile.Table {
 		conn(cryptoprofile.Identity, "device flow at "+originOf(c.oauthAuthEndpoint), isHTTPS(c.oauthAuthEndpoint))
 	}
 	rows = append(rows, signingRow(s, c), contentPinRow(s))
+	if c.attestation != nil {
+		if row, ok := attestationRow(s, c.attestation.policy); ok {
+			rows = append(rows, row)
+		}
+	}
 	if c.auditSinkSet {
 		var tls, plain int
 		for _, dest := range strings.Split(c.auditSink, ",") {
@@ -163,6 +175,35 @@ func signingRow(s cryptoprofile.Settings, c *config) cryptoprofile.Row {
 	return row
 }
 
+// attestationRow reports the signers the consumer's policy files name, at
+// the state of the weakest, with a warning for each P-256 key-based signer.
+// A policy that names no signer has no row.
+//
+// Spec: §6.2 (Posture), §4.7.11 (Cryptography profile), §13.12 (Posture)
+func attestationRow(s cryptoprofile.Settings, policy *attest.Policy) (cryptoprofile.Row, bool) {
+	signers := policy.Signers()
+	if len(signers) == 0 {
+		return cryptoprofile.Row{}, false
+	}
+	class := cryptoprofile.ClassCNSA2
+	seen := map[string]bool{}
+	var warnings []string
+	for _, n := range signers {
+		class = min(class, n.Signer.ProfileClass())
+		k, err := sign.ParseAttestationPublicKey(n.Signer.PublicKey)
+		if n.Signer.PublicKey == "" || err != nil || k.Algorithm() != sign.AttestationKeyP256 || seen[k.ID()] {
+			continue
+		}
+		seen[k.ID()] = true
+		warnings = append(warnings, n.Signer.ProfileName()+" holds an ECDSA P-256 key, a 256-bit elliptic curve; trust a P-384 or ML-DSA-87 key instead")
+	}
+	row := cryptoprofile.Row{Name: string(cryptoprofile.Attestation), State: s.KeyState(cryptoprofile.Attestation, class), Setting: fmt.Sprintf("%d policy signers", len(signers)), Warnings: warnings}
+	if s.CNSA2() && s.Level(cryptoprofile.Attestation) != cryptoprofile.NoEntry && s.WithoutExceptions().Admits(cryptoprofile.Attestation, class) {
+		row.NoStartupViolation = true
+	}
+	return row, true
+}
+
 // contentPinRow reports which content pins the MCP server sends.
 func contentPinRow(s cryptoprofile.Settings) cryptoprofile.Row {
 	if s.CNSA2() && s.Level(cryptoprofile.ContentPin) == cryptoprofile.NoEntry {
@@ -221,11 +262,14 @@ func (s *mcpServer) httpClient() *http.Client {
 //
 // Spec: §6.10 (materialize.crypto_profile_violation), §13.12 (Evaluation)
 func cryptoRefusalResult(err error) map[string]any {
-	r, ok := outbound.AsRefusal(err)
+	surface, ok := cryptoprofile.UseSurface(err)
 	if !ok {
 		return nil
 	}
-	_, rest := splitNamespacedCode(r.Error())
-	return errorEnvelope(cryptoprofile.CodeMaterializeViolation, rest, map[string]any{"surface": string(r.Surface)}, false,
-		"Configure the peer for TLS 1.3 with TLS_AES_256_GCM_SHA384, SecP384r1MLKEM1024 or MLKEM1024, and an ML-DSA-87 certificate, or add the surface to PODIUM_CRYPTO_EXCEPTIONS.")
+	msg := err.Error()
+	if i := strings.Index(msg, cryptoprofile.CodeMaterializeViolation+": "); i >= 0 {
+		msg = msg[i+len(cryptoprofile.CodeMaterializeViolation)+2:]
+	}
+	return errorEnvelope(cryptoprofile.CodeMaterializeViolation, msg, map[string]any{"surface": string(surface)}, false,
+		"Bring the peer, the record, or the reference to CNSA 2.0, or add the surface to PODIUM_CRYPTO_EXCEPTIONS.")
 }

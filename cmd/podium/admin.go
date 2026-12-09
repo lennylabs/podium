@@ -314,12 +314,12 @@ func adminEraseCmd(args []string) int {
 // openOfflineAuditFile opens the file at path for an offline §8.4 or §8.5
 // rewrite. The rewrite re-chains under the higher of the file's highest
 // version and the process's version, which is 2 under PODIUM_AUDIT_SCHEMA=2
-// and 1 otherwise, so an operator runs the offline forms with the
+// or the cnsa2 profile and 1 otherwise, so an operator runs the offline forms with the
 // registry's own settings. A setting other than 2 or no value is refused.
 //
 // Spec: §8.6 (Audit schema version), §13.12
 func openOfflineAuditFile(path string) (*audit.Stream, error) {
-	version, err := audit.ParseSchemaSetting(os.Getenv(audit.SchemaEnv))
+	version, err := audit.ProcessSchema(os.Getenv(audit.SchemaEnv), cliCryptoSettings().CNSA2())
 	if err != nil {
 		return nil, err
 	}

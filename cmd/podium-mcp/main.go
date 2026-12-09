@@ -846,7 +846,7 @@ func newAuditSink(cfg *config, obs audit.Observer) (*audit.Stream, error) {
 	if !cfg.auditSinkSet {
 		return nil, nil
 	}
-	version, err := localAuditSchema()
+	version, err := localAuditSchema(cfg.cryptoProfile)
 	if err != nil {
 		return nil, err
 	}
@@ -872,17 +872,18 @@ func newAuditSink(cfg *config, obs audit.Observer) (*audit.Stream, error) {
 }
 
 // localAuditSchema is the record version the local stream writes at the
-// least: 2 under PODIUM_AUDIT_SCHEMA=2, and 1 otherwise, raised to 2 when the
-// first record chains from a v2 record of the file destination. The MCP
-// server has no store to hold the audit marker, so its streams and new files
-// keep v1 at an upgrade, and a local stream whose list names no file returns
-// to v1 when the setting is removed. 0072.S9 adds the cnsa2 profile here.
+// least: 2 under PODIUM_AUDIT_SCHEMA=2 or the cnsa2 profile, and 1
+// otherwise, raised to 2 when the first record chains from a v2 record of
+// the file destination. The MCP server has no store to hold the audit
+// marker, so its streams and new files keep v1 at an upgrade, and a local
+// stream whose list names no file returns to v1 when the setting and the
+// profile are removed.
 // The setting is read as set, so a value with surrounding white space is
 // refused rather than read as 2.
 //
-// Spec: §6.2, §8.6 (Audit schema version)
-func localAuditSchema() (int, error) {
-	return audit.ParseSchemaSetting(os.Getenv("PODIUM_AUDIT_SCHEMA"))
+// Spec: §6.2, §8.6 (Audit schema version), §13.12
+func localAuditSchema(s cryptoprofile.Settings) (int, error) {
+	return audit.ProcessSchema(os.Getenv(audit.SchemaEnv), s.CNSA2())
 }
 
 // client returns the §7.2.2 client identification podium-mcp reports for a
@@ -1619,7 +1620,7 @@ func (s *mcpServer) loadArtifact(args map[string]any) any {
 
 // loadRequested serves one load_artifact call with normalized arguments.
 func (s *mcpServer) loadRequested(args map[string]any) any {
-	id, version := argsIDAndVersion(args)
+	id, pin := argsIDAndVersion(args)
 	// Spec: §5 (Layer in load_artifact) — the layer argument is a string. A
 	// number, a boolean, an array, or an object is refused before any
 	// request rather than sent as its printed form, which would name a
@@ -1631,6 +1632,11 @@ func (s *mcpServer) loadRequested(args map[string]any) any {
 	// refused before any request, under every mode. No overlay package
 	// breaks it, so the overlay serves no such ID either.
 	if err := attest.CheckRequestedID(id); err != nil {
+		return verifyFailureResult(err, id)
+	}
+	// Spec: §4.7.6, §13.12 (Evaluation) — under cnsa2 a sha256: content pin
+	// is refused before any request unless content-pin is excepted.
+	if err := version.ContentPinRefusalOf(pin, s.cfg.cryptoProfile); err != nil {
 		return verifyFailureResult(err, id)
 	}
 	// §6.4 workspace overlay precedence: the overlay layer sits at the
@@ -1648,7 +1654,7 @@ func (s *mcpServer) loadRequested(args map[string]any) any {
 	if l := argLayer(args); l != "" && !layerid.Valid(l) {
 		return bridgeNotFound(id)
 	}
-	request := s.loadRequest(id, version, args)
+	request := s.loadRequest(id, pin, args)
 	// The layer reference of a qualified request names its cache keys
 	// (§6.5); a bare request reaches the copy through its own entry.
 	qualRef := layerRefOf(request.Layer)
@@ -1663,7 +1669,7 @@ func (s *mcpServer) loadRequested(args map[string]any) any {
 	// the copy its entry resolves to, read from the delivery directory only
 	// when the directory holds the record the entry confirms (§6.5).
 	cached := func(now time.Time, allowStale bool) (*loadArtifactResponse, cachedRef, bool) {
-		c, ok := s.resolutions.resolveCopy(id, version, qualRef, now, s.cfg.resolutionTTL, allowStale)
+		c, ok := s.resolutions.resolveCopy(id, pin, qualRef, now, s.cfg.resolutionTTL, allowStale)
 		if !ok {
 			return nil, c, false
 		}
@@ -1713,7 +1719,7 @@ func (s *mcpServer) loadRequested(args map[string]any) any {
 				// passes verification.
 				return s.cachedOrRefetch(*rec, args, deliverOpts{
 					harness:    harnessFromArgs(s.cfg.harness, args),
-					resolution: &resolutionWrite{ID: id, Version: version, Layer: qualRef, Session: s.effectiveSessionID(args), Now: now, RefreshOnly: true, Scope: scope.cache, MarkScope: scope.mark, Scoped: true},
+					resolution: &resolutionWrite{ID: id, Version: pin, Layer: qualRef, Session: s.effectiveSessionID(args), Now: now, RefreshOnly: true, Scope: scope.cache, MarkScope: scope.mark, Scoped: true},
 					request:    request,
 				})
 			}
@@ -1745,7 +1751,7 @@ func (s *mcpServer) loadRequested(args map[string]any) any {
 		// passes verification.
 		return s.cachedOrRefetch(*condRec, args, deliverOpts{
 			harness:    harnessFromArgs(s.cfg.harness, args),
-			resolution: &resolutionWrite{ID: id, Version: version, Layer: qualRef, Session: s.effectiveSessionID(args), Now: now, RefreshOnly: true, Scope: scope.cache, MarkScope: scope.mark, Scoped: true},
+			resolution: &resolutionWrite{ID: id, Version: pin, Layer: qualRef, Session: s.effectiveSessionID(args), Now: now, RefreshOnly: true, Scope: scope.cache, MarkScope: scope.mark, Scoped: true},
 			request:    request,
 		})
 	}
@@ -2038,6 +2044,11 @@ func (s *mcpServer) verifyCachedRecord(rec loadArtifactResponse, o deliverOpts) 
 // Spec: §6.5, §4.7.11 (Attestation check)
 func cacheMiss(err error) bool {
 	if errors.Is(err, sign.ErrSignatureInvalid) {
+		return true
+	}
+	// Spec: §4.7.9, §13.12 (Evaluation) — a cached record the profile
+	// refuses is a cache miss, as one the key set refuses is.
+	if _, ok := cryptoprofile.UseSurface(err); ok {
 		return true
 	}
 	_, ok := attest.FailureOf(err)
@@ -2607,7 +2618,7 @@ func (s *mcpServer) verifyServedArtifact(resp *loadArtifactResponse, o deliverOp
 	if err := s.fetchLargeResources(resp, o.refresh); err != nil {
 		return fetchFailure(err)
 	}
-	check := sign.DeliveryCheck{Policy: s.cfg.verifyPolicy, Verifier: s.cfg.verifier}
+	check := sign.DeliveryCheck{Policy: s.cfg.verifyPolicy, Verifier: s.cfg.verifier, RequireVersion4: s.cfg.cryptoProfile.Strict(cryptoprofile.Signing)}
 	if err := check.Verify(s.reqCtx(), deliveryRecordOf(*resp), resp.DeliveryHash, resp.DeliverySignature); err != nil {
 		return err
 	}

@@ -11,6 +11,8 @@ import (
 
 	"github.com/lennylabs/podium/pkg/attest"
 	"github.com/lennylabs/podium/pkg/audit"
+	"github.com/lennylabs/podium/pkg/cryptoprofile"
+	"github.com/lennylabs/podium/pkg/outbound"
 	"github.com/lennylabs/podium/pkg/sign"
 	"github.com/lennylabs/podium/pkg/sync"
 	"github.com/lennylabs/podium/pkg/version"
@@ -109,7 +111,14 @@ func verifyArtifact(stdout, stderr io.Writer, att *sync.Attestation, registry st
 		}
 	}
 	if served.Signature != "" {
-		if err := (sign.DeliveryCheck{Policy: sign.PolicyAlways, Verifier: delivery}).Verify(ctx, served.Record, served.Hash, served.Signature); err != nil {
+		if err := (sign.DeliveryCheck{Policy: sign.PolicyAlways, Verifier: delivery, RequireVersion4: outbound.Default().Settings().Strict(cryptoprofile.Signing)}).Verify(ctx, served.Record, served.Hash, served.Signature); err != nil {
+			// Spec: §13.12 (Evaluation) — a version 3 record the cnsa2
+			// profile refuses keeps its own code.
+			if _, ok := cryptoprofile.UseSurface(err); ok {
+				_, _ = fmt.Fprintln(stdout, "request binding: not run: the cryptography profile refuses the record")
+				_, _ = fmt.Fprintf(stderr, "verify failed: %v\n", err)
+				return 1
+			}
 			return notRun(signatureFailure("the delivery signature", err))
 		}
 	}
