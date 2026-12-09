@@ -283,23 +283,43 @@ func TestNewDeliveryCheckFunc_ConfigError(t *testing.T) {
 
 // Spec: §4.7.9, §13.12 (Evaluation) — under the process's cnsa2 profile the
 // delivery check of a server-source sync requires a version 4 record, and
-// the signing entry lifts the rule. The test installs the process policy,
-// so it does not run in parallel.
-func TestResolveDeliveryCheck_CNSA2RequiresVersion4(t *testing.T) {
+// the resolution refuses an Ed25519 key of the set with
+// config.crypto_profile_violation; the signing entry lifts both rules. The
+// test installs the process policy, so it does not run in parallel.
+func TestResolveDeliveryCheck_CNSA2(t *testing.T) {
+	ml, err := sign.GenerateKey(sign.AlgorithmMLDSA87)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mlFile := filepath.Join(t.TempDir(), "registry-signing.key")
+	if err := sign.WriteKeyFile(mlFile, sign.KeyFile{Private: ml, Public: ml.Public()}); err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
-		entries string
-		want    bool
-	}{{"", true}, {"signing", false}} {
+		entries, keyFile string
+		require          bool
+		refused          bool
+	}{
+		{"", mlFile, true, false},
+		{"", testKeyFile(t), false, true},
+		{"signing", testKeyFile(t), false, false},
+	} {
 		s, err := cryptoprofile.Parse("cnsa2", true, tc.entries)
 		if err != nil {
 			t.Fatal(err)
 		}
 		outbound.SetDefault(outbound.New(s))
 		start, home, _, _, _ := verifyScopes(t)
-		check, _, err := podsync.ResolveDeliveryCheck(start, home, mapEnv(map[string]string{"PODIUM_SIGN_KEY_PATH": testKeyFile(t)}))
+		check, _, err := podsync.ResolveDeliveryCheck(start, home, mapEnv(map[string]string{"PODIUM_SIGN_KEY_PATH": tc.keyFile}))
 		outbound.SetDefault(nil)
-		if err != nil || check.RequireVersion4 != tc.want {
-			t.Errorf("%q: check %+v, %v; want RequireVersion4 %v", tc.entries, check, err, tc.want)
+		if tc.refused {
+			if err == nil || !strings.HasPrefix(err.Error(), "config.crypto_profile_violation") || !strings.Contains(err.Error(), "holds the Ed25519 key") {
+				t.Errorf("%q: err = %v, want a signing violation", tc.entries, err)
+			}
+			continue
+		}
+		if err != nil || check.RequireVersion4 != tc.require {
+			t.Errorf("%q: check %+v, %v; want RequireVersion4 %v", tc.entries, check, err, tc.require)
 		}
 	}
 }

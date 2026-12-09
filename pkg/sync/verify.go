@@ -110,7 +110,30 @@ func ResolveDeliveryCheck(startDir, home string, getenv func(string) string) (*s
 	if err != nil {
 		return nil, warning, err
 	}
-	return &sign.DeliveryCheck{Policy: policy, Verifier: verifier, RequireVersion4: outbound.Default().Settings().Strict(cryptoprofile.Signing)}, warning, nil
+	settings := outbound.Default().Settings()
+	if err := keySetViolations(settings, verifier).Err(); err != nil {
+		return nil, warning, err
+	}
+	return &sign.DeliveryCheck{Policy: policy, Verifier: verifier, RequireVersion4: settings.Strict(cryptoprofile.Signing)}, warning, nil
+}
+
+// keySetViolations is the cnsa2 evaluation of the verification key set at
+// the point the sync resolves it: each key other than an ML-DSA-87 key is a
+// violation of the signing surface. A nil verifier, under never, has none.
+//
+// Spec: §4.7.9, §13.12 (Evaluation)
+func keySetViolations(s cryptoprofile.Settings, verifier sign.Provider) cryptoprofile.Violations {
+	key, ok := verifier.(sign.RegistryManagedKey)
+	if !ok {
+		return nil
+	}
+	var v cryptoprofile.Violations
+	for _, k := range key.Trusted {
+		if k.Algorithm() != sign.AlgorithmMLDSA87 {
+			v.Check(s, cryptoprofile.ClassOther, cryptoprofile.Violation{Surface: cryptoprofile.Signing, Setting: "the verification key set", Detail: "holds the Ed25519 key " + k.KeyID()})
+		}
+	}
+	return v
 }
 
 // DeliveryCheckFunc returns the delivery check a server-source sync applies.

@@ -652,7 +652,7 @@ Under `cnsa2`, the registry refuses to start with `config.crypto_profile_violati
 
 The refusal comes before the registry binds its listener or writes anything. A key file that does not exist yet passes, because the registry generates it as an ML-DSA-87 key. A layer registered at run time whose stored trust policy names a signer the profile refuses is named in the start log and refused at ingest rather than at the start.
 
-`podium-mcp` refuses to start with the same code when its policy is above `never` and its verification key set holds an Ed25519 key, when a signer of its attestation policy files is one the profile refuses, and when the client certificate of its local audit stream holds a key the profile refuses. `podium sync` and `podium verify` refuse a signer of their policy files the same way and exit 2. A certificate signer and an ECDSA P-256 key-based signer need a bare `attestation` entry, an ECDSA P-384 key-based signer needs `attestation:cnsa1`, and an ML-DSA-87 key-based signer needs none.
+`podium-mcp` refuses to start with the same code when its policy is above `never` and its verification key set holds an Ed25519 key, when a signer of its attestation policy files is one the profile refuses, and when the client certificate of its local audit stream holds a key the profile refuses. `podium sync` and `podium verify` refuse a signer of their policy files, and an Ed25519 key in their verification key set while their policy is above `never`, the same way and exit 2. A certificate signer and an ECDSA P-256 key-based signer need a bare `attestation` entry, an ECDSA P-384 key-based signer needs `attestation:cnsa1`, and an ML-DSA-87 key-based signer needs none.
 
 ### Refusals at use
 
