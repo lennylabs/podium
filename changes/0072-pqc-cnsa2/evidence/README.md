@@ -14,3 +14,7 @@ The ecosystem status this change rests on, as checked on 2026-12-07. Rows marked
 | TLS peers | *Tested:* no public endpoint accepts `SecP384r1MLKEM1024`, including GitHub, GitLab, Bitbucket, S3, Google, Entra, Okta, Auth0, the Sigstore services, OpenAI, PyPI, npm, and Cloudflare. Google endpoints accept `MLKEM1024`. GitHub and Bitbucket refuse P-384 and every post-quantum group. Entra negotiates P-384 with AES-256-GCM. Every peer tested accepts AES-256-GCM when it is the only suite offered. npm and Okta tenant domains serve TLS 1.2 only. Chrome and Edge distrust chains with a P-256 CA key from 2027-03-15. |
 | Identity providers | *Tested:* Google, Entra, Okta, Auth0, GitHub Actions, and Sigstore publish only RSA-2048 keys, and GitLab adds one RSA-4096 key. RFC 9964 registers ML-DSA-87 for JWS with the empty context and the `AKP` key type. A custom golang-jwt method needs about 40 lines, and an ML-DSA-87 token is about 6.4 KB. |
 | SSH | `golang.org/x/crypto` v0.59.0 implements `ssh-mldsa-44`, `ssh-mldsa-65`, and `ssh-mldsa-87` host and user keys under Go 1.27 and offers ML-KEM-768 as its strongest key exchange. *Tested:* GitHub, GitLab, and Bitbucket negotiate `mlkem768x25519-sha256` and offer no P-384 or ML-DSA host key. No library or forge offers ML-KEM-1024. |
+
+## Files
+
+- [`env-proxy-node.md`](env-proxy-node.md): the environment-proxy behavior of Node 22.22.0, 24.15.0, and 26.14.0, checked while building 0072.S9 on 2026-12-08, with the script that produced it. It confirms the §7.6.3 detection rule of the TypeScript SDK on all three versions.

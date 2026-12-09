@@ -2,7 +2,6 @@
 
 ## Validation owed
 
-- The Node 24 and Node 26 behavior of the TypeScript SDK's environment-proxy detection, which was checked on Node 22.22.0 only; 0072.S9 waits on it.
 - Whether the Rekor v1 read API stays available after the Rekor v1 freeze; it bears only on open decision 14.
 
 ## Steps
