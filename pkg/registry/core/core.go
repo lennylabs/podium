@@ -2790,13 +2790,12 @@ func (r *Registry) contentDigestPinMatch(ctx context.Context, candidates []store
 		if c := b.IngestedAt.Compare(a.IngestedAt); c != 0 {
 			return c
 		}
-		switch {
-		case higherVersion(a.Version, b.Version):
+		if higherVersion(a.Version, b.Version) {
 			return -1
-		case higherVersion(b.Version, a.Version):
-			return 1
 		}
-		return 0
+		// One layer holds each version of an ID once, so two candidates of
+		// one ingest time differ in version and the order is total.
+		return 1
 	})
 	var firstFailure error
 	for _, c := range ordered {

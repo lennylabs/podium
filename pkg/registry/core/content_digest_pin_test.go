@@ -83,3 +83,22 @@ func TestResolution_ContentDigestPinSkipsAndReportsAFailingCandidate(t *testing.
 		t.Errorf("a pin no candidate of alice's serving layer matches, with none failing: %q, want registry.not_found", got)
 	}
 }
+
+// Spec: §4.7.6 — the search orders candidates by ingest time and then by
+// version, so a candidate ingested at the same time as another resolves by
+// its own content digest whichever the store lists first.
+func TestResolution_ContentDigestPinAmongCandidatesOfOneIngestTime(t *testing.T) {
+	t.Parallel()
+	reg, st := newResRegistry(t, resWorld{})
+	twin := resRow(t, st, "team-finance", resID, "1.2.5", 1)
+	reg, err := reg.WithLayerRows(context.Background(), resTenant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	team, _ := st.GetManifest(context.Background(), resTenant, "team-finance", resID, "1.2.0")
+	for want, rec := range map[string]store.ManifestRecord{"1.2.0": team, "1.2.5": twin} {
+		if got := resServed(t, reg, "bob", core.LoadArtifactOptions{Version: digestPin(rec)}); got != "team-finance "+want+" [org-defaults]" {
+			t.Errorf("pin to %s's digest served %q", want, got)
+		}
+	}
+}
