@@ -146,3 +146,65 @@ func TestAdminRuntimeRegister_MLDSA87SeedsABootableKeysFile(t *testing.T) {
 		t.Errorf("RS256 token for the ML-DSA-87 record = %d %s, want 401 auth.untrusted_runtime", status, body)
 	}
 }
+
+// Spec: §6.3.2 (Runtime key algorithms) — the remedy the start refusal names
+// works: `podium admin runtime register --keys-file` replaces a record of
+// the same issuer that breaks the runtime key rule, and the file then loads.
+// A record of another issuer that breaks the rule still refuses the command
+// and leaves the file unchanged.
+func TestAdminRuntimeRegister_ReplacesARecordBelowMinimum(t *testing.T) {
+	t.Parallel()
+	weakPEM := func() string {
+		weak, err := rsa.GenerateKey(rand.Reader, 1024)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := os.ReadFile(writePublicPEM(t, &weak.PublicKey))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	writeKeys := func(records ...map[string]string) string {
+		body, _ := json.Marshal(records)
+		path := filepath.Join(t.TempDir(), "keys.json")
+		if err := os.WriteFile(path, body, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	pq, err := mldsa.GenerateKey(mldsa.MLDSA87())
+	if err != nil {
+		t.Fatal(err)
+	}
+	register := func(keysPath string) cliResult {
+		return runPodium(t, t.TempDir(), []string{"HOME=" + t.TempDir()},
+			"admin", "runtime", "register", "--keys-file", keysPath, "--issuer", "legacy-runtime",
+			"--algorithm", "ML-DSA-87", "--public-key-file", writePublicPEM(t, pq.PublicKey()))
+	}
+
+	keys := writeKeys(map[string]string{"issuer": "legacy-runtime", "algorithm": "RS256", "public_key_pem": weakPEM()})
+	if res := register(keys); res.Exit != 0 {
+		t.Fatalf("register over a record below the minimum: exit %d\nstderr: %s", res.Exit, res.Stderr)
+	}
+	reg, err := identity.LoadFilePersistedRuntimeKeyRegistry(keys)
+	if err != nil {
+		t.Fatalf("the rewritten keys file does not load: %v", err)
+	}
+	if all := reg.All(); len(all) != 1 || all[0].Issuer != "legacy-runtime" || all[0].Algorithm != "ML-DSA-87" {
+		t.Fatalf("records after register = %+v", all)
+	}
+
+	other := writeKeys(
+		map[string]string{"issuer": "legacy-runtime", "algorithm": "RS256", "public_key_pem": weakPEM()},
+		map[string]string{"issuer": "other-runtime", "algorithm": "RS256", "public_key_pem": weakPEM()},
+	)
+	before, _ := os.ReadFile(other)
+	res := register(other)
+	if res.Exit != 1 || !strings.Contains(res.Stderr, `"other-runtime"`) || !strings.Contains(res.Stderr, "1024 bits") {
+		t.Errorf("register beside another issuer's record below the minimum: exit %d\nstderr: %s", res.Exit, res.Stderr)
+	}
+	if after, _ := os.ReadFile(other); string(after) != string(before) {
+		t.Error("a refused register rewrote the keys file")
+	}
+}

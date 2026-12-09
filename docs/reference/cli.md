@@ -1711,6 +1711,7 @@ Notes:
 
 - A key that does not meet the requirement of `--algorithm` exits 1 with the reason and the recommended algorithms on standard error, and the file is left unchanged.
 - The command reads the existing records and rewrites the whole file. The keys file therefore has a single writer, and the result of concurrent `register` invocations is undefined.
+- A record of the same issuer replaces the existing one. An existing record of the same issuer that breaks the runtime key rule, which refuses the registry's start, is replaced as well. Any other record that breaks the rule, or that does not parse, makes the command exit 1 and leaves the file unchanged; edit or remove that record by hand.
 - The registry loads the new record at its next start.
 - Read the file back with `cat` or `jq`. It holds public keys alone.
 

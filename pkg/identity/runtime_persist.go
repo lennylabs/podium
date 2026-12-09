@@ -30,19 +30,46 @@ type FilePersistedRuntimeKeyRegistry struct {
 	mu   sync.Mutex
 }
 
+// LoadOption adjusts LoadFilePersistedRuntimeKeyRegistry.
+type LoadOption func(*loadOptions)
+
+// loadOptions are the settings a LoadOption adjusts.
+type loadOptions struct {
+	// replacedIssuer names the issuer whose records that break the runtime
+	// key rule are dropped at load rather than refused.
+	replacedIssuer string
+}
+
+// ReplacingIssuer drops each record of issuer whose key breaks the runtime
+// key rule, an algorithm outside the list or a key below the identity key
+// minimum, instead of refusing the file. podium admin runtime register
+// passes it for the issuer it registers, so the record it writes replaces
+// one that refuses the registry's start, which is the remedy that refusal
+// names. A record of another issuer that breaks the rule, and a record of
+// any issuer that does not parse, still refuse the load.
+//
+// Spec: §6.3.2 (Runtime key algorithms)
+func ReplacingIssuer(issuer string) LoadOption {
+	return func(o *loadOptions) { o.replacedIssuer = issuer }
+}
+
 // LoadFilePersistedRuntimeKeyRegistry reads path (when present)
 // and returns a registry pre-populated with every record. Missing
 // path yields an empty registry that will create the file on the
 // first Register.
-func LoadFilePersistedRuntimeKeyRegistry(path string) (*FilePersistedRuntimeKeyRegistry, error) {
+func LoadFilePersistedRuntimeKeyRegistry(path string, opts ...LoadOption) (*FilePersistedRuntimeKeyRegistry, error) {
 	if path == "" {
 		return nil, errors.New("runtime: path required")
+	}
+	var o loadOptions
+	for _, opt := range opts {
+		opt(&o)
 	}
 	out := &FilePersistedRuntimeKeyRegistry{
 		RuntimeKeyRegistry: NewRuntimeKeyRegistry(),
 		path:               path,
 	}
-	if err := out.load(); err != nil {
+	if err := out.load(o); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -57,7 +84,7 @@ type runtimeKeyJSON struct {
 	PublicKeyPEM string `json:"public_key_pem"`
 }
 
-func (r *FilePersistedRuntimeKeyRegistry) load() error {
+func (r *FilePersistedRuntimeKeyRegistry) load(o loadOptions) error {
 	data, err := os.ReadFile(r.path)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -74,6 +101,9 @@ func (r *FilePersistedRuntimeKeyRegistry) load() error {
 	}
 	for _, k := range raw {
 		pub, err := ParsePublicKeyPEM(k.PublicKeyPEM, k.Algorithm)
+		if err != nil && o.replacedIssuer != "" && k.Issuer == o.replacedIssuer && breaksKeyRule(err) {
+			continue
+		}
 		if err != nil {
 			return fmt.Errorf("runtime: load %q: %w", k.Issuer, err)
 		}
@@ -86,6 +116,12 @@ func (r *FilePersistedRuntimeKeyRegistry) load() error {
 		}
 	}
 	return nil
+}
+
+// breaksKeyRule reports whether err is a refusal of the §6.3.2 runtime key
+// rule rather than a failure to parse the record.
+func breaksKeyRule(err error) bool {
+	return errors.Is(err, ErrKeyBelowMinimum) || errors.Is(err, ErrUnsupportedKey)
 }
 
 // Register adds rk and persists the file atomically.

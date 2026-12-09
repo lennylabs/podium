@@ -81,8 +81,12 @@ func adminRuntimeRegister(args []string) int {
 	}
 	// LoadFilePersistedRuntimeKeyRegistry reads the existing records and
 	// Register rewrites the whole file, so the command is a load-modify-write
-	// over a file with a single writer.
-	reg, err := identity.LoadFilePersistedRuntimeKeyRegistry(*keysFile)
+	// over a file with a single writer. A record of this issuer that breaks
+	// the runtime key rule is the record the start refusal tells the
+	// operator to replace with this command, so the load drops it and the
+	// new record takes its place.
+	// Spec: §6.3.2 (Runtime key algorithms)
+	reg, err := identity.LoadFilePersistedRuntimeKeyRegistry(*keysFile, identity.ReplacingIssuer(*issuer))
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error: load %s: %v\n", *keysFile, err)
 		return 1
