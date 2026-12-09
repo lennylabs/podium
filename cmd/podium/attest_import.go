@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/lennylabs/podium/pkg/attest"
 	"github.com/lennylabs/podium/pkg/sign"
@@ -27,6 +28,11 @@ type importOptions struct {
 	// key-based signer, and key the key read from it.
 	keyFile string
 	key     *sign.AttestationPublicKey
+	// statements and signatures are the --statement and --signature
+	// files, paired by position: a statement that `podium attest
+	// --public-key` wrote and the signature made over it outside Podium.
+	statements stringSliceFlag
+	signatures stringSliceFlag
 }
 
 // importedBundle is one bundle an import writes: its bytes after the
@@ -77,10 +83,17 @@ func importBundles(ctx context.Context, opts importOptions, stdout, stderr io.Wr
 		return err
 	}
 	var cur attest.CurrentSubjects
-	if !opts.noPrune {
+	// Spec: §7.3.5 — a --statement pair needs the layer for its subject
+	// check, with or without --no-prune.
+	if !opts.noPrune || len(opts.statements) > 0 {
 		if cur, err = currentSubjects(ctx, opts.layer, stderr); err != nil {
 			return err
 		}
+	}
+	if imported, err = importSignedStatements(opts, cur, imported); err != nil {
+		return err
+	}
+	if !opts.noPrune {
 		warnUnmatchedImports(imported, cur, stderr)
 	}
 	dir, _, err := attestationDir(opts.layer.dir, opts.layer.root, true)
@@ -125,14 +138,17 @@ func parseImportArgs(args []string, getenv func(string) string, stderr io.Writer
 	commit := flags.String("commit", "", "read the layer's packages from this commit's tree")
 	noPrune := flags.Bool("no-prune", false, "write the bundles and remove nothing")
 	publicKey := flags.String("public-key", "", "file holding the PEM public key that key-signed bundles verify under, such as cosign.pub")
+	var statements, signatures stringSliceFlag
+	flags.Var(&statements, "statement", "a statement file that podium attest --public-key wrote, paired with the --signature at the same position (repeatable)")
+	flags.Var(&signatures, "signature", "the raw signature made outside Podium over the statement at the same position (repeatable)")
 	ops, err := parseOperands(flags, args)
 	if err != nil {
 		return importOptions{}, parseExit(err)
 	}
-	opts := importOptions{files: ops, noPrune: *noPrune, layer: attestOptions{dir: *dir, commit: *commit}, keyFile: *publicKey}
-	if len(ops) == 0 {
-		_, _ = fmt.Fprintln(stderr, "usage: podium attest import <bundle-file>... [--dir <dir>] [--root <subpath>] [--commit <rev>] [--no-prune] [--public-key <file>]")
-		return opts, 2
+	opts := importOptions{files: ops, noPrune: *noPrune, layer: attestOptions{dir: *dir, commit: *commit}, keyFile: *publicKey,
+		statements: statements, signatures: signatures}
+	if code := checkImportOperands(opts, stderr); code >= 0 {
+		return opts, code
 	}
 	if opts.layer.root, opts.layer.layerName, err = parseLayerRoot(*root); err != nil {
 		_, _ = fmt.Fprintf(stderr, "error: --root: %s\n", oneLine(err.Error()))
@@ -145,6 +161,29 @@ func parseImportArgs(args []string, getenv func(string) string, stderr io.Writer
 	return opts, -1
 }
 
+// importUsage is the synopsis of `podium attest import`.
+const importUsage = "usage: podium attest import [<bundle-file>...] [--statement <file> --signature <file>]... [--dir <dir>] [--root <subpath>] [--commit <rev>] [--no-prune] [--public-key <file>]"
+
+// checkImportOperands applies the §7.3.5 usage rules of the inputs: at
+// least one bundle file or --statement, one --signature for each
+// --statement, and --public-key beside a --statement. It returns -1 when
+// they hold and 2, having written the reason, otherwise.
+//
+// Spec: §7.3.5 (Importing bundles)
+func checkImportOperands(opts importOptions, stderr io.Writer) int {
+	switch {
+	case len(opts.files) == 0 && len(opts.statements) == 0:
+		_, _ = fmt.Fprintln(stderr, importUsage)
+	case len(opts.statements) != len(opts.signatures):
+		_, _ = fmt.Fprintf(stderr, "error: %d --statement and %d --signature flags; give one --signature for each --statement\n", len(opts.statements), len(opts.signatures))
+	case len(opts.statements) > 0 && opts.keyFile == "":
+		_, _ = fmt.Fprintln(stderr, "error: --statement needs --public-key, the key the signature verifies under")
+	default:
+		return -1
+	}
+	return 2
+}
+
 // readKey reads the --public-key file under the §4.7.11 public_key rules. A
 // file that cannot be read or that the rules refuse fails the import before
 // any input is read.
@@ -154,15 +193,98 @@ func (opts *importOptions) readKey() error {
 	if opts.keyFile == "" {
 		return nil
 	}
-	raw, err := os.ReadFile(opts.keyFile)
+	key, err := readAttestationKeyFile(opts.keyFile)
 	if err != nil {
-		return fmt.Errorf("read the --public-key file: %w", err)
-	}
-	key, err := sign.ParseAttestationPublicKey(string(raw))
-	if err != nil {
-		return fmt.Errorf("--public-key %s: %w", opts.keyFile, err)
+		return err
 	}
 	opts.key = &key
+	return nil
+}
+
+// importSignedStatements builds the key-signed bundle of each --statement
+// pair and adds it to imported, after the bundles of the operands. It
+// refuses a statement that is no statement of the bundle format, a subject
+// other than the signed-time subject that is not a current subject in the
+// form `podium attest --format statement` writes, and a bundle that does
+// not meet the acceptance conditions of a key-based signer with the
+// --public-key key, which include its signature. A bundle already among
+// imported is not added twice.
+//
+// Spec: §7.3.5 (Importing bundles), §4.7.11 (Key-based signers)
+func importSignedStatements(opts importOptions, cur attest.CurrentSubjects, imported []importedBundle) ([]importedBundle, error) {
+	seen := map[string]bool{}
+	for _, b := range imported {
+		seen[b.name] = true
+	}
+	for i, stmtPath := range opts.statements {
+		b, err := signedStatementBundle(stmtPath, opts.signatures[i], opts, cur)
+		if err != nil {
+			return nil, err
+		}
+		if seen[b.name] {
+			continue
+		}
+		seen[b.name] = true
+		imported = append(imported, b)
+	}
+	return imported, nil
+}
+
+// signedStatementBundle reads one --statement pair, checks the statement's
+// subjects against the layer, builds the key-signed bundle, and prepares it
+// as a bundle operand, which applies the acceptance conditions of a
+// key-based signer and the size limit.
+func signedStatementBundle(stmtPath, sigPath string, opts importOptions, cur attest.CurrentSubjects) (importedBundle, error) {
+	stmt, err := os.ReadFile(stmtPath)
+	if err != nil {
+		return importedBundle{}, fmt.Errorf("read %s: %w", stmtPath, err)
+	}
+	sig, err := os.ReadFile(sigPath)
+	if err != nil {
+		return importedBundle{}, fmt.Errorf("read %s: %w", sigPath, err)
+	}
+	if err := checkStatementSubjects(stmt, cur); err != nil {
+		return importedBundle{}, fmt.Errorf("%s: %w", stmtPath, err)
+	}
+	raw, err := sign.BuildKeySignedBundle(stmt, sig, *opts.key)
+	if err != nil {
+		return importedBundle{}, err
+	}
+	b, err := prepareBundle(raw, opts.limits, opts.key)
+	if err != nil {
+		return importedBundle{}, fmt.Errorf("%s with %s: %w", stmtPath, sigPath, err)
+	}
+	b.source = stmtPath
+	return b, nil
+}
+
+// checkStatementSubjects refuses a statement that is no statement of the
+// §4.7.11 bundle format, and one with a subject other than the signed-time
+// subject that is not a current subject as `podium attest --format
+// statement` writes it: the same name, and a digest object whose members
+// are sha256 and sha384 alone, holding the /1 and /2 forms of the current
+// digest. A signing service that signs the external mu sees no statement,
+// so the check is where an import finds a statement of another layer or
+// another commit.
+//
+// Spec: §7.3.5 (Importing bundles)
+func checkStatementSubjects(stmt []byte, cur attest.CurrentSubjects) error {
+	st, err := sign.ParseStatement(stmt)
+	if err != nil {
+		return err
+	}
+	for _, s := range st.Subjects {
+		if strings.HasPrefix(s.Name, sign.SignedTimeSubjectPrefix) {
+			continue
+		}
+		want, ok := cur[s.Name]
+		if !ok {
+			return fmt.Errorf("the statement lists the subject %q, which names no artifact and no layer subject of the layer", oneLine(s.Name))
+		}
+		if len(s.Digest) != 2 || s.Digest["sha256"] != want.SHA256 || s.Digest["sha384"] != want.SHA384 {
+			return fmt.Errorf("the subject %q of the statement does not carry the current sha256 and sha384 digests of the layer", oneLine(s.Name))
+		}
+	}
 	return nil
 }
 

@@ -64,7 +64,7 @@ var ErrMaxSubjects = errors.New("attest: a file holds at least 2 subjects, the l
 
 // ErrMaxSubjectsSignedTime reports a bound below 3 on the subjects of one
 // file that also lists the signed-time subject.
-var ErrMaxSubjectsSignedTime = errors.New("attest: a file with --signed-time holds at least 3 subjects, the layer subject, the signed-time subject, and one artifact")
+var ErrMaxSubjectsSignedTime = errors.New("attest: a file with --signed-time or --public-key holds at least 3 subjects, the layer subject, the signed-time subject, and one artifact")
 
 // SignedTimeSubject returns the §4.7.11 signed-time subject of a run at t
 // for the layer whose layer subject is layer: .podium/signed-at/<seconds>
@@ -94,7 +94,34 @@ const (
 	checksumsSuffix = ".sha256"
 	statementPrefix = "podium-statement-"
 	statementSuffix = ".json"
+	// paeSuffix and muSuffix name the files that `podium attest
+	// --public-key` writes beside a statement file of the same number: its
+	// pre-authentication encoding and, for an ML-DSA-87 key, its external
+	// mu.
+	paeSuffix = ".pae"
+	muSuffix  = ".mu"
 )
+
+// SigningFileNames returns the names of the external-signing files that
+// belong to the n-th statement file: the .pae file and the .mu file. A run
+// removes them with that statement file and numbers a new statement file
+// only where none of the three names is taken.
+//
+// Spec: §7.3.5 (External signing)
+func SigningFileNames(n int) (pae, mu string) {
+	stem := statementPrefix + strconv.Itoa(n)
+	return stem + paeSuffix, stem + muSuffix
+}
+
+// StatementFileNumber returns n of the statement file name
+// podium-statement-<n>.json, and false for any other name.
+func StatementFileNumber(name string) (int, bool) {
+	if !numbered(name, statementPrefix, statementSuffix) {
+		return 0, false
+	}
+	n, err := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(name, statementPrefix), statementSuffix))
+	return n, err == nil
+}
 
 // ParseFormat returns the Format named s, or an error naming the formats.
 func ParseFormat(s string) (Format, error) {
