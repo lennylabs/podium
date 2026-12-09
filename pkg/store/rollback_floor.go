@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/lennylabs/podium/pkg/version"
 )
@@ -201,30 +200,33 @@ func refuseFloorAtOpen(db *sql.DB, exists, table string) error {
 // recordFloorNow records the build's floor in the SQLite store outside any
 // part transaction, for a part that commits in a vector database of its own.
 func (s *SQLite) recordFloorNow(ctx context.Context) error {
-	return recordFloor(ctx, s.faultable(s.db), `?`)
+	return recordFloor(ctx, s.faultable(s.db), `?`, s.newAtOpen)
 }
 
 // recordFloorNow records the build's floor in the Postgres store outside any
 // part transaction, for a part that commits in a vector database of its own.
 func (p *Postgres) recordFloorNow(ctx context.Context) error {
-	return recordFloor(ctx, p.faultable(p.db), `$`)
+	return recordFloor(ctx, p.faultable(p.db), `$`, p.newAtOpen)
 }
 
 // recordFloor inserts this build's floor record through ex, leaving a
-// present record as it is. dialect is `?` for SQLite and `$` for Postgres.
-// A key-migration part calls it in its own transaction, so a part never
-// commits without the floor of the build that ran it.
+// present record as it is, and the §8.6 audit marker with it when
+// auditMarker is set. dialect is `?` for SQLite and `$` for Postgres. A
+// key-migration part calls it in its own transaction, so a part never
+// commits without the floor of the build that ran it, and the first floor
+// record of a store that was new at open carries the audit marker in its
+// transaction.
 //
-// Spec: §13.4 (Rollback floors)
-func recordFloor(ctx context.Context, ex keyTx, dialect string) error {
+// Spec: §8.6 (Audit schema version), §13.4 (Rollback floors)
+func recordFloor(ctx context.Context, ex keyTx, dialect string, auditMarker bool) error {
 	insert := `INSERT INTO public.data_migrations (name, applied_at) VALUES ($1, $2) ON CONFLICT (name) DO NOTHING`
-	stamp := any(recordStamp())
 	if dialect == `?` {
 		insert = `INSERT OR IGNORE INTO data_migrations (name, applied_at) VALUES (?, ?)`
-		stamp = recordStamp().Format(time.RFC3339Nano)
 	}
-	if _, err := ex.ExecContext(ctx, insert, FloorRecord(), stamp); err != nil {
-		return fmt.Errorf("store: record the rollback floor: %w", err)
+	for _, name := range floorRecordNames(auditMarker) {
+		if _, err := ex.ExecContext(ctx, insert, name, recordStampFor(dialect)); err != nil {
+			return fmt.Errorf("store: record the rollback floor: %w", err)
+		}
 	}
 	return nil
 }

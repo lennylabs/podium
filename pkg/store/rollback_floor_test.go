@@ -344,7 +344,7 @@ func TestRollbackFloor_ReadAndWriteFailuresAreReported(t *testing.T) {
 	missing := refuseFloorAtOpen(db, `SELECT 1`, "no_such_table")
 	_ = db.Close()
 	closed := refuseFloorAtOpen(db, sqliteFloorTableExists, "data_migrations")
-	write := recordFloor(context.Background(), scriptedTx{}, `?`)
+	write := recordFloor(context.Background(), scriptedTx{}, `?`, false)
 	for name, err := range map[string]error{"missing table": missing, "closed handle": closed, "write": write} {
 		if err == nil || errors.Is(err, ErrStoreFromNewerRelease) || !strings.Contains(err.Error(), "rollback floor") {
 			t.Errorf("%s: %v; want a plain error naming the rollback floor", name, err)

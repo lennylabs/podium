@@ -64,7 +64,7 @@ func (v VectorKeyTarget) sharedTable() *VectorTable {
 // re-run, deletes the record first, so a concurrent run waits on the record
 // and then finds the part's work done. It reports whether this run holds the
 // part.
-func claimPart(ctx context.Context, ex keyTx, dialect, record string, rerun bool) (bool, error) {
+func claimPart(ctx context.Context, ex keyTx, dialect, record string, rerun, auditMarker bool) (bool, error) {
 	ph := placeholders(dialect, 2)
 	table := "data_migrations"
 	stamp := any(recordStamp())
@@ -90,7 +90,7 @@ func claimPart(ctx context.Context, ex keyTx, dialect, record string, rerun bool
 	}
 	// Spec: §13.4 (Rollback floors) — the part commits with the floor of the
 	// build that ran it, and a refused part rolls the floor back with it.
-	return true, recordFloor(ctx, ex, dialect)
+	return true, recordFloor(ctx, ex, dialect, auditMarker)
 }
 
 // sqliteCapture reports the capture of the work list when the store holds a
@@ -279,7 +279,7 @@ func (s *SQLite) runSharedPart(ctx context.Context, part KeyPart, allowChanges, 
 	}
 	defer rollbackTx(vtx)
 	q := s.faultable(vtx)
-	claimed, err := claimPart(ctx, q, `?`, part.Record, rerun)
+	claimed, err := claimPart(ctx, q, `?`, part.Record, rerun, s.newAtOpen)
 	if err != nil || !claimed {
 		return part, false, err
 	}
@@ -308,7 +308,7 @@ func (s *SQLite) runRecordPart(ctx context.Context, part KeyPart, allowChanges, 
 	}
 	defer func() { _ = tx.Rollback() }()
 	ex := s.faultable(tx)
-	claimed, err := claimPart(ctx, ex, `?`, part.Record, rerun)
+	claimed, err := claimPart(ctx, ex, `?`, part.Record, rerun, s.newAtOpen)
 	if err != nil || !claimed {
 		return part, false, err
 	}
@@ -516,7 +516,7 @@ func (p *Postgres) runPgRecordPart(ctx context.Context, part KeyPart, allowChang
 	if _, err := ex.ExecContext(ctx, `SET LOCAL statement_timeout = 0`); err != nil {
 		return part, false, fmt.Errorf("store: begin %s: %w", part.Record, err)
 	}
-	claimed, err := claimPart(ctx, ex, `$`, part.Record, rerun)
+	claimed, err := claimPart(ctx, ex, `$`, part.Record, rerun, p.newAtOpen)
 	if err != nil || !claimed {
 		return part, false, err
 	}

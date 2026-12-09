@@ -344,7 +344,7 @@ func (p *Postgres) runLayerKeysPart(ctx context.Context, pt pgKeyPart, allowChan
 	if err != nil || !claimed {
 		return part, false, err
 	}
-	if err := recordFloor(ctx, ex, `$`); err != nil {
+	if err := recordFloor(ctx, ex, `$`, p.newAtOpen); err != nil {
 		return part, false, err
 	}
 	if part.Changes, err = pt.changes(ctx, ex); err != nil {

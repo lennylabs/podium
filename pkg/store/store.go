@@ -986,6 +986,15 @@ type Store interface {
 	// SQLite store in the signing key file's directory, and otherwise
 	// through sign-stored-rows.
 	SetDataMigrationApplied(ctx context.Context, name string, applied bool) error
+	// RecordRollbackFloor records the build's §13.4 floor record, leaving a
+	// present record as it is, and in the same transaction the §8.6 audit
+	// marker DeploymentMarkerAuditSchema2 when auditMarker is set or the
+	// store was new when it was opened.
+	RecordRollbackFloor(ctx context.Context, auditMarker bool) error
+	// NewAtOpen reports whether the store held no manifest row and no
+	// record in its table of completed data migrations when it was opened.
+	// A run that finds its store new writes audit schema version 2 (§8.6).
+	NewAtOpen() bool
 	// ScaleLayerOrders multiplies the order of every stored layer of every
 	// tenant, live or soft-deleted, by LayerOrderStep, in one transaction
 	// that first claims the DataMigrationLayerOrderScale marker and changes

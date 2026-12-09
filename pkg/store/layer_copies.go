@@ -187,7 +187,7 @@ func (s *SQLite) runLayerCopiesPart(ctx context.Context, allowChanges, recorded 
 	}
 	defer rollbackTx(vtx)
 	q := s.faultable(vtx)
-	claimed, err := claimPart(ctx, q, `?`, part.Record, recorded)
+	claimed, err := claimPart(ctx, q, `?`, part.Record, recorded, s.newAtOpen)
 	if err != nil || !claimed {
 		return part, false, err
 	}
