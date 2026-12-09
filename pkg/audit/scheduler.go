@@ -154,14 +154,16 @@ func (s *VerifyScheduler) recordRegressions(ctx context.Context, report Report) 
 	if len(report.Regressions) == 0 {
 		return
 	}
+	// OnRegression runs first, so a reader that sees the event in the file
+	// also sees the warning the registry logs for it.
+	if s.OnRegression != nil {
+		s.OnRegression(report.Regressions)
+	}
 	for _, hash := range report.Unrecorded() {
 		_ = s.Sink.Append(ctx, Event{
 			Type:   EventAuditVersionRegressed,
 			Caller: "system:verify",
 			Target: hash,
 		})
-	}
-	if s.OnRegression != nil {
-		s.OnRegression(report.Regressions)
 	}
 }

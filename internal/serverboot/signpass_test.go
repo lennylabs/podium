@@ -1044,10 +1044,12 @@ func TestRunSignStoredRows_SigningOffRefusesAStrandedSignature(t *testing.T) {
 	}
 }
 
-// Spec: §8.3, §13.12 — sign-stored-rows refuses a file audit destination that
-// cannot be opened with config.audit_sink_unavailable, so the pass never runs
-// without an audit stream. The stream opens before the store, so the refused
-// command creates no store.
+// Spec: §8.3, §8.6 (Audit schema version), §13.12 — sign-stored-rows refuses a
+// file audit destination that cannot be opened with
+// config.audit_sink_unavailable, so the pass never runs without an audit
+// stream. The command opens the store first to decide its audit version, so
+// the refusal follows the open, and the refused command records no floor and
+// no audit marker.
 func TestOpenSignPassDeps_UnopenableSinkRefuses(t *testing.T) {
 	f := newBootFixture(t)
 	t.Setenv("PODIUM_AUDIT_LOG_PATH", f.home)
@@ -1055,7 +1057,7 @@ func TestOpenSignPassDeps_UnopenableSinkRefuses(t *testing.T) {
 	if err != nil {
 		t.Fatalf("loadBootConfig: %v", err)
 	}
-	d, cleanup, err := openSignPassDeps(cfg, signStoredRowsOptions{dryRun: true})
+	d, cleanup, err := openSignPassDeps(context.Background(), cfg, signStoredRowsOptions{dryRun: true})
 	if err == nil || !strings.HasPrefix(err.Error(), "config.audit_sink_unavailable:") ||
 		!strings.Contains(err.Error(), "PODIUM_AUDIT_LOG_PATH") || !strings.Contains(err.Error(), f.home) {
 		t.Fatalf("openSignPassDeps err = %v, want a config.audit_sink_unavailable refusal naming PODIUM_AUDIT_LOG_PATH and %s", err, f.home)
@@ -1066,8 +1068,15 @@ func TestOpenSignPassDeps_UnopenableSinkRefuses(t *testing.T) {
 	if !reflect.DeepEqual(d, rehashDeps{}) {
 		t.Errorf("deps = %+v, want the zero value", d)
 	}
-	if _, statErr := os.Stat(f.sqlitePath); !errors.Is(statErr, fs.ErrNotExist) {
-		t.Errorf("store %s exists or is unreadable (%v), want it absent", f.sqlitePath, statErr)
+	st, err := store.OpenSQLite(f.sqlitePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	floor, _ := st.DataMigrationApplied(context.Background(), store.FloorRecord())
+	marker, _ := st.DataMigrationApplied(context.Background(), store.DeploymentMarkerAuditSchema2)
+	if floor || marker {
+		t.Errorf("the refused command recorded floor=%v marker=%v, want neither", floor, marker)
 	}
 }
 
@@ -1091,7 +1100,7 @@ func TestOpenSignPassDeps_RefusesUnusableAuditList(t *testing.T) {
 			if err != nil {
 				t.Fatalf("loadBootConfig: %v", err)
 			}
-			_, cleanup, err := openSignPassDeps(cfg, signStoredRowsOptions{dryRun: true})
+			_, cleanup, err := openSignPassDeps(context.Background(), cfg, signStoredRowsOptions{dryRun: true})
 			if err == nil || !strings.HasPrefix(err.Error(), "config.audit_sink_unavailable:") {
 				t.Fatalf("openSignPassDeps err = %v, want a config.audit_sink_unavailable refusal", err)
 			}
@@ -1122,7 +1131,7 @@ func TestOpenSignPassDeps_StoreFailureShutsDownTheAuditStream(t *testing.T) {
 	if err != nil {
 		t.Fatalf("loadBootConfig: %v", err)
 	}
-	d, cleanup, err := openSignPassDeps(cfg, signStoredRowsOptions{dryRun: true})
+	d, cleanup, err := openSignPassDeps(context.Background(), cfg, signStoredRowsOptions{dryRun: true})
 	if err == nil || !strings.HasPrefix(err.Error(), "open store:") {
 		t.Fatalf("openSignPassDeps err = %v, want an open store error", err)
 	}

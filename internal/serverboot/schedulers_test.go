@@ -215,7 +215,7 @@ func TestRetentionPolicy_OmitsIntegrityAndErasureTypes(t *testing.T) {
 // the test ends.
 func openStreamForTest(t *testing.T, cfg *Config) *audit.Stream {
 	t.Helper()
-	stream, err := openAuditStream(cfg, nil)
+	stream, err := openAuditStream(cfg, nil, 0)
 	if err != nil {
 		t.Fatalf("openAuditStream: %v", err)
 	}
@@ -255,7 +255,7 @@ func TestOpenAuditStream_EndpointRedirect(t *testing.T) {
 // anchoring setting.
 func TestOpenAuditStream_UnparseableURLRefuses(t *testing.T) {
 	t.Parallel()
-	stream, err := openAuditStream(&Config{auditLogPath: "http://%zz"}, nil)
+	stream, err := openAuditStream(&Config{auditLogPath: "http://%zz"}, nil, 0)
 	if stream != nil || !errors.Is(err, audit.ErrConfig) {
 		t.Errorf("openAuditStream = (%v, %v), want (nil, an audit.ErrConfig error)", stream, err)
 	}
@@ -276,7 +276,7 @@ func TestOpenAuditStream_UnopenableFileRefuses(t *testing.T) {
 		"existing directory":  dir,
 		"regular-file parent": filepath.Join(blocker, "audit.log"),
 	} {
-		stream, err := openAuditStream(&Config{auditLogPath: path}, nil)
+		stream, err := openAuditStream(&Config{auditLogPath: path}, nil, 0)
 		if stream != nil {
 			t.Errorf("%s: stream = %v, want nil", name, stream)
 		}
@@ -293,7 +293,7 @@ func TestOpenAuditStream_UnopenableFileRefuses(t *testing.T) {
 func TestOpenAuditStream_UnresolvableHomeRefuses(t *testing.T) {
 	t.Setenv("HOME", "")
 	t.Setenv("USERPROFILE", "")
-	stream, err := openAuditStream(&Config{}, nil)
+	stream, err := openAuditStream(&Config{}, nil, 0)
 	if stream != nil {
 		t.Errorf("stream = %v, want nil", stream)
 	}
@@ -306,7 +306,7 @@ func TestOpenAuditStream_UnresolvableHomeRefuses(t *testing.T) {
 // audit.ErrConfig error naming the variable.
 func TestOpenAuditStream_UnusableQueueBoundRefuses(t *testing.T) {
 	t.Setenv("PODIUM_AUDIT_QUEUE_MAX_BYTES", "0")
-	stream, err := openAuditStream(&Config{auditLogPath: filepath.Join(t.TempDir(), "a.log")}, nil)
+	stream, err := openAuditStream(&Config{auditLogPath: filepath.Join(t.TempDir(), "a.log")}, nil, 0)
 	if stream != nil || !errors.Is(err, audit.ErrConfig) || !strings.Contains(err.Error(), "PODIUM_AUDIT_QUEUE_MAX_BYTES") {
 		t.Errorf("openAuditStream = (%v, %v), want (nil, an audit.ErrConfig error naming PODIUM_AUDIT_QUEUE_MAX_BYTES)", stream, err)
 	}

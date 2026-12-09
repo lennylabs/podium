@@ -74,6 +74,7 @@ var securityEnvs = []string{
 	"PODIUM_AUDIT_TLS_CA_FILE",
 	"PODIUM_AUDIT_TLS_CERT_FILE",
 	"PODIUM_AUDIT_TLS_KEY_FILE",
+	"PODIUM_AUDIT_SCHEMA",
 	"PODIUM_PII_REDACTION",
 	// The endpoints whose unset default is a public service: a blank value
 	// would send the API key and the content to it rather than to the

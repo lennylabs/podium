@@ -99,7 +99,7 @@ func runSignStoredRows(ctx context.Context, args []string, stdout io.Writer) err
 	if err != nil {
 		return err
 	}
-	d, closeStore, err := openSignPassDeps(cfg, opts)
+	d, closeStore, err := openSignPassDeps(ctx, cfg, opts)
 	if err != nil {
 		return err
 	}
@@ -167,7 +167,7 @@ func checkSignStoredRowsFlags(opts signStoredRowsOptions) error {
 // releases the store.
 //
 // Spec: §8.3, §13.4, §13.12.
-func openSignPassDeps(cfg *Config, opts signStoredRowsOptions) (rehashDeps, func(), error) {
+func openSignPassDeps(ctx context.Context, cfg *Config, opts signStoredRowsOptions) (rehashDeps, func(), error) {
 	signingOn := registrySigningEnabled(cfg.signMode)
 	if !signingOn && opts.includeUnsigned {
 		return rehashDeps{}, nil, fmt.Errorf("config.signature_provider_unavailable: sign-stored-rows: --include-unsigned attests unsigned rows by signing them, and signing is off (PODIUM_SIGN=none): %w", sign.ErrRegistryManagedUnavailable)
@@ -184,20 +184,35 @@ func openSignPassDeps(cfg *Config, opts signStoredRowsOptions) (rehashDeps, func
 	if err != nil {
 		return rehashDeps{}, nil, fmt.Errorf("pii redaction config: %w", err)
 	}
-	stream, err := openAuditStream(cfg, nil)
-	if err != nil {
-		return rehashDeps{}, nil, auditSinkUnavailable(err)
+	// Spec: §8.6 (Audit schema version) — the command opens the store before
+	// its audit stream, so it decides the audit version as a start does. The
+	// audit refusals the configuration alone decides still precede the open.
+	if _, err := auditConfigError(cfg); err != nil {
+		return rehashDeps{}, nil, err
 	}
 	st, err := openStore(cfg)
 	if err != nil {
-		stream.Shutdown()
 		return rehashDeps{}, nil, OpenStoreError(storeLabel(cfg), "open store", err)
 	}
-	cleanup := func() {
-		stream.Shutdown()
+	closeStore := func() {
 		if closer, ok := st.(io.Closer); ok {
 			_ = closer.Close()
 		}
+	}
+	auditVersion, err := auditSchemaAtOpen(ctx, st, cfg)
+	if err != nil {
+		closeStore()
+		return rehashDeps{}, nil, err
+	}
+	stream, err := openAuditStream(cfg, nil, auditVersion)
+	if err != nil {
+		closeStore()
+		return rehashDeps{}, nil, auditSinkUnavailable(err)
+	}
+	auditMarker := auditMarkerWanted(stream)
+	cleanup := func() {
+		stream.Shutdown()
+		closeStore()
 	}
 	d := rehashDeps{
 		Store:   st,
@@ -212,7 +227,7 @@ func openSignPassDeps(cfg *Config, opts signStoredRowsOptions) (rehashDeps, func
 	}
 	// Spec: §13.4 (Rollback floors) — the run records its floor before its
 	// first write, and a dry run or a run that writes nothing records none.
-	d.BeforeFirstWrite = func(ctx context.Context) error { return recordRollbackFloor(ctx, st) }
+	d.BeforeFirstWrite = func(ctx context.Context) error { return recordRollbackFloor(ctx, st, auditMarker) }
 	// Assign the signer only when signing is on: a zero RegistryManagedKey
 	// stored in the interface field is never nil, and the rewrite would then
 	// send unsigned rows to Sign.

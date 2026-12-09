@@ -1,0 +1,2 @@
+{"type":"artifact.loaded","timestamp":"2026-12-08T10:00:00Z","caller":{"identity":"alice@acme.com"},"schema_version":2,"hash":"fd05eb1bc2782513dfdf8245d7b8e70cd95aa97b2a71db356389f183ba79f77cf3399b961f8c696b25a6bf9c12e83d10"}
+{"type":"artifact.loaded","timestamp":"2026-12-08T10:00:01Z","caller":{"identity":"bob@acme.com"},"schema_version":1,"hash":"c9d1a7be2e9554de6c2a50b12ccb2ed6d3482ae54670bf6f227cb6f9a6cf4deb","prev_hash":"fd05eb1bc2782513dfdf8245d7b8e70cd95aa97b2a71db356389f183ba79f77cf3399b961f8c696b25a6bf9c12e83d10"}

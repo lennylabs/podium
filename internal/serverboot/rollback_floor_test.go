@@ -191,10 +191,10 @@ func TestSignStoredRows_RecordsTheFloorBeforeItsFirstWrite(t *testing.T) {
 	}
 }
 
-// failingFloorStore fails every data-migration write.
+// failingFloorStore fails every floor write.
 type failingFloorStore struct{}
 
-func (failingFloorStore) SetDataMigrationApplied(context.Context, string, bool) error {
+func (failingFloorStore) RecordRollbackFloor(context.Context, bool) error {
 	return errors.New("store down")
 }
 
@@ -206,7 +206,7 @@ func TestOpenStoreError_Texts(t *testing.T) {
 	high := OpenStoreError("postgres", "open store", &store.FloorError{Highest: "0.9.0", Level: "0.8.0"})
 	bad := OpenStoreError("postgres", "open store", &store.FloorError{Unparsable: []string{"rollback-floor/next"}, Level: "0.8.0"})
 	other := OpenStoreError("postgres", "open store", errors.New("dial"))
-	record := recordRollbackFloor(context.Background(), failingFloorStore{})
+	record := recordRollbackFloor(context.Background(), failingFloorStore{}, false)
 	for _, c := range []struct {
 		err  error
 		want []string

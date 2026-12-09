@@ -25,12 +25,16 @@ import (
 // drain starts, and the senders keep delivering the records drained requests
 // chain until Stream.Shutdown closes them.
 //
-// Spec: §8.3, §13.8, §13.12
-func openAuditStream(cfg *Config, obs audit.Observer) (*audit.Stream, error) {
+// version is the §8.6 record version auditSchemaAtOpen decided; a file
+// destination whose last record is v2 raises it.
+//
+// Spec: §8.3, §8.6, §13.8, §13.12
+func openAuditStream(cfg *Config, obs audit.Observer, version int) (*audit.Stream, error) {
 	opts, err := auditOpenOptions(obs)
 	if err != nil {
 		return nil, err
 	}
+	opts.SchemaVersion = version
 	return audit.Open(context.Background(), cfg.auditLogPath, opts)
 }
 
@@ -297,6 +301,11 @@ func startVerifyScheduler(ctx context.Context, cfg *Config, stream *audit.Stream
 		Interval: time.Duration(cfg.auditVerifyInterval) * time.Second,
 		OnGap: func(err error) {
 			log.Printf("audit integrity ALERT: hash-chain gap detected: %v", err)
+		},
+		// Spec: §8.6 (Link lengths and version regressions) — a file whose
+		// only finding is a version regression verifies with a warning.
+		OnRegression: func(hashes []string) {
+			log.Printf("warning: audit file %s holds %d version regression(s): a v1 record follows a v2 record, which a writer of a release before 0.9.0 appends; first regressing record %s; upgrade every Podium binary that writes the file and point the destination at a new file", stream.File().Path(), len(hashes), hashes[0])
 		},
 	}
 	go func() {

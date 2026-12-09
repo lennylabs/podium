@@ -1143,6 +1143,12 @@ func run(ctx context.Context, stop func()) error {
 	if err != nil {
 		return OpenStoreError(storeLabel(cfg), "open store", err)
 	}
+	// Spec: §8.6 (Audit schema version) — the start decides its audit
+	// version after the open and before it writes anything.
+	auditVersion, err := auditSchemaAtOpen(ctx, st, cfg)
+	if err != nil {
+		return err
+	}
 	// Spec: §4.7.11 (Tenant trust floor) — every cycle, re-evaluation, and
 	// served-outcome decision reads the floor of the layer's tenant.
 	cfg.ingestAttest.Floors = cfg.trustFloors(st)
@@ -1317,10 +1323,15 @@ func run(ctx context.Context, stop func()) error {
 	// the anchor key is read, the §13.4 rewrite, and the bootstrap ingest, so
 	// a refused start changes no stored row and no registry runs with no
 	// audit stream.
-	stream, err := openAuditStream(cfg, auditObserver(mreg))
+	stream, err := openAuditStream(cfg, auditObserver(mreg), auditVersion)
 	if err != nil {
 		return auditSinkUnavailable(err)
 	}
+	// Spec: §8.6 (Audit schema version) — a start whose stream writes v2,
+	// whether its store, the setting, or its file destination set it,
+	// records the marker where it records its floor.
+	auditMarker := auditMarkerWanted(stream)
+	logAuditSchema("registry start", stream)
 	// The flush runs after serveUntilShutdown returns, which is after the
 	// HTTP drain, so the records drained requests chain are delivered.
 	defer stream.Shutdown()
@@ -1371,7 +1382,7 @@ func run(ctx context.Context, stop func()) error {
 		// first row or completion record, so a start that its planning
 		// refuses, such as the refusal that protects a stored signature,
 		// leaves no floor behind.
-		deps.BeforeFirstWrite = func(ctx context.Context) error { return recordRollbackFloor(ctx, st) }
+		deps.BeforeFirstWrite = func(ctx context.Context) error { return recordRollbackFloor(ctx, st, auditMarker) }
 		// The boot logs the counts and the hold value through the summary
 		// lines and acts on neither; a held row is retried next start only
 		// over the co-located store; outside it, refuseUnrecordedIngest fails
@@ -1399,7 +1410,7 @@ func run(ctx context.Context, stop func()) error {
 	// The call follows refuseUnrecordedIngest rather than preceding it,
 	// because that refusal also ends a start whose listener did not bind and
 	// which therefore wrote nothing.
-	if err := recordRollbackFloor(ctx, st); err != nil {
+	if err := recordRollbackFloor(ctx, st, auditMarker); err != nil {
 		return err
 	}
 
@@ -2778,6 +2789,11 @@ type Config struct {
 	auditLogPath        string
 	auditSigningKeyPath string
 	auditAnchorInterval int
+	// auditSchema is the §8.6 PODIUM_AUDIT_SCHEMA setting: 0 when unset and
+	// audit.SchemaVersion2 when set to 2. auditSchemaErr refuses any other
+	// value with config.invalid.
+	auditSchema    int
+	auditSchemaErr error
 	// §8.6 audit-integrity verification. auditVerifyInterval > 0 enables a
 	// goroutine that re-verifies the hash chain on a cadence and records an
 	// audit.gap_detected event on any break ("Detection of gaps is
@@ -3296,6 +3312,9 @@ func LoadConfig() *Config {
 		// §3.5 scope-preview tenant gate (nil = default true).
 		exposeScopePreview: envBoolPtr("PODIUM_EXPOSE_SCOPE_PREVIEW"),
 	}
+	// §8.6, §13.12: PODIUM_AUDIT_SCHEMA is read as set, so a value with
+	// surrounding white space is refused rather than read as 2.
+	c.auditSchema, c.auditSchemaErr = audit.ParseSchemaSetting(os.Getenv("PODIUM_AUDIT_SCHEMA"))
 	// §13.10 ~/.podium/registry.yaml: load and overlay onto env-
 	// derived defaults. Env values keep precedence per applyYAML. A file that
 	// cannot be read or does not decode is carried to validate, which refuses
@@ -3485,7 +3504,7 @@ func (c *Config) ConfigFileError() error { return c.configFileErr }
 // Spec: §13.12
 func (c *Config) SettingErrors() []error {
 	var errs []error
-	for _, err := range []error{c.gitFetch.err, c.gitFetchDepth.err, c.jwksStaleGrace.err, c.scimMaxBody.err, c.requestMaxBody.err, c.shutdown.err, c.drainDelay.err, c.replicaName.err, c.sessionPins.limitErr, c.sessionPins.idleErr} {
+	for _, err := range []error{c.gitFetch.err, c.gitFetchDepth.err, c.jwksStaleGrace.err, c.scimMaxBody.err, c.requestMaxBody.err, c.shutdown.err, c.drainDelay.err, c.replicaName.err, c.sessionPins.limitErr, c.sessionPins.idleErr, c.auditSchemaErr} {
 		if err != nil {
 			errs = append(errs, err)
 		}
@@ -3661,6 +3680,10 @@ func (c *Config) validate() error {
 	}
 	if c.replicaName.err != nil {
 		return c.replicaName.err
+	}
+	// §13.12: PODIUM_AUDIT_SCHEMA takes 2 or no value.
+	if c.auditSchemaErr != nil {
+		return c.auditSchemaErr
 	}
 	if c.sessionPins.limitErr != nil {
 		return c.sessionPins.limitErr

@@ -34,7 +34,7 @@ func OpenStoreError(label, op string, err error) error {
 
 // floorRecorder is the store surface recordRollbackFloor writes through.
 type floorRecorder interface {
-	SetDataMigrationApplied(ctx context.Context, name string, applied bool) error
+	RecordRollbackFloor(ctx context.Context, auditMarker bool) error
 }
 
 // recordRollbackFloor records the build's §13.4 rollback floor, leaving a
@@ -43,11 +43,12 @@ type floorRecorder interface {
 // package digest fill, the repo form rewrite, and the ingest write anything,
 // so a refused start records no floor and a serving start always holds one. A key-migration part records
 // the floor in its own transaction, which makes this call a no-op after a
-// start that committed one.
+// start that committed one. With auditMarker set, or on a store that was new
+// at open, the same transaction records the §8.6 audit marker.
 //
-// Spec: §13.4 (Rollback floors)
-func recordRollbackFloor(ctx context.Context, st floorRecorder) error {
-	if err := st.SetDataMigrationApplied(ctx, store.FloorRecord(), true); err != nil {
+// Spec: §8.6 (Audit schema version), §13.4 (Rollback floors)
+func recordRollbackFloor(ctx context.Context, st floorRecorder, auditMarker bool) error {
+	if err := st.RecordRollbackFloor(ctx, auditMarker); err != nil {
 		return fmt.Errorf("rollback floor: record %s: %w", store.FloorRecord(), err)
 	}
 	return nil
