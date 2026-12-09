@@ -53,7 +53,7 @@ The anchor part of T1.4: an ML-DSA-87 anchor key signs the decoded chain head un
 T2.1: the release default of `generate` and of first-start generation becomes `ml-dsa-87`, `rotate` warns when it writes an Ed25519 key, and tests that generate keys for older binaries pass `--algorithm ed25519`.
 
 ### 0072.S6 Built-in client minimums and the end of record version 2
-- status: Planned
+- status: Building
 - lanes: [specification, code, documentation]
 - depends-on: [0072.S2]
 - closes: []
@@ -71,7 +71,7 @@ T2.5, together with issue #345: the built-in `cli` and `sdk` minimums become 0.8
 T1.5, T1.19, and T1.20: `sha384:` accepted wherever `sha256:` is, the `/2` package and layer digests in attestation subjects, `sha384:` content pins resolved among the `sha256:` candidates, the lock `package_digest` under `/2` where the subject lists it, the plan digest under `podium/sign-stored-rows-plan/3`, and the `--content-hash` behavior of D1 and D4. Touched by open decision 5.
 
 ### 0072.S8 Audit schema version 2
-- status: Planned
+- status: Building
 - lanes: [specification, code, documentation]
 - depends-on: []
 - closes: []
