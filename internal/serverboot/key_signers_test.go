@@ -43,7 +43,7 @@ func yamlBlockScalar(text string, indent int) string {
 // Spec: §4.7.11 (Key-based signers), §13.12 — a declared layer names a
 // key-based signer with a public_key block scalar, which the start seeds as
 // written, and a declared key-based signer that names an instance or holds a
-// P-384 key refuses the start with config.invalid_layer_trust.
+// P-521 key refuses the start with config.invalid_layer_trust.
 // Matrix: §6.10 (config.invalid_layer_trust)
 func TestBootstrapDeclaredLayers_KeySigner(t *testing.T) {
 	pub := testPublicKeyPEM(t, elliptic.P256())
@@ -66,7 +66,7 @@ func TestBootstrapDeclaredLayers_KeySigner(t *testing.T) {
 	for name, tc := range map[string]struct{ signer, want string }{
 		"instance":   {"            - instance: public-good\n              public_key: " + yamlBlockScalar(pub, 16), "names no instance"},
 		"issuer":     {"            - issuer: i\n              public_key: " + yamlBlockScalar(pub, 16), "names no issuer"},
-		"P-384":      {"            - public_key: " + yamlBlockScalar(testPublicKeyPEM(t, elliptic.P384()), 16), "P-384"},
+		"P-521":      {"            - public_key: " + yamlBlockScalar(testPublicKeyPEM(t, elliptic.P521()), 16), "P-521"},
 		"misspelled": {"            - public_keys: " + yamlBlockScalar(pub, 16), `holds the key "public_keys"`},
 	} {
 		t.Run(name, func(t *testing.T) {

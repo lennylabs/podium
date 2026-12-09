@@ -67,7 +67,7 @@ func TestCheckTrustPolicy_KeySigners(t *testing.T) {
 		"any_source":    {func(s *store.TrustSigner) { s.AnySource = true }, "names no issuer"},
 		"ref":           {func(s *store.TrustSigner) { s.SourceRepositoryRef = "refs/heads/main" }, "names no issuer"},
 		"any_ref":       {func(s *store.TrustSigner) { s.AnyRef = true }, "names no issuer"},
-		"P-384":         {func(s *store.TrustSigner) { s.PublicKey = publicKeyPEM(t, elliptic.P384()) }, "P-384"},
+		"P-521":         {func(s *store.TrustSigner) { s.PublicKey = publicKeyPEM(t, elliptic.P521()) }, "P-521"},
 		"RSA":           {func(s *store.TrustSigner) { s.PublicKey = rsaPEM }, "RSA"},
 		"second block":  {func(s *store.TrustSigner) { s.PublicKey += s.PublicKey }, "second block"},
 		"trailing data": {func(s *store.TrustSigner) { s.PublicKey += "x" }, "after the PEM block"},

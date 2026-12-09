@@ -210,8 +210,8 @@ type AttestationSigner struct {
 	AnyRef bool
 
 	// PublicKey is the §4.7.11 public_key of a key-based signer, one PEM
-	// block of an ECDSA P-256 key. A signer that names it names no other
-	// member.
+	// block of an ECDSA P-256, ECDSA P-384, or ML-DSA-87 key. A signer that
+	// names it names no other member.
 	PublicKey string
 }
 

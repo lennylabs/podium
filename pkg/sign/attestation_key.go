@@ -7,6 +7,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
@@ -37,29 +38,97 @@ const (
 
 // ErrAttestationKeyInvalid wraps every refusal of a §4.7.11 public_key
 // value: a value that is not one PEM block of type PUBLIC KEY, and a key of
-// an algorithm or curve other than ECDSA P-256.
+// an algorithm, curve, or parameter set that a key-based signer does not
+// accept.
 var ErrAttestationKeyInvalid = errors.New("attestation public key invalid")
 
+// AttestationKeyAlgorithm is the algorithm of a §4.7.11 key-based signer's
+// key, which selects how its DSSE signature verifies.
+type AttestationKeyAlgorithm int
+
+// The algorithms a key-based signer accepts.
+//
+// Spec: §4.7.11 (Key-based signers)
+const (
+	// AttestationKeyP256 is ECDSA on the P-256 curve with SHA-256.
+	AttestationKeyP256 AttestationKeyAlgorithm = iota + 1
+	// AttestationKeyP384 is ECDSA on the P-384 curve with SHA-384.
+	AttestationKeyP384
+	// AttestationKeyMLDSA87 is pure ML-DSA-87 with the empty context.
+	AttestationKeyMLDSA87
+)
+
+// String names the algorithm as the documentation and the posture name it.
+func (a AttestationKeyAlgorithm) String() string {
+	switch a {
+	case AttestationKeyP256:
+		return "ECDSA P-256"
+	case AttestationKeyP384:
+		return "ECDSA P-384"
+	case AttestationKeyMLDSA87:
+		return "ML-DSA-87"
+	}
+	return "unknown"
+}
+
+// CNSAClass is the CNSA suite a key's algorithm meets.
+type CNSAClass int
+
+// The classes of CNSAClassOf. The cnsa2 profile admits a CNSA20 signer,
+// admits a CNSA10 signer under attestation:cnsa1, and admits a
+// CNSANone signer only under a bare attestation exception.
+const (
+	// CNSANone meets neither suite, such as ECDSA P-256.
+	CNSANone CNSAClass = iota
+	// CNSA10 meets CNSA 1.0 alone, which is ECDSA P-384.
+	CNSA10
+	// CNSA20 meets CNSA 2.0, which is ML-DSA-87.
+	CNSA20
+)
+
 // AttestationPublicKey is the public key of a §4.7.11 key-based signer: an
-// ECDSA P-256 key and its identifier.
+// ECDSA P-256, ECDSA P-384, or ML-DSA-87 key, with its identifier.
 type AttestationPublicKey struct {
-	key *ecdsa.PublicKey
+	pub crypto.PublicKey
+	alg AttestationKeyAlgorithm
 	id  string
 }
 
 // ID returns the identifier of the key: sha256: and the 64 lowercase
 // hexadecimal digits of the SHA-256 digest of its DER SubjectPublicKeyInfo
-// encoding, with the curve point in uncompressed form.
+// encoding, with an ECDSA curve point in uncompressed form.
 //
 // Spec: §4.7.11 (Key-based signers)
 func (k AttestationPublicKey) ID() string { return k.id }
 
+// Algorithm returns the algorithm of the key.
+func (k AttestationPublicKey) Algorithm() AttestationKeyAlgorithm { return k.alg }
+
+// CNSAClass reports the CNSA suite the key's algorithm meets.
+func (k AttestationPublicKey) CNSAClass() CNSAClass {
+	switch k.alg {
+	case AttestationKeyMLDSA87:
+		return CNSA20
+	case AttestationKeyP384:
+		return CNSA10
+	}
+	return CNSANone
+}
+
+// MLDSAPublicKey returns the ML-DSA-87 key, or nil for an ECDSA key. The
+// external signing flow derives the FIPS 204 external mu from it.
+func (k AttestationPublicKey) MLDSAPublicKey() *mldsa.PublicKey {
+	pk, _ := k.pub.(*mldsa.PublicKey)
+	return pk
+}
+
 // ParseAttestationPublicKey reads a §4.7.11 public_key value: one PEM block
 // of type PUBLIC KEY, with only white space around it, that holds the DER
-// SubjectPublicKeyInfo encoding of an ECDSA P-256 key. A second block, other
-// text before or after the block, a header line inside it, a block that does
-// not decode, and a key of another algorithm or curve are refused with an
-// error wrapping ErrAttestationKeyInvalid.
+// SubjectPublicKeyInfo encoding of an ECDSA P-256 key, an ECDSA P-384 key,
+// or an ML-DSA-87 key. A second block, other text before or after the
+// block, a header line inside it, a block that does not decode, and a key
+// of another algorithm, curve, or parameter set are refused with an error
+// wrapping ErrAttestationKeyInvalid.
 //
 // The block must hold the encoding x509.MarshalPKIXPublicKey writes for the
 // key, so the identifier, which digests that encoding, is the digest of the
@@ -67,6 +136,29 @@ func (k AttestationPublicKey) ID() string { return k.id }
 //
 // Spec: §4.7.11 (Key-based signers)
 func ParseAttestationPublicKey(text string) (AttestationPublicKey, error) {
+	der, err := attestationKeyBlock(text)
+	if err != nil {
+		return AttestationPublicKey{}, err
+	}
+	pub, err := x509.ParsePKIXPublicKey(der)
+	if err != nil {
+		return AttestationPublicKey{}, fmt.Errorf("%w: the PEM block holds no SubjectPublicKeyInfo that decodes: %v", ErrAttestationKeyInvalid, err)
+	}
+	alg, err := attestationKeyAlgorithm(pub)
+	if err != nil {
+		return AttestationPublicKey{}, err
+	}
+	canonical, err := x509.MarshalPKIXPublicKey(pub)
+	if err != nil || !bytes.Equal(canonical, der) {
+		return AttestationPublicKey{}, keyRefusal("the PEM block does not hold the DER encoding of the key with an uncompressed point")
+	}
+	sum := sha256.Sum256(der)
+	return AttestationPublicKey{pub: pub, alg: alg, id: "sha256:" + hex.EncodeToString(sum[:])}, nil
+}
+
+// attestationKeyBlock returns the DER bytes of the one PEM block of type
+// PUBLIC KEY that text holds.
+func attestationKeyBlock(text string) ([]byte, error) {
 	trimmed := strings.Trim(text, " \t\r\n")
 	// pem.Decode skips any text before the first block it can decode,
 	// including a malformed block or a lone BEGIN line, and would return a
@@ -74,39 +166,50 @@ func ParseAttestationPublicKey(text string) (AttestationPublicKey, error) {
 	// holds one BEGIN line and one END line, so the block decoded is the
 	// only text there is.
 	if !strings.HasPrefix(trimmed, "-----BEGIN ") {
-		return AttestationPublicKey{}, keyRefusal("the value does not open with a PEM block")
+		return nil, keyRefusal("the value does not open with a PEM block")
 	}
 	if strings.Count(trimmed, "-----BEGIN") != 1 || strings.Count(trimmed, "-----END") != 1 {
-		return AttestationPublicKey{}, keyRefusal("the value holds text or a second block beside the PEM block")
+		return nil, keyRefusal("the value holds text or a second block beside the PEM block")
 	}
 	block, rest := pem.Decode([]byte(trimmed))
 	switch {
 	case block == nil:
-		return AttestationPublicKey{}, keyRefusal("the PEM block does not decode")
+		return nil, keyRefusal("the PEM block does not decode")
 	case block.Type != "PUBLIC KEY":
-		return AttestationPublicKey{}, keyRefusal(fmt.Sprintf("the PEM block has the type %q, not PUBLIC KEY", block.Type))
+		return nil, keyRefusal(fmt.Sprintf("the PEM block has the type %q, not PUBLIC KEY", block.Type))
 	case len(block.Headers) > 0:
-		return AttestationPublicKey{}, keyRefusal("the PEM block holds a header line")
+		return nil, keyRefusal("the PEM block holds a header line")
 	case len(bytes.Trim(rest, " \t\r\n")) > 0:
-		return AttestationPublicKey{}, keyRefusal("the value holds text or a second block after the PEM block")
+		return nil, keyRefusal("the value holds text or a second block after the PEM block")
 	}
-	pub, err := x509.ParsePKIXPublicKey(block.Bytes)
-	if err != nil {
-		return AttestationPublicKey{}, fmt.Errorf("%w: the PEM block holds no SubjectPublicKeyInfo that decodes: %v", ErrAttestationKeyInvalid, err)
+	return block.Bytes, nil
+}
+
+// acceptedKeys names the accepted algorithms in a refusal.
+const acceptedKeys = "a key-based signer takes an ECDSA P-256, ECDSA P-384, or ML-DSA-87 key"
+
+// attestationKeyAlgorithm returns the algorithm of a parsed key, and
+// refuses a key of an algorithm, curve, or parameter set that a key-based
+// signer does not accept.
+//
+// Spec: §4.7.11 (Key-based signers)
+func attestationKeyAlgorithm(pub any) (AttestationKeyAlgorithm, error) {
+	switch k := pub.(type) {
+	case *ecdsa.PublicKey:
+		switch k.Curve {
+		case elliptic.P256():
+			return AttestationKeyP256, nil
+		case elliptic.P384():
+			return AttestationKeyP384, nil
+		}
+		return 0, keyRefusal(fmt.Sprintf("the key is on the %s curve; %s", k.Params().Name, acceptedKeys))
+	case *mldsa.PublicKey:
+		if k.Parameters() == mldsa.MLDSA87() {
+			return AttestationKeyMLDSA87, nil
+		}
+		return 0, keyRefusal(fmt.Sprintf("the key is an %s key; %s", k.Parameters(), acceptedKeys))
 	}
-	ec, ok := pub.(*ecdsa.PublicKey)
-	if !ok {
-		return AttestationPublicKey{}, keyRefusal(fmt.Sprintf("the key is a %s key; a key-based signer takes an ECDSA P-256 key", keyAlgorithm(pub)))
-	}
-	if ec.Curve != elliptic.P256() {
-		return AttestationPublicKey{}, keyRefusal(fmt.Sprintf("the key is on the %s curve; a key-based signer takes an ECDSA P-256 key", ec.Params().Name))
-	}
-	der, err := x509.MarshalPKIXPublicKey(ec)
-	if err != nil || !bytes.Equal(der, block.Bytes) {
-		return AttestationPublicKey{}, keyRefusal("the PEM block does not hold the DER encoding of the key with an uncompressed point")
-	}
-	sum := sha256.Sum256(der)
-	return AttestationPublicKey{key: ec, id: "sha256:" + hex.EncodeToString(sum[:])}, nil
+	return 0, keyRefusal(fmt.Sprintf("the key is a %s key; %s", keyAlgorithm(pub), acceptedKeys))
 }
 
 // keyAlgorithm names the algorithm of a parsed public key for a refusal.
@@ -223,7 +326,7 @@ func refuseSignedTimeSubjects(st AttestationStatement) error {
 //
 // Spec: §4.7.11 (Key-based signers)
 func VerifyKeySignedAttestation(raw []byte, key AttestationPublicKey) (*VerifiedAttestation, error) {
-	if key.key == nil {
+	if key.pub == nil {
 		return nil, fmt.Errorf("%w: no key", ErrAttestationKeyInvalid)
 	}
 	_, pb, err := parseAttestationBundle(raw)
@@ -284,11 +387,32 @@ func keyVerificationBundle(pb *protobundle.Bundle) (*bundle.Bundle, error) {
 	return b, nil
 }
 
+// verifier returns the signature verifier of the key's algorithm: ECDSA
+// over the SHA-256 digest of the pre-authentication encoding under a P-256
+// key and over its SHA-384 digest under a P-384 key, and pure ML-DSA-87
+// with the empty context. A bundle names no algorithm, so the key alone
+// selects it, and a signature of another algorithm or digest verifies under
+// no key.
+//
+// Spec: §4.7.11 (Key-based signers)
+func (k AttestationPublicKey) verifier() (signature.Verifier, error) {
+	switch k.alg {
+	case AttestationKeyP256:
+		return signature.LoadECDSAVerifier(k.pub.(*ecdsa.PublicKey), crypto.SHA256)
+	case AttestationKeyP384:
+		return signature.LoadECDSAVerifier(k.pub.(*ecdsa.PublicKey), crypto.SHA384)
+	case AttestationKeyMLDSA87:
+		return signature.LoadMLDSAVerifier(k.pub.(*mldsa.PublicKey))
+	}
+	// ParseAttestationPublicKey sets one of the algorithms above.
+	return nil, fmt.Errorf("%w: no algorithm", ErrAttestationKeyInvalid)
+}
+
 // verifyUnderKey verifies the DSSE signature of b under key, first alone and
 // then through sigstore-go's full verifier with no time required, which a
 // key-signed bundle has none of.
 func verifyUnderKey(b *bundle.Bundle, key AttestationPublicKey) error {
-	verifier, err := signature.LoadECDSAVerifier(key.key, crypto.SHA256)
+	verifier, err := key.verifier()
 	if err != nil {
 		return fmt.Errorf("attestation: load the verifier of key %s: %w", key.id, err)
 	}

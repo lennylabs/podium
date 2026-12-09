@@ -3,6 +3,9 @@ package sigstoreharness
 import (
 	"crypto"
 	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/mldsa"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/hex"
@@ -18,10 +21,22 @@ const SignedAtPrefix = ".podium/signed-at/"
 
 // WithSigningKey signs the envelope with key and writes a public key hint
 // in place of the leaf certificate, which is the §4.7.11 key-signed bundle
-// that `cosign attest-blob --key` writes. The other options still apply,
-// so a test can add a timestamp or a log entry to a key-signed bundle.
-func WithSigningKey(key *ecdsa.PrivateKey) BundleOpt {
+// that `cosign attest-blob --key` writes. key is an ECDSA P-256 or P-384
+// key, or an ML-DSA private key. The other options still apply, so a test
+// can add a timestamp or a log entry to a key-signed bundle.
+func WithSigningKey(key crypto.Signer) BundleOpt {
 	return func(c *bundleConfig) { c.signingKey, c.noCert = key, true }
+}
+
+// WithSigningHash makes an ECDSA signing key sign the digest of hash in
+// place of the digest its curve takes, such as a P-384 signature over a
+// SHA-256 digest, which §4.7.11 refuses.
+func WithSigningHash(hash crypto.Hash) BundleOpt { return func(c *bundleConfig) { c.signHash = hash } }
+
+// WithSigningContext makes an ML-DSA signing key sign under context, which
+// §4.7.11 refuses for any context but the empty one.
+func WithSigningContext(context string) BundleOpt {
+	return func(c *bundleConfig) { c.signContext = context }
 }
 
 // WithKeyID sets the keyid member of the envelope's signature, which lies
@@ -32,11 +47,30 @@ func WithKeyID(id string) BundleOpt { return func(c *bundleConfig) { c.keyID = i
 // which lies outside the signed bytes.
 func WithKeyHint(hint string) BundleOpt { return func(c *bundleConfig) { c.hint = hint } }
 
-// NewSigningKey returns a fresh ECDSA P-256 key, the algorithm a §4.7.11
+// NewSigningKey returns a fresh ECDSA P-256 key, an algorithm a §4.7.11
 // key-based signer takes.
 func NewSigningKey(tb testing.TB) *ecdsa.PrivateKey {
 	tb.Helper()
 	key, err := newECKey()
+	must(tb, err)
+	return key
+}
+
+// NewP384SigningKey returns a fresh ECDSA P-384 key, which a §4.7.11
+// key-based signer takes with SHA-384.
+func NewP384SigningKey(tb testing.TB) *ecdsa.PrivateKey {
+	tb.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	must(tb, err)
+	return key
+}
+
+// NewMLDSASigningKey returns a fresh ML-DSA key of params. A §4.7.11
+// key-based signer takes ML-DSA-87 alone, so a test passes another
+// parameter set to pin its refusal.
+func NewMLDSASigningKey(tb testing.TB, params mldsa.Parameters) *mldsa.PrivateKey {
+	tb.Helper()
+	key, err := mldsa.GenerateKey(params)
 	must(tb, err)
 	return key
 }
