@@ -80,12 +80,16 @@ type recordedDelivery struct {
 	Body     map[string]any
 	Raw      []byte
 	SigValid bool
+	// Sig384Valid reports whether X-Podium-Signature-384 verifies against
+	// the sink's secret.
+	Sig384Valid bool
 }
 
 // notificationSink is an in-test receiver that records every delivery. It backs
 // both the §7.3.2 outbound webhook receiver and the §9.1 webhook
-// NotificationProvider: both POST a JSON body, optionally with an
-// X-Podium-Signature HMAC header, so one recorder captures either.
+// NotificationProvider: both POST a JSON body, optionally with the
+// X-Podium-Signature and X-Podium-Signature-384 HMAC headers, so one recorder
+// captures either.
 //
 // FailEvery, when true, makes the sink reject every delivery with HTTP 503 so
 // the worker records a delivery failure (the auto-disable path). FailFirst, when
@@ -152,12 +156,13 @@ func newNotificationSink(t testing.TB, opts ...sinkOption) *notificationSink {
 		}
 		var body map[string]any
 		_ = json.Unmarshal(raw, &body)
-		sigValid := false
+		sigValid, sig384Valid := false, false
 		if s.secret != "" {
 			sigValid = webhook.VerifyBody(raw, r.Header.Get("X-Podium-Signature"), s.secret) == nil
+			sig384Valid = webhook.VerifyBody384(raw, r.Header.Get("X-Podium-Signature-384"), s.secret) == nil
 		}
 		s.mu.Lock()
-		s.deliveries = append(s.deliveries, recordedDelivery{Body: body, Raw: raw, SigValid: sigValid})
+		s.deliveries = append(s.deliveries, recordedDelivery{Body: body, Raw: raw, SigValid: sigValid, Sig384Valid: sig384Valid})
 		s.mu.Unlock()
 
 		if s.failEvery.Load() {
