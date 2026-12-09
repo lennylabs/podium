@@ -15,6 +15,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"math/big"
 	"strconv"
 	"strings"
 	"time"
@@ -24,6 +25,8 @@ import (
 	"github.com/sigstore/sigstore-go/pkg/root"
 	"github.com/sigstore/sigstore-go/pkg/verify"
 	"github.com/sigstore/sigstore/pkg/signature"
+	"golang.org/x/crypto/cryptobyte"
+	cbasn1 "golang.org/x/crypto/cryptobyte/asn1"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -351,6 +354,9 @@ func VerifyKeySignedAttestation(raw []byte, key AttestationPublicKey) (*Verified
 	if len(vm.GetTlogEntries()) > 0 {
 		return nil, refuse(ReasonLogEntry, "the key-signed bundle carries a log entry", nil)
 	}
+	if err := checkSignatureEncoding(pb, key); err != nil {
+		return nil, err
+	}
 	b, err := keyVerificationBundle(pb)
 	if err != nil {
 		return nil, err
@@ -363,6 +369,41 @@ func VerifyKeySignedAttestation(raw []byte, key AttestationPublicKey) (*Verified
 		out.AttestedTime = signedAt
 	}
 	return out, nil
+}
+
+// checkSignatureEncoding refuses an ECDSA signature of the envelope that is
+// not the strict DER encoding of an ECDSA signature value. sigstore-go's
+// ECDSA verifier also accepts the raw r||s (IEEE P1363) form, which the
+// Python and TypeScript consumers refuse, so without this check one bundle
+// would verify under Go alone.
+//
+// Spec: §4.7.11 (Key-based signers: Signature)
+func checkSignatureEncoding(pb *protobundle.Bundle, key AttestationPublicKey) error {
+	if key.alg != AttestationKeyP256 && key.alg != AttestationKeyP384 {
+		return nil
+	}
+	for _, s := range pb.GetDsseEnvelope().GetSignatures() {
+		if !isStrictDERECDSASignature(s.GetSig()) {
+			return refuse(ReasonSignature, "the ECDSA signature is not DER encoded", nil)
+		}
+	}
+	return nil
+}
+
+// isStrictDERECDSASignature reports whether sig is exactly one DER
+// SEQUENCE of two positive INTEGERs with nothing after it. cryptobyte
+// refuses a non-minimal length and a non-minimal integer encoding.
+func isStrictDERECDSASignature(sig []byte) bool {
+	var seq cryptobyte.String
+	input := cryptobyte.String(sig)
+	if !input.ReadASN1(&seq, cbasn1.SEQUENCE) || !input.Empty() {
+		return false
+	}
+	r, s := new(big.Int), new(big.Int)
+	if !seq.ReadASN1Integer(r) || !seq.ReadASN1Integer(s) || !seq.Empty() {
+		return false
+	}
+	return r.Sign() > 0 && s.Sign() > 0
 }
 
 // keyVerificationBundle returns the bundle sigstore-go verifies for a

@@ -8,8 +8,11 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
+	"encoding/asn1"
 	"encoding/hex"
 	"encoding/pem"
+	"fmt"
+	"math/big"
 	"strconv"
 	"testing"
 	"time"
@@ -32,6 +35,25 @@ func WithSigningKey(key crypto.Signer) BundleOpt {
 // place of the digest its curve takes, such as a P-384 signature over a
 // SHA-256 digest, which §4.7.11 refuses.
 func WithSigningHash(hash crypto.Hash) BundleOpt { return func(c *bundleConfig) { c.signHash = hash } }
+
+// WithRawECDSASignature writes an ECDSA signature as the fixed-width
+// concatenation r||s (IEEE P1363) in place of its DER encoding, which
+// §4.7.11 refuses.
+func WithRawECDSASignature() BundleOpt { return func(c *bundleConfig) { c.rawSig = true } }
+
+// rawECDSASignature converts the DER ECDSA signature der under a key of
+// curve into r||s, each padded to the curve's byte length.
+func rawECDSASignature(der []byte, curve elliptic.Curve) ([]byte, error) {
+	var v struct{ R, S *big.Int }
+	if _, err := asn1.Unmarshal(der, &v); err != nil {
+		return nil, fmt.Errorf("decode the DER signature: %w", err)
+	}
+	n := (curve.Params().BitSize + 7) / 8
+	out := make([]byte, 2*n)
+	v.R.FillBytes(out[:n])
+	v.S.FillBytes(out[n:])
+	return out, nil
+}
 
 // WithSigningContext makes an ML-DSA signing key sign under context, which
 // §4.7.11 refuses for any context but the empty one.

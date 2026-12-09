@@ -59,8 +59,9 @@ func TestKeySignedAlgorithms_Accepted(t *testing.T) {
 
 // TestKeySignedAlgorithms_Refusals refuses a P-384 signature over a SHA-256
 // digest, a P-256 signature over a SHA-384 digest, an ML-DSA-87 signature
-// under a non-empty context, and a signature of one algorithm checked under
-// a key of another, each with the reason signature.
+// under a non-empty context, a signature of one algorithm checked under a
+// key of another, and an ECDSA signature written as raw r||s in place of
+// DER, each with the reason signature.
 //
 // Spec: §4.7.11 (Key-based signers)
 func TestKeySignedAlgorithms_Refusals(t *testing.T) {
@@ -80,6 +81,8 @@ func TestKeySignedAlgorithms_Refusals(t *testing.T) {
 		{"ML-DSA-87 signature under a P-384 key", ml, nil, p384.Public()},
 		{"P-384 signature under an ML-DSA-87 key", p384, nil, ml.Public()},
 		{"P-256 signature under a P-384 key", p256, nil, p384.Public()},
+		{"P-256 signature as raw r||s", p256, []sh.BundleOpt{sh.WithRawECDSASignature()}, p256.Public()},
+		{"P-384 signature as raw r||s", p384, []sh.BundleOpt{sh.WithRawECDSASignature()}, p384.Public()},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()

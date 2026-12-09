@@ -128,6 +128,8 @@ type bundleConfig struct {
 	// signContext the context of an ML-DSA signing key (keysigned.go).
 	signHash    crypto.Hash
 	signContext string
+	// rawSig writes an ECDSA signature as r||s (keysigned.go).
+	rawSig bool
 	// mediaTypeKey, when set, is the member name the media type is
 	// written under in place of mediaType.
 	mediaTypeKey string
@@ -253,6 +255,11 @@ func (h *Harness) buildBundle(payload []byte, cfg bundleConfig) ([]byte, error) 
 	sig, err := signPAE(key, cfg.payloadType, payload, cfg.signHash, cfg.signContext)
 	if err != nil {
 		return nil, err
+	}
+	if ec, ok := key.(*ecdsa.PrivateKey); ok && cfg.rawSig {
+		if sig, err = rawECDSASignature(sig, ec.Curve); err != nil {
+			return nil, err
+		}
 	}
 	if cfg.flipSig {
 		sig[len(sig)-1] ^= 0x01

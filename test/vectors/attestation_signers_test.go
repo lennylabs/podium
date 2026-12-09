@@ -25,7 +25,8 @@ const signerCorpusDescription = "Cross-language vectors for the §4.7.11 key-bas
 	"UPDATE_ATTESTATION_VECTORS=1 go test ./test/vectors/ -run TestAttestationSignerVectors. " +
 	"A key case verifies bundle, a key-signed bundle, under the key-based signer whose " +
 	"public_key is signer.public_key: ECDSA P-256 over SHA-256, ECDSA P-384 over SHA-384, or " +
-	"ML-DSA-87 under the empty context, with the algorithm taken from the key. A key case whose " +
+	"ML-DSA-87 under the empty context, with the algorithm taken from the key; an ECDSA signature " +
+	"is DER encoded, and a raw r||s signature is refused. A key case whose " +
 	"algorithm is ML-DSA-87 names it in algorithm, so a runtime without ML-DSA-87 can skip it. " +
 	"A timestamp case verifies bundle under the instance it names, whose timestamp member is " +
 	"the instance's timestamp option, and then compares the certificate with signer. accepted " +
@@ -99,6 +100,7 @@ func generateSignerFile(t *testing.T) signerCorpusFile {
 		keyCase("ML-DSA-87 key under the artifact context", ml, ml.Public(), false, sh.WithSigningContext("podium/artifact/v1")),
 		keyCase("ML-DSA-87 signature under a P-384 signer", ml, p384.Public(), false),
 		keyCase("P-384 signature under an ML-DSA-87 signer", p384, ml.Public(), false),
+		keyCase("P-384 signature as raw r||s", p384, p384.Public(), false, sh.WithRawECDSASignature()),
 		{Name: "signed entry timestamp alone under timestamp optional", Category: "timestamp", Instance: "tlog-optional",
 			Bundle: setOnly, Signer: emailVecSigner(), Accepted: true, AttestedTime: clock},
 		{Name: "signed entry timestamp alone under timestamp required", Category: "timestamp", Instance: "tlog-required",
