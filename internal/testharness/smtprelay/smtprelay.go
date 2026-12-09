@@ -46,6 +46,9 @@ type Options struct {
 	// Reject names command verbs, such as "RCPT", that the relay answers
 	// with 550.
 	Reject []string
+	// RejectMessage makes the relay answer the end of a message's data
+	// with 554 and keep no message.
+	RejectMessage bool
 }
 
 // Relay is a running loopback SMTP relay.
@@ -211,6 +214,10 @@ func (r *Relay) session(conn net.Conn) {
 			b, err := io.ReadAll(tp.DotReader())
 			if err != nil {
 				return
+			}
+			if r.opts.RejectMessage {
+				_ = tp.PrintfLine("554 message rejected")
+				continue
 			}
 			r.mu.Lock()
 			r.messages = append(r.messages, Message{From: from, To: to, Data: string(b), TLS: upgraded})

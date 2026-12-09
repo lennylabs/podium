@@ -220,6 +220,7 @@ func TestSMTP_RelayRefusalsFailTheDelivery(t *testing.T) {
 		"RCPT rejected":     {smtprelay.Options{Reject: []string{"RCPT"}}, "", "RCPT"},
 		"DATA rejected":     {smtprelay.Options{Reject: []string{"DATA"}}, "", "DATA"},
 		"EHLO and HELO 550": {smtprelay.Options{Reject: []string{"EHLO", "HELO"}}, "", "EHLO"},
+		"message rejected":  {smtprelay.Options{RejectMessage: true}, "", "end message"},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
