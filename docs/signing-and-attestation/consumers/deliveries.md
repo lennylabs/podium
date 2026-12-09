@@ -67,9 +67,9 @@ or returned to the agent.
    body and manifest document fetched from a URL is checked against the SHA-256
    content hash its link carries and, in a version 3 or version 4 record, against
    the SHA-384 content digest the link also carries. A body that does not match
-   either value fails the load with the same code. A version 3 or version 4
-   record is hashed with SHA-384 and a version 2 record with SHA-256, so a `delivery_hash` whose
-   algorithm does not match the record version fails with the same code too.
+   either value fails the load with the same code. Every record is
+   hashed with SHA-384, so a `delivery_hash` that is a `sha256:` value fails
+   with the same code too.
    This check runs under every signature policy and for every artifact type.
 3. The signature check applies the MCP server's
    [signature policy](#signature-policy) to `delivery_signature`. Under
@@ -183,9 +183,9 @@ a valid signature.
   served version.
 - The MCP server keeps a mark per account, artifact ID, and layer: the highest
   `artifact_revision` of a `latest` load it accepted for that account from that
-  layer's copy. The layer of a load is the layer its version 3 delivery record
-  frames. A version 2 record, which a registry before 0.8.0 serves, frames no
-  layer, so its mark is kept under a reserved key that no layer ID produces. The
+  layer's copy. The layer of a load is the layer its delivery record frames.
+  A mark that an earlier release kept for a version 2 record under a reserved
+  key is neither read nor counted toward the limit below. The
   account is named by the registry, the `PODIUM_TENANT_ID` value, and the
   credential the registry call sent. For a JWT, the credential part is the
   token's claims without the following claims, which describe one token, one sign-in, or one
@@ -206,12 +206,10 @@ a valid signature.
   load or appears in its error.
 - A later `latest` load whose `artifact_revision` is lower than the reference
   fails with `materialize.stale_resolution`. An equal value is accepted.
-- A version 3 load is compared with the reference of its own layer, so a move to
+- A load is compared with the reference of its own layer, so a move to
   an older copy in a lower layer, such as after the caller removes a personal
-  copy of the artifact, is accepted. A version 2 load names no layer, so it is
-  compared with the greatest reference of every layer, the reserved key
-  included.
-- When the serving layer of an accepted version 3 `latest` load that names no
+  copy of the artifact, is accepted.
+- When the serving layer of an accepted `latest` load that names no
   layer differs from the layer of the previous such load for the same artifact
   and account, the MCP server
   writes a line such as
@@ -250,8 +248,8 @@ hash while their delivery records differ. The MCP server keeps each copy apart:
   fallback serve a present entry whatever its age, because they cannot refresh
   it.
 - Each copy keeps its delivery record in its own delivery directory of the
-  content-cache entry, keyed by its layer and its ID. A version 2 record is kept
-  under the reserved key. The MCP server writes each record into a temporary
+  content-cache entry, keyed by its layer and its ID. A delivery directory that an
+  earlier release wrote for a version 2 record is a cache miss. The MCP server writes each record into a temporary
   directory and publishes it with one rename, so MCP servers that share a cache
   directory never leave or read a record that mixes two writes. A record that
   lacks any of its files, such as one being removed, is a cache miss. When the
@@ -281,12 +279,7 @@ hash while their delivery records differ. The MCP server keeps each copy apart:
 - A `latest` load that names no layer is not bound to a layer, so a party
   between the MCP server and the registry can answer it with an older, validly
   signed version 3 record of another layer's copy that has no mark under the
-  account. A load that names a layer is bound to it. Behind an intermediary that
-  removes the record-version request header, every answer is version 2, so the
-  account keeps one mark per artifact and an intended move to an older copy in
-  a lower layer is refused until `podium cache reset-revisions`. The
-  [layer verification setting](../../reference/configuration#layer-verification-setting)
-  refuses such answers instead.
+  account. A load that names a layer is bound to it.
 - The MCP server keeps at most 64 marks per registry and artifact ID across
   every account and layer. Recording a mark for a new account or layer beyond
   that deletes the least recently used mark of
@@ -369,9 +362,9 @@ lists the codes.
 
 The registry then builds the delivery record, computes `delivery_hash` over it,
 and, with signing on, signs that hash per response with its registry-managed key
-as `delivery_signature`: an Ed25519 signature on a version 2 or version 3
+as `delivery_signature`: an Ed25519 signature on a version 3
 record, and an ML-DSA-87 signature on a version 4 record. The consumer checks
-that record. For a version 3 or version 4 record, the registry computes the SHA-384 content digest of the artifact and of
+that record. The registry computes the SHA-384 content digest of the artifact and of
 each bundled resource from the bytes the first check read, so composing the
 record reads nothing more from object storage, and it stores neither digest.
 
@@ -389,7 +382,7 @@ record reads nothing more from object storage, and it stores neither digest.
 - **`PODIUM_SIGNATURE_VERIFY_KEY`.** The verification key set: one base64
   public key, Ed25519 or ML-DSA-87, or a comma-separated list of them. A
   delivery signature of a version 4 record is accepted when an ML-DSA-87 key of
-  the set verifies it, and one of a version 2 or version 3 record when an
+  the set verifies it, and one of a version 3 record when an
   Ed25519 key of the set verifies it. A set with no Ed25519 key therefore
   refuses every version 3 record with `materialize.signature_invalid`, which
   [Rotate the key to ML-DSA-87](../registry/delivery-keys#rotate-the-key-to-ml-dsa-87)

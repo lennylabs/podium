@@ -350,34 +350,6 @@ These settings are environment variables only. [Delivery signing keys](../signin
 | `PODIUM_SIGN` | string | `registry-key` | Ingest signing mode: `registry-key` or `none`. Any other value refuses startup with `config.invalid_sign_mode`. Flag `--sign`. |
 | `PODIUM_SIGN_KEY_PATH` | string | `~/.podium/standalone/registry-signing.key` | Registry signing key file. Its `private:` line holds a 64-byte Ed25519 private key or a 32-byte ML-DSA-87 seed, and its `public:` and `verify:` lines hold 32-byte Ed25519 or 2592-byte ML-DSA-87 public keys. The registry generates it, with an ML-DSA-87 key, on first run. A registry whose signing key is Ed25519 logs a startup warning that names the rotation to ML-DSA-87, and one whose signing key is ML-DSA-87 serves delivery record version 4; see [Delivery signing keys](../signing-and-attestation/registry/delivery-keys#key-algorithms). A registry on Postgres, or on a SQLite file outside `~/.podium/standalone/`, refuses to start with signing on and this variable unset. Client processes read the same file, as the [CLI reference](cli#signing-and-verification) lists. |
 
-## Layer verification setting
-
-The layer verification setting is configuration of a consumer: the MCP server, server-source `podium sync`, `podium verify <artifact>`, a marketplace render, and the language SDKs. The registry does not read it. An artifact ID can exist in several layers, and a version 3 delivery record frames the layer whose copy the registry served. Every consumer asks for version 3. A registry before 0.8.0 ignores the request and serves version 2, which frames no layer, and a party on the network path that removes the request header has the same effect. A version 2 record carries the SHA-256 delivery hash alone and no SHA-384 digest, and under `false` the MCP server, `podium verify`, and the SDKs accept it on a load that names no layer.
-
-| Value | Effect |
-|:--|:--|
-| `false` (default) | A request that names a layer explicitly refuses a version 2 record. Every other request accepts it, including a `podium sync` load of a sync-manifest entry, whose layer comes from the registry; `podium sync` applies its layer member check and record version floor to such a record (see the [CLI reference](cli#record-version-floor)). |
-| `true` | Every request refuses a version 2 record with `materialize.request_mismatch`, the constraint `delivery_record`, `served: 2`, and `required: 3`. |
-
-Turn the setting on once every registry a consumer reaches runs 0.8.0 or later, so a removed header cannot hide which layer's copy was served.
-
-Each consumer resolves the setting in one order. The first source that sets it decides.
-
-| Consumer | Order |
-|:--|:--|
-| `podium-mcp` | The `--require-layer-verification` flag, the `require-layer-verification` key of the config file, `PODIUM_REQUIRE_LAYER_VERIFICATION`, `defaults.require_layer_verification` in `sync.yaml`, then `false`. |
-| `podium sync`, `podium verify`, a marketplace render | `PODIUM_REQUIRE_LAYER_VERIFICATION`, `defaults.require_layer_verification` in `sync.yaml`, then `false`. |
-| Python SDK | The `require_layer_verification` constructor argument, `PODIUM_REQUIRE_LAYER_VERIFICATION`, `defaults.require_layer_verification`, then `False`. |
-| TypeScript SDK | The `requireLayerVerification` constructor option, `PODIUM_REQUIRE_LAYER_VERIFICATION`, `defaults.require_layer_verification`, then `false`. |
-
-`defaults.require_layer_verification` resolves across the `sync.yaml` scopes as `defaults.verify_signatures` does: the workspace's `.podium/sync.local.yaml`, its `.podium/sync.yaml`, and then `~/.podium/sync.yaml`. The key takes an untagged YAML boolean or the string `"true"` or `"false"`. A value with an explicit YAML tag is accepted only as `!!bool true` or `!!bool false`, in the spellings `true`, `True`, `TRUE`, `false`, `False`, and `FALSE`; any other tagged value, such as `!!str true` or `!!bool yes`, fails resolution. The `podium-mcp` flag written alone, `--require-layer-verification`, sets `true`.
-
-The values are `true` and `false`. A variable or key set to the empty string, and a key set to null, count as unset. Any other value fails resolution wherever it comes from, and the message names the value and its source:
-
-- `podium-mcp` refuses to start.
-- `podium sync` and `podium verify` exit 2 before any request to the registry.
-- An SDK client fails its resolution, at construction in Python and before the first registry request in TypeScript.
-
 ## Author attestation
 
 These settings name the Sigstore instances and the trusted roots that author attestations are verified against. The registry reads them at its start and reports the digest and root time of each root in its log. Every ingest cycle of a layer whose trust mode resolves to `warn` or `require` verifies the layer's bundles under them ([Ingest verification](../signing-and-attestation/registry/ingest)).
@@ -487,11 +459,11 @@ The registry records each change event in its metadata store, and every replica 
 
 ## Client versions
 
-These settings raise the minimum version of Podium's own clients that the registry serves. A request from an older release of the `podium` CLI (client name `cli`), the MCP server (`mcp`), or an SDK (`sdk`) is refused with `400 registry.client_version_unsupported` and the upgrade message, as [Client version floor](http-api#client-version-floor) describes. Each registry release also carries a built-in minimum for each client name, which the [upgrade notes](../deployment/operations/upgrade-notes) of the release state. An operator minimum can raise the built-in minimum and cannot lower it, and the registry applies the higher of the two. In 0.8.0 the built-in minimum of `mcp` is 0.8.0 and the built-in minimums of `cli` and `sdk` are absent, so with both settings unset the registry refuses the MCP server releases before 0.8.0 and no other client.
+These settings raise the minimum version of Podium's own clients that the registry serves. A request from an older release of the `podium` CLI (client name `cli`), the MCP server (`mcp`), or an SDK (`sdk`) is refused with `400 registry.client_version_unsupported` and the upgrade message, as [Client version floor](http-api#client-version-floor) describes. Each registry release also carries a built-in minimum for each client name, which the [upgrade notes](../deployment/operations/upgrade-notes) of the release state. An operator minimum can raise the built-in minimum and cannot lower it, and the registry applies the higher of the two. The built-in minimum of `cli`, `mcp`, and `sdk` is 0.8.0, because the registry serves no delivery record version 2, which a client before 0.8.0 reads and the later versions replace without an upgrade notice. With both settings unset, the registry therefore refuses every release of these clients before 0.8.0. A client that reports a version whose major, minor, and patch numbers are all zero, such as the `0.0.0-dev` of a TypeScript SDK run from a source tree, is admitted under every minimum.
 
 | Variable | `registry.yaml` key | Default | Description |
 |:--|:--|:--|:--|
-| `PODIUM_CLIENT_MIN_VERSIONS` | `client_min_versions` | none | The operator minimum of each client name. The variable is a comma-separated list of `<client>=<version>` entries, such as `cli=0.8.0,mcp=0.8.0`. The key is a mapping, such as `client_min_versions: {cli: 0.8.0, mcp: 0.8.0}`. Each version is a Semantic Versioning 2.0.0 version with no leading `v`, so `0.8.0-rc.1` is a valid minimum and is lower than `0.8.0`. A client name that the setting does not list keeps its built-in minimum. When the variable holds a value it replaces the whole key, and the two are not merged. |
+| `PODIUM_CLIENT_MIN_VERSIONS` | `client_min_versions` | none | The operator minimum of each client name. The variable is a comma-separated list of `<client>=<version>` entries, such as `cli=0.9.0,mcp=0.9.0`. The key is a mapping, such as `client_min_versions: {cli: 0.9.0, mcp: 0.9.0}`. Each version is a Semantic Versioning 2.0.0 version with no leading `v`, so `0.9.0-rc.1` is a valid minimum and is lower than `0.9.0`. A client name that the setting does not list keeps its built-in minimum. When the variable holds a value it replaces the whole key, and the two are not merged. |
 | `PODIUM_CLIENT_UPGRADE_MESSAGE` | `client_upgrade_message` | the default sentence | The message of every refusal, whichever minimum caused it. The registry replaces `{version}` with the version the client reported and `{minimum}` with the minimum. It is at most 512 code points and holds no control character, so it is one line. Unset, the message is `Podium client version {version} is no longer supported by this registry; update to version {minimum} or later.` |
 
 The registry refuses to start with `config.invalid`, naming the variable or the key, for an entry without `=` or with an empty side, a client name other than `cli`, `mcp`, and `sdk`, a client name listed twice, a version that is not a Semantic Versioning 2.0.0 version, a key value that is not a string, an operator minimum lower than the built-in minimum of its client name, and a message that breaks its rules. The refusal for an operator minimum below the built-in one names both versions. Neither variable is a security setting, so a value of white space alone counts as unset.
@@ -501,8 +473,8 @@ The registry refuses to start with `config.invalid`, naming the variable or the 
 ```yaml
 registry:
   client_min_versions:
-    cli: 0.8.0
-    mcp: 0.8.0
+    cli: 0.9.0
+    mcp: 0.9.0
   client_upgrade_message: "Your current version ({version}) is no longer supported. Please update podium. More info: https://wiki.acme.com/podium"
 ```
 

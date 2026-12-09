@@ -15,7 +15,7 @@ This page describes the delivery check that the Python and TypeScript SDKs run o
 Both SDKs run the same delivery check that `podium-mcp` and server-source `podium sync` run. For every `load_artifact` response and every `ok` batch item, the SDK performs these steps:
 
 1. It reads `delivery_record` before any other member. The SDKs implement delivery record versions 2, 3, and 4, and every load names version 4. A record whose `delivery_record` names a version above 4, which a registry of a later release serves, raises `RecordVersionUnsupported`, a subclass of `RegistryError` with the code `materialize.record_version_unsupported`. Its message tells the user to update the client, and its `details` carry `served` and `implemented`. A batch item that carries such a record is returned with `status: "error"` and the same error.
-2. It recomputes `delivery_hash` from the bytes it received, under every signature policy including `never`, with SHA-256 for a version 2 record and SHA-384 for a version 3 or version 4 record. It refuses a response whose recomputed hash differs, or that carries no `delivery_hash`, with `materialize.content_hash_mismatch`. Each body is checked against the SHA-256 `content_hash` of its link or reference and, in a version 3 or version 4 record, against the SHA-384 `content_digest`, and a body that does not match either value is refused with the same code. The SDK checks a `manifest_body_url` document during `load_artifact` (`loadArtifact` in TypeScript), before the delivery-hash comparison, and checks each inline batch body when it decodes the response. It checks each large-resource body and each presigned batch reference in `materialize`, after it fetches every such body and before it writes the first file of the artifact.
+2. It recomputes `delivery_hash` from the bytes it received, under every signature policy including `never`, with SHA-384. It refuses a response whose recomputed hash differs, or that carries no `delivery_hash`, with `materialize.content_hash_mismatch`. Each body is checked against the SHA-256 `content_hash` of its link or reference and against the SHA-384 `content_digest`, and a body that does not match either value is refused with the same code. The SDK checks a `manifest_body_url` document during `load_artifact` (`loadArtifact` in TypeScript), before the delivery-hash comparison, and checks each inline batch body when it decodes the response. It checks each large-resource body and each presigned batch reference in `materialize`, after it fetches every such body and before it writes the first file of the artifact.
 3. It applies its signature policy to `delivery_signature` with the registry-managed verifier. A version 4 record carries an ML-DSA-87 signature, which the SDK verifies only under the ML-DSA-87 keys of its key set, and a version 2 or version 3 record carries an Ed25519 signature, which it verifies only under the Ed25519 keys. A signature that no key of the record's algorithm verifies is refused with `materialize.signature_invalid`, so a key set that holds no Ed25519 key refuses every version 3 record.
 
 A response loaded from the [workspace overlay](../../deployment/content/layers#workspace-local-overlay) comes from the local filesystem, and the SDK runs no check on it. [Verifying a response](../../reference/http-api#verifying-a-response) states the full procedure.
@@ -135,16 +135,9 @@ The policy takes `never` or `always`. The SDK resolves it from the first of thes
 
 The SDK default is `always` when a verification key is configured, and `never` otherwise. The resolved policy is exposed as `client.verify_signatures` in Python and `client.verifySignatures` in TypeScript.
 
-### Layer verification
+### Version 2 records
 
-The SDK resolves the layer verification setting with the signature policy, from the first of these sources that is set:
-
-1. The `require_layer_verification` argument in Python, or the `requireLayerVerification` option in TypeScript, a boolean.
-2. `PODIUM_REQUIRE_LAYER_VERIFICATION`.
-3. `defaults.require_layer_verification` in `sync.yaml`.
-4. The default `false`.
-
-Under `true`, every single load and every bulk-load item refuses a version 2 delivery record with `materialize.request_mismatch`, the constraint `delivery_record`, `served: 2`, and `required: 3`, and accepts a version 3 or version 4 record, which frames the layer. Under `false`, only a load that names a layer refuses it. The resolved setting is exposed as `client.require_layer_verification` in Python and `client.requireLayerVerification` in TypeScript. [Layer verification setting](../../reference/configuration#layer-verification-setting) describes the values and when to turn the setting on.
+Every single load and every bulk-load item refuses a version 2 delivery record, which a registry before 0.8.0 serves, with `materialize.request_mismatch`, the constraint `delivery_record`, `served: 2`, and `required: 3`, before the SDK reads any other member. A version 3 or version 4 record, which frames the layer, is verified. The SDK has no setting that accepts version 2.
 
 ### Verification dependencies
 
