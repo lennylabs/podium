@@ -26,7 +26,7 @@ The verifier half of T1.4 in Go, which is additive: key carriers read ML-DSA-87 
 The rest of T1.4 in Go: `podium admin signing-key generate` and `rotate` take `--algorithm`, an ML-DSA-87 registry key signs stored rows over `content_digest` and serves delivery record version 4 (D3), the entity tag covers the served version, the lock floor stays 3, and every version 3 rule applies to version 4. Touched by open decision 4.
 
 ### 0072.S3 SDK verification of ML-DSA-87 and record version 4
-- status: Planned
+- status: Building
 - lanes: [code, documentation]
 - depends-on: [0072.S2]
 - closes: []
@@ -35,7 +35,7 @@ The rest of T1.4 in Go: `podium admin signing-key generate` and `rotate` take `-
 The Python and TypeScript halves of T1.4: ML-DSA-87 keys in the key lists, version 4 records, the version 3 rules applied to version 4 with a substituted-layer test, and the construction-time capability check with its runtime message.
 
 ### 0072.S4 ML-DSA-87 audit anchors
-- status: Planned
+- status: Building
 - lanes: [specification, code, documentation]
 - depends-on: [0072.S1]
 - closes: []
@@ -44,7 +44,7 @@ The Python and TypeScript halves of T1.4: ML-DSA-87 keys in the key lists, versi
 The anchor part of T1.4: an ML-DSA-87 anchor key signs the decoded chain head under `podium/audit-anchor/v1`, the shared-key refusal compares keys of any algorithm, and the documentation states how auditors verify with OpenSSL 3.5 or later.
 
 ### 0072.S5 New keys default to ML-DSA-87
-- status: Planned
+- status: Building
 - lanes: [specification, code, documentation]
 - depends-on: [0072.S2, 0072.S3, 0072.S4]
 - closes: []
@@ -62,7 +62,7 @@ T2.1: the release default of `generate` and of first-start generation becomes `m
 T2.5, together with issue #345: the built-in `cli` and `sdk` minimums become 0.8.0, the floor admits a release part of 0.0.0, and a 0.9.0 registry serves every request the version its key selects. Touched by open decisions 1, 3, and 4.
 
 ### 0072.S7 SHA-384 acceptance, content pins, lock digests, and the plan digest
-- status: Planned
+- status: Building
 - lanes: [specification, code, documentation]
 - depends-on: [0072.S1]
 - closes: []
