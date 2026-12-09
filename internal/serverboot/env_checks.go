@@ -68,6 +68,9 @@ var securityEnvs = []string{
 	"PODIUM_SIGSTORE_ROOT_MAX_AGE",
 	"PODIUM_NOTIFICATION_WEBHOOK_SECRET",
 	"PODIUM_WEBHOOK_ALLOWED_TARGETS",
+	// Unset, notification email is sent without STARTTLS when the relay
+	// does not offer it, so a blank value would drop a required STARTTLS.
+	"PODIUM_NOTIFICATION_SMTP_TLS",
 	"PODIUM_AUDIT_LOG_PATH",
 	"PODIUM_AUDIT_HEADERS_FILE",
 	"PODIUM_AUDIT_SIGNING_KEY_PATH",

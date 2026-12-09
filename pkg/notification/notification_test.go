@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/hex"
 	"encoding/json"
 	"io"
@@ -24,8 +25,9 @@ func TestNoop_Discards(t *testing.T) {
 	}
 }
 
-// Spec: §9 — Webhook posts JSON and includes an HMAC-SHA256
-// signature when Secret is configured.
+// Spec: §9 — Webhook posts JSON. Spec: §13.12 (Notifications) — with
+// PODIUM_NOTIFICATION_WEBHOOK_SECRET set, the request carries the HMAC-SHA256
+// header and the HMAC-SHA-384 header of a §7.3.2 delivery.
 func TestWebhook_PostsJSONWithHMAC(t *testing.T) {
 	const secret = "shh"
 	hits := atomic.Int64{}
@@ -44,6 +46,12 @@ func TestWebhook_PostsJSONWithHMAC(t *testing.T) {
 		if got := r.Header.Get("X-Podium-Signature"); got != want {
 			t.Errorf("signature = %q, want %q", got, want)
 		}
+		mac384 := hmac.New(sha512.New384, []byte(secret))
+		mac384.Write(body)
+		want384 := "sha384=" + hex.EncodeToString(mac384.Sum(nil))
+		if got := r.Header.Get("X-Podium-Signature-384"); got != want384 {
+			t.Errorf("X-Podium-Signature-384 = %q, want %q", got, want384)
+		}
 		hits.Add(1)
 	}))
 	defer ts.Close()
@@ -60,6 +68,24 @@ func TestWebhook_PostsJSONWithHMAC(t *testing.T) {
 	}
 	if hits.Load() != 1 {
 		t.Errorf("hits = %d, want 1", hits.Load())
+	}
+}
+
+// Spec: §13.12 (Notifications) — while PODIUM_NOTIFICATION_WEBHOOK_SECRET is
+// unset, a notification request carries neither signature header.
+func TestWebhook_NoSecretSendsNoSignature(t *testing.T) {
+	var got http.Header
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header.Clone()
+	}))
+	defer ts.Close()
+	if err := (notification.Webhook{URL: ts.URL}).Notify(context.Background(), notification.Notification{Title: "t"}); err != nil {
+		t.Fatalf("Notify: %v", err)
+	}
+	for _, h := range []string{"X-Podium-Signature", "X-Podium-Signature-384"} {
+		if v := got.Get(h); v != "" {
+			t.Errorf("%s = %q, want absent without a secret", h, v)
+		}
 	}
 }
 

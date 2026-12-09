@@ -10,18 +10,18 @@ import (
 // Spec: §9.1 — an unset PODIUM_NOTIFICATION_PROVIDER or "noop" wires no notifier.
 func TestOpenNotifier_NoopAndUnset(t *testing.T) {
 	t.Setenv("PODIUM_NOTIFICATION_PROVIDER", "")
-	if p := openNotifier(); p != nil {
+	if p := openNotifier(""); p != nil {
 		t.Errorf("unset → %T, want nil", p)
 	}
 	t.Setenv("PODIUM_NOTIFICATION_PROVIDER", "noop")
-	if p := openNotifier(); p != nil {
+	if p := openNotifier(""); p != nil {
 		t.Errorf("noop → %T, want nil", p)
 	}
 }
 
 func TestOpenNotifier_Log(t *testing.T) {
 	t.Setenv("PODIUM_NOTIFICATION_PROVIDER", "log")
-	p := openNotifier()
+	p := openNotifier("")
 	if p == nil || p.ID() != "log" {
 		t.Errorf("got %v", p)
 	}
@@ -30,12 +30,12 @@ func TestOpenNotifier_Log(t *testing.T) {
 func TestOpenNotifier_WebhookRequiresURL(t *testing.T) {
 	t.Setenv("PODIUM_NOTIFICATION_PROVIDER", "webhook")
 	t.Setenv("PODIUM_NOTIFICATION_WEBHOOK_URL", "")
-	if p := openNotifier(); p != nil {
+	if p := openNotifier(""); p != nil {
 		t.Errorf("expected nil, got %v", p)
 	}
 	t.Setenv("PODIUM_NOTIFICATION_WEBHOOK_URL", "http://example/webhook")
 	t.Setenv("PODIUM_NOTIFICATION_WEBHOOK_SECRET", "shh")
-	p := openNotifier()
+	p := openNotifier("")
 	if p == nil || p.ID() != "webhook" {
 		t.Errorf("got %v", p)
 	}
@@ -44,7 +44,7 @@ func TestOpenNotifier_WebhookRequiresURL(t *testing.T) {
 func TestOpenNotifier_MultiWithURL(t *testing.T) {
 	t.Setenv("PODIUM_NOTIFICATION_PROVIDER", "multi")
 	t.Setenv("PODIUM_NOTIFICATION_WEBHOOK_URL", "http://example/")
-	p := openNotifier()
+	p := openNotifier("")
 	if p == nil || p.ID() != "multi" {
 		t.Errorf("got %v", p)
 	}
@@ -53,7 +53,7 @@ func TestOpenNotifier_MultiWithURL(t *testing.T) {
 func TestOpenNotifier_MultiWithoutURL(t *testing.T) {
 	t.Setenv("PODIUM_NOTIFICATION_PROVIDER", "multi")
 	t.Setenv("PODIUM_NOTIFICATION_WEBHOOK_URL", "")
-	p := openNotifier()
+	p := openNotifier("")
 	if p == nil {
 		t.Errorf("multi returned nil")
 	}
@@ -66,13 +66,13 @@ func TestOpenNotifier_EmailRequiresHostAndFrom(t *testing.T) {
 	t.Setenv("PODIUM_NOTIFICATION_PROVIDER", "email")
 	t.Setenv("PODIUM_NOTIFICATION_SMTP_HOST", "")
 	t.Setenv("PODIUM_NOTIFICATION_SMTP_FROM", "")
-	if p := openNotifier(); p != nil {
+	if p := openNotifier(""); p != nil {
 		t.Errorf("email without host/from → %v, want nil", p)
 	}
 	t.Setenv("PODIUM_NOTIFICATION_SMTP_HOST", "smtp.acme.com")
 	t.Setenv("PODIUM_NOTIFICATION_SMTP_FROM", "podium@acme.com")
 	t.Setenv("PODIUM_NOTIFICATION_SMTP_TO", "ops@acme.com, alerts@acme.com")
-	p := openNotifier()
+	p := openNotifier("")
 	if p == nil || p.ID() != "email" {
 		t.Fatalf("email selection → %v, want email provider", p)
 	}
@@ -91,7 +91,7 @@ func TestOpenNotifier_MultiIncludesEmail(t *testing.T) {
 	t.Setenv("PODIUM_NOTIFICATION_WEBHOOK_URL", "http://example/")
 	t.Setenv("PODIUM_NOTIFICATION_SMTP_HOST", "smtp.acme.com")
 	t.Setenv("PODIUM_NOTIFICATION_SMTP_FROM", "podium@acme.com")
-	p := openNotifier()
+	p := openNotifier("")
 	multi, ok := p.(notification.MultiProvider)
 	if !ok {
 		t.Fatalf("provider type = %T, want notification.MultiProvider", p)
@@ -112,7 +112,7 @@ func TestOpenNotifier_MultiIncludesEmail(t *testing.T) {
 
 func TestOpenNotifier_UnknownProvider(t *testing.T) {
 	t.Setenv("PODIUM_NOTIFICATION_PROVIDER", "bogus")
-	if p := openNotifier(); p != nil {
+	if p := openNotifier(""); p != nil {
 		t.Errorf("expected nil for unknown, got %v", p)
 	}
 }

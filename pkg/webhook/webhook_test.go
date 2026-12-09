@@ -23,12 +23,13 @@ import (
 // sink is a receiver that records every request and answers with the
 // status its status function returns.
 type sink struct {
-	srv    *httptest.Server
-	mu     sync.Mutex
-	bodies [][]byte
-	ids    []string
-	sigs   []string
-	status func(n int) int
+	srv     *httptest.Server
+	mu      sync.Mutex
+	bodies  [][]byte
+	ids     []string
+	sigs    []string
+	sigs384 []string
+	status  func(n int) int
 }
 
 func newSink(t *testing.T, tls bool, status func(n int) int) *sink {
@@ -40,6 +41,7 @@ func newSink(t *testing.T, tls bool, status func(n int) int) *sink {
 		s.bodies = append(s.bodies, b)
 		s.ids = append(s.ids, r.Header.Get("X-Podium-Delivery-Id"))
 		s.sigs = append(s.sigs, r.Header.Get("X-Podium-Signature"))
+		s.sigs384 = append(s.sigs384, r.Header.Get("X-Podium-Signature-384"))
 		n := len(s.bodies)
 		s.mu.Unlock()
 		code := http.StatusOK
@@ -67,6 +69,13 @@ func (s *sink) at(i int) ([]byte, string, string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.bodies[i], s.ids[i], s.sigs[i]
+}
+
+// sig384 returns the X-Podium-Signature-384 value of the i-th request.
+func (s *sink) sig384(i int) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.sigs384[i]
 }
 
 // clock is a settable test clock.
@@ -150,7 +159,8 @@ func (h *harness) pending(t *testing.T) []store.WebhookDelivery {
 
 // Spec: §7.3.2 (Expansion, Delivery guarantee) — a pass expands an event
 // record into a delivery record and delivers the complete single-event body
-// with a 32-hex delivery ID and an HMAC-SHA256 signature over the body.
+// with a 32-hex delivery ID, an HMAC-SHA256 signature, and an HMAC-SHA-384
+// signature over the body.
 func TestPass_DeliversTheSingleEventBody(t *testing.T) {
 	t.Parallel()
 	s := newSink(t, false, nil)
@@ -163,6 +173,9 @@ func TestPass_DeliversTheSingleEventBody(t *testing.T) {
 	body, id, sig := s.at(0)
 	if err := webhook.VerifyBody(body, sig, "k"); err != nil || !strings.HasPrefix(sig, "sha256=") {
 		t.Errorf("signature %q: %v", sig, err)
+	}
+	if sig384 := s.sig384(0); !strings.HasPrefix(sig384, "sha384=") || webhook.VerifyBody384(body, sig384, "k") != nil {
+		t.Errorf("X-Podium-Signature-384 = %q, want sha384= HMAC-SHA-384 of the body under the secret", sig384)
 	}
 	if len(id) != 32 {
 		t.Errorf("delivery ID = %q", id)
@@ -555,6 +568,56 @@ func TestRun_WakesAndStops(t *testing.T) {
 	}
 	cancel()
 	<-done
+}
+
+// Spec: §7.3.2 (Delivery guarantee) — X-Podium-Signature-384 carries the
+// lowercase hex HMAC-SHA-384 of the body. The known answer is RFC 4231 test
+// case 2.
+func TestSignBody384_KnownAnswer(t *testing.T) {
+	t.Parallel()
+	const want = "af45d2e376484031617f78d2b58a6b1b9c7ef464f5a01b47e42ec3736322445e8e2240ca5e69e2c78b3239ecfab21649"
+	if got := webhook.SignBody384([]byte("what do ya want for nothing?"), "Jefe"); got != want {
+		t.Errorf("SignBody384 = %s, want %s", got, want)
+	}
+}
+
+// Spec: §7.3.2 (Delivery guarantee) — VerifyBody384 accepts the value with
+// or without its sha384= prefix and refuses another secret, another body, and
+// a SHA-256 value, each with ErrSignatureMismatch.
+func TestVerifyBody384(t *testing.T) {
+	t.Parallel()
+	body := []byte(`{"event":"layer.ingested"}`)
+	sig := webhook.SignBody384(body, "secret")
+	for _, ok := range []string{sig, "sha384=" + sig} {
+		if err := webhook.VerifyBody384(body, ok, "secret"); err != nil {
+			t.Errorf("VerifyBody384(%q) = %v", ok, err)
+		}
+	}
+	bad := map[string]func() error{
+		"wrong secret": func() error { return webhook.VerifyBody384(body, sig, "wrong") },
+		"other body":   func() error { return webhook.VerifyBody384([]byte("{}"), sig, "secret") },
+		"sha256 value": func() error { return webhook.VerifyBody384(body, "sha256="+webhook.SignBody(body, "secret"), "secret") },
+	}
+	for name, f := range bad {
+		if err := f(); !errors.Is(err, webhook.ErrSignatureMismatch) {
+			t.Errorf("%s: err = %v, want ErrSignatureMismatch", name, err)
+		}
+	}
+}
+
+// Spec: §7.3.2 (Delivery guarantee) — SetSignatureHeaders sets both headers
+// with their algorithm prefixes.
+func TestSetSignatureHeaders(t *testing.T) {
+	t.Parallel()
+	body := []byte("payload")
+	h := http.Header{}
+	webhook.SetSignatureHeaders(h, body, "k")
+	if got, want := h.Get(webhook.SignatureHeader), "sha256="+webhook.SignBody(body, "k"); got != want {
+		t.Errorf("%s = %q, want %q", webhook.SignatureHeader, got, want)
+	}
+	if got, want := h.Get(webhook.Signature384Header), "sha384="+webhook.SignBody384(body, "k"); got != want {
+		t.Errorf("%s = %q, want %q", webhook.Signature384Header, got, want)
+	}
 }
 
 func TestSignBody_RoundTrip(t *testing.T) {

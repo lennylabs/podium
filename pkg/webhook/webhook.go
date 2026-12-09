@@ -13,8 +13,9 @@
 // Delivery semantics:
 //   - One delivery record per (event, receiver) pair, with a random delivery
 //     ID that every attempt sends in X-Podium-Delivery-Id.
-//   - X-Podium-Signature: sha256=<hex> over the request body using the
-//     receiver's secret at the time of the attempt.
+//   - X-Podium-Signature: sha256=<hex> and X-Podium-Signature-384:
+//     sha384=<hex> over the request body using the receiver's secret at the
+//     time of the attempt.
 //   - A transient failure makes the record due again after the next entry of
 //     the backoff schedule (1s, 2s, 4s, 8s, 16s, 30s, 60s by default), on any
 //     replica.
@@ -27,9 +28,11 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"net/http"
 	"strings"
@@ -201,7 +204,7 @@ func (w *Worker) postOnce(ctx context.Context, r store.WebhookReceiver, d store.
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "podium/webhook")
 	req.Header.Set("X-Podium-Delivery-Id", d.ID)
-	req.Header.Set("X-Podium-Signature", "sha256="+SignBody(d.Body, r.Secret))
+	SetSignatureHeaders(req.Header, d.Body, r.Secret)
 	client := w.HTTPClient
 	if client == nil {
 		client = &http.Client{CheckRedirect: w.checkRedirect()}
@@ -223,21 +226,69 @@ func (w *Worker) postOnce(ctx context.Context, r store.WebhookReceiver, d store.
 	}
 }
 
+// The §7.3.2 signature headers. Each holds its algorithm prefix followed by
+// the lowercase hex HMAC of the request body under the receiver's secret.
+const (
+	SignatureHeader    = "X-Podium-Signature"
+	Signature384Header = "X-Podium-Signature-384"
+)
+
+// ErrSignatureMismatch is returned by VerifyBody and VerifyBody384 when the
+// signature does not match the body under the secret.
+var ErrSignatureMismatch = errors.New("webhook: signature mismatch")
+
+// SetSignatureHeaders sets both §7.3.2 signature headers on h for body under
+// secret. It is the one place that signs a request: the outbound webhook
+// worker and the §9.1 notification webhook both call it, so a change to which
+// headers a delivery carries, such as the profile rule that omits the
+// SHA-256 header, lands here once and reaches both.
+//
+// Spec: §7.3.2 (Delivery guarantee), §13.12 (Notifications)
+func SetSignatureHeaders(h http.Header, body []byte, secret string) {
+	h.Set(SignatureHeader, "sha256="+SignBody(body, secret))
+	h.Set(Signature384Header, "sha384="+SignBody384(body, secret))
+}
+
 // SignBody computes the §7.3.2 HMAC-SHA256 of body under secret as
 // lowercase hex.
 func SignBody(body []byte, secret string) string {
-	mac := hmac.New(sha256.New, []byte(secret))
-	mac.Write(body)
-	return hex.EncodeToString(mac.Sum(nil))
+	return hmacHex(sha256.New, body, secret)
+}
+
+// SignBody384 computes the §7.3.2 HMAC-SHA-384 of body under secret as
+// lowercase hex, the value of X-Podium-Signature-384 after its sha384=
+// prefix.
+//
+// Spec: §7.3.2 (Delivery guarantee)
+func SignBody384(body []byte, secret string) string {
+	return hmacHex(sha512.New384, body, secret)
 }
 
 // VerifyBody is the receiver-side counterpart of SignBody. It returns nil
 // when signature, with or without the sha256= prefix, matches body under
 // secret.
 func VerifyBody(body []byte, signature, secret string) error {
-	want := SignBody(body, secret)
-	if !hmac.Equal([]byte(want), []byte(strings.TrimPrefix(signature, "sha256="))) {
-		return errors.New("webhook: signature mismatch")
+	return verifyHex(SignBody(body, secret), strings.TrimPrefix(signature, "sha256="))
+}
+
+// VerifyBody384 is the receiver-side counterpart of SignBody384. It returns
+// nil when signature, with or without the sha384= prefix, matches body under
+// secret.
+func VerifyBody384(body []byte, signature, secret string) error {
+	return verifyHex(SignBody384(body, secret), strings.TrimPrefix(signature, "sha384="))
+}
+
+func hmacHex(h func() hash.Hash, body []byte, secret string) string {
+	mac := hmac.New(h, []byte(secret))
+	mac.Write(body)
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+// verifyHex compares in constant time, so a receiver built on it does not
+// leak how many leading digits of a forged signature were right.
+func verifyHex(want, got string) error {
+	if !hmac.Equal([]byte(want), []byte(got)) {
+		return ErrSignatureMismatch
 	}
 	return nil
 }

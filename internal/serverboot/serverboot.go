@@ -103,8 +103,9 @@ func scimResolvesGroups(identityProvider string) bool {
 
 // openNotifier returns the §9 notification provider per
 // PODIUM_NOTIFICATION_PROVIDER. Returns nil when unset or when the
-// provider name resolves to "noop".
-func openNotifier() notification.Provider {
+// provider name resolves to "noop". smtpTLS is the validated
+// PODIUM_NOTIFICATION_SMTP_TLS mode of the email provider.
+func openNotifier(smtpTLS notification.SMTPTLSMode) notification.Provider {
 	switch envValue("PODIUM_NOTIFICATION_PROVIDER") {
 	case "", "noop":
 		return nil
@@ -122,7 +123,7 @@ func openNotifier() notification.Provider {
 		}
 	case "email", "smtp":
 		// §9.1 NotificationProvider email delivery over SMTP.
-		smtp, ok := smtpNotifierFromEnv()
+		smtp, ok := smtpNotifierFromEnv(smtpTLS)
 		if !ok {
 			log.Printf("warning: PODIUM_NOTIFICATION_SMTP_HOST and PODIUM_NOTIFICATION_SMTP_FROM are required for the email notifier")
 			return nil
@@ -139,7 +140,7 @@ func openNotifier() notification.Provider {
 				Secret: envValue("PODIUM_NOTIFICATION_WEBHOOK_SECRET"),
 			})
 		}
-		if smtp, ok := smtpNotifierFromEnv(); ok {
+		if smtp, ok := smtpNotifierFromEnv(smtpTLS); ok {
 			out = append(out, smtp)
 		}
 		return notification.MultiProvider{Providers: out}
@@ -149,12 +150,29 @@ func openNotifier() notification.Provider {
 	return nil
 }
 
+// parseNotificationSMTPTLS reads PODIUM_NOTIFICATION_SMTP_TLS. The variable
+// is in the white-space class (securityEnvs), so a white-space value is
+// refused by whiteSpaceErrors and read here, through envValue, as unset; the
+// empty string selects the default.
+//
+// Spec: §13.12 (Notifications, PODIUM_NOTIFICATION_SMTP_TLS)
+func parseNotificationSMTPTLS() (notification.SMTPTLSMode, error) {
+	mode, err := notification.ParseSMTPTLSMode(envValue("PODIUM_NOTIFICATION_SMTP_TLS"))
+	if err != nil {
+		return notification.SMTPTLSOpportunistic, fmt.Errorf("config.invalid: PODIUM_NOTIFICATION_SMTP_TLS takes %s or %s, got %q",
+			notification.SMTPTLSOpportunistic, notification.SMTPTLSRequired, os.Getenv("PODIUM_NOTIFICATION_SMTP_TLS"))
+	}
+	return mode, nil
+}
+
 // smtpNotifierFromEnv builds the §9.1 email NotificationProvider from
 // the PODIUM_NOTIFICATION_SMTP_* environment. Reports false when the
 // required host or sender address is absent so the caller can warn and
 // fall back. Per-notification Recipients override the configured
 // PODIUM_NOTIFICATION_SMTP_TO list.
-func smtpNotifierFromEnv() (notification.SMTP, bool) {
+//
+// Spec: §13.12 (Notifications, PODIUM_NOTIFICATION_SMTP_TLS)
+func smtpNotifierFromEnv(tlsMode notification.SMTPTLSMode) (notification.SMTP, bool) {
 	host := envValue("PODIUM_NOTIFICATION_SMTP_HOST")
 	from := envValue("PODIUM_NOTIFICATION_SMTP_FROM")
 	if host == "" || from == "" {
@@ -167,6 +185,7 @@ func smtpNotifierFromEnv() (notification.SMTP, bool) {
 		To:       splitCSVTrim(envValue("PODIUM_NOTIFICATION_SMTP_TO")),
 		Username: envValue("PODIUM_NOTIFICATION_SMTP_USERNAME"),
 		Password: envValue("PODIUM_NOTIFICATION_SMTP_PASSWORD"),
+		TLS:      tlsMode,
 	}, true
 }
 
@@ -1630,7 +1649,7 @@ func run(ctx context.Context, stop func()) error {
 	// this package. The adapted func is reused by the layer endpoint so
 	// an ingest-failure on the §7.3.1 reingest path fires a §9.1
 	// notification too (spec §9).
-	notifier := openNotifier()
+	notifier := openNotifier(cfg.notificationSMTPTLS)
 	if notifier != nil {
 		registry = registry.WithNotifier(adaptNotifier(notifier))
 		log.Printf("notification provider: %s", notifier.ID())
@@ -2794,6 +2813,11 @@ type Config struct {
 	// value with config.invalid.
 	auditSchema    int
 	auditSchemaErr error
+	// notificationSMTPTLS is the §13.12 PODIUM_NOTIFICATION_SMTP_TLS mode of
+	// the email notification provider. notificationSMTPTLSErr refuses a
+	// value that names neither mode with config.invalid.
+	notificationSMTPTLS    notification.SMTPTLSMode
+	notificationSMTPTLSErr error
 	// §8.6 audit-integrity verification. auditVerifyInterval > 0 enables a
 	// goroutine that re-verifies the hash chain on a cadence and records an
 	// audit.gap_detected event on any break ("Detection of gaps is
@@ -3315,6 +3339,7 @@ func LoadConfig() *Config {
 	// §8.6, §13.12: PODIUM_AUDIT_SCHEMA is read as set, so a value with
 	// surrounding white space is refused rather than read as 2.
 	c.auditSchema, c.auditSchemaErr = audit.ParseSchemaSetting(os.Getenv("PODIUM_AUDIT_SCHEMA"))
+	c.notificationSMTPTLS, c.notificationSMTPTLSErr = parseNotificationSMTPTLS()
 	// §13.10 ~/.podium/registry.yaml: load and overlay onto env-
 	// derived defaults. Env values keep precedence per applyYAML. A file that
 	// cannot be read or does not decode is carried to validate, which refuses
@@ -3504,7 +3529,7 @@ func (c *Config) ConfigFileError() error { return c.configFileErr }
 // Spec: §13.12
 func (c *Config) SettingErrors() []error {
 	var errs []error
-	for _, err := range []error{c.gitFetch.err, c.gitFetchDepth.err, c.jwksStaleGrace.err, c.scimMaxBody.err, c.requestMaxBody.err, c.shutdown.err, c.drainDelay.err, c.replicaName.err, c.sessionPins.limitErr, c.sessionPins.idleErr, c.auditSchemaErr} {
+	for _, err := range []error{c.gitFetch.err, c.gitFetchDepth.err, c.jwksStaleGrace.err, c.scimMaxBody.err, c.requestMaxBody.err, c.shutdown.err, c.drainDelay.err, c.replicaName.err, c.sessionPins.limitErr, c.sessionPins.idleErr, c.auditSchemaErr, c.notificationSMTPTLSErr} {
 		if err != nil {
 			errs = append(errs, err)
 		}
@@ -3684,6 +3709,11 @@ func (c *Config) validate() error {
 	// §13.12: PODIUM_AUDIT_SCHEMA takes 2 or no value.
 	if c.auditSchemaErr != nil {
 		return c.auditSchemaErr
+	}
+	// §13.12: PODIUM_NOTIFICATION_SMTP_TLS takes opportunistic or required,
+	// whichever notification provider is selected.
+	if c.notificationSMTPTLSErr != nil {
+		return c.notificationSMTPTLSErr
 	}
 	if c.sessionPins.limitErr != nil {
 		return c.sessionPins.limitErr
