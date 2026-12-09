@@ -56,7 +56,7 @@ The first seven entries are design choices the agent applied while fixing review
     - Options: (a) a floor N from 3 to the highest implemented version refuses every record below N, and a value above it is refused as unsupported; (b) a value from 3 to the implemented version reads as the version 3 floor; (c) keep the 0.8.0 rule that refuses every value above 3, which contradicts the 0.8.0 text naming the implemented version once a client implements 4.
     - Recommendation: (a), applied on the branch.
 
-Entries 18 to 30 arose while building the steps on `change/0072-pqc-cnsa2`. The branch follows each recommendation until the owner settles it.
+Entries 18 to 31 arose while building the steps on `change/0072-pqc-cnsa2`. The branch follows each recommendation until the owner settles it.
 
 18. The key management service that holds the release signing keys of T1.10 (0072.S13).
     - Options: (a) AWS KMS, whose `ML_DSA_87` and `ECC_NIST_P384` key specs and `EXTERNAL_MU` signing mode cover both signatures, reached through the AWS CLI with GitHub OIDC federation and named in repository variables; (b) another provider with ML-DSA-87 keys.
@@ -97,6 +97,9 @@ Entries 18 to 30 arose while building the steps on `change/0072-pqc-cnsa2`. The 
 30. How the spec treats peers whose certificate chains are all ML-DSA-87 (raised while building 0072.S9). Go 1.27.4 lists ML-DSA in `signature_algorithms` and leaves it out of `signature_algorithms_cert`, so an OpenSSL 3.6 server with an ML-DSA-87 CA refuses the handshake, and in practice a peer needs a P-384 CA and the `:cnsa1` exception.
     - Options: (a) state the limit in the documentation and in T3.1, and lift it when Go advertises ML-DSA for certificates; (b) add a spec note in §13.12 now.
     - Recommendation: (a); the branch documents the limit and its tests pin it.
+31. Which agent the TypeScript SDK's `cnsa2` requests use (raised by the review of 0072.S9). Today they use Node's `https.globalAgent`, which a dependency can replace. Under `NODE_USE_ENV_PROXY=1` the global agent carries Node's environment proxy and a new `https.Agent` does not, so an explicit agent changes whether requests go through the proxy, which the spec does not settle.
+    - Options: (a) keep the global agent; (b) an explicit agent without the proxy; (c) an explicit agent that carries the environment proxy exactly when Node's global agent does, with a test-only certificate injection.
+    - Recommendation: (c), in a follow-up; the branch keeps (a).
 
 ## Decisions
 

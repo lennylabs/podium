@@ -37,4 +37,4 @@ A step is ready when every step it depends on has landed or been cancelled and i
 
 | Change | Title | Status | Steps landed | Open decisions |
 | :-- | :-- | :-- | :-- | --: |
-| [0072](0072-pqc-cnsa2/change.md) | Post-quantum cryptography: CNSA 2.0 | `In progress` | 0 of 13 | 30 |
+| [0072](0072-pqc-cnsa2/change.md) | Post-quantum cryptography: CNSA 2.0 | `In progress` | 0 of 13 | 31 |
