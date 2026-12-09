@@ -615,10 +615,11 @@ class Checker:
             if exc.code == CODE_ATTESTATION_ROOT_STALE:
                 raise
             raise fail(CODE_ATTESTATION_INVALID, "", f"the trusted root of instance {ps.instance} is not available: {exc.message}") from exc
+        required = f.timestamp_required(ps.instance)
         try:
             return self._memoized(
-                f"{digest}|{ps.instance}|{root.digest}",
-                lambda: bundles.verify_certificate_bundle(raw, ps.instance, root),
+                f"{digest}|{ps.instance}|{root.digest}|{required}",
+                lambda: bundles.verify_certificate_bundle(raw, ps.instance, root, required),
             )
         except ImportError as exc:
             raise policy_unavailable(str(exc)) from exc

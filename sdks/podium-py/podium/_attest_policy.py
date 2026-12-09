@@ -104,6 +104,7 @@ class Instance:
     trusted_root_file: str
     transparency_log: bool
     certificate_transparency: bool
+    timestamp_required: bool = False
 
 
 @dataclass
@@ -112,6 +113,9 @@ class PolicyDocument:
 
     instances: list[Instance] = field(default_factory=list)
     rules: list[Rule] = field(default_factory=list)
+    # public_good.timestamp set to required, which raises the timestamp
+    # option of the public-good instance for every rule of every file.
+    public_good_timestamp_required: bool = False
 
     def signers(self) -> list[PolicySigner]:
         """Return every signer of every rule of the document."""
@@ -244,8 +248,18 @@ def match_pattern(pattern: str, artifact_id: str) -> bool:
     return m[0]
 
 
+def _timestamp_value(m: dict[str, Any], where: str) -> bool:
+    """Read the §4.7.11 timestamp option, optional or required, absent meaning optional."""
+    if "timestamp" not in m:
+        return False
+    s = _string(m["timestamp"], f"{where}.timestamp")
+    if s not in ("optional", "required"):
+        raise policy_unavailable(f"{where}.timestamp is {s!r}, not optional or required")
+    return s == "required"
+
+
 def _parse_instance(raw: Any, where: str) -> Instance:
-    m = _object(raw, where, ("name", "trusted_root_file", "transparency_log", "certificate_transparency"))
+    m = _object(raw, where, ("name", "trusted_root_file", "transparency_log", "certificate_transparency", "timestamp"))
     name = _required(m, "name", where)
     if name == PUBLIC_GOOD:
         raise policy_unavailable(f"{where}: the public-good instance is built in, and no file defines it")
@@ -255,15 +269,16 @@ def _parse_instance(raw: Any, where: str) -> Instance:
             "and '-', beginning with a letter or a digit"
         )
     root_file = _required(m, "trusted_root_file", where)
+    ts = _timestamp_value(m, where)
     tlog, tlog_set = _log_value(m, "transparency_log", where)
     ct, _ = _log_value(m, "certificate_transparency", where)
     if name == GITHUB:
         if tlog or ct:
             raise policy_unavailable(f"{where}: the github instance has no transparency log and no certificate transparency logs")
-        return Instance(name, root_file, False, False)
+        return Instance(name, root_file, False, False, ts)
     if not tlog_set:
         raise policy_unavailable(f"{where}: instance {name!r} states no transparency_log")
-    return Instance(name, root_file, tlog, ct)
+    return Instance(name, root_file, tlog, ct, ts)
 
 
 def _required(m: dict[str, Any], name: str, where: str) -> str:
@@ -371,11 +386,13 @@ def parse_policy_document(raw: bytes) -> PolicyDocument:
 
     Spec: §4.7.11 (Consumer trust policy)
     """
-    top = _object(_decode(raw), "the policy file", ("version", "instances", "rules"))
+    top = _object(_decode(raw), "the policy file", ("version", "instances", "rules", "public_good"))
     version = top.get("version")
     if not isinstance(version, _Num) or version.text != "1":
         raise policy_unavailable("the policy file's version is not 1")
     doc = PolicyDocument()
+    if "public_good" in top:
+        doc.public_good_timestamp_required = _timestamp_value(_object(top["public_good"], "public_good", ("timestamp",)), "public_good")
     names: set[str] = set()
     for i, r in enumerate(_array(top["instances"], "instances") if "instances" in top else []):
         inst = _parse_instance(r, f"instances[{i}]")
@@ -439,6 +456,18 @@ class PolicyFile:
     document: PolicyDocument
     roots: dict[str, bundles.Root]
     public_good: PublicGoodRoot | None = None
+    # The timestamp option of public-good for this file's rules, which Policy
+    # raises when any file it loads sets it.
+    public_good_timestamp_required: bool = False
+
+    def timestamp_required(self, instance: str) -> bool:
+        """Return whether the timestamp option of an instance is required.
+
+        Spec: §4.7.11 (Timestamp option, Policy sources)
+        """
+        if instance == PUBLIC_GOOD:
+            return self.public_good_timestamp_required or self.document.public_good_timestamp_required
+        return any(i.timestamp_required for i in self.document.instances if i.name == instance)
 
     def root(self, instance: str) -> bundles.Root:
         """Return the trusted root of an instance of the file or public-good."""
@@ -586,6 +615,25 @@ class Policy:
             if s.cls == USER:
                 self.user_default = stricter(self.user_default, s.default_mode)
             self.files.extend((f, s.cls) for f in s.files)
+        # Spec: §4.7.11 (Policy sources) — required for public-good in any
+        # file applies to the rules of every file.
+        if any(f.document.public_good_timestamp_required for f, _ in self.files):
+            for f, _ in self.files:
+                f.public_good_timestamp_required = True
+
+    def rule_modes(self) -> list[tuple[PolicyFile, Rule, str]]:
+        """Return each rule with its mode: its own or the default, floored for a repository file.
+
+        Spec: §4.7.11 (Policy sources)
+        """
+        out = []
+        for f, cls in self.files:
+            for r in f.document.rules:
+                mode = r.mode or (self.default_mode or NONE)
+                if cls == REPOSITORY:
+                    mode = stricter(mode, self.user_default)
+                out.append((f, r, mode))
+        return out
 
     def above_none(self) -> bool:
         """Report whether the policy holds a rule or a default above none."""

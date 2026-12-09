@@ -362,7 +362,7 @@ export class Checker {
     } else {
       const inst = file.instance(s.instance);
       if (!inst) return Promise.reject(new AttestationRefusal("chain", "the signer's instance has no trusted root"));
-      key = `${b.digest}|${inst.name}|${inst.root.digest}|${inst.transparencyLog},${inst.certificateTransparency}`;
+      key = `${b.digest}|${inst.name}|${inst.root.digest}|${inst.transparencyLog},${inst.certificateTransparency},${inst.timestampRequired === true}`;
       run = () => verifyCertificateBundle(b.raw, inst);
     }
     let p = this.memo.get(key);

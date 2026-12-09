@@ -112,6 +112,9 @@ _MLDSA_REQUIREMENT = (
     "ML-DSA-87 verification needs cryptography 48 or later built against OpenSSL 3.5 or later "
     "(pip install 'cryptography>=48')"
 )
+# The requirement, for the attestation policy's check of an ML-DSA-87
+# key-based signer (§7.6.3).
+MLDSA_REQUIREMENT = _MLDSA_REQUIREMENT
 
 
 def _error(code: str, message: str) -> RegistryError:

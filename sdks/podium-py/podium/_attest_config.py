@@ -23,12 +23,13 @@ from dataclasses import dataclass, field
 
 from . import _attest_bundle as bundles
 from . import _attest_policy as policy
-from . import _config, _public_good, _sync_yaml
+from . import _config, _delivery, _public_good, _sync_yaml
 from ._duration import parse_duration
 from ._attest_failure import (
     CODE_CONFIG_INVALID,
     CODE_POLICY_UNAVAILABLE,
     AttestationFailure,
+    fail,
     policy_unavailable,
 )
 
@@ -268,8 +269,32 @@ def resolve(
             sources.append(source)
     s.policy = policy.Policy(sources)
     if s.policy.above_none():
+        _check_mldsa(s.policy)
         _check_library(s.policy)
     return s
+
+
+def _check_mldsa(pol: policy.Policy) -> None:
+    """Refuse an ML-DSA-87 signer of a rule above none on a runtime without ML-DSA-87.
+
+    A rule under none checks nothing, so its signers need no verifier.
+
+    Spec: §7.6.3, §4.7.11 (Key-based signers)
+    """
+    if _delivery.mldsa_available():
+        return
+    for f, rule, mode in pol.rule_modes():
+        if not policy.above_none(mode):
+            continue
+        for req in rule.requirements:
+            for ps in req.signers:
+                if ps.signer.public_key and bundles.parse_public_key(ps.signer.public_key).algorithm == bundles.ALGORITHM_MLDSA87:
+                    raise fail(
+                        _delivery.CODE_UNAVAILABLE,
+                        "",
+                        f"policy file {f.path} names an ML-DSA-87 key-based signer, and this Python runtime does not "
+                        f"verify ML-DSA-87 signatures; {_delivery.MLDSA_REQUIREMENT}",
+                    )
 
 
 def _check_library(pol: policy.Policy) -> None:

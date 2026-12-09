@@ -85,6 +85,7 @@ import { fileDigest, type CheckedRecord } from "./attest/record.js";
 import { RecordLock, readLockStaleAfter } from "./attest/record_lock.js";
 import { bindBatch, checkRequestedID, checkResourcePath } from "./attest/request.js";
 import {
+  checkMldsaSigners,
   checkModeOption,
   readFetchTimeout,
   readMaxBundleBytes,
@@ -1515,6 +1516,7 @@ export class Client {
           proc ? (proc.env.HOME ?? proc.env.USERPROFILE) : undefined,
         );
         if (settings.policy.aboveNone()) {
+          await checkMldsaSigners(settings.policy);
           try {
             await loadSigstore();
           } catch (e) {
