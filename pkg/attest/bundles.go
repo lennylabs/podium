@@ -99,6 +99,9 @@ func (s HTTPBundleSource) Bundle(ctx context.Context, digest string) ([]byte, er
 	}
 	resp, err := client.Do(req)
 	if err != nil {
+		if f := connectionRefusal(err); f != nil {
+			return nil, f
+		}
 		return nil, fail(CodeRegistryUnreachable, "", "the bundle fetch did not reach the registry", err)
 	}
 	defer func() { _ = resp.Body.Close() }()

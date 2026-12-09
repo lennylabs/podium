@@ -14,6 +14,7 @@ import (
 	"github.com/lennylabs/podium/pkg/outbound"
 
 	"github.com/lennylabs/podium/pkg/attest"
+	"github.com/lennylabs/podium/pkg/cryptoprofile"
 	"github.com/lennylabs/podium/pkg/layer"
 	"github.com/lennylabs/podium/pkg/registry/filesystem"
 )
@@ -220,6 +221,11 @@ func refusalDrop(id string, err error) layer.Drop {
 	d := layer.Drop{ArtifactID: id, Code: f.Code, Reason: f.Error()}
 	if f.Constraint != "" {
 		d.Details = map[string]any{"constraint": f.Constraint}
+	}
+	// Spec: §13.12 (Evaluation: at use) — a refusal of the cnsa2 profile
+	// names its surface.
+	if surface, ok := f.Details()["surface"]; ok && f.Code == cryptoprofile.CodeMaterializeViolation {
+		d.Details = map[string]any{"surface": surface}
 	}
 	return d
 }

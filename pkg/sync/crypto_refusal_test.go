@@ -1,6 +1,7 @@
 package sync
 
 import (
+	"context"
 	"crypto/tls"
 	"errors"
 	"net/http"
@@ -8,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/lennylabs/podium/pkg/attest"
 	"github.com/lennylabs/podium/pkg/cryptoprofile"
 	"github.com/lennylabs/podium/pkg/outbound"
 )
@@ -47,5 +49,29 @@ func TestRun_RefusedConnectionIsNotOffline(t *testing.T) {
 		if errors.Is(err, ErrRegistryUnreachable) || !strings.Contains(err.Error(), cryptoprofile.CodeMaterializeViolation+": ") || !strings.Contains(err.Error(), "registry-client surface") {
 			t.Errorf("%s: err = %v, want materialize.crypto_profile_violation naming the surface", mode, err)
 		}
+	}
+}
+
+// Spec: §13.12 (Evaluation: at use), §6.10 — an attestation bundle fetch
+// whose connection the cnsa2 profile refuses drops the record with
+// materialize.crypto_profile_violation and details.surface, rather than
+// network.registry_unreachable.
+func TestRefusalDrop_RefusedBundleFetch(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewUnstartedServer(http.NotFoundHandler())
+	srv.TLS = &tls.Config{CurvePreferences: []tls.CurveID{tls.SecP384r1MLKEM1024}}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	s, err := cryptoprofile.Parse("cnsa2", true, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots := srv.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs
+	src := attest.HTTPBundleSource{BaseURL: srv.URL, Client: &http.Client{
+		Transport: outbound.New(s).TransportWith(cryptoprofile.RegistryClient, outbound.TLSMaterial{RootCAs: roots})}}
+	_, err = src.Bundle(context.Background(), "sha256:00")
+	d := refusalDrop("finance/pay", err)
+	if d.Code != cryptoprofile.CodeMaterializeViolation || d.Details["surface"] != string(cryptoprofile.RegistryClient) {
+		t.Fatalf("drop = %+v, want materialize.crypto_profile_violation with the registry-client surface", d)
 	}
 }

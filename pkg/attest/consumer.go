@@ -470,6 +470,24 @@ func ProfileFailure(detail string) *Failure {
 	return f
 }
 
+// connectionRefusal returns the failure of a bundle fetch whose connection
+// the cnsa2 profile refused, or nil when err is no such refusal. A refused
+// connection is not an unreachable registry: the failure carries
+// materialize.crypto_profile_violation with the refusal's surface, and the
+// check stops on it rather than passing over the reference. Like every
+// failure of the check, it is a warning under warn.
+//
+// Spec: §13.12 (Evaluation: at use), §6.10
+func connectionRefusal(err error) *Failure {
+	surface, ok := cryptoprofile.UseSurface(err)
+	if !ok {
+		return nil
+	}
+	f := fail(cryptoprofile.CodeMaterializeViolation, "", "the cnsa2 profile refused the connection of the bundle fetch", err)
+	f.details = map[string]any{"surface": string(surface)}
+	return f
+}
+
 // observe verifies one fetched bundle for one signer of a requirement and
 // returns the observation, with the accepted bundle when the observation
 // meets the requirement. An error is a verification failure other than a
