@@ -90,6 +90,17 @@ directory when the policy holds a rule above `none`, and refuses with
 `materialize.output_conflict` an artifact whose output would replace or join
 the output of an artifact under a stricter rule (§6.6.1, §6.6.2).
 
+The client reads `PODIUM_CRYPTO_PROFILE` and `PODIUM_CRYPTO_EXCEPTIONS` at
+construction (§7.6.3, §13.12). Under `cnsa2` it refuses an `https` registry
+URL without a `registry-client` entry, refuses each `https` request and each
+request through an `https://` proxy on a surface without an entry, follows
+redirects itself under the §7.6.3 rules, sends every request through its own
+opener rather than one installed with `urllib.request.install_opener`, and
+refuses a caller-supplied `opener` or `fetch` unless the surfaces it serves
+have entries. It also refuses an Ed25519 key set, a version 3 record, a
+`sha256:` content pin, and a policy signer the profile refuses, and applies the
+profile to each attestation bundle.
+
 ## Test
 
 ```sh

@@ -40,7 +40,7 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import Any, Mapping
 
-from . import _config
+from . import _config, _crypto_profile
 from ._attest_failure import C_DELIVERY_RECORD, CODE_REQUEST_MISMATCH, fail
 from ._errors import RECORD_VERSION_IMPLEMENTED, RECORD_VERSION_MAX, RecordVersionUnsupported, RegistryError
 
@@ -1009,6 +1009,9 @@ class Verification:
 
     policy: str
     keys: tuple[bytes, ...] = ()
+    # require_v4 refuses a record below version 4, whose signature is
+    # Ed25519: the cnsa2 profile without a signing entry (§4.7.9).
+    require_v4: bool = False
 
 
 def _default_key_path(home: str) -> str:
@@ -1118,6 +1121,7 @@ def resolve_verification(
     environ: Mapping[str, str],
     cwd: str,
     home: str,
+    crypto: Any = None,
 ) -> Verification:
     """Resolve a client's policy and, under ``always``, its key set.
 
@@ -1127,7 +1131,10 @@ def resolve_verification(
     failure raises ``RegistryError`` with
     ``config.signature_provider_unavailable``; the runtime failure names the
     runtime requirement and does not offer the ``never`` policy as a remedy.
-    Empty strings count as unset.
+    Empty strings count as unset. Under the cnsa2 profile ``crypto``
+    without a ``signing`` entry an Ed25519 key of the set raises
+    ``config.crypto_profile_violation``, and the check refuses a version 3
+    record.
 
     Spec: §4.7.9, §7.6.3
     """
@@ -1135,8 +1142,15 @@ def resolve_verification(
     if policy == POLICY_NEVER:
         return Verification(POLICY_NEVER)
     keys = _resolve_keys(verify_keys, environ, home)
+    strict = crypto is not None and crypto.strict(_crypto_profile.SIGNING)
+    if strict:
+        for k in keys:
+            if key_algorithm(k) == ALGORITHM_ED25519:
+                raise _crypto_profile.config_violation(
+                    _crypto_profile.SIGNING, f"the verification key set holds the Ed25519 key {key_id_of(k)}"
+                )
     _load_ed25519()
-    return Verification(POLICY_ALWAYS, tuple(keys))
+    return Verification(POLICY_ALWAYS, tuple(keys), require_v4=strict)
 
 
 def check_delivery(served: Served, verification: Verification) -> None:
@@ -1155,6 +1169,15 @@ def check_delivery(served: Served, verification: Verification) -> None:
         raise _malformed(f"recomputed delivery hash {got} does not match served {served.hash}")
     if verification.policy == POLICY_NEVER:
         return
+    # Spec: §4.7.9, §7.6.3 — under cnsa2 a client that verifies accepts only
+    # version 4 records, refused before the signature check.
+    record_version = served.record.get("record_version")
+    if verification.require_v4 and record_version != RECORD_V4:
+        raise _crypto_profile.use_violation(
+            _crypto_profile.SIGNING,
+            f"the cnsa2 profile refuses delivery record version {record_version}, whose signature is Ed25519; "
+            "the registry serves version 4 once its signing key is ML-DSA-87",
+        )
     if not served.signature:
         raise _error(CODE_SIGNATURE_MISSING, f'policy "{verification.policy}" requires a signature')
     verify_delivery_signature(served.signature, served, list(verification.keys))
