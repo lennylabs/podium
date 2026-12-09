@@ -189,3 +189,29 @@ func TestAttestCheck_KeySigner(t *testing.T) {
 		t.Fatalf("two requirements of one key: exit %d, stdout %s, stderr %s", code, stdout, stderr)
 	}
 }
+
+// Spec: §7.3.5 (Checking bundles), §4.7.11 (Cryptography profile, Refusal
+// reasons) — under the process's cnsa2 profile the check refuses a bundle of
+// a P-256 key-based signer with the reason crypto_profile, as ingest does,
+// and a bare attestation entry accepts it.
+func TestAttestCheck_CryptoProfileReason(t *testing.T) {
+	dir := importLayer(t)
+	h := sh.New(t)
+	key := sh.NewSigningKey(t)
+	raw, err := json.Marshal(map[string]any{"trust_requirements": []any{map[string]any{"signers": []any{map[string]any{"public_key": sh.PublicKeyPEM(t, key.Public())}}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reqFile := writeFileT(t, "requirements.json", string(raw))
+	placeBundles(t, dir, "skills", keySignedBundle(t, h, key, importSLSA, layerSubjectsOf(t, dir, "skills"), attestRunAt))
+	code, stdout, _ := runCheckT(t, map[string]string{"PODIUM_CRYPTO_PROFILE": "cnsa2"}, dir, "--root", "skills", "--requirements", reqFile)
+	if code != 1 || !strings.Contains(stdout, ": crypto_profile\n") {
+		t.Fatalf("cnsa2: exit %d, stdout %s", code, stdout)
+	}
+	if code, stdout, stderr := runCheckT(t, map[string]string{"PODIUM_CRYPTO_PROFILE": "cnsa2", "PODIUM_CRYPTO_EXCEPTIONS": "attestation"}, dir, "--root", "skills", "--requirements", reqFile); code != 0 {
+		t.Fatalf("bare entry: exit %d, stdout %s, stderr %s", code, stdout, stderr)
+	}
+	if profileFromGetenv(func(k string) string { return map[string]string{"PODIUM_CRYPTO_PROFILE": "bogus"}[k] }).CNSA2() {
+		t.Error("an invalid profile did not fall back to default")
+	}
+}

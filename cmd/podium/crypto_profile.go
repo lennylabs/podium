@@ -114,3 +114,16 @@ func providerKeys(p sign.Provider) []sign.PublicKey {
 	}
 	return append(out, k.Trusted...)
 }
+
+// profileFromGetenv reads the settings from getenv, or the default
+// profile's when they do not parse, which checkCryptoProfile refuses first.
+func profileFromGetenv(getenv func(string) string) cryptoprofile.Settings {
+	s, err := cryptoprofile.FromEnv(func(k string) (string, bool) {
+		v := getenv(k)
+		return v, v != ""
+	})
+	if err != nil {
+		return cryptoprofile.Settings{}
+	}
+	return s
+}

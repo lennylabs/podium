@@ -12,6 +12,7 @@ import (
 
 	"github.com/lennylabs/podium/internal/buildinfo"
 	"github.com/lennylabs/podium/internal/duration"
+	"github.com/lennylabs/podium/pkg/cryptoprofile"
 	"github.com/lennylabs/podium/pkg/sign"
 )
 
@@ -95,6 +96,9 @@ type checkInstances struct {
 	settings rootSettings
 	stderr   io.Writer
 	built    map[string]sign.AttestationInstance
+	// profile is the process's cryptography profile, which refuses a
+	// bundle as ingest does (§4.7.11 Cryptography profile).
+	profile cryptoprofile.Settings
 }
 
 // known reports whether name has a trusted root: public-good always, and

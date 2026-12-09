@@ -455,7 +455,7 @@ func (r *reevaluation) check(ctx context.Context, b *snapshotBundle, instance st
 			if err != nil {
 				return linkCheck{}, err
 			}
-			if v != nil && signerReason(v, s, req) == "" {
+			if v != nil && signerReason(v, s, req, r.cycle.cfg.Profile) == "" {
 				accepted = append(accepted, i)
 				break
 			}

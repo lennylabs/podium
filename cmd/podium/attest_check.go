@@ -61,7 +61,8 @@ func runAttestCheck(ctx context.Context, args []string, getenv func(string) stri
 	if code >= 0 {
 		return code
 	}
-	insts := &checkInstances{ctx: ctx, files: opts.roots, settings: opts.rootSettings, stderr: stderr, built: map[string]sign.AttestationInstance{}}
+	insts := &checkInstances{ctx: ctx, files: opts.roots, settings: opts.rootSettings, stderr: stderr, built: map[string]sign.AttestationInstance{},
+		profile: profileFromGetenv(getenv)}
 	reqs, err := loadCheckRequirements(opts.requirements, insts)
 	if err == nil {
 		err = checkLayer(ctx, opts, reqs, insts, &checkReport{out: stdout}, stderr)
@@ -313,6 +314,12 @@ func acceptBundle(ctx context.Context, raw []byte, req store.TrustRequirement, i
 		}
 		if req.PredicateType != "" && res.v.Statement.PredicateType != req.PredicateType {
 			reason = sign.LaterAttestationReason(reason, sign.ReasonPredicateType)
+			continue
+		}
+		// Spec: §4.7.11 (Cryptography profile, Refusal reasons) — under the
+		// process's cnsa2 profile, as at ingest.
+		if sign.ProfileRefusal(insts.profile, layer.VerifierSigner(s), res.v.Statement) != "" {
+			reason = sign.LaterAttestationReason(reason, sign.ReasonCryptoProfile)
 			continue
 		}
 		return true, "", nil
