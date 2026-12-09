@@ -218,3 +218,38 @@ func TestAuditMarker_Postgres(t *testing.T) {
 		t.Errorf("%s\nwant %s", got, want)
 	}
 }
+
+// Spec: §8.6 (Audit schema version) — a floor write that cannot begin its
+// transaction, or whose marker insert fails, records neither record, on
+// SQLite and on Postgres; a Postgres newness read that fails refuses.
+func TestAuditMarker_FloorWriteFailures(t *testing.T) {
+	ctx := context.Background()
+	closed := openTestSQLite(t)
+	_ = closed.Close()
+	if err := closed.RecordRollbackFloor(ctx, true); err == nil {
+		t.Error("SQLite floor write on a closed store succeeded")
+	}
+	p, err := OpenPostgres(pgDatabase(t, ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = p.Close() })
+	p.keyTxFault = func(ex keyTx) keyTx { return markerFault{ex} }
+	faulted := p.RecordRollbackFloor(ctx, true)
+	got := fmt.Sprintf("fault=%v %s", errors.Is(faulted, errStatementFault), markerRecords(t, p))
+	if want := "fault=true floor=false marker=false"; got != want {
+		t.Errorf("%s, want %s", got, want)
+	}
+	db, err := sql.Open("postgres", pgDatabase(t, ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = db.Close()
+	if _, err := postgresNewAtOpen(db); err == nil {
+		t.Error("Postgres newness read on a closed handle succeeded")
+	}
+	_ = p.Close()
+	if err := p.RecordRollbackFloor(ctx, true); err == nil {
+		t.Error("Postgres floor write on a closed store succeeded")
+	}
+}

@@ -145,6 +145,9 @@ func postgresNewAtOpen(db *sql.DB) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("store: read whether the store is new: %w", err)
 	}
+	// The scan and iteration failures below happen only when the driver fails
+	// in the middle of the result set; no test reproduces that, and both
+	// refuse the open as the read failures above do.
 	var schemas []string
 	for rows.Next() {
 		var name string

@@ -416,3 +416,27 @@ func TestTombstone_SHA384(t *testing.T) {
 		t.Fatalf("Tombstone = %q, want redacted- and 96 digits", got)
 	}
 }
+
+// Spec: §8.6 — a check of a file that does not exist finds nothing, a file
+// that cannot be read is an error, and a stream with no file destination
+// reports nothing.
+func TestCheck_MissingUnreadableAndNoFile(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	missing := &FileSink{path: filepath.Join(dir, "absent.log")}
+	if r, err := missing.Check(context.Background()); err != nil || len(r.Regressions) != 0 {
+		t.Errorf("missing file: %v, %v", r, err)
+	}
+	unreadable := &FileSink{path: dir}
+	if _, err := unreadable.Check(context.Background()); err == nil || errors.Is(err, ErrChainBroken) {
+		t.Errorf("directory: %v, want a read error", err)
+	}
+	s, err := Open(context.Background(), "stdout", OpenOptions{Stdout: &writeRecorder{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close(context.Background()) })
+	if r, err := s.Check(context.Background()); err != nil || len(r.Regressions) != 0 {
+		t.Errorf("stream without a file: %v, %v", r, err)
+	}
+}
