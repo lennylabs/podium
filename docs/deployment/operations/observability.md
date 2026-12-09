@@ -467,14 +467,24 @@ The startup log names the wired provider in a `notification provider:` line. An 
 | Variable | Provider | Meaning |
 |:--|:--|:--|
 | `PODIUM_NOTIFICATION_WEBHOOK_URL` | `webhook` | The URL that receives each notification. Required. |
-| `PODIUM_NOTIFICATION_WEBHOOK_SECRET` | `webhook` | A key for an HMAC-SHA256 signature of the request body. When set, the `X-Podium-Signature` header carries `sha256=<hex digest>`. |
+| `PODIUM_NOTIFICATION_WEBHOOK_SECRET` | `webhook` | A key for the HMAC signatures of the request body. When set, the `X-Podium-Signature` header carries `sha256=` and the hex HMAC-SHA256, and the `X-Podium-Signature-384` header carries `sha384=` and the hex HMAC-SHA-384. A receiver verifies them as it [verifies an outbound webhook delivery](outbound-webhooks#verify-a-delivery). When unset, the request carries neither header. |
 | `PODIUM_NOTIFICATION_SMTP_HOST` | `email` | The SMTP relay host. Required. |
 | `PODIUM_NOTIFICATION_SMTP_PORT` | `email` | The relay port. Default `587`. |
 | `PODIUM_NOTIFICATION_SMTP_FROM` | `email` | The sender address. Required. |
 | `PODIUM_NOTIFICATION_SMTP_TO` | `email` | A comma-separated list of recipient addresses. |
 | `PODIUM_NOTIFICATION_SMTP_USERNAME`, `PODIUM_NOTIFICATION_SMTP_PASSWORD` | `email` | Credentials for PLAIN authentication, used when both are set. |
+| `PODIUM_NOTIFICATION_SMTP_TLS` | `email` | `opportunistic` (the default) or `required`. See [STARTTLS for notification email](#starttls-for-notification-email). |
 
 The webhook body is a JSON object with the members `severity`, `title`, `body`, `tags`, and `time`. The email subject has the form `[podium <severity>] <title>`, and the message body carries the notification body followed by one `name: value` line per tag.
+
+### STARTTLS for notification email
+
+`PODIUM_NOTIFICATION_SMTP_TLS` sets whether the `email` provider requires STARTTLS on its connection to the relay:
+
+- `opportunistic`, the default, upgrades the connection with STARTTLS when the relay offers it and sends over the unencrypted connection when the relay does not.
+- `required` sends a notification only over a connection that STARTTLS has upgraded. When the relay does not offer STARTTLS, the provider closes the session before it sends credentials, the sender, or a recipient, and logs a `notification (email):` line that says the relay does not offer STARTTLS.
+
+Under either value, the relay certificate must verify for `PODIUM_NOTIFICATION_SMTP_HOST` against the system trust store, and a STARTTLS handshake that fails fails the delivery. The registry refuses to start with `config.invalid` when the variable holds any other value, including a value in another case such as `Required`, and when it holds white space alone. The empty string selects the default. The registry validates the value whichever notification provider is selected.
 
 ### What sends a notification
 
@@ -485,7 +495,7 @@ The registry sends a notification when a layer ingest fails, whether a manual re
 Delivery is best effort:
 
 - Each provider makes one attempt per notification and does not retry.
-- A failure, such as a webhook response at or above 400 or a refused SMTP submission, is logged as a `notification (<provider>):` line.
+- A failure, such as a webhook response at or above 400, a refused SMTP submission, a failed STARTTLS handshake, or a relay without STARTTLS under `PODIUM_NOTIFICATION_SMTP_TLS=required`, is logged as a `notification (<provider>):` line.
 - A failed delivery does not change the outcome of the ingest. The reingest response carries the ingest error either way.
 - The registry sends the notification before it answers the reingest request or the webhook delivery, so a slow notification target delays that response.
 - The `multi` provider delivers to its providers concurrently. A failure in one does not stop the others.

@@ -2537,6 +2537,7 @@ Single-event schema:
 |:--|:--|
 | `X-Podium-Delivery-Id` | A random identifier of the delivery, 32 lowercase hex characters. Every attempt of one delivery repeats it with the same body bytes, whichever registry replica makes the attempt. |
 | `X-Podium-Signature` | `sha256=` followed by the lowercase hex HMAC-SHA256 of the request body under the receiver's secret. The signature covers the body and no header. |
+| `X-Podium-Signature-384` | `sha384=` followed by the lowercase hex HMAC-SHA-384 of the request body under the receiver's secret. The signature covers the body and no header. A receiver verifies either signature header. |
 
 **Delivery guarantee.** Delivery is at least once for a receiver that answers with a 2xx response within the retry budget. A delivery can arrive more than once, with the same `X-Podium-Delivery-Id`, so a receiver that must act once per delivery deduplicates on that header. Deliveries are not ordered. The events `artifact.published`, `artifact.deprecated`, `domain.published`, `layer.ingested`, and `layer.history_rewritten` are recorded with the change they report, so a crash cannot lose them; `layer.config_changed` is recorded right after its change commits, and a process that ends in between loses it. [Outbound webhooks](../deployment/operations/outbound-webhooks#how-a-delivery-is-made) describes retries, claims, and shutdown.
 

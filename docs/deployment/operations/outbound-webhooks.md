@@ -50,12 +50,39 @@ Any replica then expands a recorded event into one delivery for each enabled rec
 
 ### Delivery IDs and duplicates
 
-Every request carries two headers:
+Every request carries these headers:
 
 - `X-Podium-Delivery-Id`: a random identifier of the delivery. Every attempt of one delivery sends the same identifier and the same body bytes, whichever replica makes it.
-- `X-Podium-Signature`: `sha256=` followed by the lowercase hex HMAC-SHA256 of the body under the receiver's secret. The signature covers the body only.
+- `X-Podium-Signature`: `sha256=` followed by the lowercase hex HMAC-SHA256 of the body under the receiver's secret.
+- `X-Podium-Signature-384`: `sha384=` followed by the lowercase hex HMAC-SHA-384 of the body under the same secret.
+
+Each signature covers the body only.
 
 Delivery is at least once for a receiver that answers with a 2xx response within the retry budget. A delivery the receiver accepted is sent again when the replica that sent it ends before it records the result, and when an attempt outlives its claim, which lasts twice the attempt timeout. A receiver that must act once per delivery keeps the delivery IDs it has accepted and ignores a repeated one. Deliveries are not ordered; a receiver that needs the order of events compares their `timestamp` values.
+
+### Verify a delivery
+
+A receiver verifies either signature header. A receiver that already verifies `X-Podium-Signature` keeps working, and a receiver that needs a CNSA 2.0 algorithm verifies `X-Podium-Signature-384`. To verify a delivery, compute the HMAC of the raw request body under the receiver's secret, prefix it with the algorithm name, and compare the result with the header in constant time. Compute it over the bytes as received, before any JSON parsing.
+
+The following Python receiver verifies the SHA-384 header:
+
+```python
+import hashlib
+import hmac
+
+
+def verified(body: bytes, header: str, secret: str) -> bool:
+    expected = "sha384=" + hmac.new(secret.encode(), body, hashlib.sha384).hexdigest()
+    return hmac.compare_digest(expected, header)
+```
+
+Pass the raw body and the value of `X-Podium-Signature-384`. Reject the request when the function returns `False`. The same check against a saved body runs with OpenSSL:
+
+```bash
+printf 'sha384=%s\n' "$(openssl dgst -sha384 -hmac "$SECRET" -r body.json | cut -d' ' -f1)"
+```
+
+The printed value equals the header of the delivery whose body is in `body.json`. The [notification webhook](observability#provider-settings) signs its requests the same way.
 
 ### Debounce windows across replicas
 

@@ -130,6 +130,15 @@ A key-based signer of a trust policy can name an ECDSA P-384 key or an ML-DSA-87
 
 **Rolling back to 0.8.0.** Remove P-384 and ML-DSA-87 keys from every trust policy before reverting, keeping a P-256 key, because 0.8.0 refuses such a policy. A 0.8.0 registry ignores `sigstore.public_good` and the instance `timestamp` key without a warning and accepts signed entry timestamps again. Remove the `public_good` and `timestamp` members from consumer policy files before reverting a consumer, because 0.8.0 refuses them.
 
+### SHA-384 webhook signatures and STARTTLS for notification email
+
+Outbound webhook deliveries and signed notification webhook requests carry a second signature header, and the email notification provider takes a STARTTLS setting. Nothing an existing receiver or relay does has to change.
+
+- Every outbound webhook delivery carries `X-Podium-Signature-384: sha384=<hex>`, the HMAC-SHA-384 of the body under the receiver's secret, beside the unchanged `X-Podium-Signature: sha256=<hex>`. A notification webhook request carries both headers when `PODIUM_NOTIFICATION_WEBHOOK_SECRET` is set. Move each receiver to the SHA-384 header when convenient. [Verify a delivery](outbound-webhooks#verify-a-delivery) gives the check.
+- `PODIUM_NOTIFICATION_SMTP_TLS` takes `opportunistic`, the default and the 0.8.0 behavior, or `required`, which sends no notification email when the relay does not offer STARTTLS. Any other value, and a value of white space alone, refuses the start with `config.invalid`. [STARTTLS for notification email](observability#starttls-for-notification-email) describes the setting.
+
+**Rolling back to 0.8.0.** 0.8.0 sends only `X-Podium-Signature: sha256=`, so re-enable SHA-256 verification on each receiver that verifies only the SHA-384 header before reverting. 0.8.0 ignores `PODIUM_NOTIFICATION_SMTP_TLS` and sends notification email over opportunistic STARTTLS, so treat notification email as opportunistic until 0.9.0 runs again.
+
 ## 0.8.1 (unreleased)
 
 ### Stored tenant floors that break a floor rule
