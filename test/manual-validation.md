@@ -29947,6 +29947,8 @@ access to the npm registry. A local server binds 127.0.0.1:8215.
      NODE_USE_ENV_PROXY=1 HTTPS_PROXY=https://proxy.acme.com:3128 npx tsx profile.mts https)
    (cd "$WORK/node" && PODIUM_CRYPTO_PROFILE=cnsa2 PODIUM_CRYPTO_EXCEPTIONS=registry-client \
      NODE_USE_ENV_PROXY=true HTTPS_PROXY=https://proxy.acme.com:3128 npx tsx profile.mts https)
+   (cd "$WORK/node" && PODIUM_CRYPTO_PROFILE=cnsa2 PODIUM_CRYPTO_EXCEPTIONS=registry-client \
+     NODE_OPTIONS=--use_env_proxy HTTPS_PROXY=https://proxy.acme.com:3128 npx tsx profile.mts https)
    kill "$REDIR"
    ```
 
@@ -29958,7 +29960,8 @@ access to the npm registry. A local server binds 127.0.0.1:8215.
    because the environment-proxy mode with an `https://` proxy is refused
    whatever the entries. The fourth prints the same line, because a
    `NODE_USE_ENV_PROXY` value other than empty and `0` counts as the mode
-   being on.
+   being on. The fifth prints the same line, because Node reads
+   `--use_env_proxy` as `--use-env-proxy`.
 
 **Cleanup.**
 
