@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/lennylabs/podium/pkg/manifest"
+	"github.com/lennylabs/podium/pkg/outbound"
 
 	"github.com/lennylabs/podium/pkg/attest"
 	"github.com/lennylabs/podium/pkg/layer"
@@ -113,7 +114,7 @@ func (a *Attestation) Checker(bundles attest.BundleSource) *attest.Checker {
 	if bundles != nil {
 		src = attest.CachedBundles{Cache: &attest.MemoryCache{}, Source: bundles}
 	}
-	return &attest.Checker{Policy: a.Policy, Bundles: src, MaxBytes: a.Limits.MaxBytes}
+	return &attest.Checker{Policy: a.Policy, Bundles: src, MaxBytes: a.Limits.MaxBytes, Profile: outbound.Default().Settings()}
 }
 
 // aboveNone reports whether the policy can check any ID.

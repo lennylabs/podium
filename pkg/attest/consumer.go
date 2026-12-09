@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/lennylabs/podium/pkg/clientfloor"
+	"github.com/lennylabs/podium/pkg/cryptoprofile"
 	"github.com/lennylabs/podium/pkg/sign"
 	"github.com/lennylabs/podium/pkg/version"
 )
@@ -25,6 +26,10 @@ type Checker struct {
 	// MaxBytes is the consumer's PODIUM_ATTESTATION_MAX_BYTES; zero is the
 	// §13.12 default.
 	MaxBytes int64
+	// Profile is the consumer's cryptography profile, which keeps a bundle
+	// of a signer it refuses from meeting a requirement (§4.7.11
+	// Cryptography profile). The zero value is the default profile.
+	Profile cryptoprofile.Settings
 
 	// memo keeps the verification result of a bundle under one trusted
 	// root or one key, so a record delivered again, or another record
@@ -443,7 +448,26 @@ func (c *Checker) meetRequirement(ctx context.Context, f *PolicyFile, req Policy
 	case hard != nil:
 		return nil, hard
 	}
+	// Spec: §4.7.11 (Cryptography profile) — a failure the profile caused
+	// carries materialize.crypto_profile_violation with the surface.
+	for _, o := range obs {
+		if o.Profile != "" {
+			return nil, ProfileFailure(o.Profile)
+		}
+	}
 	return nil, RequirementFailure(obs)
+}
+
+// ProfileFailure is the failure of an attestation check that the cnsa2
+// profile kept a bundle from meeting a requirement:
+// materialize.crypto_profile_violation with details.surface attestation.
+// Like every failure of the check, it is a warning under warn.
+//
+// Spec: §4.7.11 (Cryptography profile), §6.10
+func ProfileFailure(detail string) *Failure {
+	f := fail(cryptoprofile.CodeMaterializeViolation, "", detail+"; add attestation to PODIUM_CRYPTO_EXCEPTIONS, or sign with an ML-DSA-87 key and sha384 subject digests", nil)
+	f.details = map[string]any{"surface": string(cryptoprofile.Attestation)}
+	return f
 }
 
 // observe verifies one fetched bundle for one signer of a requirement and
@@ -467,9 +491,18 @@ func (c *Checker) observe(ctx context.Context, f *PolicyFile, req PolicyRequirem
 	o.PredicateType = o.Accepted && (req.PredicateType == "" || v.Statement.PredicateType == req.PredicateType)
 	d, carries2, listed := listedCandidate(v.Statement, name, candidates)
 	o.Subject = o.PredicateType && listed
+	// Spec: §4.7.11 (Cryptography profile) — under cnsa2 a bundle of a
+	// signer the profile refuses, or of a CNSA key-based signer whose
+	// statement lists a subject without a sha384 member, meets nothing.
+	if o.Subject {
+		if why := sign.ProfileRefusal(c.Profile, s.Signer, v.Statement); why != "" {
+			o.Subject, o.Profile = false, why
+		}
+	}
 	if !o.Subject {
 		return o, acceptedFor{}, nil
 	}
+	sign.NoteSignedEntryTimeOnly(v)
 	return o, acceptedFor{digest: d, carries2: carries2, AcceptedBundle: AcceptedBundle{
 		Digest: b.digest, PredicateType: v.Statement.PredicateType,
 		Instance: v.Instance, Issuer: v.SignerIssuer(), Identity: v.SignerIdentity(),
@@ -487,6 +520,9 @@ type SignerObservation struct {
 	Reason   sign.AttestationReason
 	// Accepted reports that the signer accepts the verified bundle.
 	Accepted bool
+	// Profile is why the cryptography profile kept a bundle that met the
+	// requirement otherwise from meeting it, and empty otherwise.
+	Profile string
 	// PredicateType reports that the accepted bundle carries the
 	// requirement's predicate type, or that the requirement names none.
 	PredicateType bool

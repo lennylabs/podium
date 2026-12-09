@@ -151,6 +151,7 @@ func (a *AttestationCycle) evaluate(ctx context.Context, b *snapshotBundle, cove
 				reason = signerReason(v, s, req)
 			}
 			if reason == "" {
+				sign.NoteSignedEntryTimeOnly(v)
 				if b.accepted[r] == nil {
 					b.accepted[r] = v
 				}

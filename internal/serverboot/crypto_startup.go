@@ -9,6 +9,7 @@ import (
 
 	"github.com/lennylabs/podium/pkg/cryptoprofile"
 	"github.com/lennylabs/podium/pkg/identity"
+	"github.com/lennylabs/podium/pkg/layer"
 	"github.com/lennylabs/podium/pkg/layer/source"
 	"github.com/lennylabs/podium/pkg/sign"
 	"github.com/lennylabs/podium/pkg/store"
@@ -140,29 +141,13 @@ func runtimeKeyViolations(s cryptoprofile.Settings, keys []identity.RuntimeKey, 
 	}
 }
 
-// attestationSignerClass classifies a §4.7.11 trust policy signer: a
-// key-based signer by its key's algorithm, and a certificate signer, whose
-// bundles are signed under ECDSA P-256 certificates, as neither suite. A
-// public key that does not parse is left to the policy rules, which refuse
-// it, and reads as neither suite here. It also names the signer.
+// attestationSignerClass classifies a §4.7.11 trust policy signer and
+// names it, under the rule of sign.AttestationSigner.ProfileClass.
 //
 // Spec: §4.7.11 (Cryptography profile)
 func attestationSignerClass(sig store.TrustSigner) (cryptoprofile.Class, string) {
-	if sig.PublicKey == "" {
-		return cryptoprofile.ClassOther, fmt.Sprintf("the certificate signer %q of issuer %q", sig.Identity, sig.Issuer)
-	}
-	key, err := sign.ParseAttestationPublicKey(sig.PublicKey)
-	if err != nil {
-		return cryptoprofile.ClassOther, "a key-based signer whose key does not parse"
-	}
-	desc := fmt.Sprintf("the %s key-based signer %s", key.Algorithm(), key.ID())
-	switch key.CNSAClass() {
-	case sign.CNSA20:
-		return cryptoprofile.ClassCNSA2, desc
-	case sign.CNSA10:
-		return cryptoprofile.ClassCNSA1, desc
-	}
-	return cryptoprofile.ClassOther, desc
+	signer := layer.VerifierSigner(sig)
+	return signer.ProfileClass(), signer.ProfileName()
 }
 
 // trustPolicyViolations checks the signers that the registry's own policy
