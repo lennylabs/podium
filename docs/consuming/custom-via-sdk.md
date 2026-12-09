@@ -155,6 +155,21 @@ In TypeScript, the rejection is a `ClientVersionUnsupported` whose `message` is 
 
 A registry of a later release can serve a delivery record version that this SDK release does not implement. The load then raises `RecordVersionUnsupported`, a subclass of `RegistryError` with the code `materialize.record_version_unsupported`, before the SDK reads any other member of the record. Its message and its string form in Python, and its `message` in TypeScript, are the upgrade notice alone. Its `details` carry `served`, the served version, and `implemented`, the highest version the SDK implements, and it is not retryable. A bulk-load item that carries such a record is returned with `status: "error"` and the same error. The refusal reaches a program that sets its own `client_name`, which the client version floor does not refuse. [Later record versions](../reference/http-api#later-record-versions) describes the rule.
 
+### Cryptography profile
+
+Both SDKs read `PODIUM_CRYPTO_PROFILE` and `PODIUM_CRYPTO_EXCEPTIONS` from the process environment at construction, as [Cryptography profile](../reference/configuration#cryptography-profile) describes for the other processes. A profile other than `default` and `cnsa2`, the empty string included, fails construction with `config.invalid`. The SDKs read the entries of their own surfaces, `registry-client`, `identity`, `objectstore`, `sigstore`, `signing`, `content-pin`, and `attestation`, and ignore every other entry. A `:cnsa1` entry on `registry-client`, `identity`, `objectstore`, or `sigstore` fails construction with `config.invalid`, because an SDK cannot restrict the TLS of its runtime to CNSA 1.0, and `attestation:cnsa1` is accepted.
+
+Under `cnsa2`, an SDK refuses every TLS connection on a surface without an entry:
+
+- Construction fails with `config.crypto_profile_violation` when the registry URL uses `https` and `registry-client` has no entry.
+- A request to an `https` URL on a surface without an entry, such as a discovered identity endpoint (`identity`), a presigned URL (`objectstore`), a Python trusted root refresh (`sigstore`), or the target of a redirect, is refused with `materialize.crypto_profile_violation` before it is sent. So is a request through an `https://` proxy on such a surface. A plain-HTTP URL needs no entry.
+- The SDK follows redirects itself and checks each hop. A redirect target keeps the surface of the request. Credentials and cookies are dropped when the origin or the scheme changes. A 303, and a 301 or 302 to a POST, become a GET without a body, and a 307 or 308 keeps the method and the body. A redirect from `https` to `http`, a cross-origin 307 or 308 of a request with a body, and a chain past 20 redirects are refused.
+- A caller-supplied fetch function, the TypeScript `fetcher` and the Python `opener` and `fetch` arguments, is refused with `config.crypto_profile_violation` unless every surface it serves has an entry. The Python SDK sends every other request through an opener of its own, so an opener installed with `urllib.request.install_opener` does not apply. The TypeScript SDK sends its requests through `node:http` and `node:https` instead of the global `fetch`.
+- The TypeScript SDK treats Node's environment-proxy mode as on when `NODE_USE_ENV_PROXY` is `1` or `--use-env-proxy` appears in the Node arguments or in `NODE_OPTIONS`. While the mode is on, construction fails with `config.crypto_profile_violation` when any of `https_proxy`, `HTTPS_PROXY`, `http_proxy`, and `HTTP_PROXY` names an `https://` proxy.
+- A client whose signature policy is above `never` refuses an Ed25519 key in its key set with `config.crypto_profile_violation`, and a version 3 delivery record with `materialize.crypto_profile_violation`, unless `signing` has an entry. A `sha256:` content pin in `load_artifact` or in the version pins of a bulk load is refused before the request unless `content-pin` has an entry; pin the version with its `sha384:` content digest. A policy file that names a signer the profile refuses fails the client where it loads the policy, and the attestation check applies the profile to each bundle, as [Attestation policy](../signing-and-attestation/consumers/attestation-policy#cryptography-profile) describes.
+
+Under `default`, each SDK keeps its library's transport and redirect handling.
+
 ---
 
 ## Authenticate

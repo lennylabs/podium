@@ -149,6 +149,10 @@ When the resolved key set holds an ML-DSA-87 key, the client checks that its run
 
 A registry generates an ML-DSA-87 key when no key file exists at its first start, and a client on the registry's machine reads that key file by default. A default single-node install therefore needs the ML-DSA-87 runtime above: Node 24.15.0 or later, or `cryptography` 48 or later. To run the client on Node 22 or on an earlier `cryptography`, create an Ed25519 key file with `podium admin signing-key generate --algorithm ed25519` before the registry's first start, as [Generate a key](../registry/delivery-keys#generate-a-key) describes.
 
+### Cryptography profile
+
+Under `PODIUM_CRYPTO_PROFILE=cnsa2`, a client whose policy is above `never` refuses an Ed25519 key in its key set with `config.crypto_profile_violation` when it resolves the set, and a version 3 delivery record with `materialize.crypto_profile_violation` and the surface `signing`, before it checks the signature, unless `PODIUM_CRYPTO_EXCEPTIONS` names `signing`. A registry serves version 4 once its signing key is ML-DSA-87. A policy file that names a signer the profile refuses fails the client where it loads its policy, and a bundle that the profile keeps from meeting a requirement fails the check with `materialize.crypto_profile_violation` and the surface `attestation`, a warning under `warn`. [Cryptography profile](../../consuming/custom-via-sdk#cryptography-profile) lists every rule the SDKs apply under the profile.
+
 ### Policy resolution
 
 The SDK resolves the policy and the key set once, before its first registry request:
