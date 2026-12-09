@@ -8,9 +8,14 @@ package e2e
 
 import (
 	"encoding/base64"
+	"encoding/pem"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -192,5 +197,75 @@ func TestCryptoProfile_MCPKeySet(t *testing.T) {
 	res = runBin(t, bin, "", base, nil, 20*time.Second)
 	if res.Exit != 0 || !strings.Contains(res.Stderr, "posture: WARNING: signing: the verification key set holds an Ed25519 key beside an ML-DSA-87 key") || !strings.Contains(res.Stderr, "posture: registry-client: registry http://127.0.0.1:1; no TLS") {
 		t.Errorf("podium-mcp under default: exit %d\n%s", res.Exit, res.Stderr)
+	}
+}
+
+// auditTLSDestination starts a TLS server that counts the audit records it
+// receives, writes its certificate to a CA file, and returns the server, the
+// file, and the count.
+func auditTLSDestination(t *testing.T) (*httptest.Server, string, *atomic.Int64) {
+	t.Helper()
+	var posts atomic.Int64
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		posts.Add(1)
+	}))
+	t.Cleanup(srv.Close)
+	ca := filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return srv, ca, &posts
+}
+
+// Spec: §13.12 (TLS under cnsa2, Evaluation) — through the shipped binary,
+// a cnsa2 registry refuses the TLS session of an HTTP audit destination that
+// a Go server answers, which selects AES-128-GCM, and logs the refusal with
+// its surface, host, and check; an audit-export bare entry and the default
+// profile deliver to the same destination.
+func TestCryptoProfile_CNSA2RefusesAnAuditDestination(t *testing.T) {
+	t.Parallel()
+	reg := writeRegistry(t, map[string]string{"seed/ARTIFACT.md": agentArtifact("seed")})
+	for _, tc := range []struct {
+		name    string
+		env     []string
+		refused bool
+	}{
+		{"cnsa2", []string{"PODIUM_CRYPTO_PROFILE=cnsa2"}, true},
+		{"audit-export excepted", []string{"PODIUM_CRYPTO_PROFILE=cnsa2", "PODIUM_CRYPTO_EXCEPTIONS=audit-export"}, false},
+		{"default", nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dest, ca, posts := auditTLSDestination(t)
+			dir := t.TempDir()
+			env := append([]string{
+				"HOME=" + t.TempDir(),
+				"PODIUM_AUDIT_TLS_CA_FILE=" + ca,
+				"PODIUM_AUDIT_LOG_PATH=" + filepath.Join(dir, "audit.log") + "," + dest.URL + "/ingest",
+			}, tc.env...)
+			srv := startServerArgs(t, env, "serve", "--standalone", "--layer-path", reg)
+			resp, err := httpClient.Get(srv.BaseURL + "/v1/search_artifacts?query=seed")
+			if err == nil {
+				_ = resp.Body.Close()
+			}
+			if tc.refused {
+				want := "on the audit-export surface: the negotiated cipher suite is TLS_AES_128_GCM_SHA256"
+				log, ok := waitForLog(t, srv, want, 15*time.Second)
+				if !ok || !strings.Contains(log, "cnsa2: refused the TLS session with ") {
+					t.Fatalf("no refusal line:\n%s", log)
+				}
+				if posts.Load() != 0 {
+					t.Fatalf("the refused destination received %d records", posts.Load())
+				}
+				return
+			}
+			deadline := time.Now().Add(15 * time.Second)
+			for posts.Load() == 0 && time.Now().Before(deadline) {
+				time.Sleep(100 * time.Millisecond)
+			}
+			if posts.Load() == 0 || strings.Contains(srv.log(), "cnsa2: refused") {
+				t.Fatalf("no delivery (%d) or a refusal:\n%s", posts.Load(), srv.log())
+			}
+		})
 	}
 }
