@@ -712,3 +712,29 @@ func TestNewDeliveryCheckFunc_MemoizedAcrossRuns(t *testing.T) {
 		t.Errorf("warnings = %q, want one naming %s", warnings, syncYAML)
 	}
 }
+
+// Spec: §4.7.10 (Delivery signature envelope), §11 (record version 4) — a
+// version 4 record verifies only under the ML-DSA-87 keys of a set that
+// holds both algorithms: its ML-DSA-87 envelope materializes, and an
+// Ed25519 envelope over the same delivery hash, which the set's Ed25519 key
+// would verify, refuses the sync with materialize.signature_invalid.
+func TestRun_ServerSourceRefusesAnEd25519Version4Envelope(t *testing.T) {
+	t.Parallel()
+	ed := newDeliverySigner(t)
+	mlKey, err := sign.GenerateKey(sign.AlgorithmMLDSA87)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ml := deliverySigner{key: sign.RegistryManagedKey{PrivateKey: mlKey, Context: sign.ContextDelivery}}
+	both := func() (*sign.DeliveryCheck, error) {
+		return &sign.DeliveryCheck{Policy: sign.PolicyAlways, Verifier: sign.RegistryManagedKey{
+			Trusted: []sign.PublicKey{ed.key.PublicKey, mlKey.Public()}, Context: sign.ContextDelivery}}, nil
+	}
+	art := glossaryStub()
+	art.v4 = true
+	if _, err := runStub(t, newSignedStubRegistry(t, map[string]stubArtifact{"team/glossary": art}, &ml).URL, both); err != nil {
+		t.Fatalf("a version 4 record under its ML-DSA-87 envelope: %v", err)
+	}
+	target, err := runStub(t, newSignedStubRegistry(t, map[string]stubArtifact{"team/glossary": art}, &ed).URL, both)
+	assertRefused(t, err, "materialize.signature_invalid", target)
+}

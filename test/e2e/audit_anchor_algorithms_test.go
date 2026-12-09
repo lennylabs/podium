@@ -48,7 +48,7 @@ func anchorJourney(t *testing.T, keyPath string) (string, anchoredEvent) {
 }
 
 // Spec: §8.6 (Local chain-head anchoring), §13.12 (PODIUM_AUDIT_SIGNING_KEY_PATH),
-// §4.7.9 (Key formats) — an anchor key written with `podium admin signing-key
+// §4.7.9 (Key formats), §11 (Record version 4 tests) — an anchor key written with `podium admin signing-key
 // generate --algorithm ml-dsa-87` at a new path is accepted at start, and the
 // registry anchors the chain head under the podium/audit-anchor/v1 context.
 // The registry starts on a new store, so its chain is audit schema version 2
@@ -147,7 +147,8 @@ func anchorDocWorkDir(t *testing.T, auditPath string, pub sign.PublicKey) string
 	return work
 }
 
-// Spec: §13.12 (PODIUM_AUDIT_SIGNING_KEY_PATH), §8.6 — when anchoring runs and
+// Spec: §13.12 (PODIUM_AUDIT_SIGNING_KEY_PATH), §8.6, §11 (Record version 4
+// tests) — when anchoring runs and
 // the anchor key file is absent, the registry generates an ML-DSA-87 key file,
 // and its anchors verify under that key with the podium/audit-anchor/v1
 // context and under no other context.

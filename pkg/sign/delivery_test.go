@@ -164,7 +164,9 @@ func v34Fixture(t *testing.T) (v3, v4 version.DeliveryRecord, sig3, sig4 string,
 // set and a version 3 signature only under its Ed25519 keys, and a consumer
 // whose set holds no key of the record's algorithm refuses it with
 // materialize.signature_invalid; a version 3 record whose envelope carries an
-// ML-DSA-87 signature over the same hash is refused as well.
+// ML-DSA-87 signature over the same hash, and a version 4 record whose
+// envelope carries an Ed25519 signature over the same hash, are refused as
+// well under a set that holds both algorithms.
 func TestDeliveryCheck_VerifyByRecordVersion(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -175,6 +177,12 @@ func TestDeliveryCheck_VerifyByRecordVersion(t *testing.T) {
 	// An ML-DSA-87 signature over the version 3 hash, which the ML-DSA-87 key
 	// of the set would verify were the version 3 envelope not Ed25519-only.
 	mlOverV3, err := (sign.RegistryManagedKey{PrivateKey: ml, Context: sign.ContextDelivery}).Sign(ctx, version.DeliveryHash(v3))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// An Ed25519 signature over the version 4 hash, which the Ed25519 key of
+	// the set would verify were the version 4 envelope not ML-DSA-87-only.
+	edOverV4, err := (sign.RegistryManagedKey{PrivateKey: ed, Context: sign.ContextDelivery}).Sign(ctx, version.DeliveryHash(v4))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,6 +199,8 @@ func TestDeliveryCheck_VerifyByRecordVersion(t *testing.T) {
 		{"version 4 under the Ed25519 key alone", edOnly, v4, sig4, "holds no ml-dsa-87 key"},
 		{"version 3 under the ML-DSA-87 key alone", mlOnly, v3, sig3, "holds no ed25519 key"},
 		{"version 3 with an ML-DSA-87 envelope", both, v3, mlOverV3, "does not verify"},
+		{"version 4 with an Ed25519 envelope", both, v4, edOverV4, "does not verify"},
+		{"version 4 with an Ed25519 envelope through a pointer", &both, v4, edOverV4, "does not verify"},
 	}
 	for _, tc := range cases {
 		err := sign.DeliveryCheck{Policy: sign.PolicyAlways, Verifier: tc.verifier}.Verify(ctx, tc.rec, version.DeliveryHash(tc.rec), tc.sig)

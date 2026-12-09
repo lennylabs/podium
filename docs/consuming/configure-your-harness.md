@@ -479,7 +479,7 @@ harness with a project-level surface and to `none` for Claude Desktop.
 | `PODIUM_OAUTH_AUTHORIZATION_ENDPOINT`, `PODIUM_OAUTH_TOKEN_URL` | Optional. The identity provider's device-authorization and token endpoints. Under `oauth-device-code`, the MCP server uses a cached `podium login` token, or runs the device-code flow, only when the authorization endpoint is set. The token endpoint defaults to the authorization endpoint followed by `/token`. |
 | `PODIUM_VERIFY_SIGNATURES` | Signature policy: `always` (default) or `never`. |
 | `PODIUM_SIGNATURE_PROVIDER` | Verifier: `registry-managed` (default) or `noop`. |
-| `PODIUM_SIGNATURE_VERIFY_KEY` | The registry's verification key set: one base64 Ed25519 public key, or a comma-separated list of them during a key rotation. |
+| `PODIUM_SIGNATURE_VERIFY_KEY` | The registry's verification key set: one base64 Ed25519 or ML-DSA-87 public key, or a comma-separated list of them during a key rotation. A version 4 delivery record verifies only under the ML-DSA-87 keys of the set, and a version 3 record only under its Ed25519 keys. |
 | `PODIUM_SIGN_KEY_PATH` | Optional. The registry key file that supplies the verification key set when `PODIUM_SIGNATURE_VERIFY_KEY` is unset. Default `~/.podium/standalone/registry-signing.key`. |
 
 [Verify deliveries](../signing-and-attestation/consumers/deliveries) gives the rules for the signature
