@@ -80,7 +80,7 @@ T1.5, T1.19, and T1.20: `sha384:` accepted wherever `sha256:` is, the `/2` packa
 T2.4 and the audit rules of D4: `audit-event.v2.schema.json`, the audit marker, `PODIUM_AUDIT_SCHEMA`, the link-length and version-regression rules, the rewrite rule, SHA-384 tombstones, and the `migrate-to-standard` and `sign-stored-rows` handling. Touched by open decisions 2 and 7.
 
 ### 0072.S9 Outbound policy package and the `cnsa2` profile
-- status: Planned
+- status: Building
 - lanes: [specification, code, documentation]
 - depends-on: [0072.S1, 0072.S8]
 - closes: []

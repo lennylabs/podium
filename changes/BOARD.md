@@ -8,10 +8,10 @@ A step is ready when every step it depends on has landed or been cancelled and i
 
 | State | Steps |
 | :-- | --: |
-| Building | 11 |
+| Building | 12 |
 | Ready | 1 |
 | Waiting on decisions | 0 |
-| Blocked | 1 |
+| Blocked | 0 |
 | Landed | 0 |
 | Cancelled | 0 |
 
@@ -30,8 +30,8 @@ A step is ready when every step it depends on has landed or been cancelled and i
 | [0072.S6](0072-pqc-cnsa2/steps.md#0072s6-built-in-client-minimums-and-the-end-of-record-version-2) | Built-in client minimums and the end of record version 2 | Building |  |
 | [0072.S7](0072-pqc-cnsa2/steps.md#0072s7-sha-384-acceptance-content-pins-lock-digests-and-the-plan-digest) | SHA-384 acceptance, content pins, lock digests, and the plan digest | Building |  |
 | [0072.S8](0072-pqc-cnsa2/steps.md#0072s8-audit-schema-version-2) | Audit schema version 2 | Building |  |
+| [0072.S9](0072-pqc-cnsa2/steps.md#0072s9-outbound-policy-package-and-the-cnsa2-profile) | Outbound policy package and the `cnsa2` profile | Building |  |
 | [0072.S13](0072-pqc-cnsa2/steps.md#0072s13-release-signing-and-deployment-documentation) | Release signing and deployment documentation | Ready |  |
-| [0072.S9](0072-pqc-cnsa2/steps.md#0072s9-outbound-policy-package-and-the-cnsa2-profile) | Outbound policy package and the `cnsa2` profile | Blocked | 0072.S1, 0072.S8 |
 
 ## Changes
 
