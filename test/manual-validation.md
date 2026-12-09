@@ -388,6 +388,7 @@ rm -rf "$WORK"
 | S180 | A rotation from an Ed25519 key to ML-DSA-87 serves delivery record version 4 that every 0.9.0 consumer verifies, and a consumer that keeps only the Ed25519 key is refused | standalone | none | none | `jq`; Python 3.10+, Node.js 22.22.2+, 24.15.0+, or 26+, and package-index access for step 6; OpenSSL 3.5 or later for step 8 |
 | S181 | A generated audit anchor key is ML-DSA-87, an ML-DSA-87 key replaces an Ed25519 anchor key, anchors the chain head under its context, verifies with OpenSSL, and is refused when it is also the registry signing key | standalone | none | none | `jq`, `xxd`; OpenSSL 3.5 or later for steps 5 and 6 |
 | S182 | SHA-384 digests: `podium attest` statements carry both digest forms, a `sha384:` content pin loads by content digest, the plan digest is `sha384:`, and an Ed25519 key refuses a `sha384:` `--content-hash` | standalone | none | none | `jq`, `python3`, `curl` |
+| S183 | Audit schema version 2: a new registry writes SHA-384 chain hashes, an upgraded registry moves to them only by `PODIUM_AUDIT_SCHEMA=2`, a version regression is reported once, `podium-mcp` keeps version 1 by default, and erasure writes SHA-384 tombstones | standalone | none | none | `jq`, `sqlite3`, `curl` |
 
 ---
 
@@ -12242,15 +12243,16 @@ start), 8904 (receiver R1), and 8909 (receiver R2).
    done
    sleep 3
    echo "artifact.loaded in the file: $(jq -s '[.[] | select(.type == "artifact.loaded")] | length' "$WORK/audit.log")"
-   echo "lines without schema_version 1: $(grep -vc '"schema_version":1' "$WORK/audit.log")"
+   echo "lines without schema_version 2: $(grep -vc '"schema_version":2' "$WORK/audit.log")"
    [ -s "$WORK/forwarded.jsonl" ] && echo "R1 holds records" || echo "R1 holds nothing"
    ```
 
    **Expect.** `server_alive` prints nothing, each load prints `200`, the file
-   holds `3` `artifact.loaded` records, `0` lines lack `"schema_version":1`, and
+   holds `3` `artifact.loaded` records, `0` lines lack `"schema_version":2`, and
    `R1 holds nothing`. A count other than 3 means the file destination lost or
    duplicated a record. A line without `schema_version` means the record
-   format lacks the member. `R1 holds records` means R1 accepted a request it
+   format lacks the member, and a line with `"schema_version":1` means a
+   registry started on a new store wrote version 1 records. `R1 holds records` means R1 accepted a request it
    should have refused, and the outage check in step 4 then proves nothing.
 
 3. While R1 still refuses, save `/metrics` and search the server log and the
@@ -12860,7 +12862,7 @@ run as the invoking user, so the files they write under `$WORK` are removable.
        ph = ev.get("prev_hash", "")
        if (attrs.get("podium.audit.prev_hash") != {"stringValue": ph}) if ph else ("podium.audit.prev_hash" in attrs):
            bad["prev_hash"] += 1
-       if attrs.get("podium.audit.schema_version") != {"intValue": "1"} or ev.get("schema_version") != 1:
+       if attrs.get("podium.audit.schema_version") != {"intValue": "2"} or ev.get("schema_version") != 2:
            bad["schema_version"] += 1
        tid = ev.get("trace_id") or ""
        if lr.get("traceId", "") != (tid if re.fullmatch(r"[0-9a-f]{32}", tid) else ""):
@@ -12893,9 +12895,10 @@ run as the invoking user, so the files they write under `$WORK` are removable.
      0`. The checks are that `podium.audit.hash` is a string value equal to
      the body's `hash`; that `podium.audit.prev_hash` is a string value equal
      to the body's `prev_hash` when that is non-empty and is absent when it
-     is empty; that `podium.audit.schema_version` is an integer value of 1
-     (OTLP JSON writes an int64 as the string `"1"`) and the body's
-     `schema_version` is 1; and that `traceId` equals the body's `trace_id`
+     is empty; that `podium.audit.schema_version` is an integer value of 2
+     (OTLP JSON writes an int64 as the string `"2"`) and the body's
+     `schema_version` is 2, because the registry starts on a new store; and
+     that `traceId` equals the body's `trace_id`
      when that is 32 hexadecimal characters and is empty otherwise.
    - `collector dangling prev_hash: 0`.
    - `service.name values: ['{"stringValue": "podium-registry"}']`.
@@ -12920,7 +12923,7 @@ run as the invoking user, so the files they write under `$WORK` are removable.
      carries another record's value, or (for `prev_hash`) is present on a
      record with an empty `prev_hash`.
    - A non-zero `schema_version` mismatch means the attribute is absent, is
-     not an integer, or is not 1.
+     not an integer, or is not 2.
    - A non-zero `trace_id` mismatch means the trace id is empty or is not the
      16 bytes the hex decodes to. The collector re-encodes it as hex, so an
      encoding of the ASCII text or of base64 shows here.
@@ -28673,6 +28676,171 @@ anything, and runs the CLI refusals with the messages a script sees.
    message that names the `sha256:` form of an earlier release and tells the
    operator to run the dry run again, with the usage text, and prints
    `exit=2`.
+
+**Cleanup.** `rm -rf "$WORK"`.
+
+---
+
+## S183: Audit schema version 2: a new registry writes SHA-384 chain hashes, an upgraded registry moves to them only by `PODIUM_AUDIT_SCHEMA=2`, a version regression is reported once, `podium-mcp` keeps version 1 by default, and erasure writes SHA-384 tombstones
+
+**Goal.** Validate the audit schema version a deployment writes: version 2
+records on a new store with the audit marker in the store, version 1 records
+on an upgraded store until `PODIUM_AUDIT_SCHEMA=2`, which records the marker
+so the setting can be removed, the refusal of any other value, one
+`audit.version_regressed` event and no gap for a version 1 record that chains
+from a version 2 record, the version rules of the `podium-mcp` local stream,
+and the SHA-384 erasure tombstone.
+
+**Covers.** §6.2 `PODIUM_AUDIT_SCHEMA`, §8.1 record format, §8.5 tombstone,
+§8.6 link rules, version regressions, and the audit schema version, §13.4 the
+marker with the first floor record, and §13.12 `PODIUM_AUDIT_SCHEMA`.
+
+**Why by hand.** An operator reads the records a receiver gets, the startup
+line that names the version, and the warning a shared file produces before
+switching a deployment.
+
+**Prerequisites.** `jq`, `sqlite3`, and `curl`.
+
+**Steps.**
+
+1. Run the isolation block, and write a layer with one skill and a helper that
+   prints each record's version and digit counts.
+
+   ```bash
+   podium artifact scaffold --type skill --description "Reconcile the ledger at month end" "$WORK/reg/finance/reconcile" > /dev/null; echo "exit=$?"
+   versions() { jq -r '"\(.schema_version) \(.hash | length) \((.prev_hash // "") | length)"' "$1" | uniq -c | sed 's/^ *//'; }
+   serve_load() {
+     podium serve --standalone --no-embeddings --layer-path "$WORK/reg" --bind 127.0.0.1:8183 > "$1" 2>&1 & SRV=$!
+     curl -s --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:8183/healthz
+     server_alive "$SRV" "$1"
+     curl -s -o /dev/null "http://127.0.0.1:8183/v1/load_artifact?id=finance/reconcile"
+     sleep 1; kill "$SRV"; wait "$SRV" 2>/dev/null
+   }
+   ```
+
+   **Expect.** `exit=0`.
+
+2. Start a new registry and load the skill.
+
+   ```bash
+   serve_load "$WORK/new.log"
+   versions "$PODIUM_AUDIT_LOG_PATH"
+   grep -o 'audit records use schema version [0-9] (audit-event.v[0-9])' "$WORK/new.log"
+   sqlite3 "$PODIUM_SQLITE_PATH" "SELECT name FROM data_migrations WHERE name = 'audit-schema-2'"
+   ```
+
+   **Expect.** Every line of `versions` reads `<count> 2 96 <0 or 96>`: the
+   first record carries no `prev_hash`, and any later one a 96-digit link.
+   The start logged `audit records use schema version 2 (audit-event.v2)`,
+   and the store holds `audit-schema-2`.
+
+3. Start a registry on a store that an earlier release started, which holds a
+   data-migration record and no artifact.
+
+   ```bash
+   sqlite3 "$WORK/up.db" "CREATE TABLE data_migrations (name TEXT PRIMARY KEY, applied_at TEXT NOT NULL); INSERT INTO data_migrations VALUES ('content-hash-framing', '2026-12-01T00:00:00Z');"
+   export PODIUM_SQLITE_PATH="$WORK/up.db" PODIUM_AUDIT_LOG_PATH="$WORK/up.log"
+   serve_load "$WORK/up1.log"
+   versions "$WORK/up.log"
+   grep -o 'audit records use schema version [0-9]' "$WORK/up1.log"
+   sqlite3 "$WORK/up.db" "SELECT count(*) FROM data_migrations WHERE name = 'audit-schema-2'"
+   ```
+
+   **Expect.** Every line of `versions` reads `<count> 1 64 <0 or 64>`. The
+   start logged `audit records use schema version 1`, and the count is `0`.
+
+4. Move the upgraded registry to version 2 with the setting, then start it
+   again without the setting.
+
+   ```bash
+   export PODIUM_AUDIT_SCHEMA=2; serve_load "$WORK/up2.log"
+   unset PODIUM_AUDIT_SCHEMA; serve_load "$WORK/up3.log"
+   versions "$WORK/up.log"
+   grep -ho 'audit records use schema version [0-9]' "$WORK/up2.log" "$WORK/up3.log"
+   grep -c 'audit integrity ALERT' "$WORK/up2.log" "$WORK/up3.log"
+   sqlite3 "$WORK/up.db" "SELECT count(*) FROM data_migrations WHERE name = 'audit-schema-2'"
+   ```
+
+   **Expect.** `versions` prints the version 1 lines of step 3, then a line
+   `1 2 96 64`, the first version 2 record, whose link names the last
+   version 1 record with 64 digits, and then lines `<count> 2 96 96`. Both
+   starts logged `audit records use schema version 2`. Both `audit integrity
+   ALERT` counts are `0`, and the marker count is `1`.
+
+5. Start the registry with a value other than `2`.
+
+   ```bash
+   PODIUM_AUDIT_SCHEMA=1 podium serve --standalone --no-embeddings --layer-path "$WORK/reg" --bind 127.0.0.1:8183; echo "exit=$?"
+   ```
+
+   **Expect.** The process writes `podium serve: config.invalid:
+   PODIUM_AUDIT_SCHEMA takes the value 2 or no value, got "1"`, binds no
+   listener, and prints `exit=1`.
+
+6. Start a registry whose file destination holds a version 1 record that
+   chains from a version 2 record, as a `podium-mcp` of 0.8.0 appends to a
+   shared file, and start it a second time.
+
+   ```bash
+   cp "$PODIUM_REPO/internal/serverboot/testdata/audit-version-regression.log" "$WORK/shared.log"
+   export PODIUM_AUDIT_LOG_PATH="$WORK/shared.log"
+   serve_load "$WORK/reg1.log"; serve_load "$WORK/reg2.log"
+   jq -r 'select(.type == "audit.version_regressed") | .target' "$WORK/shared.log"
+   grep -c '"type":"audit.gap_detected"' "$WORK/shared.log"
+   grep -c 'version regression' "$WORK/reg1.log" "$WORK/reg2.log"
+   ```
+
+   **Expect.** One target,
+   `c9d1a7be2e9554de6c2a50b12ccb2ed6d3482ae54670bf6f227cb6f9a6cf4deb`, the
+   hash of the second fixture record. The gap count is `0`. Each start logged
+   one warning that names the file, the count of regressions, and the remedy
+   of a new file.
+
+7. Start the new registry of step 2 and drive `podium-mcp` against it: once
+   with no setting, once with `PODIUM_AUDIT_SCHEMA=2` on a new file, once
+   without the setting on that file, and once with `PODIUM_AUDIT_SCHEMA=1`.
+
+   ```bash
+   export PODIUM_SQLITE_PATH="$WORK/podium.db" PODIUM_AUDIT_LOG_PATH="$WORK/audit.log"
+   podium serve --standalone --no-embeddings --layer-path "$WORK/reg" --bind 127.0.0.1:8183 > "$WORK/srv.log" 2>&1 & SRV=$!
+   curl -s --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:8183/healthz
+   server_alive "$SRV" "$WORK/srv.log"
+   mcp() {
+     printf '%s\n%s\n' \
+       '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"s183","version":"0"}}}' \
+       '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"search_artifacts","arguments":{"query":"ledger"}}}' \
+       | env PODIUM_REGISTRY=http://127.0.0.1:8183 PODIUM_VERIFY_SIGNATURES=always PODIUM_MATERIALIZE_ROOT=none \
+         PODIUM_AUDIT_SINK="$1" ${2:+"$2"} podium-mcp > /dev/null 2> "$WORK/mcp.err"; echo "exit=$?"
+   }
+   mcp "$WORK/mcp-plain.log"; versions "$WORK/mcp-plain.log"
+   mcp "$WORK/mcp-set.log" PODIUM_AUDIT_SCHEMA=2; mcp "$WORK/mcp-set.log"; versions "$WORK/mcp-set.log"
+   mcp "$WORK/mcp-bad.log" PODIUM_AUDIT_SCHEMA=1; cat "$WORK/mcp.err"
+   kill "$SRV"; wait "$SRV" 2>/dev/null
+   ```
+
+   **Expect.** The first session prints `exit=0` and `1 1 64 0`. The two
+   sessions on `mcp-set.log` print `exit=0` twice and then `1 2 96 0` and
+   `1 2 96 96`: the second session wrote version 2 without the setting,
+   because its file ended with a version 2 record. The last session prints
+   `exit=2` and `config.invalid: PODIUM_AUDIT_SCHEMA takes the value 2 or no
+   value, got "1"`.
+
+8. Erase a user from the version 2 file of step 2 with the offline form, and
+   run the form again with a value other than `2`.
+
+   ```bash
+   podium admin erase --local --audit-path "$WORK/audit.log" --operator admin@acme.com --salt s183-salt alice@acme.com; echo "exit=$?"
+   jq -r 'select(.type == "user.erased") | .target' "$WORK/audit.log" | awk '{print substr($0, 1, 9), length($0) - 9}'
+   versions "$WORK/audit.log"
+   PODIUM_AUDIT_SCHEMA=1 podium admin erase --local --audit-path "$WORK/audit.log" --operator admin@acme.com --salt s183-salt alice@acme.com; echo "exit=$?"
+   ```
+
+   **Expect.** The first erasure prints `erased alice@acme.com in 0 audit
+   events; tombstone written` and `exit=0`. The `user.erased` target prints
+   `redacted- 96`, the SHA-384 tombstone. `versions` prints only lines whose
+   version is `2` and whose hash has `96` digits. The second run writes
+   `open audit log: config.invalid: PODIUM_AUDIT_SCHEMA takes the value 2 or
+   no value, got "1"` and prints `exit=1`.
 
 **Cleanup.** `rm -rf "$WORK"`.
 
