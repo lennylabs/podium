@@ -184,16 +184,21 @@ export function fromEnv(env: Env): Settings {
   return new Settings(profile === "cnsa2", levels);
 }
 
-// envProxyOn reports whether Node's environment-proxy mode is on: when
-// NODE_USE_ENV_PROXY is 1, or --use-env-proxy appears in process.execArgv or
-// in NODE_OPTIONS. Node 24.15 and 26.14 route node:http, node:https, and the
-// global fetch through the proxy variables exactly then.
+// envProxyOn reports whether Node's environment-proxy mode counts as on:
+// when NODE_USE_ENV_PROXY holds a value other than empty and 0, or the text
+// --use-env-proxy appears anywhere in an element of process.execArgv or in
+// NODE_OPTIONS, so a form with a value or with quotes, such as
+// --use-env-proxy=true or "--use-env-proxy", counts. The rule can count the
+// mode as on when Node leaves it off, which refuses construction rather than
+// admit a proxy whose TLS the SDK cannot restrict.
 //
 // Spec: §7.6.3 (Node's environment proxy)
 export function envProxyOn(env: Env, execArgv: readonly string[]): boolean {
-  if (env.NODE_USE_ENV_PROXY === "1") return true;
-  if (execArgv.includes("--use-env-proxy")) return true;
-  return (env.NODE_OPTIONS ?? "").split(/\s+/).includes("--use-env-proxy");
+  const flag = "--use-env-proxy";
+  const value = env.NODE_USE_ENV_PROXY;
+  if (value !== undefined && value !== "" && value !== "0") return true;
+  if (execArgv.some((arg) => arg.includes(flag))) return true;
+  return (env.NODE_OPTIONS ?? "").includes(flag);
 }
 
 const PROXY_VARIABLES = ["https_proxy", "HTTPS_PROXY", "http_proxy", "HTTP_PROXY"];

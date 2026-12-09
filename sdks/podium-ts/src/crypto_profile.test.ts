@@ -193,16 +193,22 @@ describe("settings (§7.6.3, §13.12)", () => {
     expect((await refusal(() => new Client({ registry: "http://127.0.0.1:1" })))[0]).toBe("config.invalid");
   });
 
-  // Spec: §7.6.3 (Node's environment proxy) — the mode is on under
-  // NODE_USE_ENV_PROXY=1 or --use-env-proxy in process.execArgv or in
-  // NODE_OPTIONS, and while it is on construction is refused when a proxy
-  // variable names an https:// proxy.
+  // Spec: §7.6.3 (Node's environment proxy) — the mode counts as on when
+  // NODE_USE_ENV_PROXY holds a value other than empty and 0, or the text
+  // --use-env-proxy appears anywhere in an element of process.execArgv or in
+  // NODE_OPTIONS, with a value or with quotes included, and while it is on
+  // construction is refused when a proxy variable names an https:// proxy.
   it("detects the environment-proxy mode and refuses an https:// proxy", async () => {
-    expect(envProxyOn({ NODE_USE_ENV_PROXY: "1" }, [])).toBe(true);
-    expect(envProxyOn({ NODE_USE_ENV_PROXY: "true" }, [])).toBe(false);
+    for (const value of ["1", "true", "yes", " "]) expect(envProxyOn({ NODE_USE_ENV_PROXY: value }, []), value).toBe(true);
+    for (const value of ["", "0", undefined]) expect(envProxyOn({ NODE_USE_ENV_PROXY: value }, []), String(value)).toBe(false);
+    expect(envProxyOn({}, [])).toBe(false);
     expect(envProxyOn({}, ["--use-env-proxy"])).toBe(true);
+    expect(envProxyOn({}, ["--use-env-proxy=true"])).toBe(true);
+    expect(envProxyOn({}, ["--max-old-space-size=64"])).toBe(false);
     expect(envProxyOn({ NODE_OPTIONS: "--max-old-space-size=64 --use-env-proxy" }, [])).toBe(true);
-    expect(envProxyOn({ NODE_OPTIONS: "--use-env-proxy-x" }, [])).toBe(false);
+    expect(envProxyOn({ NODE_OPTIONS: "--use-env-proxy=true" }, [])).toBe(true);
+    expect(envProxyOn({ NODE_OPTIONS: '"--use-env-proxy"' }, [])).toBe(true);
+    expect(envProxyOn({ NODE_OPTIONS: "--max-old-space-size=64" }, [])).toBe(false);
     for (const name of ["https_proxy", "HTTPS_PROXY", "http_proxy", "HTTP_PROXY"]) {
       const env = { NODE_USE_ENV_PROXY: "1", [name]: "HTTPS://proxy.acme.com:3128" };
       expect((await refusal(() => checkEnvProxy(settings(), env, [])))[0], name).toBe("config.crypto_profile_violation");
