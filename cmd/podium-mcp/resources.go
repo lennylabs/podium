@@ -256,6 +256,9 @@ func artifactFromResourceURI(uri string) (id, layerID string, ok bool) {
 //
 // Spec: §6.1.1 (Resource requests), §6.9
 func resourceFetchFailure(err error) map[string]any {
+	if r := cryptoRefusalResult(err); r != nil {
+		return r
+	}
 	if isRegistryUnreachable(err) {
 		return errorResult("network.registry_unreachable: " + err.Error())
 	}

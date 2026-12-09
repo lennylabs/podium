@@ -12,6 +12,7 @@ import (
 
 	"github.com/lennylabs/podium/pkg/attest"
 	"github.com/lennylabs/podium/pkg/clientfloor"
+	"github.com/lennylabs/podium/pkg/outbound"
 	"github.com/lennylabs/podium/pkg/registry/filesystem"
 	"github.com/lennylabs/podium/pkg/version"
 )
@@ -38,9 +39,9 @@ func (s *mcpServer) newAttestationChecker() *attest.Checker {
 	if timeout <= 0 {
 		timeout = attest.DefaultBundleFetchTimeout
 	}
-	client := &http.Client{Timeout: timeout}
+	client := outbound.Default().ConsumerClient(s.cfg.registry, outbound.WithTimeout(timeout))
 	if s.http != nil {
-		client.Transport = s.http.Transport
+		client = outbound.Default().ConsumerClient(s.cfg.registry, outbound.WithTimeout(timeout), outbound.WithTransport(s.http.Transport))
 	}
 	return &attest.Checker{
 		Policy:   a.policy,

@@ -9,6 +9,9 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+
+	"github.com/lennylabs/podium/pkg/cryptoprofile"
+	"github.com/lennylabs/podium/pkg/outbound"
 )
 
 // Pinecone is the §4.7 Pinecone vector backend. Uses Pinecone's
@@ -67,7 +70,7 @@ func ResolvePineconeHost(ctx context.Context, controlPlane, apiKey, index string
 		controlPlane = PineconeControlPlane
 	}
 	if client == nil {
-		client = http.DefaultClient
+		client = outbound.Default().Client(cryptoprofile.Vector)
 	}
 	u := strings.TrimRight(controlPlane, "/") + "/indexes/" + url.PathEscape(index)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
@@ -147,7 +150,7 @@ func (p *Pinecone) client() *http.Client {
 	if p.Client != nil {
 		return p.Client
 	}
-	return http.DefaultClient
+	return outbound.Default().Client(cryptoprofile.Vector)
 }
 
 func (p *Pinecone) doJSON(ctx context.Context, method, path string, body any) ([]byte, error) {

@@ -9,6 +9,9 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+
+	"github.com/lennylabs/podium/pkg/cryptoprofile"
+	"github.com/lennylabs/podium/pkg/outbound"
 )
 
 // Qdrant is the §4.7 Qdrant Cloud vector backend. Uses Qdrant's
@@ -87,7 +90,7 @@ func (q *Qdrant) client() *http.Client {
 	if q.Client != nil {
 		return q.Client
 	}
-	return http.DefaultClient
+	return outbound.Default().Client(cryptoprofile.Vector)
 }
 
 func (q *Qdrant) doJSON(ctx context.Context, method, path string, body any) ([]byte, error) {

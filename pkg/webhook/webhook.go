@@ -39,6 +39,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/lennylabs/podium/pkg/cryptoprofile"
+	"github.com/lennylabs/podium/pkg/outbound"
 	"github.com/lennylabs/podium/pkg/store"
 )
 
@@ -207,7 +209,7 @@ func (w *Worker) postOnce(ctx context.Context, r store.WebhookReceiver, d store.
 	SetSignatureHeaders(req.Header, d.Body, r.Secret)
 	client := w.HTTPClient
 	if client == nil {
-		client = &http.Client{CheckRedirect: w.checkRedirect()}
+		client = outbound.Default().Client(cryptoprofile.Webhooks, outbound.WithCheckRedirect(w.checkRedirect()))
 	}
 	resp, err := client.Do(req)
 	if err != nil {

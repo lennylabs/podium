@@ -3,12 +3,14 @@ package main
 import (
 	"fmt"
 	"log"
+	"net/http"
 	"net/url"
 	"os"
 	"strings"
 
 	"github.com/lennylabs/podium/pkg/audit"
 	"github.com/lennylabs/podium/pkg/cryptoprofile"
+	"github.com/lennylabs/podium/pkg/outbound"
 	"github.com/lennylabs/podium/pkg/sign"
 )
 
@@ -198,4 +200,32 @@ func originOf(raw string) string {
 		return raw
 	}
 	return u.Scheme + "://" + u.Host
+}
+
+// httpClient returns the bridge's registry client, or a consumer client of
+// the process's policy for a server built without one, as some tests build
+// it.
+func (s *mcpServer) httpClient() *http.Client {
+	if s.http != nil {
+		return s.http
+	}
+	registry := ""
+	if s.cfg != nil {
+		registry = s.cfg.registry
+	}
+	return outbound.Default().ConsumerClient(registry)
+}
+
+// cryptoRefusalResult is the §6.10 result of a connection the cnsa2 profile
+// refused, or nil when err is no such refusal.
+//
+// Spec: §6.10 (materialize.crypto_profile_violation), §13.12 (Evaluation)
+func cryptoRefusalResult(err error) map[string]any {
+	r, ok := outbound.AsRefusal(err)
+	if !ok {
+		return nil
+	}
+	_, rest := splitNamespacedCode(r.Error())
+	return errorEnvelope(cryptoprofile.CodeMaterializeViolation, rest, map[string]any{"surface": string(r.Surface)}, false,
+		"Configure the peer for TLS 1.3 with TLS_AES_256_GCM_SHA384, SecP384r1MLKEM1024 or MLKEM1024, and an ML-DSA-87 certificate, or add the surface to PODIUM_CRYPTO_EXCEPTIONS.")
 }

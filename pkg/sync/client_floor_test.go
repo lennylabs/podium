@@ -7,7 +7,19 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/lennylabs/podium/pkg/cryptoprofile"
+	"github.com/lennylabs/podium/pkg/outbound"
 )
+
+// installRecording installs a process policy whose consumer clients carry
+// rec, as the podium CLI installs its refusal check.
+func installRecording(t *testing.T, rec http.RoundTripper) {
+	t.Helper()
+	prev := outbound.Default()
+	outbound.SetDefault(outbound.New(cryptoprofile.Settings{}, outbound.WithConsumerWrap(func(http.RoundTripper) http.RoundTripper { return rec })))
+	t.Cleanup(func() { outbound.SetDefault(prev) })
+}
 
 // recordingTransport answers every request with a refusal and records the
 // path of each request it carried.
@@ -25,15 +37,13 @@ func (r recordingTransport) RoundTrip(req *http.Request) (*http.Response, error)
 	}, nil
 }
 
-// Spec: §7.2.3 — the watch stream, like the one-shot fetches, is built on
-// http.DefaultClient's transport when the caller passes no client, so the
+// Spec: §7.2.3 — the watch stream, like the one-shot fetches, is a consumer
+// client of the process's policy when the caller passes no client, so the
 // podium CLI's refusal check installed there reaches the /v1/events
 // subscription of podium sync --watch.
 func TestStreamServerEvents_UsesTheDefaultClientTransport(t *testing.T) {
-	prev := http.DefaultClient.Transport
 	rec := recordingTransport{paths: make(chan string, 4)}
-	http.DefaultClient.Transport = rec
-	t.Cleanup(func() { http.DefaultClient.Transport = prev })
+	installRecording(t, rec)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -49,7 +59,7 @@ func TestStreamServerEvents_UsesTheDefaultClientTransport(t *testing.T) {
 			t.Errorf("the stream requested %s, want /v1/events", path)
 		}
 	case <-time.After(5 * time.Second):
-		t.Fatal("the watch stream did not go through http.DefaultClient's transport")
+		t.Fatal("the watch stream did not go through the policy's consumer client")
 	}
 	cancel()
 	<-done
@@ -57,12 +67,10 @@ func TestStreamServerEvents_UsesTheDefaultClientTransport(t *testing.T) {
 
 // Spec: §7.2.3 — a one-shot fetch with no client passed uses the same
 // transport.
-func TestDefaultClient_CarriesTheDefaultClientTransport(t *testing.T) {
-	prev := http.DefaultClient.Transport
+func TestConsumerClient_CarriesThePolicyHook(t *testing.T) {
 	rec := recordingTransport{paths: make(chan string, 1)}
-	http.DefaultClient.Transport = rec
-	t.Cleanup(func() { http.DefaultClient.Transport = prev })
-	if c := defaultClient(time.Second); c.Transport != http.RoundTripper(rec) || c.Timeout != time.Second {
-		t.Errorf("defaultClient = %+v, want the default client's transport and the timeout", c)
+	installRecording(t, rec)
+	if c := ConsumerClient("http://registry.invalid", time.Second); c.Transport != http.RoundTripper(rec) || c.Timeout != time.Second {
+		t.Errorf("ConsumerClient = %+v, want the policy hook's transport and the timeout", c)
 	}
 }

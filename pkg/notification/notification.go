@@ -19,7 +19,6 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"net"
 	"net/http"
 	"net/smtp"
 	"sort"
@@ -27,6 +26,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/lennylabs/podium/pkg/cryptoprofile"
+	"github.com/lennylabs/podium/pkg/outbound"
 	"github.com/lennylabs/podium/pkg/webhook"
 )
 
@@ -126,7 +127,7 @@ func (w Webhook) Notify(ctx context.Context, n Notification) error {
 	}
 	c := w.Client
 	if c == nil {
-		c = http.DefaultClient
+		c = outbound.Default().Client(cryptoprofile.Webhooks)
 	}
 	resp, err := c.Do(req)
 	if err != nil {
@@ -241,8 +242,7 @@ func (s SMTP) Notify(ctx context.Context, n Notification) error {
 // accepts no tls.Config and cannot refuse a relay that offers no
 // STARTTLS, with the STARTTLS step made explicit.
 func (s SMTP) send(ctx context.Context, addr string, to []string, msg []byte) error {
-	var d net.Dialer
-	conn, err := d.DialContext(ctx, "tcp", addr)
+	conn, err := outbound.Default().Dialer().DialContext(ctx, "tcp", addr)
 	if err != nil {
 		return fmt.Errorf("notification: smtp: dial %s: %w", addr, err)
 	}
@@ -253,7 +253,7 @@ func (s SMTP) send(ctx context.Context, addr string, to []string, msg []byte) er
 	if dl, ok := ctx.Deadline(); ok {
 		_ = conn.SetDeadline(dl)
 	}
-	c, err := smtp.NewClient(conn, s.Host)
+	c, err := outbound.Default().NewSMTPClient(conn, s.Host)
 	if err != nil {
 		_ = conn.Close()
 		return fmt.Errorf("notification: smtp: greeting from %s: %w", addr, err)
@@ -293,11 +293,13 @@ func (s SMTP) startTLS(c *smtp.Client) error {
 	return nil
 }
 
-// tlsConfig is the STARTTLS client configuration: TLSConfig, or the
-// configuration smtp.SendMail used, with ServerName defaulting to Host.
+// tlsConfig is the STARTTLS client configuration: TLSConfig, or the smtp
+// surface's configuration of the process's outbound policy, which under
+// default is the configuration smtp.SendMail used, with ServerName
+// defaulting to Host.
 func (s SMTP) tlsConfig() *tls.Config {
 	if s.TLSConfig == nil {
-		return &tls.Config{ServerName: s.Host}
+		return outbound.Default().ClientTLSConfig(cryptoprofile.SMTP, s.Host)
 	}
 	cfg := s.TLSConfig.Clone()
 	if cfg.ServerName == "" {

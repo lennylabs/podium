@@ -61,7 +61,7 @@ func (p OpenAI) client() *http.Client {
 	if p.Client != nil {
 		return p.Client
 	}
-	return httpClient
+	return httpClient()
 }
 
 // Embed sends a batch of texts and returns the corresponding vectors

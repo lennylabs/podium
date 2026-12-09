@@ -18,7 +18,9 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/lennylabs/podium/pkg/cryptoprofile"
 	"github.com/lennylabs/podium/pkg/identity"
+	"github.com/lennylabs/podium/pkg/outbound"
 	"github.com/lennylabs/podium/pkg/sync"
 )
 
@@ -62,7 +64,7 @@ func loginCmd(args []string) int {
 		return 0
 	}
 
-	client := &http.Client{Timeout: 30 * time.Second}
+	client := consumerClient(reg, outbound.WithTimeout(30*time.Second), outbound.WithOtherSurface(cryptoprofile.Identity))
 
 	// discover the IdP from the registry when --issuer is unset.
 	deviceURL := *issuer

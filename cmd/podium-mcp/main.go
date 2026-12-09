@@ -62,6 +62,7 @@ import (
 	"github.com/lennylabs/podium/pkg/manifest"
 	"github.com/lennylabs/podium/pkg/materialize"
 	"github.com/lennylabs/podium/pkg/metrics"
+	"github.com/lennylabs/podium/pkg/outbound"
 	"github.com/lennylabs/podium/pkg/overlay"
 	"github.com/lennylabs/podium/pkg/registry/filesystem"
 	"github.com/lennylabs/podium/pkg/sign"
@@ -414,6 +415,9 @@ func loadConfig(paths systemPaths) (*config, error) {
 	if c.cryptoProfile, err = cryptoprofile.FromEnv(os.LookupEnv); err != nil {
 		return nil, err
 	}
+	// §13.12 (TLS under cnsa2): every client the bridge builds from here on
+	// comes from the policy of its settings.
+	outbound.SetDefault(outbound.New(c.cryptoProfile))
 	// §4.7.11 User home: ~/.podium/sync.yaml is the file under the home the
 	// account database records, never under HOME, which a project
 	// configuration can set for the bridge. A failed lookup reads no user
@@ -748,7 +752,9 @@ func newServer(cfg *config) (*mcpServer, error) {
 		// context and opens a "registry round-trip" client span under the
 		// active meta-tool root span. With tracing off the global no-op tracer
 		// makes this a passthrough.
-		http:        &http.Client{Transport: otelhttp.NewTransport(http.DefaultTransport)},
+		http: outbound.Default().ConsumerClient(cfg.registry, outbound.WithWrap(func(rt http.RoundTripper) http.RoundTripper {
+			return otelhttp.NewTransport(rt)
+		})),
 		cache:       cache,
 		resolutions: newResolutionCache(cfg.cacheDir),
 		adapters:    adapter.DefaultRegistry(),
@@ -2078,6 +2084,11 @@ func (s *mcpServer) degradedCacheFallback(request *attest.Request, now time.Time
 //
 // Spec: §7.4
 func (s *mcpServer) unreachableCacheMiss(err error) any {
+	// Spec: §13.12 (Evaluation) — a TLS session the profile refused is a
+	// refusal, never an offline answer.
+	if r := cryptoRefusalResult(err); r != nil {
+		return r
+	}
 	if s.cfg.cacheMode == "offline-first" {
 		return offlineResult(nil)
 	}
@@ -3282,10 +3293,7 @@ func (s *mcpServer) fetchJSONConditional(path string, args map[string]any, ifNon
 	if ifNoneMatch != "" {
 		req.Header.Set("If-None-Match", ifNoneMatch)
 	}
-	client := s.http
-	if client == nil {
-		client = http.DefaultClient
-	}
+	client := s.httpClient()
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, "", false, callScope{}, err
@@ -3315,10 +3323,7 @@ func (s *mcpServer) fetchJSON(path string, args map[string]any) ([]byte, error) 
 	if err != nil {
 		return nil, err
 	}
-	client := s.http
-	if client == nil {
-		client = http.DefaultClient
-	}
+	client := s.httpClient()
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
@@ -3363,10 +3368,7 @@ func (s *mcpServer) headETag(path string, args map[string]any) (tag string, scop
 		return "", callScope{}, err
 	}
 	scope = s.scopesOf(req)
-	client := s.http
-	if client == nil {
-		client = http.DefaultClient
-	}
+	client := s.httpClient()
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", callScope{}, err

@@ -1648,7 +1648,7 @@ func artifactShow(args []string) int {
 	body := mustGetJSON(*registry, "/v1/load_artifact", params)
 	// §6.6: a manifest document above the inline cutoff arrives by URL, so
 	// resolve the channel once before either printer reads the inline fields.
-	body, err = followManifestBody(context.Background(), body, readCLIToken(*registry))
+	body, err = followManifestBody(context.Background(), *registry, body, readCLIToken(*registry))
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "artifact show %s: manifest body: %v\n", id, err)
 		return 1
@@ -1959,7 +1959,7 @@ func mustGetJSON(base, path string, params map[string]string) []byte {
 		req.Header.Set("Authorization", "Bearer "+tok)
 	}
 	req.Header.Set(audit.ClientHeader, cliClientHeader())
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := consumerClient(base).Do(req)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error: %v\n", err)
 		os.Exit(1)

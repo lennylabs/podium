@@ -11,6 +11,8 @@ import (
 	"encoding/pem"
 	"errors"
 	"math/big"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,6 +21,7 @@ import (
 
 	"github.com/lennylabs/podium/pkg/audit"
 	"github.com/lennylabs/podium/pkg/cryptoprofile"
+	"github.com/lennylabs/podium/pkg/outbound"
 	"github.com/lennylabs/podium/pkg/sign"
 )
 
@@ -199,5 +202,40 @@ func TestMCPPosture_AuditChainRow(t *testing.T) {
 	}
 	if originOf("::bad") != "::bad" || keyAlgorithmName("") != "unknown-algorithm" {
 		t.Error("the fallbacks of originOf and keyAlgorithmName")
+	}
+}
+
+// Spec: §6.10 (materialize.crypto_profile_violation), §13.12 (Evaluation)
+// — a registry connection the cnsa2 profile refuses is reported with the
+// code and details.surface, under offline-first too, and through the
+// resource mirror.
+// Matrix: §6.10 (materialize.crypto_profile_violation)
+func TestCryptoRefusal_RegistryConnection(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("{}")) }))
+	t.Cleanup(srv.Close)
+	roots := x509.NewCertPool()
+	roots.AddCert(srv.Certificate())
+	s, _ := cryptoprofile.Parse("cnsa2", true, "")
+	p := outbound.New(s)
+	server := &mcpServer{
+		cfg:  &config{registry: srv.URL, cacheMode: "offline-first"},
+		http: p.ConsumerClient(srv.URL, outbound.WithTransport(p.TransportWith(cryptoprofile.RegistryClient, outbound.TLSMaterial{RootCAs: roots}))),
+	}
+	_, err := server.fetchJSON("/v1/search", nil)
+	if _, ok := outbound.AsRefusal(err); !ok {
+		t.Fatalf("fetchJSON = %v, want a refusal", err)
+	}
+	for name, res := range map[string]any{"cache miss": server.unreachableCacheMiss(err), "resource": resourceFetchFailure(err)} {
+		m, _ := res.(map[string]any)
+		details, _ := m["details"].(map[string]any)
+		if m["code"] != "materialize.crypto_profile_violation" || details["surface"] != "registry-client" || m["retryable"] != false {
+			t.Errorf("%s result = %v", name, res)
+		}
+	}
+	if cryptoRefusalResult(errors.New("dial tcp: refused")) != nil {
+		t.Error("an unrelated error read as a refusal")
+	}
+	if (&mcpServer{}).httpClient() == nil || (&mcpServer{cfg: &config{registry: srv.URL}}).httpClient() == nil {
+		t.Error("httpClient fallback")
 	}
 }

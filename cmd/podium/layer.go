@@ -18,6 +18,7 @@ import (
 
 	"github.com/lennylabs/podium/pkg/audit"
 	"github.com/lennylabs/podium/pkg/layer"
+	"github.com/lennylabs/podium/pkg/outbound"
 	"github.com/lennylabs/podium/pkg/registry/filesystem"
 	"github.com/lennylabs/podium/pkg/registry/server"
 	"github.com/lennylabs/podium/pkg/sync"
@@ -917,15 +918,17 @@ func sendsOperatorToken(url string) bool {
 		strings.HasSuffix(p, "/v1/admin/erase") || strings.HasSuffix(p, "/v1/layers") || strings.Contains(p, "/v1/layers/")
 }
 
-// doJSONClient sends the doJSON requests. It refuses a redirect that leaves
+// jsonClient returns the client of the doJSON requests. It refuses a redirect that leaves
 // the request's host, because Go strips only Authorization and cookie headers
 // on such a redirect: the operator token header would follow it, and a 307 or
 // 308 would resend a body carrying a repo_token.
 //
 // Spec: §7.3.1, §13.12
-var doJSONClient = &http.Client{CheckRedirect: refuseCrossHostRedirect}
+func jsonClient() *http.Client {
+	return consumerClient("", outbound.WithCheckRedirect(refuseCrossHostRedirect))
+}
 
-// refuseCrossHostRedirect is the CheckRedirect of doJSONClient. via[0] is the
+// refuseCrossHostRedirect is the CheckRedirect of jsonClient. via[0] is the
 // request the command made, so every hop is judged against the host the
 // operator named rather than against the previous hop. The limit of 10 hops
 // matches the default policy of net/http.
@@ -1017,7 +1020,7 @@ func doJSONHeaders(url, method string, body any, headers map[string]string) ([]b
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
-	resp, err := doJSONClient.Do(req)
+	resp, err := jsonClient().Do(req)
 	if err != nil {
 		return []byte(err.Error()), 500
 	}

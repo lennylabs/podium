@@ -17,6 +17,7 @@ import (
 	"github.com/lennylabs/podium/pkg/audit"
 	"github.com/lennylabs/podium/pkg/manifest"
 	"github.com/lennylabs/podium/pkg/objectstore"
+	"github.com/lennylabs/podium/pkg/outbound"
 	"github.com/lennylabs/podium/pkg/sign"
 	"github.com/lennylabs/podium/pkg/version"
 )
@@ -101,7 +102,7 @@ func ClientHeaderValue(adapterID string) string {
 func fetchServerRecords(ctx context.Context, opts Options, check *sign.DeliveryCheck, att *Attestation) ([]materialRecord, error) {
 	client := opts.HTTPClient
 	if client == nil {
-		client = defaultClient(defaultServerTimeout)
+		client = ConsumerClient(opts.RegistryPath, defaultServerTimeout)
 	}
 	base := strings.TrimRight(opts.RegistryPath, "/")
 	clientHeader := ClientHeaderValue(opts.AdapterID)
@@ -492,15 +493,16 @@ func httpGetBody(ctx context.Context, client *http.Client, rawURL, token, client
 	return body, nil
 }
 
-// defaultClient is the client a call builds when its caller passes none.
-// It carries the transport of http.DefaultClient, so a hook the process
-// installs there reaches these requests too: the podium CLI installs the
-// §7.2.3 refusal check that way. A zero timeout sets none, which the event
-// stream needs.
+// ConsumerClient is the client a call builds when its caller passes none:
+// a consumer client of the process's outbound policy for the registry at
+// registry, so a hook the process installs on the policy reaches these
+// requests too, as the podium CLI installs the §7.2.3 refusal check, and the
+// §13.12 profile applies to the registry and to the presigned fetches. A
+// zero timeout sets none, which the event stream needs.
 //
-// Spec: §7.2.3
-func defaultClient(timeout time.Duration) *http.Client {
-	return &http.Client{Timeout: timeout, Transport: http.DefaultClient.Transport}
+// Spec: §7.2.3, §13.12 (TLS under cnsa2)
+func ConsumerClient(registry string, timeout time.Duration) *http.Client {
+	return outbound.Default().ConsumerClient(registry, outbound.WithTimeout(timeout))
 }
 
 // setControlHeaders attaches the caller credential and the §7.2.2
@@ -583,7 +585,7 @@ func DecodeServed(ctx context.Context, client *http.Client, token string, body [
 		return version.Served{}, servedRecordError(err)
 	}
 	if client == nil {
-		client = defaultClient(defaultServerTimeout)
+		client = ConsumerClient("", defaultServerTimeout)
 	}
 	f := serverFetcher{client: client, token: token}
 	if err := f.restoreManifestDocument(ctx, &served); err != nil {

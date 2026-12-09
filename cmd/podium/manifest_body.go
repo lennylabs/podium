@@ -37,7 +37,7 @@ type manifestBodyLink struct {
 // and S3 rejects a request that carries both kinds of authentication.
 //
 // Spec: §6.6, §7.6.1, §13.12.
-func followManifestBody(ctx context.Context, body []byte, token string) ([]byte, error) {
+func followManifestBody(ctx context.Context, registry string, body []byte, token string) ([]byte, error) {
 	var head struct {
 		Type string            `json:"type"`
 		Link *manifestBodyLink `json:"manifest_body_url"`
@@ -45,7 +45,7 @@ func followManifestBody(ctx context.Context, body []byte, token string) ([]byte,
 	if err := json.Unmarshal(body, &head); err != nil || head.Link == nil {
 		return body, nil
 	}
-	doc, err := fetchManifestDocument(ctx, head.Link.URL, token)
+	doc, err := fetchManifestDocument(ctx, registry, head.Link.URL, token)
 	if err != nil {
 		return nil, err
 	}
@@ -84,7 +84,7 @@ func restoreManifestFields(fields map[string]any, typ string, doc []byte) error 
 }
 
 // fetchManifestDocument GETs a presigned manifest document under a deadline.
-func fetchManifestDocument(ctx context.Context, rawURL, token string) ([]byte, error) {
+func fetchManifestDocument(ctx context.Context, registry, rawURL, token string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, manifestBodyFetchTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
@@ -94,7 +94,7 @@ func fetchManifestDocument(ctx context.Context, rawURL, token string) ([]byte, e
 	if token != "" && !objectstore.PresignedSigV4(rawURL) {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := consumerClient(registry).Do(req)
 	if err != nil {
 		return nil, err
 	}

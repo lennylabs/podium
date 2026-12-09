@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/lennylabs/podium/pkg/clientfloor"
+	"github.com/lennylabs/podium/pkg/outbound"
 	"github.com/lennylabs/podium/pkg/version"
 )
 
@@ -94,7 +95,7 @@ func (s HTTPBundleSource) Bundle(ctx context.Context, digest string) ([]byte, er
 		if timeout <= 0 {
 			timeout = DefaultBundleFetchTimeout
 		}
-		client = &http.Client{Timeout: timeout}
+		client = outbound.Default().ConsumerClient(s.BaseURL, outbound.WithTimeout(timeout))
 	}
 	resp, err := client.Do(req)
 	if err != nil {

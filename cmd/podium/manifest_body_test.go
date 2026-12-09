@@ -43,7 +43,7 @@ func TestFollowManifestBody_RestoresTheDocument(t *testing.T) {
 	t.Cleanup(ts.Close)
 
 	for typ, docField := range map[string]string{"agent": "frontmatter", "skill": "skill_raw"} {
-		out, err := followManifestBody(context.Background(), manifestBodyResponse(t, typ, ts.URL+"/objects/k", digestOf(doc)), "tok")
+		out, err := followManifestBody(context.Background(), "", manifestBodyResponse(t, typ, ts.URL+"/objects/k", digestOf(doc)), "tok")
 		if err != nil {
 			t.Fatalf("%s: %v", typ, err)
 		}
@@ -58,11 +58,11 @@ func TestFollowManifestBody_RestoresTheDocument(t *testing.T) {
 	if len(auths) != 2 || auths[0] != "Bearer tok" {
 		t.Errorf("Authorization headers = %v, want the token on the /objects URL", auths)
 	}
-	if _, err := followManifestBody(context.Background(), manifestBodyResponse(t, "agent", ts.URL+"/k?X-Amz-Signature=s", digestOf(doc)), "tok"); err != nil || auths[2] != "" {
+	if _, err := followManifestBody(context.Background(), "", manifestBodyResponse(t, "agent", ts.URL+"/k?X-Amz-Signature=s", digestOf(doc)), "tok"); err != nil || auths[2] != "" {
 		t.Errorf("SigV4 URL: err %v, Authorization %q, want none", err, auths[2])
 	}
 	plain := []byte(`{"id":"team/x","frontmatter":"inline"}`)
-	if out, err := followManifestBody(context.Background(), plain, "tok"); err != nil || string(out) != string(plain) {
+	if out, err := followManifestBody(context.Background(), "", plain, "tok"); err != nil || string(out) != string(plain) {
 		t.Errorf("no link: out %s err %v, want the body unchanged", out, err)
 	}
 }
@@ -89,7 +89,7 @@ func TestFollowManifestBody_Failures(t *testing.T) {
 		"bad url":         {manifestBodyResponse(t, "agent", "://no-scheme", digestOf(doc)), "missing protocol scheme"},
 	}
 	for name, tc := range cases {
-		if _, err := followManifestBody(context.Background(), tc.body, ""); err == nil || !strings.Contains(err.Error(), tc.want) {
+		if _, err := followManifestBody(context.Background(), "", tc.body, ""); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: err = %v, want %q", name, err, tc.want)
 		}
 	}

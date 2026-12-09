@@ -21,6 +21,9 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+
+	"github.com/lennylabs/podium/pkg/cryptoprofile"
+	"github.com/lennylabs/podium/pkg/outbound"
 )
 
 // OIDCJWT is the server-side oidc-jwt provider (§6.3.3). It verifies the
@@ -292,7 +295,7 @@ func NewOIDCVerifier(issuer string, audiences []string, cacheTTL time.Duration, 
 		cacheTTL:   cacheTTL,
 		staleGrace: DefaultJWKSStaleGrace,
 		backoff:    defaultFetchBackoff,
-		httpc:      &http.Client{Timeout: 10 * time.Second},
+		httpc:      outbound.Default().Client(cryptoprofile.Identity, outbound.WithTimeout(10*time.Second)),
 		clock:      time.Now,
 		logf:       log.Printf,
 	}

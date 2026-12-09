@@ -31,3 +31,18 @@ func TestCheckCryptoProfileAndVersion(t *testing.T) {
 		t.Fatalf("version lines = %q", got)
 	}
 }
+
+// Spec: §13.12 (Cryptography profile) — the CLI's policy takes the
+// environment's settings, or the default profile's when they do not parse,
+// which checkCryptoProfile refuses first.
+func TestCLICryptoSettings(t *testing.T) {
+	t.Setenv("PODIUM_CRYPTO_PROFILE", "cnsa2")
+	t.Setenv("PODIUM_CRYPTO_EXCEPTIONS", "")
+	if !cliCryptoSettings().CNSA2() {
+		t.Fatal("cnsa2 was not read")
+	}
+	t.Setenv("PODIUM_CRYPTO_PROFILE", "")
+	if cliCryptoSettings().CNSA2() {
+		t.Fatal("an invalid profile did not fall back to default")
+	}
+}

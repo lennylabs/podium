@@ -12,6 +12,9 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/lennylabs/podium/pkg/cryptoprofile"
+	"github.com/lennylabs/podium/pkg/outbound"
 )
 
 // AuthCodeFlow implements the OAuth 2.0 authorization-code grant with PKCE
@@ -256,5 +259,5 @@ func (f AuthCodeFlow) client() *http.Client {
 	if f.Client != nil {
 		return f.Client
 	}
-	return http.DefaultClient
+	return outbound.Default().Client(cryptoprofile.Identity)
 }

@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/lib/pq"
+
+	"github.com/lennylabs/podium/pkg/outbound"
 )
 
 // Postgres is a Store implementation backed by Postgres via lib/pq.
@@ -350,7 +352,7 @@ var rlsStmts = []string{
 // applied on every open; existing schemas are unchanged thanks to
 // IF NOT EXISTS. Per-org schemas are provisioned lazily on first use.
 func OpenPostgres(dsn string) (*Postgres, error) {
-	db, err := sql.Open("postgres", dsn)
+	db, err := outbound.Default().OpenPostgres(dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open postgres: %w", err)
 	}

@@ -2,11 +2,17 @@ package tracing
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"testing"
+	"time"
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
+
+	"github.com/lennylabs/podium/pkg/cryptoprofile"
+	"github.com/lennylabs/podium/pkg/outbound"
 )
 
 // Init installs the W3C propagator even with tracing off, so the bridge and
@@ -103,5 +109,52 @@ func TestUsesOTLPAndEndpoint(t *testing.T) {
 	t.Setenv("PODIUM_TRACING", "bogus")
 	if UsesOTLP() {
 		t.Fatal("an invalid PODIUM_TRACING reads as OTLP")
+	}
+}
+
+// Spec: §13.12 (TLS under cnsa2, Client certificates) — under cnsa2 the
+// OTLP exporter takes the tracing surface's client, which reads the OTEL_
+// CA file, client certificate, and timeout.
+func TestNewOTLPExporter_UnderCNSA2(t *testing.T) {
+	s, err := cryptoprofile.Parse("cnsa2", true, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	prev := outbound.Default()
+	outbound.SetDefault(outbound.New(s))
+	t.Cleanup(func() { outbound.SetDefault(prev) })
+	t.Setenv("PODIUM_TRACING", "otlp")
+	t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "https://otel.acme.com:4318")
+	t.Setenv("OTEL_EXPORTER_OTLP_TIMEOUT", "2500")
+	if otlpTimeout() != 2500*time.Millisecond {
+		t.Fatalf("timeout = %v", otlpTimeout())
+	}
+	exp, err := newExporter(context.Background())
+	if err != nil || exp == nil {
+		t.Fatalf("exporter = %v, %v", exp, err)
+	}
+	_ = exp.Shutdown(context.Background())
+	dir := t.TempDir()
+	bad := filepath.Join(dir, "bad.pem")
+	_ = os.WriteFile(bad, []byte("no certificate"), 0o600)
+	for name, env := range map[string][2]string{
+		"missing CA":     {"OTEL_EXPORTER_OTLP_CERTIFICATE", filepath.Join(dir, "absent.pem")},
+		"CA without one": {"OTEL_EXPORTER_OTLP_CERTIFICATE", bad},
+		"client cert":    {"OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE", bad},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(env[0], env[1])
+			if _, err := newExporter(context.Background()); err == nil {
+				t.Fatalf("%s was accepted", name)
+			}
+		})
+	}
+	t.Setenv("OTEL_EXPORTER_OTLP_TIMEOUT", "x")
+	if otlpTimeout() != 10*time.Second {
+		t.Fatal("the default timeout")
+	}
+	t.Setenv("OTEL_EXPORTER_OTLP_TRACES_TIMEOUT", "750")
+	if otlpTimeout() != 750*time.Millisecond {
+		t.Fatal("the traces-specific timeout does not come first")
 	}
 }

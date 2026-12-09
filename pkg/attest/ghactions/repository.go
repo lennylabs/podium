@@ -21,6 +21,8 @@ import (
 	"time"
 
 	"github.com/lennylabs/podium/internal/duration"
+	"github.com/lennylabs/podium/pkg/cryptoprofile"
+	"github.com/lennylabs/podium/pkg/outbound"
 )
 
 // APIBase is the GitHub API the preset and `podium attest init` read. A
@@ -199,7 +201,7 @@ func (f Fetcher) Fetch(ctx context.Context, repo Repo) (Record, error) {
 	if f.Token != "" {
 		req.Header.Set("Authorization", "Bearer "+f.Token)
 	}
-	client := &http.Client{Transport: f.Transport, CheckRedirect: sameOrigin(base)}
+	client := outbound.Default().Client(cryptoprofile.Sigstore, outbound.WithTransport(f.Transport), outbound.WithCheckRedirect(sameOrigin(base)))
 	resp, err := client.Do(req)
 	if err != nil {
 		return Record{}, requestError(repo, f.Timeout, err)

@@ -17,6 +17,8 @@ import (
 	protorekor "github.com/sigstore/protobuf-specs/gen/pb-go/rekor/v1"
 	"google.golang.org/protobuf/encoding/protojson"
 
+	"github.com/lennylabs/podium/pkg/cryptoprofile"
+	"github.com/lennylabs/podium/pkg/outbound"
 	"github.com/lennylabs/podium/pkg/spi"
 )
 
@@ -91,7 +93,7 @@ func (s SigstoreKeyless) httpClient() *http.Client {
 	if s.Client != nil {
 		return s.Client
 	}
-	return http.DefaultClient
+	return outbound.Default().Client(cryptoprofile.Sigstore)
 }
 
 // requestTimeout returns the per-request deadline, falling back to

@@ -42,7 +42,7 @@ func verifyArtifact(stdout, stderr io.Writer, att *sync.Attestation, registry st
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	token := readCLIToken(registry)
-	served, err := sync.DecodeServed(ctx, doJSONClient, token, body)
+	served, err := sync.DecodeServed(ctx, jsonClient(), token, body)
 	// Spec: §4.7.10 step 2 — a record of a later version is not bound,
 	// because this build cannot read it, and the refusal is the upgrade
 	// notice rather than a decoding failure.
@@ -170,7 +170,7 @@ func verifyAttestation(ctx context.Context, w io.Writer, att *sync.Attestation, 
 	}
 	_, _ = fmt.Fprintln(w, "request binding: ok")
 	checker := (&sync.Attestation{Policy: att.Policy, Limits: att.Limits}).Checker(attest.HTTPBundleSource{
-		BaseURL: registry, Client: doJSONClient, MaxBytes: att.Limits.MaxBytes,
+		BaseURL: registry, Client: jsonClient(), MaxBytes: att.Limits.MaxBytes,
 		Prepare: func(r *http.Request) {
 			if token != "" {
 				r.Header.Set("Authorization", "Bearer "+token)

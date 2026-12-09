@@ -48,6 +48,7 @@ import (
 	"github.com/lennylabs/podium/pkg/metrics"
 	"github.com/lennylabs/podium/pkg/notification"
 	"github.com/lennylabs/podium/pkg/objectstore"
+	"github.com/lennylabs/podium/pkg/outbound"
 	"github.com/lennylabs/podium/pkg/registry/core"
 	"github.com/lennylabs/podium/pkg/registry/filesystem"
 	"github.com/lennylabs/podium/pkg/registry/ingest"
@@ -187,6 +188,10 @@ func smtpNotifierFromEnv(tlsMode notification.SMTPTLSMode) (notification.SMTP, b
 		Username: envValue("PODIUM_NOTIFICATION_SMTP_USERNAME"),
 		Password: envValue("PODIUM_NOTIFICATION_SMTP_PASSWORD"),
 		TLS:      tlsMode,
+		// Spec: §13.12 (Notification email) — under cnsa2 the STARTTLS
+		// session takes the smtp surface's configuration; nil keeps the
+		// default.
+		TLSConfig: outbound.Default().TLSConfig(cryptoprofile.SMTP),
 	}, true
 }
 
@@ -1079,7 +1084,23 @@ func loadConfigWith(adjust func(*Config)) (*Config, error) {
 	if err := cfg.validate(); err != nil {
 		return nil, err
 	}
+	installOutboundPolicy(cfg)
 	return cfg, nil
+}
+
+// installOutboundPolicy installs the process's outbound policy (§13.12) from
+// the validated settings, before the start builds any client. A TLS
+// session the profile refuses takes its surface's own failure path, so the
+// registry logs each refusal with its surface, host, and check. Under cnsa2
+// go-git fetches http and https remotes with the git-transport client.
+//
+// Spec: §13.12 (TLS under cnsa2, Evaluation)
+func installOutboundPolicy(cfg *Config) {
+	p := outbound.New(cfg.cryptoProfile, outbound.WithRefusalLog(log.Printf))
+	outbound.SetDefault(p)
+	if p.TLSConfig(cryptoprofile.GitTransport) != nil {
+		source.InstallHTTPClient(p.Client(cryptoprofile.GitTransport))
+	}
 }
 
 // run is Run's body with the lifecycle context injected. ctx is cancelled on a
@@ -2126,7 +2147,7 @@ func run(ctx context.Context, stop func()) error {
 					// environment variable here would send an empty audience
 					// on a registry configured through registry.yaml.
 					Audience: canonicalAudience(cfg.oauthAudiences),
-					Client:   &http.Client{Timeout: cfg.webUIOAuthExchangeTimeout},
+					Client:   outbound.Default().Client(cryptoprofile.Identity, outbound.WithTimeout(cfg.webUIOAuthExchangeTimeout)),
 				},
 				TransactionTTL: cfg.webUIAuthTransactionTTL,
 			})
