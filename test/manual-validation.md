@@ -395,6 +395,7 @@ rm -rf "$WORK"
 | S187 | Notification webhooks carry both signature headers, and `PODIUM_NOTIFICATION_SMTP_TLS=required` sends no email to a relay without STARTTLS | standalone | none | none | `python3`, `openssl` |
 | S188 | The cryptography profile: an invalid value refuses every process, a `cnsa2` registry with Ed25519 keys is refused with one refusal that names every violation, the `signing` entry admits it, the posture table warns under both profiles, and `podium version` reports the profile | standalone | none | none | none |
 | S189 | Outbound TLS under `cnsa2`: an audit destination that selects AES-128-GCM or presents a P-384 chain is refused and logged, `:cnsa1` admits the P-384 chain, and a `default` registry negotiates `SecP384r1MLKEM1024` with a server that accepts only that group | standalone | none | none | OpenSSL 3.5 or later, `curl` |
+| S190 | Refusals at use under `cnsa2`: the registry and `podium artifact show` refuse a `sha256:` content pin and serve a `sha384:` pin, `podium sign` refuses a `sha256:` value and an Ed25519 key, `podium verify` refuses a version 3 record, `podium sync` refuses a P-256 policy signer, and the registry writes `audit-event.v2` | standalone | none | none | `curl`, `openssl` |
 
 ---
 
@@ -29640,6 +29641,155 @@ registry trusts through `PODIUM_AUDIT_TLS_CA_FILE`.
 
 ```bash
 kill "$S256" "$S128" 2>/dev/null; wait "$S256" "$S128" 2>/dev/null
+rm -rf "$WORK"
+```
+
+---
+
+## S190: Refusals at use under `cnsa2`: the registry and `podium artifact show` refuse a `sha256:` content pin and serve a `sha384:` pin, `podium sign` refuses a `sha256:` value and an Ed25519 key, `podium verify` refuses a version 3 record, `podium sync` refuses a P-256 policy signer, and the registry writes `audit-event.v2`
+
+**Goal.** Validate the refusals a `cnsa2` process makes while it runs: a
+registry under `cnsa2` answers a `sha256:` content pin with
+`400 materialize.crypto_profile_violation` (`content-pin`) and serves a
+`sha384:` pin; `podium artifact show` refuses a `sha256:` pin before it sends
+the request; `podium sign --content-hash` refuses a `sha256:` value with exit
+status 1 and an Ed25519 key with exit status 2; `podium verify` refuses the
+version 3 record of a registry that signs under Ed25519 before it checks the
+signature, and verifies it with the `signing` entry; `podium sync` refuses a
+P-256 key-based signer of the user's policy file; and the `cnsa2` registry
+writes `audit-event.v2` records.
+
+**Covers.** §13.12 Cryptography profile (Evaluation), §4.7.6 (the content pin
+rule), §4.7.9 (the version 4 rule and `podium sign` and `podium verify`),
+§4.7.11 Cryptography profile (policy signers), §8.6 (the audit version), and
+§6.10 `materialize.crypto_profile_violation`.
+
+**Why by hand.** An operator who moves a deployment to `cnsa2` meets these
+refusals through the CLI and the HTTP API, and the message is the instruction
+to act on. A refusal that carries another code, a refusal that comes after a
+request was sent, or a message that names no remedy is the defect this
+scenario catches.
+
+**Prerequisites.** `curl` and `openssl` on `PATH`. The registry binds
+127.0.0.1:8214.
+
+**Steps.**
+
+1. Run the isolation block. Write a one-artifact registry and an Ed25519 key
+   beside the ML-DSA-87 key the registry generates.
+
+   ```bash
+   mkdir -p "$WORK/registry/seed"
+   printf -- '---\ntype: agent\nversion: 1.0.0\ndescription: Seed artifact for the use scenario.\n---\n\nSeed body.\n' > "$WORK/registry/seed/ARTIFACT.md"
+   podium admin signing-key generate --key-file "$WORK/ed.key" --algorithm ed25519 > /dev/null
+   ```
+
+   **Expect.** `$WORK/ed.key` exists.
+
+2. Start the registry under `cnsa2`, read the content hash and the content
+   digest of `seed`, and load it with each pin.
+
+   ```bash
+   PODIUM_CRYPTO_PROFILE=cnsa2 podium serve --standalone --no-embeddings --layer-path "$WORK/registry" \
+     --bind 127.0.0.1:8214 > "$WORK/srv.log" 2>&1 &
+   SRV=$!
+   server_alive "$SRV" "$WORK/srv.log"
+   curl -s 'http://127.0.0.1:8214/v1/load_artifact?id=seed' > "$WORK/seed.json"
+   HASH=$(sed -n 's/.*"content_hash": *"\([^"]*\)".*/\1/p' "$WORK/seed.json")
+   DIGEST=$(sed -n 's/.*"content_digest": *"\([^"]*\)".*/\1/p' "$WORK/seed.json")
+   echo "${HASH%%:*} ${#HASH} ${DIGEST%%:*} ${#DIGEST}"
+   curl -s -w ' %{http_code}\n' "http://127.0.0.1:8214/v1/load_artifact?id=seed&version=$HASH"
+   curl -s -o /dev/null -w '%{http_code}\n' "http://127.0.0.1:8214/v1/load_artifact?id=seed&version=$DIGEST"
+   ```
+
+   **Expect.** The `echo` line prints `sha256 71 sha384 103`.
+   The `sha256:` load prints an envelope whose `code` is
+   `materialize.crypto_profile_violation`, whose `details` is
+   `{"surface":"content-pin"}`, and whose message names the pin and
+   `PODIUM_CRYPTO_EXCEPTIONS`, followed by `400`. The `sha384:` load prints
+   `200`.
+
+3. Show `seed` with the `sha256:` pin from `podium artifact show`, against a
+   registry URL that nothing serves.
+
+   ```bash
+   PODIUM_CRYPTO_PROFILE=cnsa2 podium artifact show --registry http://127.0.0.1:1 --version "$HASH" seed; echo "show exit=$?"
+   ```
+
+   **Expect.** One line
+   `error: materialize.crypto_profile_violation: the cnsa2 profile refuses the sha256: content pin <hash>; pin the version with its sha384: content digest, or add content-pin to PODIUM_CRYPTO_EXCEPTIONS`,
+   then `show exit=1`. No connection error appears, because no request was
+   sent.
+
+4. Sign each value under `cnsa2`, then sign under the Ed25519 key.
+
+   ```bash
+   PODIUM_CRYPTO_PROFILE=cnsa2 podium sign --content-hash "$HASH"; echo "sign sha256 exit=$?"
+   PODIUM_CRYPTO_PROFILE=cnsa2 podium sign --content-hash "$DIGEST" | cut -c1-20; echo "sign sha384 exit=$?"
+   PODIUM_CRYPTO_PROFILE=cnsa2 PODIUM_SIGN_KEY_PATH="$WORK/ed.key" podium sign --content-hash "$DIGEST"; echo "sign ed25519 exit=$?"
+   ```
+
+   **Expect.** The first command prints an
+   `error: materialize.crypto_profile_violation: the cnsa2 profile refuses the sha256: value` line and
+   `sign sha256 exit=1`. The second prints the start of an envelope and
+   `sign sha384 exit=0`. The third prints an
+   `error: config.crypto_profile_violation:` line that names
+   `the registry-managed key is the Ed25519 key <key_id> (entry: signing)`, and
+   `sign ed25519 exit=2`.
+
+5. Stop the registry and read its audit records.
+
+   ```bash
+   kill "$SRV"; wait "$SRV" 2>/dev/null
+   grep -o '"schema_version":[0-9]*' "$PODIUM_AUDIT_LOG_PATH" | sort | uniq -c
+   ```
+
+   **Expect.** Every record counts under `"schema_version":2`.
+
+6. Start a `default` registry under the Ed25519 key, then verify `seed` under
+   `cnsa2` with the ML-DSA-87 public key, and again with the `signing` entry
+   and the Ed25519 public key.
+
+   ```bash
+   rm -f "$PODIUM_SQLITE_PATH"
+   PODIUM_SIGN_KEY_PATH="$WORK/ed.key" podium serve --standalone --no-embeddings --layer-path "$WORK/registry" \
+     --bind 127.0.0.1:8214 > "$WORK/srv-ed.log" 2>&1 &
+   SRV=$!
+   server_alive "$SRV" "$WORK/srv-ed.log"
+   PODIUM_CRYPTO_PROFILE=cnsa2 PODIUM_SIGNATURE_VERIFY_KEY="$(sed -n 's/^public: //p' "$PODIUM_SIGN_KEY_PATH")" \
+     podium verify --registry http://127.0.0.1:8214 seed; echo "verify exit=$?"
+   PODIUM_CRYPTO_PROFILE=cnsa2 PODIUM_CRYPTO_EXCEPTIONS=signing PODIUM_SIGNATURE_VERIFY_KEY="$(sed -n 's/^public: //p' "$WORK/ed.key")" \
+     podium verify --registry http://127.0.0.1:8214 seed 2>&1 | tail -n 1
+   kill "$SRV"; wait "$SRV" 2>/dev/null
+   ```
+
+   **Expect.** The first run prints
+   `request binding: not run: the cryptography profile refuses the record`,
+   then
+   `verify failed: materialize.crypto_profile_violation: the cnsa2 profile refuses delivery record version 3, whose signature is Ed25519; ...`,
+   then `verify exit=1`. The second run ends with `verify ok`.
+
+7. Name a policy file with a P-256 key-based signer in the user's `sync.yaml`,
+   and run `podium sync` under `cnsa2`, then with the `attestation` entry.
+
+   ```bash
+   mkdir -p "$HOME/.podium"
+   PUB=$(openssl ecparam -name prime256v1 -genkey -noout | openssl ec -pubout 2>/dev/null | awk '{printf "%s\\n", $0}')
+   printf '{"version":1,"rules":[{"ids":["finance/**"],"mode":"require","requirements":[{"signers":[{"public_key":"%s"}]}]}]}\n' "$PUB" > "$HOME/.podium/policy.json"
+   printf 'defaults:\n  attestation:\n    policy_file: policy.json\n' > "$HOME/.podium/sync.yaml"
+   PODIUM_CRYPTO_PROFILE=cnsa2 podium sync --registry "$WORK/registry" --harness claude-code --target "$WORK/out"; echo "sync exit=$?"
+   PODIUM_CRYPTO_PROFILE=cnsa2 PODIUM_CRYPTO_EXCEPTIONS=attestation podium sync --registry "$WORK/registry" \
+     --harness claude-code --target "$WORK/out" > /dev/null; echo "sync excepted exit=$?"
+   ```
+
+   **Expect.** The first run prints an `error: config.crypto_profile_violation:`
+   line that names `the policy file` and
+   `names the ECDSA P-256 key-based signer sha256:<hex> (entry: attestation)`,
+   and `sync exit=2`. The second prints `sync excepted exit=0`.
+
+**Cleanup.**
+
+```bash
 rm -rf "$WORK"
 ```
 
