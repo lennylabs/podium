@@ -98,7 +98,7 @@ T1.1, T1.8, and T1.17: the policy package with one transport per surface, the pr
 T1.2: the RSA minimum and the curve binding for identity-provider and runtime keys, and `ML-DSA-87` JWS for runtime keys and OIDC tokens.
 
 ### 0072.S11 Author signers and Sigstore time sources
-- status: Planned
+- status: Building
 - lanes: [specification, code, documentation]
 - depends-on: [0072.S7]
 - closes: []
