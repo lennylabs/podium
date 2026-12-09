@@ -395,7 +395,7 @@ rm -rf "$WORK"
 | S187 | Notification webhooks carry both signature headers, and `PODIUM_NOTIFICATION_SMTP_TLS=required` sends no email to a relay without STARTTLS | standalone | none | none | `python3`, `openssl` |
 | S188 | The cryptography profile: an invalid value refuses every process, a `cnsa2` registry with Ed25519 keys is refused with one refusal that names every violation, the `signing` entry admits it, the posture table warns under both profiles, and `podium version` reports the profile | standalone | none | none | none |
 | S189 | Outbound TLS under `cnsa2`: an audit destination that selects AES-128-GCM or presents a P-384 chain is refused and logged, `:cnsa1` admits the P-384 chain, and a `default` registry negotiates `SecP384r1MLKEM1024` with a server that accepts only that group | standalone | none | none | OpenSSL 3.5 or later, `curl` |
-| S190 | Refusals at use under `cnsa2`: the registry and `podium artifact show` refuse a `sha256:` content pin and serve a `sha384:` pin, `podium sign` refuses a `sha256:` value and an Ed25519 key, `podium verify` refuses a version 3 record, `podium sync` refuses a P-256 policy signer, and the registry writes `audit-event.v2` | standalone | none | none | `curl`, `openssl` |
+| S190 | Refusals at use under `cnsa2`: the registry and `podium artifact show` refuse a `sha256:` content pin and serve a `sha384:` pin, `podium sign` refuses a `sha256:` value and an Ed25519 key, `podium verify` refuses a version 3 record, `podium sync` refuses a P-256 policy signer, the registry writes `audit-event.v2`, refuses a Git fetch over SSH, and `sign-stored-rows` refuses an Ed25519 key | standalone | none | none | `curl`, `openssl` |
 | S191 | The cryptography profile in the SDKs: under `cnsa2` both SDKs refuse an `https` registry without `registry-client` and admit it with the entry, refuse a redirect to `https`, and refuse an `https://` proxy under Node's environment-proxy mode | none | none | none | Python 3.10 or later, Node 24.15 or later, `npm` |
 | S192 | Release signatures: a published release's `SHA384SUMS` verifies under the ML-DSA-87 and P-384 release keys with OpenSSL, lists the downloaded binary and the container image digest, and fails for a changed file | none | none | none | GitHub (`gh`), a published release of 0.9.0 or later, OpenSSL 3.5 or later, Docker |
 
@@ -29657,7 +29657,7 @@ rm -rf "$WORK"
 
 ---
 
-## S190: Refusals at use under `cnsa2`: the registry and `podium artifact show` refuse a `sha256:` content pin and serve a `sha384:` pin, `podium sign` refuses a `sha256:` value and an Ed25519 key, `podium verify` refuses a version 3 record, `podium sync` refuses a P-256 policy signer, and the registry writes `audit-event.v2`
+## S190: Refusals at use under `cnsa2`: the registry and `podium artifact show` refuse a `sha256:` content pin and serve a `sha384:` pin, `podium sign` refuses a `sha256:` value and an Ed25519 key, `podium verify` refuses a version 3 record, `podium sync` refuses a P-256 policy signer, the registry writes `audit-event.v2`, refuses a Git fetch over SSH, and `sign-stored-rows` refuses an Ed25519 key
 
 **Goal.** Validate the refusals a `cnsa2` process makes while it runs: a
 registry under `cnsa2` answers a `sha256:` content pin with
@@ -29667,11 +29667,15 @@ the request; `podium sign --content-hash` refuses a `sha256:` value with exit
 status 1 and an Ed25519 key with exit status 2; `podium verify` refuses the
 version 3 record of a registry that signs under Ed25519 before it checks the
 signature, and verifies it with the `signing` entry; `podium sync` refuses a
-P-256 key-based signer of the user's policy file; and the `cnsa2` registry
-writes `audit-event.v2` records.
+P-256 key-based signer of the user's policy file; the `cnsa2` registry
+writes `audit-event.v2` records; the registry refuses the fetch of a layer
+whose Git source uses SSH before it connects, with
+`ingest.source_unreachable` and a log line; and `sign-stored-rows` refuses an
+Ed25519 signing key unless `signing` has an entry.
 
-**Covers.** §13.12 Cryptography profile (Evaluation), §4.7.6 (the content pin
-rule), §4.7.9 (the version 4 rule and `podium sign` and `podium verify`),
+**Covers.** §13.12 Cryptography profile (Evaluation, Git over SSH, Signing),
+§4.7.6 (the content pin rule), §4.7.9 (the version 4 rule and `podium sign`
+and `podium verify`),
 §4.7.11 Cryptography profile (policy signers), §8.6 (the audit version), and
 §6.10 `materialize.crypto_profile_violation`.
 
@@ -29798,6 +29802,42 @@ scenario catches.
    `names the ECDSA P-256 key-based signer sha256:<hex> (entry: attestation)`,
    and `sync exit=2`. The second prints `sync excepted exit=0`.
 
+8. Start a `cnsa2` registry on a new store, register a layer whose Git source
+   uses SSH, and reingest it. Nothing listens at the remote's address, and the
+   refusal comes before any connection.
+
+   ```bash
+   rm -f "$PODIUM_SQLITE_PATH"
+   PODIUM_CRYPTO_PROFILE=cnsa2 podium serve --standalone --no-embeddings --bind 127.0.0.1:8214 > "$WORK/srv-ssh.log" 2>&1 &
+   SRV=$!
+   server_alive "$SRV" "$WORK/srv-ssh.log"
+   podium layer register --registry http://127.0.0.1:8214 --id acme-ssh --repo ssh://git@127.0.0.1:2222/acme/layer.git --ref main > /dev/null; echo "register exit=$?"
+   podium layer reingest --registry http://127.0.0.1:8214 acme-ssh; echo "reingest exit=$?"
+   grep -m 1 'refused the SSH connection' "$WORK/srv-ssh.log"
+   kill "$SRV"; wait "$SRV" 2>/dev/null
+   ```
+
+   **Expect.** `register exit=0`. The reingest prints `reingest failed: HTTP 502`
+   and an envelope whose `code` is `ingest.source_unreachable` and whose
+   message is
+   `source: unreachable: the cnsa2 profile refused the Git fetch over SSH from 127.0.0.1: a connection over SSH needs a bare git-transport entry, because no SSH implementation offers an ML-KEM-1024 key exchange`,
+   then `reingest exit=1`. The `grep` prints a log line that ends
+   `cnsa2: refused the SSH connection to 127.0.0.1 on the git-transport surface: a connection over SSH needs a bare git-transport entry, because no SSH implementation offers an ML-KEM-1024 key exchange`.
+
+9. Run a `sign-stored-rows` dry run under `cnsa2` with the Ed25519 key, then
+   with the `signing` entry.
+
+   ```bash
+   PODIUM_CRYPTO_PROFILE=cnsa2 PODIUM_SIGN_KEY_PATH="$WORK/ed.key" podium admin sign-stored-rows --dry-run; echo "sign-stored-rows exit=$?"
+   PODIUM_CRYPTO_PROFILE=cnsa2 PODIUM_CRYPTO_EXCEPTIONS=signing PODIUM_SIGN_KEY_PATH="$WORK/ed.key" \
+     podium admin sign-stored-rows --dry-run | tail -n 1; echo "sign-stored-rows excepted exit=$?"
+   ```
+
+   **Expect.** The first run prints
+   `sign-stored-rows: config.crypto_profile_violation: the cnsa2 profile refuses this configuration: signing: PODIUM_SIGN_KEY_PATH (<path>/ed.key) holds an Ed25519 signing key (entry: signing); ...`
+   and `sign-stored-rows exit=1`. The second prints a
+   `dry-run: plan digest sha384:` line and `sign-stored-rows excepted exit=0`.
+
 **Cleanup.**
 
 ```bash
@@ -29905,6 +29945,8 @@ access to the npm registry. A local server binds 127.0.0.1:8215.
    (cd "$WORK/node" && PODIUM_CRYPTO_PROFILE=cnsa2 PODIUM_CRYPTO_EXCEPTIONS=registry-client npx tsx profile.mts https)
    (cd "$WORK/node" && PODIUM_CRYPTO_PROFILE=cnsa2 PODIUM_CRYPTO_EXCEPTIONS=registry-client \
      NODE_USE_ENV_PROXY=1 HTTPS_PROXY=https://proxy.acme.com:3128 npx tsx profile.mts https)
+   (cd "$WORK/node" && PODIUM_CRYPTO_PROFILE=cnsa2 PODIUM_CRYPTO_EXCEPTIONS=registry-client \
+     NODE_USE_ENV_PROXY=true HTTPS_PROXY=https://proxy.acme.com:3128 npx tsx profile.mts https)
    kill "$REDIR"
    ```
 
@@ -29914,7 +29956,9 @@ access to the npm registry. A local server binds 127.0.0.1:8215.
    The second prints `https ok`. The third prints
    `https config.crypto_profile_violation {"surfaces":["registry-client"]}`,
    because the environment-proxy mode with an `https://` proxy is refused
-   whatever the entries.
+   whatever the entries. The fourth prints the same line, because a
+   `NODE_USE_ENV_PROXY` value other than empty and `0` counts as the mode
+   being on.
 
 **Cleanup.**
 
