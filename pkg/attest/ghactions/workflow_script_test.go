@@ -1,6 +1,13 @@
 package ghactions
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha512"
+	"crypto/x509"
+	"encoding/hex"
+	"encoding/pem"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -437,25 +444,138 @@ func TestRecipeScript_PublishRerunOfAnOlderRunPublishesNothing(t *testing.T) {
 }
 
 // stubGH records each call's arguments, one per line after a "gh" line, in
-// $GH_LOG. `release download` creates the file it names; `attestation
-// verify` exits with $GH_VERIFY_EXIT.
+// $GH_LOG. `release download` copies each file it names from
+// $GH_RELEASE_DIR and, as gh does, fails only when no pattern matches;
+// `attestation verify` exits with $GH_VERIFY_EXIT.
 const stubGH = `#!/usr/bin/env bash
 set -euo pipefail
 { echo gh; printf '%s\n' "$@"; } >> "$GH_LOG"
 if [ "$1 $2" = "release download" ]; then
-  dir="" pattern=""
+  dir="" patterns=()
   while [ $# -gt 0 ]; do
     case "$1" in
       --dir) dir="$2"; shift 2 ;;
-      --pattern) pattern="$2"; shift 2 ;;
+      --pattern) patterns+=("$2"); shift 2 ;;
       *) shift ;;
     esac
   done
-  printf 'binary' > "$dir/$pattern"
+  found=0
+  for p in "${patterns[@]}"; do
+    if [ -f "$GH_RELEASE_DIR/$p" ]; then
+      cp "$GH_RELEASE_DIR/$p" "$dir/$p"
+      found=1
+    fi
+  done
+  [ "$found" = 1 ] || { echo "no assets match the file pattern" >&2; exit 1; }
   exit 0
 fi
 exit "${GH_VERIFY_EXIT:-0}"
 `
+
+// installFixture is a release of podium-linux-amd64 and podium-linux-arm64,
+// with a SHA384SUMS signed by a P-384 key that the rendered workflow
+// carries.
+type installFixture struct {
+	t      *testing.T
+	base   string
+	bin    string
+	key    *ecdsa.PrivateKey
+	script string
+}
+
+func newInstallFixture(t *testing.T) *installFixture {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("the recipe's scripts run under bash on a Linux runner")
+	}
+	if _, err := exec.LookPath("openssl"); err != nil {
+		t.Skip("openssl is not installed")
+	}
+	key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der})
+	doc := parseWorkflow(t, Workflow{Kind: KindRepository, Version: "0.9.0", Branch: "main", releaseKey: keyPEM})
+	f := &installFixture{t: t, base: t.TempDir(), key: key, script: stringOf(step(t, doc, "subjects", "Install podium")["run"])}
+	if publish := stringOf(step(t, doc, "publish", "Install podium")["run"]); publish != f.script {
+		t.Fatal("the two install steps differ")
+	}
+	f.bin = filepath.Join(f.base, "bin")
+	if err := os.MkdirAll(f.bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(f.bin, "gh"), []byte(stubGH), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+// release writes a release directory: both binaries holding "binary", and
+// a SHA384SUMS holding sums signed by signer, or by the fixture's key when
+// signer is nil.
+func (f *installFixture) release(name, sums string, signer *ecdsa.PrivateKey) string {
+	f.t.Helper()
+	dir := filepath.Join(f.base, "release-"+name)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		f.t.Fatal(err)
+	}
+	if signer == nil {
+		signer = f.key
+	}
+	digest := sha512.Sum384([]byte(sums))
+	sig, err := ecdsa.SignASN1(rand.Reader, signer, digest[:])
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	files := map[string]string{"podium-linux-amd64": "binary", "podium-linux-arm64": "binary", "SHA384SUMS": sums, "SHA384SUMS.p384.sig": string(sig)}
+	for n, c := range files {
+		if err := os.WriteFile(filepath.Join(dir, n), []byte(c), 0o644); err != nil {
+			f.t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+// goodSums lists both binaries with the digest of "binary".
+func goodSums() string {
+	sum := sha512.Sum384([]byte("binary"))
+	h := hex.EncodeToString(sum[:])
+	return h + "  podium-linux-amd64\n" + h + "  podium-linux-arm64\n"
+}
+
+// run runs the install script against releaseDir and returns its exit
+// code, its output, the normalized gh calls, and what it added to the path.
+func (f *installFixture) run(name, releaseDir, verifyExit string) (int, string, string, string) {
+	f.t.Helper()
+	runner := filepath.Join(f.base, "runner-"+name)
+	if err := os.MkdirAll(runner, 0o755); err != nil {
+		f.t.Fatal(err)
+	}
+	logFile, pathFile := filepath.Join(runner, "gh.log"), filepath.Join(runner, "path")
+	cmd := exec.Command("bash", "-c", f.script)
+	cmd.Env = []string{
+		"PATH=" + f.bin + string(os.PathListSeparator) + os.Getenv("PATH"), "RUNNER_TEMP=" + runner,
+		"GITHUB_PATH=" + pathFile, "PODIUM_VERSION=v0.9.0", "GH_LOG=" + logFile, "GH_VERIFY_EXIT=" + verifyExit,
+		"GH_RELEASE_DIR=" + releaseDir,
+	}
+	out, err := cmd.CombinedOutput()
+	code := 0
+	if exit, ok := err.(*exec.ExitError); ok {
+		code = exit.ExitCode()
+	} else if err != nil {
+		f.t.Fatal(err)
+	}
+	calls, _ := os.ReadFile(logFile)
+	path, _ := os.ReadFile(pathFile)
+	norm := strings.ReplaceAll(string(calls), runner, "<RUNNER_TEMP>")
+	norm = regexp.MustCompile(`podium-linux-(amd64|arm64)`).ReplaceAllString(norm, "podium-linux-<arch>")
+	return code, string(out), norm, string(path)
+}
 
 // Spec: §7.3.5 (Writing the signing workflow) — the install step downloads
 // the release and verifies it against the exact identity of the release
@@ -465,48 +585,9 @@ exit "${GH_VERIFY_EXIT:-0}"
 // installed.
 func TestRecipeScript_InstallVerifiesTheExactIdentity(t *testing.T) {
 	t.Parallel()
-	if runtime.GOOS == "windows" {
-		t.Skip("the recipe's scripts run under bash on a Linux runner")
-	}
-	doc := parseWorkflow(t, Workflow{Kind: KindRepository, Version: "0.8.0", Branch: "main"})
-	script := stringOf(step(t, doc, "subjects", "Install podium")["run"])
-	if publish := stringOf(step(t, doc, "publish", "Install podium")["run"]); publish != script {
-		t.Fatal("the two install steps differ")
-	}
-	base := t.TempDir()
-	bin := filepath.Join(base, "bin")
-	if err := os.MkdirAll(bin, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(stubGH), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	run := func(verifyExit string) (int, string, string, string) {
-		runner := filepath.Join(base, "runner-"+verifyExit)
-		if err := os.MkdirAll(runner, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		logFile, pathFile := filepath.Join(runner, "gh.log"), filepath.Join(runner, "path")
-		cmd := exec.Command("bash", "-c", script)
-		cmd.Env = []string{
-			"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH"), "RUNNER_TEMP=" + runner,
-			"GITHUB_PATH=" + pathFile, "PODIUM_VERSION=v0.8.0", "GH_LOG=" + logFile, "GH_VERIFY_EXIT=" + verifyExit,
-		}
-		out, err := cmd.CombinedOutput()
-		code := 0
-		if exit, ok := err.(*exec.ExitError); ok {
-			code = exit.ExitCode()
-		} else if err != nil {
-			t.Fatal(err)
-		}
-		calls, _ := os.ReadFile(logFile)
-		path, _ := os.ReadFile(pathFile)
-		norm := strings.ReplaceAll(string(calls), runner, "<RUNNER_TEMP>")
-		norm = regexp.MustCompile(`podium-linux-(amd64|arm64)`).ReplaceAllString(norm, "podium-linux-<arch>")
-		return code, string(out), norm, string(path)
-	}
-
-	code, out, calls, path := run("0")
+	f := newInstallFixture(t)
+	good := f.release("good", goodSums(), nil)
+	code, out, calls, path := f.run("good", good, "0")
 	if code != 0 || strings.TrimSpace(path) == "" {
 		t.Fatalf("install exited %d, path %q:\n%s", code, path, out)
 	}
@@ -518,15 +599,81 @@ func TestRecipeScript_InstallVerifiesTheExactIdentity(t *testing.T) {
 	} else if want, err := os.ReadFile(golden); err != nil || string(want) != calls {
 		t.Errorf("gh calls differ from %s (%v); regenerate with UPDATE_GOLDEN=1\n%s", golden, err, calls)
 	}
-	if !strings.Contains(calls, "--cert-identity\nhttps://github.com/lennylabs/podium/.github/workflows/release.yml@refs/tags/v0.8.0\n") {
+	if !strings.Contains(calls, "--cert-identity\nhttps://github.com/lennylabs/podium/.github/workflows/release.yml@refs/tags/v0.9.0\n") {
 		t.Errorf("the verification names no exact identity:\n%s", calls)
 	}
 
-	code, out, _, path = run("1")
+	code, out, _, path = f.run("unattested", good, "1")
 	if code == 0 || strings.TrimSpace(path) != "" {
 		t.Errorf("a binary that does not verify was installed: exit %d, path %q\n%s", code, path, out)
 	}
-	if _, err := os.Stat(filepath.Join(base, "runner-1", "podium-bin", "podium")); err == nil {
+	if _, err := os.Stat(filepath.Join(f.base, "runner-unattested", "podium-bin", "podium")); err == nil {
 		t.Error("the unverified binary was moved into place")
+	}
+}
+
+// Spec: §7.3.5 (Writing the signing workflow) — the install step also
+// verifies the P-384 signature over the release's SHA384SUMS with the key
+// the workflow carries, and the binary against the one line that names it.
+// A binary that fails the check is not installed, and neither is one from
+// a release without the file, the signature, or exactly one line for it.
+func TestRecipeScript_InstallVerifiesTheReleaseSignature(t *testing.T) {
+	t.Parallel()
+	f := newInstallFixture(t)
+	other, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := strings.Fields(goodSums())[0]
+	cases := map[string]func() string{
+		"changed binary": func() string {
+			dir := f.release("changed-binary", goodSums(), nil)
+			for _, arch := range []string{"amd64", "arm64"} {
+				_ = os.WriteFile(filepath.Join(dir, "podium-linux-"+arch), []byte("tampered"), 0o644)
+			}
+			return dir
+		},
+		"changed sums": func() string {
+			dir := f.release("changed-sums", goodSums(), nil)
+			_ = os.WriteFile(filepath.Join(dir, "SHA384SUMS"), []byte(goodSums()+"\n"), 0o644)
+			return dir
+		},
+		"other key": func() string { return f.release("other-key", goodSums(), other) },
+		"no line":   func() string { return f.release("no-line", h+"  podium-darwin-arm64\n", nil) },
+		"two lines": func() string { return f.release("two-lines", goodSums()+goodSums(), nil) },
+		"no sums": func() string {
+			d := f.release("no-sums", goodSums(), nil)
+			_ = os.Remove(filepath.Join(d, "SHA384SUMS"))
+			return d
+		},
+		"no signature": func() string {
+			d := f.release("no-sig", goodSums(), nil)
+			_ = os.Remove(filepath.Join(d, "SHA384SUMS.p384.sig"))
+			return d
+		},
+		"no binary": func() string { d := f.release("no-binary", goodSums(), nil); removeBinaries(d); return d },
+		"wrong digest": func() string {
+			return f.release("wrong-digest", strings.ReplaceAll(goodSums(), h, strings.Repeat("0", 96)), nil)
+		},
+		"empty signature": func() string {
+			d := f.release("empty-sig", goodSums(), nil)
+			_ = os.WriteFile(filepath.Join(d, "SHA384SUMS.p384.sig"), nil, 0o644)
+			return d
+		},
+	}
+	for name, setup := range cases {
+		code, out, _, path := f.run(strings.ReplaceAll(name, " ", "-"), setup(), "0")
+		if code == 0 || strings.TrimSpace(path) != "" {
+			t.Errorf("%s: installed: exit %d, path %q\n%s", name, code, path, out)
+		}
+		if _, err := os.Stat(filepath.Join(f.base, "runner-"+strings.ReplaceAll(name, " ", "-"), "podium-bin", "podium")); err == nil {
+			t.Errorf("%s: the binary was moved into place", name)
+		}
+	}
+}
+
+func removeBinaries(dir string) {
+	for _, arch := range []string{"amd64", "arm64"} {
+		_ = os.Remove(filepath.Join(dir, "podium-linux-"+arch))
 	}
 }

@@ -1,6 +1,12 @@
 package ghactions
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/pem"
 	"errors"
 	"os"
 	"path/filepath"
@@ -176,10 +182,14 @@ func TestRender_RepositoryStructure(t *testing.T) {
 	for _, job := range []string{"subjects", "publish"} {
 		run := stringOf(step(t, doc, job, "Install podium")["run"])
 		verify := strings.Index(run, "gh attestation verify")
-		if verify < 0 || verify > strings.Index(run, `mv "$dir/podium-linux-$arch"`) ||
+		if verify < 0 || verify > strings.Index(run, `mv "$dir/$bin"`) ||
 			!strings.Contains(run, `--cert-identity "https://github.com/lennylabs/podium/.github/workflows/release.yml@refs/tags/$PODIUM_VERSION"`) ||
 			!strings.Contains(run, "--deny-self-hosted-runners") || strings.Contains(run, "--signer-workflow") {
 			t.Errorf("the %s job installs podium without verifying its attestation first:\n%s", job, run)
+		}
+		sig := strings.Index(run, `openssl dgst -sha384 -verify "$dir/release-p384.pem" -signature "$dir/SHA384SUMS.p384.sig" "$dir/SHA384SUMS"`)
+		if sig < 0 || sig > strings.Index(run, `mv "$dir/$bin"`) || !strings.Contains(run, "-----BEGIN PUBLIC KEY-----\n") {
+			t.Errorf("the %s job installs podium without verifying the release signature first:\n%s", job, run)
 		}
 	}
 }
@@ -251,16 +261,20 @@ func TestRender_Refusals(t *testing.T) {
 }
 
 // Spec: §7.3.5 (Writing the signing workflow) — the workflow installs the
-// version that wrote it, or the first release with attested binaries when
-// that version is older.
+// version that wrote it, or the first release with attested binaries and a
+// signed SHA384SUMS when that version is older.
 func TestInstallVersion(t *testing.T) {
 	t.Parallel()
+	if MinInstallVersion != "v0.9.0" {
+		t.Errorf("MinInstallVersion = %s, want v0.9.0, the first release with a signed SHA384SUMS", MinInstallVersion)
+	}
 	for in, want := range map[string]string{
 		"v0.7.0":       MinInstallVersion,
-		"v0.7.9":       MinInstallVersion,
-		"v0.8.0-rc.1":  MinInstallVersion,
-		"v0.8.0":       "v0.8.0",
-		"v0.8.1":       "v0.8.1",
+		"v0.8.0":       MinInstallVersion,
+		"v0.8.9":       MinInstallVersion,
+		"v0.9.0-rc.1":  MinInstallVersion,
+		"v0.9.0":       "v0.9.0",
+		"v0.9.1":       "v0.9.1",
 		"v0.10.0":      "v0.10.0",
 		"v1.0.0+build": "v1.0.0+build",
 	} {
@@ -275,13 +289,43 @@ func TestInstallVersion(t *testing.T) {
 	// A source build after a tag reports build metadata, which the workflow
 	// drops so it installs the tag's release.
 	for in, want := range map[string]string{
-		"0.8.1+3.gabc1234":       "v0.8.1",
-		"0.8.1+3.gabc1234.dirty": "v0.8.1",
-		"0.7.0+2602.ge8164e08":   MinInstallVersion,
+		"0.9.1+3.gabc1234":       "v0.9.1",
+		"0.9.1+3.gabc1234.dirty": "v0.9.1",
+		"0.8.0+2602.ge8164e08":   MinInstallVersion,
 	} {
 		doc := parseWorkflow(t, Workflow{Kind: KindReusable, Version: in})
 		if got := at(t, doc, "env", "PODIUM_VERSION"); got != want {
 			t.Errorf("Version %s: PODIUM_VERSION = %v, want %s", in, got, want)
+		}
+	}
+}
+
+// Spec: §7.3.5 (Writing the signing workflow) — the workflow carries the
+// P-384 release key, without the text before its PEM block, and Render
+// refuses a key that is not an ECDSA P-384 public key rather than write a
+// workflow whose check cannot pass.
+func TestRender_ReleaseKey(t *testing.T) {
+	t.Parallel()
+	b, err := Render(Workflow{Kind: KindReusable, Version: "0.9.0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, _ := pem.Decode(releaseKeyFile)
+	want := strings.TrimSpace(base64.StdEncoding.EncodeToString(block.Bytes)[:64])
+	if !strings.Contains(string(b), "\n          "+want+"\n") || strings.Contains(string(b), "PLACEHOLDER") {
+		t.Errorf("the workflow does not carry the embedded release key as its PEM block alone:\n%s", b)
+	}
+	p256, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	der, _ := x509.MarshalPKIXPublicKey(&p256.PublicKey)
+	for name, key := range map[string][]byte{
+		"no block":   []byte("not a key"),
+		"wrong type": pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}),
+		"not a key":  pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: []byte("x")}),
+		"P-256 key":  pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}),
+		"empty file": {},
+	} {
+		if _, err := Render(Workflow{Kind: KindReusable, Version: "0.9.0", releaseKey: key}); !errors.Is(err, ErrWorkflowValue) {
+			t.Errorf("%s: Render = %v, want ErrWorkflowValue", name, err)
 		}
 	}
 }
