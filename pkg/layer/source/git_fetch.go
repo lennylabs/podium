@@ -217,6 +217,10 @@ func newFetchDeadlineError(operation string, timeout time.Duration, depth int) e
 //
 // Spec: §7.3.1 (Source unreachable, Git fetch: Deadline), §13.12
 func runCall[T any](ctx context.Context, g Git, cfg LayerConfig, operation string, fn func(context.Context, *gitCall) (T, error)) (T, error) {
+	if err := sshFetchRefusal(cfg.Repo); err != nil {
+		var zero T
+		return zero, err
+	}
 	timeout := g.fetchTimeout()
 	deadline := time.Now().Add(timeout)
 	fetchCtx, cancel := context.WithDeadline(ctx, deadline)

@@ -111,6 +111,25 @@ func (p *Policy) verifier(surface cryptoprofile.Surface, extra func(tls.Connecti
 	}
 }
 
+// RefuseSSH reports whether the profile refuses a connection over SSH on
+// surface, and when it does, logs the refusal of the connection to host
+// with the surface and the check, as a refused TLS session is logged. No
+// SSH implementation offers an ML-KEM-1024 key exchange, so under cnsa2 a
+// connection over SSH needs a bare entry. The caller fails the connection
+// before it dials, under its surface's own failure path.
+//
+// Spec: §13.12 (Git over SSH, Evaluation: at use)
+func (p *Policy) RefuseSSH(surface cryptoprofile.Surface, host string) (string, bool) {
+	if !p.strict(surface) {
+		return "", false
+	}
+	check := "a connection over SSH needs a bare " + string(surface) + " entry, because no SSH implementation offers an ML-KEM-1024 key exchange"
+	if p.refusalLog != nil {
+		p.refusalLog("cnsa2: refused the SSH connection to %s on the %s surface: %s", host, surface, check)
+	}
+	return check, true
+}
+
 // logRefusal logs the surface, the peer's host, and the failed check of a
 // refused session, and returns r.
 //
