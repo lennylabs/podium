@@ -117,6 +117,19 @@ Runtime signing keys and identity provider keys meet a minimum under every deplo
 
 **Programs that import Podium's Go packages.** `identity.ParsePublicKeyPEM` and `identity.RuntimeKeyRegistry.Register` refuse an algorithm outside the list above and a key below the minimum, with an error that wraps `identity.ErrUnsupportedKey` or the new `identity.ErrKeyBelowMinimum`. `identity.CheckKeyMinimum` applies the rule, and `identity.SigningMethodMLDSA87` is the ML-DSA-87 JWS signing method, registered with `golang-jwt` under `ML-DSA-87`.
 
+### P-384 and ML-DSA-87 author keys and the Sigstore timestamp option
+
+A key-based signer of a trust policy can name an ECDSA P-384 key or an ML-DSA-87 key beside an ECDSA P-256 key, and a Sigstore instance takes a timestamp option. Nothing changes until an operator or an author adds one of them.
+
+- **Author keys.** `podium attest --format statement --public-key <file>` writes the bytes an outside signer signs, and `podium attest import --statement <file> --signature <file>` builds the bundle from the signature, because no Sigstore tool signs with ML-DSA-87. cosign signs with a P-384 key that it imports. [Sign in other environments](../../signing-and-attestation/authors/other-environments#sign-with-a-key) gives the recipes and the procedure that retires a P-256 key.
+- Register a P-384 or an ML-DSA-87 key in a trust policy only after every registry and consumer that loads the policy runs 0.9.0, because a 0.8.0 registry refuses to store or start with such a policy and a 0.8.0 consumer refuses to load it. For an ML-DSA-87 key, also wait until every SDK consumer runs on Node 24.15.0 or a later Node 24 release, or Node 26 or later, or on `cryptography` 48 or later built against OpenSSL 3.5 or later. An SDK on an older runtime refuses a policy whose rule above `none` names such a key with `config.signature_provider_unavailable`.
+- Announce each change of a layer's signers to the consumers whose `podium sync` targets set `pin_signers`, because a change of the signer set refuses their sync until they acknowledge it.
+- **Timestamp option.** Decide for each Sigstore instance whether to set `timestamp: required`, which refuses the integrated time of a Rekor v1 signed entry timestamp as the time of a certificate-signed bundle and requires an RFC 3161 timestamp. The registry reads `sigstore.public_good.timestamp` and the `timestamp` key of each `sigstore.instances` entry; consumers read the `public_good` and instance `timestamp` members of their policy files. The default stays `optional`. GitHub Actions provenance for public repositories carries only a signed entry timestamp today, so `required` on `public-good` refuses it. [Configuration → Timestamp option](../../reference/configuration#timestamp-option) describes the option.
+- Turn the option on only after every registry replica runs 0.9.0, and set it the same way on every replica, because the option is part of the key under which a registry records a verified link and replicas that disagree re-evaluate each other's links. The next start re-evaluates the stored links, and an artifact whose only verified bundle relied on a signed entry timestamp is then served as `failed`.
+- A consumer policy file that holds the `public_good` member or an instance `timestamp` member breaks the sync of teammates on 0.8.0, which refuse unknown members, so a team upgrades together before adding it.
+
+**Rolling back to 0.8.0.** Remove P-384 and ML-DSA-87 keys from every trust policy before reverting, keeping a P-256 key, because 0.8.0 refuses such a policy. A 0.8.0 registry ignores `sigstore.public_good` and the instance `timestamp` key without a warning and accepts signed entry timestamps again. Remove the `public_good` and `timestamp` members from consumer policy files before reverting a consumer, because 0.8.0 refuses them.
+
 ## 0.8.1 (unreleased)
 
 ### Stored tenant floors that break a floor rule

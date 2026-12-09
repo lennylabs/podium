@@ -358,7 +358,8 @@ These settings name the Sigstore instances and the trusted roots that author att
 | Key | Variable | Type | Default | Description |
 |:--|:--|:--|:--|:--|
 | `sigstore.instances` | (none) | list | `public-good` only | Sigstore instances besides `public-good`. See the table below. |
-| (none) | `PODIUM_ATTESTATION_TRUSTED_ROOT_FILE` | string | (unset) | Trusted root of the `public-good` instance for an air-gapped registry. When it is set, the registry makes no refresh and the root has no age limit. The file holds one trusted root that lists a transparency log and a certificate transparency log. |
+| `sigstore.public_good` | (none) | mapping | `timestamp: optional` | Options of the built-in `public-good` instance. Its one key is `timestamp`, the [timestamp option](#timestamp-option): `optional` or `required`. Any other key or value refuses the registry start with `config.invalid`. |
+| (none) | `PODIUM_ATTESTATION_TRUSTED_ROOT_FILE` | string | (unset) | Trusted root of the `public-good` instance for an air-gapped registry. When it is set, the registry makes no refresh and the root has no age limit. The file holds one trusted root that lists a transparency log and a certificate transparency log. The setting also protects a registry against a compromise of the keys of the Sigstore TUF repository, because the registry then trusts no root that a refresh would bring; the cost is that the operator replaces the file by hand whenever Sigstore rotates a key. |
 | (none) | `PODIUM_SIGSTORE_ROOT_REFRESH` | duration | `24h` | Interval between refreshes of the `public-good` trusted root through the Sigstore TUF repository, at least `1m` and at least `PODIUM_SIGSTORE_ROOT_REFRESH_TIMEOUT`. Each interval after a successful refresh is multiplied by a random factor between 0.9 and 1.1. |
 | (none) | `PODIUM_SIGSTORE_ROOT_REFRESH_TIMEOUT` | duration | `30s` | Deadline of one refresh, covering all of its requests. A failed refresh is retried after 1 minute, then after 2, 4, and so on up to the refresh interval, each delay multiplied by a random factor between 0.5 and 1.5. |
 | (none) | `PODIUM_SIGSTORE_ROOT_MAX_AGE` | duration | `2160h` (90 days) | Age past which the `public-good` root in use is refused. `0` removes the limit. |
@@ -375,14 +376,29 @@ Each entry of `sigstore.instances` takes these keys:
 | `trusted_root` | string | Path to the instance's trusted root, a `trusted_root.json` document. A relative path resolves against the directory of `registry.yaml`. |
 | `transparency_log` | boolean | Whether the instance requires a transparency log entry. Required for an operator-defined instance, and `true` requires a root that lists a transparency log. The `github` instance has none, so the key is omitted or `false`. |
 | `certificate_transparency` | boolean | Whether the instance requires a signed certificate timestamp. Defaults to `false`, and `true` requires a root that lists a certificate transparency log. A root that lists certificate transparency logs requires a timestamp whatever the key states. |
+| `timestamp` | string | The instance's [timestamp option](#timestamp-option): `optional`, the default, or `required`. Any other value refuses the registry start with `config.invalid`. |
 
 ```yaml
 registry:
   sigstore:
+    public_good:
+      timestamp: required
     instances:
       - name: github
         trusted_root: /etc/podium/github-trusted-root.json
 ```
+
+### Timestamp option
+
+A certificate-signed bundle needs a time that the Sigstore instance vouches for, at which the short-lived signing certificate was valid. On an instance with a transparency log, such as `public-good`, that time can be an RFC 3161 timestamp from a timestamp authority or the integrated time of a Rekor v1 log entry with a signed entry timestamp. The signed entry timestamp is vouched for by the log's key alone, and that key's validity on `public-good` has no end. A party that recovered the log's key and a signing certificate's private key could give the certificate a valid time long after it expired.
+
+`timestamp: required` refuses a signed entry timestamp as a verified time, so a bundle of a certificate signer on that instance needs an RFC 3161 timestamp, as keyless `podium sign` already requires. A bundle whose only time is a signed entry timestamp is refused with the reason `time`. The option changes nothing on an instance with no transparency log, such as `github`, and nothing for key-signed bundles, which carry no verified time.
+
+- **What it refuses today.** GitHub Actions build provenance for a public repository, as sampled in November 2026, carries only a signed entry timestamp, so `timestamp: required` on `public-good` refuses it until the action adds an RFC 3161 timestamp. Keyless `podium sign` and bundles of GitHub's own instance carry RFC 3161 timestamps.
+- **Every replica alike.** The option is part of the key under which the registry records each verified attestation link, and only when it is `required`, so an upgrade with the option unset changes nothing. Set it the same way on every registry process that serves one store, and only after every replica runs 0.9.0 or later, because processes that disagree re-evaluate each other's links.
+- **Turning it on.** The next start re-evaluates the stored links of every layer whose policy names a certificate signer of the instance, and an artifact whose only verified bundle relied on a signed entry timestamp is then served with the outcome `failed`.
+
+Consumers set the same option in their policy files, through the `public_good` member and the `timestamp` member of an instance object ([Consumer attestation policy](../signing-and-attestation/consumers/attestation-policy#timestamp-option)). `podium attest check` reads no `registry.yaml` and verifies every instance with the option `optional`.
 
 `gh attestation trusted-root` writes one trusted root per line, one for the Sigstore public-good instance and one for GitHub's instance. The registry refuses a file that holds more than one root, so keep only the line for GitHub's instance in the file of the `github` instance. That line lists `fulcio.githubapp.com` among its certificate authorities and no transparency logs.
 

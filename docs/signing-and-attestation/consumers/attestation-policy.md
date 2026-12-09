@@ -144,6 +144,34 @@ Rules are matched in file order against the requested ID, and the first rule who
 
 A relative `trusted_root_file` resolves against the directory of the policy file. The `public-good` instance is built in, and no file defines it. A requirement can name a `predicate_type`, and a consumer reads the `signers` and the `predicate_type` of a requirement and ignores `covers_layer` and `optional`.
 
+A signer can name a `public_key` in place of an issuer and an identity: an ECDSA P-256, ECDSA P-384, or ML-DSA-87 key, as [Key-based signers](../registry/trust-policy#key-based-signers) describes. An SDK on a runtime without ML-DSA-87 refuses a policy whose rule above `none` names an ML-DSA-87 key, with `config.signature_provider_unavailable`; [The SDKs](sdks) lists the runtime requirement.
+
+### Timestamp option
+
+An instance object takes `timestamp`, and the top-level member `public_good` takes `timestamp` for the built-in `public-good` instance. Each is `optional`, the default, or `required`:
+
+```json
+{
+  "version": 1,
+  "public_good": {"timestamp": "required"},
+  "instances": [
+    {
+      "name": "acme-sigstore",
+      "trusted_root_file": "acme-trusted-root.json",
+      "transparency_log": "required",
+      "timestamp": "required"
+    }
+  ],
+  "rules": []
+}
+```
+
+Under `required` a consumer does not accept the integrated time of a Rekor v1 signed entry timestamp as the time of a certificate-signed bundle, so the bundle needs an RFC 3161 timestamp, and one without is refused with `materialize.attestation_invalid` and the reason `time`. [Configuration → Timestamp option](../../reference/configuration#timestamp-option) explains why and what the option refuses today, such as GitHub Actions provenance for public repositories.
+
+- `public_good.timestamp: required` in any policy file that a consumer loads applies to every rule that names `public-good`, a file that a repository source names included, so the strictest file wins.
+- The `timestamp` of an instance object applies to the rules of the file that lists the instance.
+- A `podium sync` or SDK release before 0.9.0 refuses a policy file that holds either member, because a policy file refuses unknown members. A team adds the option once every member runs 0.9.0 or later.
+
 ---
 
 ## Policy sources

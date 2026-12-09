@@ -316,7 +316,7 @@ The command exits 1 and names the directory in these cases:
 Writes the subjects that an author attestation of one layer signs: the layer subject with the layer digest, and one subject per artifact with its package digest. The command does not sign and sends no request to a registry. A signing tool, such as GitHub's `actions/attest-build-provenance` or `cosign attest-blob --statement`, signs the files it writes.
 
 ```
-podium attest [<dir>] [--root <subpath>] [--commit <rev>] [--out <dir>] [--max-subjects <n>] [--format checksums|statement] [--predicate-type <uri>] [--signed-time]
+podium attest [<dir>] [--root <subpath>] [--commit <rev>] [--out <dir>] [--max-subjects <n>] [--format checksums|statement] [--predicate-type <uri>] [--signed-time] [--public-key <file>]
 ```
 
 | Flag | Effect |
@@ -329,6 +329,7 @@ podium attest [<dir>] [--root <subpath>] [--commit <rev>] [--out <dir>] [--max-s
 | `--format <format>` | `checksums` (the default) or `statement`. |
 | `--predicate-type <uri>` | The `predicateType` of the statement format. Default: `https://lennylabs.github.io/podium/attestation/subjects/v1`. Applies to `--format statement` alone. |
 | `--signed-time` | List the signed-time subject `.podium/signed-at/<seconds>`, with the layer digest, after the layer subject of each file. `<seconds>` is the time at which the command runs, read once for every file. The subject counts toward `--max-subjects`, which is then at least 3. A [key-based signer](../signing-and-attestation/registry/trust-policy#key-based-signers) needs it, and a certificate signer refuses a statement that lists it. |
+| `--public-key <file>` | Prepare the statements for a signer that signs outside Podium with the key the file holds, an ECDSA P-256, ECDSA P-384, or ML-DSA-87 PEM public key. Applies to `--format statement` alone, and adds the signed-time subject as `--signed-time` does. Beside each statement file the command writes `podium-statement-<n>.pae`, the DSSE pre-authentication encoding the signature covers, and for an ML-DSA-87 key `podium-statement-<n>.mu`, the 64-byte external μ of that encoding, which a signing service signs in its external-μ mode. [Sign with an ML-DSA-87 key](../signing-and-attestation/authors/other-environments#sign-with-an-ml-dsa-87-key) gives the procedure. |
 
 The layer subject is named `.podium/layer` for a layer at the root of its source and `.podium/layer/<root>` for a layer with a `root`. Each artifact subject is named `<id>@<version>`, or the bare ID for a skill with no authored version and for a package whose manifest does not parse.
 
@@ -357,7 +358,7 @@ With `--format checksums`, each file is in the format of the `sha256sum` tool: o
 
 The statement's `predicateType` is `https://lennylabs.github.io/podium/attestation/subjects/v1` by default. Podium defines that type on the [Attestation subjects predicate](../signing-and-attestation/subjects/v1) page: the signer attests the listed subjects, and the predicate is empty. Podium reads the type and never the predicate. `--predicate-type` sets another type, for example to match the type of another signing recipe. The predicate stays empty, so a type whose schema requires members, such as SLSA provenance (`https://slsa.dev/provenance/v1`), gives a statement that tools which check the predicate refuse. A checksums file has no predicate type of its own, because the tool that signs it chooses the type, so `--predicate-type` with `--format checksums` is a usage error.
 
-Each file begins with the layer subject and lists the artifacts in ascending order of ID. A layer with more artifacts than `--max-subjects` allows in one file is written over several files, each beginning with the layer subject. The files are named `podium-subjects-<n>.sha256` and `podium-statement-<n>.json`.
+Each file begins with the layer subject and lists the artifacts in ascending order of ID. A layer with more artifacts than `--max-subjects` allows in one file is written over several files, each beginning with the layer subject. The files are named `podium-subjects-<n>.sha256` and `podium-statement-<n>.json`, and under `--public-key` each statement file has its `podium-statement-<n>.pae` and `podium-statement-<n>.mu` beside it. The payload of the `.pae` file is the statement file's bytes, its final line feed included.
 
 Before it writes, the command removes the regular files of either name in `--out` whose first subject is this run's layer subject. It reads at most the first 64 KiB of each such file. These entries stay, so runs for several layer roots can share one `--out`:
 
@@ -365,7 +366,9 @@ Before it writes, the command removes the regular files of either name in `--out
 - Files the command cannot read, or whose first subject it cannot read within that bound.
 - Entries that are not regular files, such as symbolic links, directories, named pipes, and devices. The command neither reads nor follows them.
 
-The command creates each of its files under the lowest number whose name no entry of `--out` holds, and it creates a file only when no entry of that name exists. Two runs that write to one `--out` at the same time therefore write separate files. A file number does not identify a layer root. The command prints the path of each file it writes on standard output, one per line, and a signing step signs the files at those paths:
+It removes the `.pae` and `.mu` files of each statement file it removes, when they are regular files.
+
+The command creates each of its files under the lowest number whose name no entry of `--out` holds, and a statement file only under a number whose `.pae` and `.mu` names no entry holds either, and it creates a file only when no entry of that name exists. Two runs that write to one `--out` at the same time therefore write separate files. A file number does not identify a layer root. The command prints the path of each file it writes on standard output, one per line, and a signing step signs the files at those paths:
 
 ```
 podium attest --root skills --commit HEAD --out attest-out > attest-files.txt
@@ -389,8 +392,8 @@ A package whose ID holds a control character, a white space character, or a back
 | Exit code | Meaning |
 |:--|:--|
 | `0` | The files were written. |
-| `1` | The layer root does not exist or is not a directory, `--commit` names no commit, `<dir>` lies below the top of its working tree under `--commit`, the commit holds no directory at the layer's path, the walk of the layer failed, a package has no subject name, or a file could not be removed or written. |
-| `2` | Usage error: an unknown `--format`, a `--max-subjects` below 2, or below 3 with `--signed-time`, a `--root` the rule above refuses, a `--predicate-type` that is not an absolute URI or that comes with `--format checksums`, or more than one `<dir>`. |
+| `1` | The layer root does not exist or is not a directory, `--commit` names no commit, `<dir>` lies below the top of its working tree under `--commit`, the commit holds no directory at the layer's path, the walk of the layer failed, a package has no subject name, the `--public-key` file cannot be read or holds no accepted key, or a file could not be removed or written. |
+| `2` | Usage error: an unknown `--format`, a `--max-subjects` below 2, or below 3 with `--signed-time` or `--public-key`, a `--root` the rule above refuses, a `--predicate-type` or a `--public-key` that comes with `--format checksums`, a `--predicate-type` that is not an absolute URI, or more than one `<dir>`. |
 
 ### `podium attest init`
 
@@ -430,7 +433,7 @@ Commit the file and push it to main. Then register the layer:
 Copies signed bundles into the attestation directory of one layer and removes the bundles there that the import supersedes. The attestation directory is `.podium/attestations/` at the layer root, and the command creates `.podium` and `.podium/attestations` when they are absent. A symbolic link or an entry other than a directory at either path is refused, so the command never writes or removes a file outside the layer root.
 
 ```
-podium attest import <bundle-file>... [--dir <dir>] [--root <subpath>] [--commit <rev>] [--no-prune] [--public-key <file>]
+podium attest import [<bundle-file>...] [--statement <file> --signature <file>]... [--dir <dir>] [--root <subpath>] [--commit <rev>] [--no-prune] [--public-key <file>]
 ```
 
 | Flag | Effect |
@@ -439,8 +442,12 @@ podium attest import <bundle-file>... [--dir <dir>] [--root <subpath>] [--commit
 | `--dir <dir>` | Directory the layer root is resolved from. Default: the current directory. |
 | `--root <subpath>` | The layer's registered `root` below `--dir`, under the rule of `podium attest`. |
 | `--commit <rev>` | Read the layer's packages from the tree of this commit, as `podium attest --commit` does. The bundles are written to the directory on disk in either case. |
-| `--no-prune` | Write the bundles and remove nothing. The command then does not read the layer. |
-| `--public-key <file>` | The PEM public key of a [key-based signer](../signing-and-attestation/registry/trust-policy#key-based-signers), such as `cosign.pub`. A key-signed bundle is imported only with it, and only when its signature verifies under the key. |
+| `--statement <file>` | A statement file that `podium attest --format statement --public-key` wrote, paired with the `--signature` at the same position. Repeatable, and allowed beside `<bundle-file>` operands. Needs `--public-key`. |
+| `--signature <file>` | The raw signature, made outside Podium, over the `.pae` file of the statement at the same position: the DER-encoded signature of an ECDSA key or the 4627 bytes of an ML-DSA-87 signature. Repeatable. |
+| `--no-prune` | Write the bundles and remove nothing. The command then reads the layer only for the subject check of a `--statement` pair. |
+| `--public-key <file>` | The PEM public key of a [key-based signer](../signing-and-attestation/registry/trust-policy#key-based-signers): an ECDSA P-256, ECDSA P-384, or ML-DSA-87 key, such as `cosign.pub`. A key-signed bundle is imported only with it, and only when its signature verifies under the key. |
+
+For each `--statement` pair, the command reads the layer, refuses a statement whose subjects, apart from the signed-time subject, are not the layer's current subjects in the form `podium attest --format statement` writes them, with the current SHA-256 and SHA-384 digests, builds a key-signed bundle of version 0.3 from the statement and the signature, and imports it as a bundle file. The bundle's public key hint holds the key's identifier, and it carries no certificate, log entry, or timestamp. Podium never reads the signer's private key.
 
 Each imported certificate-signed bundle has a DSSE signature that verifies under its leaf certificate's public key, and each imported key-signed bundle has one that verifies under the `--public-key` key; the command refuses any other bundle and then writes nothing. The pruning groups key-signed bundles by the key their signature verifies under, so an existing key-signed bundle of another key stays. It does not verify the certificate against a trusted root, so the check stops a corrupted or substituted signature and does not establish the signer. The command writes each bundle to `<hex>.sigstore.json`, where `<hex>` is the 64 lowercase hexadecimal digits of the SHA-256 digest of the bytes it writes. Before it writes, it removes the certificates that each RFC 3161 timestamp of the bundle embeds. Those certificates lie outside the timestamp's signature and outside the signed statement, and a verifier takes the authority's certificates from the trusted root, so the bundle verifies as before. The Python Sigstore library refuses a timestamp whose embedded certificates are not in DER order, and the removal keeps the bundle valid for every consumer. The command changes no other member, so the envelope, its signature, the certificate, and the log entry are the ones the signing tool wrote. A bundle whose timestamps embed no certificate keeps its bytes, and a bundle the command changed has another digest than the copy the signing tool stored, such as the copy in GitHub's attestation store.
 
@@ -463,8 +470,8 @@ The command prints `wrote <path>` for each file it writes, `unchanged <path>` fo
 | Exit code | Meaning |
 |:--|:--|
 | `0` | The bundles were written and the directory was pruned. |
-| `1` | An input cannot be read, holds no bundle, holds a bundle that does not parse, that has no leaf certificate, whose signature does not verify under its leaf's key, whose timestamp does not parse, or that exceeds `PODIUM_ATTESTATION_MAX_BYTES`, `.podium` or `.podium/attestations` is a symbolic link or no directory, or the layer cannot be read or holds a package with no subject name. The command then writes and removes no file. The command also exits 1 when it cannot create the directory or write or remove a file. |
-| `2` | Usage error: no `<bundle-file>`, a `--root` that `podium attest` refuses, or a `PODIUM_ATTESTATION_MAX_BYTES` or `PODIUM_ATTESTATION_MAX_BUNDLES` value outside its form or range. |
+| `1` | An input cannot be read, holds no bundle, holds a bundle that does not parse, that has no leaf certificate, whose signature does not verify under its leaf's key, whose timestamp does not parse, or that exceeds `PODIUM_ATTESTATION_MAX_BYTES`, the `--public-key` file or a file of a `--statement` pair cannot be read, a statement's subjects differ from the layer or its signature does not verify, `.podium` or `.podium/attestations` is a symbolic link or no directory, or the layer cannot be read or holds a package with no subject name. The command then writes and removes no file. The command also exits 1 when it cannot create the directory or write or remove a file. |
+| `2` | Usage error: no `<bundle-file>` and no `--statement`, a number of `--statement` flags that differs from the number of `--signature` flags, a `--statement` without `--public-key`, a `--root` that `podium attest` refuses, or a `PODIUM_ATTESTATION_MAX_BYTES` or `PODIUM_ATTESTATION_MAX_BUNDLES` value outside its form or range. |
 
 ### `podium attest check`
 
@@ -502,7 +509,7 @@ The trusted root of each instance comes from these sources:
 
 - The `public-good` instance takes the file that `PODIUM_ATTESTATION_TRUSTED_ROOT_FILE` names. Without it, the command refreshes the root once through the Sigstore TUF repository under `PODIUM_SIGSTORE_ROOT_REFRESH_TIMEOUT`, keeps it in `~/.podium/sigstore/public-good/`, and uses the copy there or the embedded root when the refresh fails, under `PODIUM_SIGSTORE_ROOT_MAX_AGE`. A binary built from source counts its embedded root as older than any limit.
 - `--trusted-root github=<file>` gives GitHub's instance its root, the line for GitHub's instance from `gh attestation trusted-root`.
-- `--trusted-root <name>=<file>` gives another instance its root. The command reads no `registry.yaml`, so it requires a transparency log entry when the root lists a transparency log and a signed certificate timestamp when the root lists a certificate transparency log.
+- `--trusted-root <name>=<file>` gives another instance its root. The command reads no `registry.yaml`, so it requires a transparency log entry when the root lists a transparency log and a signed certificate timestamp when the root lists a certificate transparency log, and it verifies every instance with the [timestamp option](configuration#timestamp-option) `optional`.
 
 A signer whose instance has no trusted root refuses the requirements file.
 

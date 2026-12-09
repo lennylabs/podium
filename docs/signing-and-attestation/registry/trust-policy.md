@@ -196,7 +196,7 @@ With `trust_require_types`, a layer runs under `warn` while the types it lists a
 
 A signer can name a public key in place of an issuer and an identity. A key-based signer is for a private repository whose host offers no private Sigstore instance, such as a private GitHub repository outside GitHub Enterprise Cloud, and an air-gapped deployment. [Sign in other environments](../authors/other-environments#sign-with-a-key) gives the signing recipe.
 
-A key-based signer has the member `public_key` alone, a string that holds one PEM block of type `PUBLIC KEY`, as `cosign generate-key-pair` writes it to `cosign.pub`. The key is ECDSA on the P-256 curve, and a key of another algorithm or curve, a second block, and other text around the block are refused. In JSON the line breaks of the block are written as `\n`, and in `registry.yaml` the value is a block scalar:
+A key-based signer has the member `public_key` alone, a string that holds one PEM block of type `PUBLIC KEY`, as `cosign generate-key-pair` writes it to `cosign.pub` and `openssl pkey -pubout` writes it. The key is an ECDSA P-256 key, an ECDSA P-384 key, or an ML-DSA-87 key, and the key alone selects how a signature verifies: ECDSA over the SHA-256 digest under a P-256 key, ECDSA over the SHA-384 digest under a P-384 key, and ML-DSA-87 with the empty context. A key of another algorithm, curve, or parameter set, such as an RSA, Ed25519, P-521, ML-DSA-44, or ML-DSA-65 key, a second block, and other text around the block are refused. In JSON the line breaks of the block are written as `\n`, and in `registry.yaml` the value is a block scalar:
 
 ```yaml
       trust_mode: require
@@ -218,6 +218,8 @@ The bundle's public key hint and the `keyid` of its signature lie outside the si
 - A key carries no proof of the time at which it signed, so a policy trusts a key for as long as it lists the key, and the signatures of a removed key stop counting at once.
 - A [tenant trust floor](tenant-floor) entry names an issuer, so it matches no key-based signer, and a layer under a floor with a signer list cannot name one.
 - A cycle under `none` links no key-signed bundle.
+- A release before 0.9.0 accepts only P-256 keys, so a registry or consumer of an earlier release refuses a policy that names a P-384 or an ML-DSA-87 key. Add such a key once every registry and consumer that loads the policy runs 0.9.0 or later.
+- An SDK on a runtime without ML-DSA-87 refuses a policy whose rule above `none` names an ML-DSA-87 key, with `config.signature_provider_unavailable`. [Retire a P-256 key](../authors/other-environments#retire-a-p-256-key) gives the order of the steps.
 
 ### Check bundles against the policy
 
@@ -247,7 +249,7 @@ A registration or an update whose policy breaks one of these rules is refused wi
 - A `trust_mode` of `warn` or `require` needs a requirement, and a requirement needs at least one signer. At the layer endpoints an empty `trust_mode` counts as the stricter of the tenant trust floor's mode and `PODIUM_LAYER_TRUST_DEFAULT`, so while either is `warn` or `require`, a registration or an update that leaves a layer with no mode and no requirement is refused. A declared layer in that state starts, and the start log names it.
 - A policy with several requirements sets `covers_layer: true` on exactly one of them, and that requirement does not set `optional: true`.
 - Each entry of `trust_require_types` names an artifact type the registry knows, no entry is listed twice, and a policy that lists a type has a requirement and a `trust_mode` other than `none`.
-- A signer names an `issuer` and an `identity`, and the binding rules above hold after the derivation. A [key-based signer](#key-based-signers) names a `public_key` that holds one PEM block of an ECDSA P-256 key and no other member, an `instance` included.
+- A signer names an `issuer` and an `identity`, and the binding rules above hold after the derivation. A [key-based signer](#key-based-signers) names a `public_key` that holds one PEM block of an ECDSA P-256, ECDSA P-384, or ML-DSA-87 key and no other member, an `instance` included.
 - A signer that sets `any_source` names no source binding member, and one that sets `any_ref` names no `source_repository_ref`.
 - A certificate signer's `instance` is one the registry configures.
 - A `git` layer sets no `trust_layer_root`. A `trust_layer_root` neither begins nor ends with `/` and holds no empty, `.`, or `..` segment, and is valid UTF-8 with no white space, control character, or backslash.
