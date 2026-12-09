@@ -2,6 +2,7 @@ package serverboot
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lennylabs/podium/internal/testpg"
 	"github.com/lennylabs/podium/pkg/audit"
 	"github.com/lennylabs/podium/pkg/store"
 )
@@ -19,11 +21,67 @@ import (
 // read without the store so the read writes nothing.
 func (f *bootFixture) markerRecorded(t *testing.T) bool {
 	t.Helper()
+	return f.migrationRecorded(t, store.DeploymentMarkerAuditSchema2)
+}
+
+// migrationRecorded reports whether the fixture's store, SQLite or Postgres,
+// holds the data-migration record name, read through a raw handle.
+func (f *bootFixture) migrationRecorded(t *testing.T, name string) bool {
+	t.Helper()
 	var n int
-	if err := f.openRawSQLite(t).QueryRow(`SELECT COUNT(*) FROM data_migrations WHERE name = ?`, store.DeploymentMarkerAuditSchema2).Scan(&n); err != nil {
+	if f.postgresDSN == "" {
+		if err := f.openRawSQLite(t).QueryRow(`SELECT COUNT(*) FROM data_migrations WHERE name = ?`, name).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n == 1
+	}
+	db, err := sql.Open("postgres", f.postgresDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	if err := db.QueryRow(`SELECT COUNT(*) FROM public.data_migrations WHERE name = $1`, name).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
 	return n == 1
+}
+
+// openFixtureStore opens the fixture's store, SQLite or Postgres.
+func (f *bootFixture) openFixtureStore(t *testing.T) store.Store {
+	t.Helper()
+	var st store.Store
+	var err error
+	if f.postgresDSN == "" {
+		st, err = store.OpenSQLite(f.sqlitePath)
+	} else {
+		st, err = store.OpenPostgres(f.postgresDSN)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return st
+}
+
+// auditSchemaFixtures returns the boot fixture of each store that §11 names
+// for the audit schema start tests: SQLite, and Postgres on a database of
+// the test's own when PODIUM_POSTGRES_DSN is set. The Postgres case skips
+// without it.
+func auditSchemaFixtures() map[string]func(t *testing.T) *bootFixture {
+	return map[string]func(t *testing.T) *bootFixture{
+		"sqlite": newBootFixture,
+		"postgres": func(t *testing.T) *bootFixture {
+			// testpg reads the DSN before the fixture clears it.
+			dsn := testpg.Database(t)
+			f := newBootFixture(t)
+			f.postgresDSN = dsn
+			t.Setenv("PODIUM_REGISTRY_STORE", "postgres")
+			t.Setenv("PODIUM_POSTGRES_DSN", dsn)
+			// The standard deployment defaults select OpenAI embeddings,
+			// which this boot does not need.
+			t.Setenv("PODIUM_EMBEDDING_PROVIDER", "none")
+			return f
+		},
+	}
 }
 
 // auditVersions returns, for each record of the fixture's audit file, its
@@ -78,21 +136,26 @@ func (f *bootFixture) bootLoad(t *testing.T) (string, error) {
 // started: it holds a data-migration record and no manifest row.
 func (f *bootFixture) upgradedStore(t *testing.T) {
 	t.Helper()
-	st, err := store.OpenSQLite(f.sqlitePath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	st := f.openFixtureStore(t)
 	if err := st.SetDataMigrationApplied(context.Background(), store.DataMigrationContentHashFraming, true); err != nil {
 		t.Fatal(err)
 	}
-	_ = st.Close()
+	if c, ok := st.(io.Closer); ok {
+		_ = c.Close()
+	}
 }
 
-// Spec: §8.6 (Audit schema version), §13.4 (Rollback floors) — a start on a
-// new store writes v2 records with 96-digit hashes and records the marker,
-// and a later start keeps v2.
+// Spec: §8.6 (Audit schema version), §13.4 (Rollback floors), §11 (Audit
+// schema version tests) — on SQLite and on Postgres, a start on a new store
+// writes v2 records with 96-digit hashes and records the marker, and a later
+// start keeps v2.
 func TestAuditSchema_NewStoreStartsV2(t *testing.T) {
-	f := newBootFixture(t)
+	for name, fixture := range auditSchemaFixtures() {
+		t.Run(name, func(t *testing.T) { auditSchemaNewStoreStartsV2(t, fixture(t)) })
+	}
+}
+
+func auditSchemaNewStoreStartsV2(t *testing.T, f *bootFixture) {
 	logs, err := f.bootLoad(t)
 	if err != nil {
 		t.Fatalf("boot: %v\n%s", err, logs)
@@ -109,12 +172,18 @@ func TestAuditSchema_NewStoreStartsV2(t *testing.T) {
 	}
 }
 
-// Spec: §8.6 (Audit schema version) — an upgraded store with no artifact
-// keeps v1 and records no marker; PODIUM_AUDIT_SCHEMA=2 moves it to v2 and
-// records the marker, so a start without the setting keeps v2; the first v2
-// record links to the last v1 record with 64 digits and the file verifies.
+// Spec: §8.6 (Audit schema version), §11 (Audit schema version tests) — on
+// SQLite and on Postgres, an upgraded store with no artifact keeps v1 and
+// records no marker; PODIUM_AUDIT_SCHEMA=2 moves it to v2 and records the
+// marker, so a start without the setting keeps v2; the first v2 record links
+// to the last v1 record with 64 digits and the file verifies.
 func TestAuditSchema_UpgradedStoreAndTheSetting(t *testing.T) {
-	f := newBootFixture(t)
+	for name, fixture := range auditSchemaFixtures() {
+		t.Run(name, func(t *testing.T) { auditSchemaUpgradedStoreAndTheSetting(t, fixture(t)) })
+	}
+}
+
+func auditSchemaUpgradedStoreAndTheSetting(t *testing.T, f *bootFixture) {
 	f.upgradedStore(t)
 	if logs, err := f.bootLoad(t); err != nil {
 		t.Fatalf("boot: %v\n%s", err, logs)
@@ -140,10 +209,16 @@ func TestAuditSchema_UpgradedStoreAndTheSetting(t *testing.T) {
 	}
 }
 
-// Spec: §8.6 (Audit schema version) — an upgraded store whose file
-// destination ends with a v2 record writes v2 and records the marker.
+// Spec: §8.6 (Audit schema version), §11 (Audit schema version tests) — on
+// SQLite and on Postgres, an upgraded store whose file destination ends with
+// a v2 record writes v2 and records the marker.
 func TestAuditSchema_RaisedByTheFile(t *testing.T) {
-	f := newBootFixture(t)
+	for name, fixture := range auditSchemaFixtures() {
+		t.Run(name, func(t *testing.T) { auditSchemaRaisedByTheFile(t, fixture(t)) })
+	}
+}
+
+func auditSchemaRaisedByTheFile(t *testing.T, f *bootFixture) {
 	f.upgradedStore(t)
 	s, err := audit.OpenFile(f.auditPath, audit.OpenOptions{SchemaVersion: audit.SchemaVersion2})
 	if err != nil {
@@ -160,28 +235,32 @@ func TestAuditSchema_RaisedByTheFile(t *testing.T) {
 	}
 }
 
-// Spec: §8.6 (Audit schema version) — sign-stored-rows and layer-keys migrate
-// run on a new store before the first start record the marker with the
-// floor, so the first start writes v2.
+// Spec: §8.6 (Audit schema version), §11 (Audit schema version tests) — on
+// SQLite and on Postgres, sign-stored-rows and layer-keys migrate run on a
+// new store before the first start record the marker with the floor, so the
+// first start writes v2.
 func TestAuditSchema_CommandsBeforeTheFirstStart(t *testing.T) {
-	for name, run := range map[string]func(t *testing.T) error{
-		"sign-stored-rows": func(t *testing.T) error { _, err := runCommand(t); return err },
-		"layer-keys":       func(t *testing.T) error { return runLayerKeys(context.Background(), []string{"migrate"}, io.Discard) },
-	} {
-		t.Run(name, func(t *testing.T) {
-			f := newBootFixture(t)
-			if err := run(t); err != nil {
-				t.Fatalf("%s: %v", name, err)
-			}
-			before := fmt.Sprintf("floor=%v marker=%v", f.floorRecorded(t), f.markerRecorded(t))
-			if logs, err := f.bootLoad(t); err != nil {
-				t.Fatalf("boot: %v\n%s", err, logs)
-			}
-			got := fmt.Sprintf("%s first start %s", before, f.lastVersion(t))
-			if want := "floor=true marker=true first start v2/96"; got != want {
-				t.Errorf("%s, want %s", got, want)
-			}
-		})
+	for backend, fixture := range auditSchemaFixtures() {
+		for name, run := range map[string]func(t *testing.T) error{
+			"sign-stored-rows": func(t *testing.T) error { _, err := runCommand(t); return err },
+			"layer-keys":       func(t *testing.T) error { return runLayerKeys(context.Background(), []string{"migrate"}, io.Discard) },
+		} {
+			t.Run(backend+"/"+name, func(t *testing.T) { auditSchemaCommandBeforeTheFirstStart(t, fixture(t), name, run) })
+		}
+	}
+}
+
+func auditSchemaCommandBeforeTheFirstStart(t *testing.T, f *bootFixture, name string, run func(t *testing.T) error) {
+	if err := run(t); err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+	before := fmt.Sprintf("floor=%v marker=%v", f.floorRecorded(t), f.markerRecorded(t))
+	if logs, err := f.bootLoad(t); err != nil {
+		t.Fatalf("boot: %v\n%s", err, logs)
+	}
+	got := fmt.Sprintf("%s first start %s", before, f.lastVersion(t))
+	if want := "floor=true marker=true first start v2/96"; got != want {
+		t.Errorf("%s, want %s", got, want)
 	}
 }
 

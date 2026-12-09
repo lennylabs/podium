@@ -16,11 +16,7 @@ import (
 // record, read without the store so that the read writes nothing.
 func (f *bootFixture) floorRecorded(t *testing.T) bool {
 	t.Helper()
-	var n int
-	if err := f.openRawSQLite(t).QueryRow(`SELECT COUNT(*) FROM data_migrations WHERE name = ?`, store.FloorRecord()).Scan(&n); err != nil {
-		t.Fatal(err)
-	}
-	return n == 1
+	return f.migrationRecorded(t, store.FloorRecord())
 }
 
 // dropRecords deletes the named data-migration records of the fixture's store.

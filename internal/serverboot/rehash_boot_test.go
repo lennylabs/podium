@@ -36,6 +36,9 @@ type bootFixture struct {
 	layerPath  string
 	keyPath    string
 	auditPath  string
+	// postgresDSN, when set, names the Postgres database the fixture's
+	// registry stores into in place of sqlitePath (audit_schema_test.go).
+	postgresDSN string
 	// addr is the address the last successful boot listened on, which
 	// bootWith reads from run's log before it calls serving, or the address
 	// holdBind holds. A boot that fails before serving leaves it unchanged.
