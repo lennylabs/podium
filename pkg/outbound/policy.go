@@ -86,9 +86,7 @@ func (p *Policy) Settings() cryptoprofile.Settings { return p.s }
 
 // strict reports whether the profile constrains surface: cnsa2 with no bare
 // exception. A bare exception admits what the surface does under default.
-func (p *Policy) strict(surface cryptoprofile.Surface) bool {
-	return p.s.CNSA2() && p.s.Level(surface) != cryptoprofile.BareEntry
-}
+func (p *Policy) strict(surface cryptoprofile.Surface) bool { return p.s.Strict(surface) }
 
 // processPolicy is the policy of the process. Each binary installs the one
 // its settings select at start, before it builds a client, and nothing

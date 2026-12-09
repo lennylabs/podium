@@ -98,3 +98,37 @@ func (e *ViolationError) Error() string { return e.message }
 
 // Unwrap returns ErrViolation.
 func (e *ViolationError) Unwrap() error { return ErrViolation }
+
+// SurfaceError is a refusal of the cnsa2 profile at use, which names its
+// surface. Every use refusal implements it, so a consumer reports any of
+// them as materialize.crypto_profile_violation with details.surface.
+type SurfaceError interface {
+	error
+	ProfileSurface() Surface
+}
+
+// UseError is a refusal of the cnsa2 profile at use other than a TLS
+// session: a delivery record version, a content pin, or an attestation
+// bundle.
+//
+// Spec: §6.10 (materialize.crypto_profile_violation), §13.12 (Evaluation)
+type UseError struct {
+	Surface Surface
+	// Detail states what the profile refused and the entry that admits it.
+	Detail string
+}
+
+// Error leads with the materialize.crypto_profile_violation code.
+func (e *UseError) Error() string { return CodeMaterializeViolation + ": " + e.Detail }
+
+// ProfileSurface returns the surface of the refusal.
+func (e *UseError) ProfileSurface() Surface { return e.Surface }
+
+// UseSurface returns the surface of the use refusal in err's chain.
+func UseSurface(err error) (Surface, bool) {
+	var se SurfaceError
+	if errors.As(err, &se) {
+		return se.ProfileSurface(), true
+	}
+	return "", false
+}

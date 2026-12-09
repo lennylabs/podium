@@ -30,6 +30,9 @@ func (e *RefusalError) Error() string {
 	return fmt.Sprintf("%s: the cnsa2 profile refused the TLS session with %s on the %s surface: %s", cryptoprofile.CodeMaterializeViolation, e.Host, e.Surface, e.Check)
 }
 
+// ProfileSurface returns the surface of the refused connection.
+func (e *RefusalError) ProfileSurface() cryptoprofile.Surface { return e.Surface }
+
 // AsRefusal returns the RefusalError in err's chain.
 func AsRefusal(err error) (*RefusalError, bool) {
 	var r *RefusalError

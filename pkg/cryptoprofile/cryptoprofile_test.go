@@ -277,3 +277,44 @@ func TestWeakerAndWithoutExceptions(t *testing.T) {
 		t.Fatal("WithoutExceptions kept an entry or dropped the profile")
 	}
 }
+
+// Spec: §13.12 (Evaluation) — a surface is strict under cnsa2 unless it has
+// a bare entry, and a refusal at use carries its surface through a wrap.
+func TestStrictAndUseError(t *testing.T) {
+	def, _ := Parse("default", true, "")
+	s, _ := Parse("cnsa2", true, "webhooks,content-pin,identity:cnsa1")
+	cases := []struct {
+		s       Settings
+		surface Surface
+		want    bool
+	}{
+		{def, Signing, false},
+		{s, Signing, true},
+		{s, Webhooks, false},
+		{s, ContentPin, false},
+		{s, Identity, true},
+	}
+	for _, tc := range cases {
+		if got := tc.s.Strict(tc.surface); got != tc.want {
+			t.Errorf("%s Strict(%s) = %v, want %v", tc.s.Profile(), tc.surface, got, tc.want)
+		}
+	}
+	err := fmtWrap(&UseError{Surface: ContentPin, Detail: "refused"})
+	if got := err.Error(); got != "load: "+CodeMaterializeViolation+": refused" {
+		t.Errorf("Error = %q", got)
+	}
+	if surface, ok := UseSurface(err); !ok || surface != ContentPin {
+		t.Errorf("UseSurface = %q, %v", surface, ok)
+	}
+	if _, ok := UseSurface(errors.New("other")); ok {
+		t.Error("UseSurface admitted an error without a surface")
+	}
+}
+
+// fmtWrap wraps err the way a caller adds an operation prefix.
+func fmtWrap(err error) error { return &wrapped{err} }
+
+type wrapped struct{ err error }
+
+func (w *wrapped) Error() string { return "load: " + w.err.Error() }
+func (w *wrapped) Unwrap() error { return w.err }

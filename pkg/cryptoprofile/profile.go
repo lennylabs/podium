@@ -232,3 +232,9 @@ func (s Settings) Describe() string {
 	}
 	return fmt.Sprintf("profile %s, exceptions %s", s.Profile(), entries)
 }
+
+// Strict reports whether the profile constrains surface: cnsa2 with no bare
+// entry. A bare entry admits what the surface does under default.
+func (s Settings) Strict(surface Surface) bool {
+	return s.CNSA2() && s.Level(surface) != BareEntry
+}
