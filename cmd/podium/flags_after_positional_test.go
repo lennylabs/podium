@@ -156,7 +156,7 @@ const signableArtifact = `{"content_hash":"sha256:abc","delivery_hash":"sha256:d
 // check, while `podium verify` refuses it under §4.7.10 step 7, naming the
 // missing delivery_hash, before it resolves a provider.
 func TestSignVerifyCmd_MissingDeliveryHashRefusedByVerifyOnly(t *testing.T) {
-	ts, _ := recordingRegistry(t, `{"content_hash":"sha256:abc"}`)
+	ts, _ := recordingRegistry(t, `{"delivery_record":3,"content_hash":"sha256:abc"}`)
 	var rc int
 	stderr := captureStderr(t, func() {
 		rc = signCmd([]string{"--registry", ts.URL, "finance/run-close", "--provider", "bogus"})

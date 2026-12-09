@@ -64,9 +64,6 @@ type RunOptions struct {
 	// render. A render the policy refuses fails before it writes, and the
 	// publish phase does not run (§7.8 Author attestation).
 	Attestation AttestationFunc
-	// LayerVerification resolves the §4.7.10 layer verification setting the
-	// render applies, the one the podium sync process resolves.
-	LayerVerification LayerVerificationFunc
 }
 
 // RunResult reports the outcome of one RunMarketplace. Workdir is the working
@@ -156,17 +153,16 @@ func runPipeline(ctx context.Context, opts RunOptions, out ResolvedOutput, workd
 	}
 
 	render, err := Render(ctx, RenderOptions{
-		OutputID:          out.ID,
-		Registry:          out.Registry,
-		Identity:          out.Identity,
-		Token:             opts.Token,
-		Workdir:           workdir,
-		Harnesses:         out.Harnesses,
-		Plugins:           out.Plugins,
-		HTTPClient:        opts.HTTPClient,
-		Delivery:          opts.Delivery,
-		Attestation:       opts.Attestation,
-		LayerVerification: opts.LayerVerification,
+		OutputID:    out.ID,
+		Registry:    out.Registry,
+		Identity:    out.Identity,
+		Token:       opts.Token,
+		Workdir:     workdir,
+		Harnesses:   out.Harnesses,
+		Plugins:     out.Plugins,
+		HTTPClient:  opts.HTTPClient,
+		Delivery:    opts.Delivery,
+		Attestation: opts.Attestation,
 	})
 	if err != nil {
 		// Spec: §7.8 — a failed render returns before the publish phase,

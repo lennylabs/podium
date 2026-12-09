@@ -34,16 +34,29 @@ func recordVersionCases() []responseCase {
 			edit: func(o object) object { return o.set("delivery_record", "3e0") }},
 		{name: "repeated delivery_record frames the later member", spec: loadSpec{rec: v3(rule("v3-repeat"), "team-finance")},
 			edit: func(o object) object { return o.before("delivery_record", "2") }},
-		{name: "null delivery_record reads as version 2", spec: loadSpec{rec: rule("v2-null")},
-			edit: func(o object) object { return o.plus("delivery_record", "null").plus("layer", str("team-finance")) }},
-		// A version 2 record frames no layer, so its layer member is outside
-		// the record whatever it holds.
-		{name: "version 2 body with a layer member", spec: loadSpec{rec: rule("v2-layer")},
-			edit: func(o object) object { return o.plus("layer", str("team-finance")) }},
-		{name: "DELIVERY_RECORD beside no delivery_record is ignored", spec: loadSpec{rec: rule("v2-case")},
-			edit: func(o object) object { return o.plus("DELIVERY_RECORD", "3") }},
 		{name: "LAYER beside layer is ignored", spec: loadSpec{rec: v3(rule("v3-case"), "team-finance")},
 			edit: func(o object) object { return o.plus("LAYER", str("alice-personal")) }},
+	}
+}
+
+// version2Cases are the bodies of a registry before 0.9.0 that carry a
+// version 2 record, which has no delivery_record member or holds null in it:
+// every consumer refuses them with materialize.request_mismatch before it
+// reads any other member, whatever those members hold.
+func version2Cases() []responseCase {
+	v2 := func(name string, edit func(object) object) responseCase {
+		return responseCase{name: name, spec: loadSpec{rec: rule("v2")}, version2: true,
+			edit: func(o object) object { return edit(o.without("delivery_record")) }}
+	}
+	return []responseCase{
+		v2("version 2 body", func(o object) object { return o }),
+		v2("null delivery_record is a version 2 record", func(o object) object { return o.plus("delivery_record", "null") }),
+		v2("version 2 body with a layer member", func(o object) object { return o.plus("layer", str("team-finance")) }),
+		v2("DELIVERY_RECORD beside no delivery_record is a version 2 record", func(o object) object { return o.plus("DELIVERY_RECORD", "3") }),
+		v2("version 2 body with a mistyped member", func(o object) object { return o.set("version", "5") }),
+		v2("version 2 body under a sha256 delivery hash", func(o object) object {
+			return o.set("delivery_hash", str("sha256:"+strings.Repeat("ab", 32)))
+		}),
 	}
 }
 
@@ -69,12 +82,6 @@ func refusedRecordVersionCases() []responseCase {
 			edit: func(o object) object { return o.set("layer", "5") }},
 		{name: "version 3 layer changed after hashing", spec: loadSpec{rec: v3(rule("v3-moved"), "team-finance")},
 			edit: func(o object) object { return o.set("layer", str("alice-personal")) }},
-		// The registry hashed a version 2 record and the body claims version
-		// 3, or the reverse; the tags differ, so neither hash reproduces.
-		{name: "version 3 body under a version 2 hash", spec: loadSpec{rec: rule("v3-v2hash")},
-			edit: func(o object) object { return o.plus("delivery_record", "3").plus("layer", str("team-finance")) }},
-		{name: "version 2 body under a version 3 hash", spec: loadSpec{rec: v3(rule("v2-v3hash"), "team-finance")},
-			edit: func(o object) object { return o.without("delivery_record") }},
 		{name: "version 3 body under a version 3 hash of no layer", spec: loadSpec{rec: v3(rule("v3-lost"), "")},
 			edit: func(o object) object { return o.plus("layer", str("team-finance")) }},
 	}
@@ -121,14 +128,16 @@ func recordVersionBatchCases(first, last entrySpec) []batchCase {
 			okEntry(v3(rule("batch-v3"), "team-finance"), inlineRef("a.md", "a\n")),
 			okEntry(v3(rule("batch-v3-nolayer"), "")),
 		}},
-		{name: "version 2 entry with a layer member", entries: []entrySpec{first, func() entrySpec {
+		around("version 2 entry with a layer member", func() entrySpec {
 			e := okEntry(rule("batch-v2-layer"))
-			e.edit = func(o object) object { return o.set("layer", str("team-finance")) }
+			e.version2 = true
+			e.edit = func(o object) object { return o.without("delivery_record").set("layer", str("team-finance")) }
 			return e
-		}()}},
-		around("version 3 entry under a version 2 hash", func() entrySpec {
-			e := okEntry(rule("batch-v3-v2hash"))
-			e.edit = func(o object) object { return o.plus("delivery_record", "3").set("layer", str("team-finance")) }
+		}()),
+		around("entry with a null delivery_record", func() entrySpec {
+			e := okEntry(rule("batch-v2-null"))
+			e.version2 = true
+			e.edit = func(o object) object { return o.set("delivery_record", "null") }
 			return e
 		}()),
 		around("entry with delivery_record 2", func() entrySpec {

@@ -39,32 +39,29 @@ func laterReleaseVerifyStub(t *testing.T, signer func(string) string) *httptest.
 // output states that the binding did not run because this client does not
 // implement the served version, and standard error carries
 // materialize.record_version_unsupported and the upgrade notice, for a bare
-// and a layer-qualified argument under either layer verification setting.
+// and a layer-qualified argument.
 // Matrix: §6.10 (materialize.record_version_unsupported)
 func TestVerifyCmd_LaterRecordVersion(t *testing.T) {
 	priv, _ := writeRegistryKeyFile(t)
 	srv := laterReleaseVerifyStub(t, func(h string) string { return signWith(t, priv, h) })
-	for _, setting := range []string{"false", "true"} {
-		for _, arg := range []string{"finance/pay", "finance/pay@layer:team-finance"} {
-			t.Run(setting+" "+arg, func(t *testing.T) {
-				t.Setenv("PODIUM_REQUIRE_LAYER_VERIFICATION", setting)
-				var code int
-				var stdout string
-				stderr := captureStderr(t, func() {
-					stdout = captureStdout(t, func() { code = verifyCmd([]string{"--registry", srv.URL, arg}) })
-				})
-				if code != 1 {
-					t.Errorf("exit = %d, want 1", code)
-				}
-				if !strings.Contains(stdout, "request binding: not run: the registry served delivery record version 5, which this client does not implement") {
-					t.Errorf("stdout = %q", stdout)
-				}
-				if !strings.Contains(stderr, "verify failed: "+version.CodeRecordVersionUnsupported+": The registry served delivery record version 5") ||
-					strings.Contains(stderr, "content_hash_mismatch") {
-					t.Errorf("stderr = %q", stderr)
-				}
+	for _, arg := range []string{"finance/pay", "finance/pay@layer:team-finance"} {
+		t.Run(arg, func(t *testing.T) {
+			var code int
+			var stdout string
+			stderr := captureStderr(t, func() {
+				stdout = captureStdout(t, func() { code = verifyCmd([]string{"--registry", srv.URL, arg}) })
 			})
-		}
+			if code != 1 {
+				t.Errorf("exit = %d, want 1", code)
+			}
+			if !strings.Contains(stdout, "request binding: not run: the registry served delivery record version 5, which this client does not implement") {
+				t.Errorf("stdout = %q", stdout)
+			}
+			if !strings.Contains(stderr, "verify failed: "+version.CodeRecordVersionUnsupported+": The registry served delivery record version 5") ||
+				strings.Contains(stderr, "content_hash_mismatch") {
+				t.Errorf("stderr = %q", stderr)
+			}
+		})
 	}
 }
 
@@ -105,14 +102,14 @@ func TestVerifyCmd_LaterRecordVersionReadsNoOtherMember(t *testing.T) {
 	}
 }
 
-// Spec: §4.7.9, §4.7.10 (Verification procedure step 2) — a version 2 or
-// version 3 record whose content_hash is a number is refused by the step 2
+// Spec: §4.7.9, §4.7.10 (Verification procedure step 2) — a version 3 or
+// version 4 record whose content_hash is a number is refused by the step 2
 // type check with materialize.content_hash_mismatch.
 // Matrix: §6.10 (materialize.content_hash_mismatch)
 func TestVerifyCmd_NumericContentHash(t *testing.T) {
 	writeRegistryKeyFile(t)
 	for name, body := range map[string]string{
-		"version 2": `{"id":"finance/pay","type":"agent","version":"1.0.0","content_hash":5,"delivery_hash":"sha256:x"}`,
+		"version 4": `{"delivery_record":4,"id":"finance/pay","type":"agent","version":"1.0.0","layer":"team-finance","content_hash":5,"content_digest":"sha384:x","delivery_hash":"sha384:x"}`,
 		"version 3": `{"delivery_record":3,"id":"finance/pay","type":"agent","version":"1.0.0","layer":"team-finance","content_hash":5,"content_digest":"sha384:x","delivery_hash":"sha384:x"}`,
 	} {
 		t.Run(name, func(t *testing.T) {

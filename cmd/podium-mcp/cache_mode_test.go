@@ -16,7 +16,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lennylabs/podium/internal/revmark"
 	"github.com/lennylabs/podium/pkg/adapter"
 	"github.com/lennylabs/podium/pkg/manifest"
 	"github.com/lennylabs/podium/pkg/sign"
@@ -177,7 +176,7 @@ func cacheServer(t *testing.T, dir, registry, mode string) *mcpServer {
 
 // deliveryDir returns the per-ID delivery directory of rec in the cache at dir.
 func deliveryDir(dir string, rec loadArtifactResponse) string {
-	return filepath.Join(dir, sanitizeHash(rec.ContentHash), "delivery", deliverySegment(revmark.ReservedLayer, rec.ID), recordName(rec.DeliveryHash, rec.Attestations))
+	return filepath.Join(dir, sanitizeHash(rec.ContentHash), "delivery", deliverySegment(copyRefOf(rec), rec.ID), recordName(rec.DeliveryHash, rec.Attestations))
 }
 
 // readCached reads the cached record of rec's copy that carries rec's
@@ -304,9 +303,9 @@ func TestVerifyDeliveryHash_CacheServedSkillWithoutSkillRawFails(t *testing.T) {
 	if err := s.cache.put(rec.ContentHash, frontmatter, rec.ManifestBody, nil); err != nil {
 		t.Fatalf("put: %v", err)
 	}
-	if err := s.cache.putDelivery(rec.ContentHash, revmark.ReservedLayer, rec.ID, deliveryFiles{
-		RecordVersion: 2,
-		Frontmatter:   rec.Frontmatter, Body: rec.ManifestBody, DeliveryHash: rec.DeliveryHash,
+	if err := s.cache.putDelivery(rec.ContentHash, "", rec.ID, deliveryFiles{
+		RecordVersion: rec.RecordVersion, ContentDigest: rec.ContentDigest,
+		Frontmatter: rec.Frontmatter, Body: rec.ManifestBody, DeliveryHash: rec.DeliveryHash,
 		ArtifactRevision: rec.ArtifactRevision, Version: rec.Version, Type: rec.Type,
 	}); err != nil {
 		t.Fatalf("putDelivery: %v", err)
@@ -392,7 +391,7 @@ func TestEnforceSignaturePolicy_CacheServedHighSensitivityUnsignedRefused(t *tes
 func TestLoadArtifactFromCache_Missing(t *testing.T) {
 	t.Parallel()
 	srv := &mcpServer{cfg: &config{cacheDir: t.TempDir()}}
-	_, err := srv.loadCopyFromCache("sha256:absent", revmark.ReservedLayer, "x", "sha256:d", nil)
+	_, err := srv.loadCopyFromCache("sha256:absent", "", "x", "sha256:d", nil)
 	if err == nil || !strings.Contains(err.Error(), "cache miss") {
 		t.Errorf("err = %v, want cache miss", err)
 	}
@@ -480,12 +479,12 @@ func TestOfflineOnly_SharedBucketKeepsEachIDsRecord(t *testing.T) {
 func TestDeliverySegment_FixedLengthSinglePathComponent(t *testing.T) {
 	t.Parallel()
 	for _, pair := range [][2]string{{"a/b_c", "a_b/c"}, {"x/..", "x/_"}, {"x/y", "x_y"}} {
-		if deliverySegment(revmark.ReservedLayer, pair[0]) == deliverySegment(revmark.ReservedLayer, pair[1]) {
+		if deliverySegment("", pair[0]) == deliverySegment("", pair[1]) {
 			t.Errorf("deliverySegment(%q) == deliverySegment(%q)", pair[0], pair[1])
 		}
 	}
 	for _, id := range []string{".", "..", `a\b`, "a/b_c", strings.Repeat("x", 1000)} {
-		seg := deliverySegment(revmark.ReservedLayer, id)
+		seg := deliverySegment("", id)
 		if len(seg) != 64 || strings.Trim(seg, "0123456789abcdef") != "" {
 			t.Errorf("deliverySegment(%q) = %q, want 64 bytes of [0-9a-f]", id, seg)
 		}
@@ -690,7 +689,7 @@ func TestDeliverLoadArtifact_CacheWriteFailureStillDelivers(t *testing.T) {
 			}
 			if block == "delivery" {
 				// A file where the per-ID directory belongs blocks it.
-				if err := os.WriteFile(filepath.Join(bucket, "delivery", deliverySegment(revmark.ReservedLayer, rec.ID)), nil, 0o644); err != nil {
+				if err := os.WriteFile(filepath.Join(bucket, "delivery", deliverySegment("", rec.ID)), nil, 0o644); err != nil {
 					t.Fatal(err)
 				}
 			}

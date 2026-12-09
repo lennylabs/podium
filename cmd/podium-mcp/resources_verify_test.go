@@ -46,6 +46,10 @@ func newMirrorRegistry(t *testing.T, build func(base string) (map[string]any, ma
 	}))
 	t.Cleanup(m.ts.Close)
 	resp, blobs := build(m.ts.URL)
+	// A registry of this release marks every record with its version.
+	if _, ok := resp["delivery_record"]; !ok {
+		resp["delivery_record"] = version.DeliveryRecordV3
+	}
 	m.resp, m.blobs = withEpochRevision(resp), blobs
 	return m
 }
@@ -87,7 +91,7 @@ func TestResources_ReadRefusesAnUnsignedArtifactUnderAlways(t *testing.T) {
 	reg := newMirrorRegistry(t, func(string) (map[string]any, map[string][]byte) {
 		return map[string]any{
 			"id": rec.ID, "type": rec.Type, "frontmatter": rec.Frontmatter, "manifest_body": rec.ManifestBody,
-			"content_hash": rec.ContentHash, "delivery_hash": rec.DeliveryHash,
+			"content_hash": rec.ContentHash, "content_digest": rec.ContentDigest, "delivery_hash": rec.DeliveryHash,
 		}, nil
 	})
 	text, errMsg := readMirror(t, reg.ts.URL, sign.PolicyAlways, "docs/x")
@@ -209,7 +213,7 @@ func TestResources_ReadRefusesAForgedManifestBody(t *testing.T) {
 		return newMirrorRegistry(t, func(string) (map[string]any, map[string][]byte) {
 			return map[string]any{
 				"id": rec.ID, "type": rec.Type, "version": rec.Version, "frontmatter": rec.Frontmatter,
-				"manifest_body": body, "content_hash": rec.ContentHash, "delivery_hash": rec.DeliveryHash,
+				"manifest_body": body, "content_hash": rec.ContentHash, "content_digest": rec.ContentDigest, "delivery_hash": rec.DeliveryHash,
 			}, nil
 		})
 	}

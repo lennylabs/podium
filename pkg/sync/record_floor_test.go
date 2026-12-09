@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"reflect"
 	"strings"
 	"testing"
 
@@ -37,85 +36,12 @@ func wantVersion2Refusal(t *testing.T, err error, phrase string) {
 	}
 }
 
-// Spec: §7.5 (Layer member check) — a version 2 response whose layer member
-// names another layer than the manifest entry, as when the registry's rows
-// changed between the manifest read and the load, is refused with the
-// constraint layer, and so is an empty member, which is present; a response
-// that omits the member is accepted under the entry's layer.
-// Matrix: §6.10 (materialize.request_mismatch)
-func TestRun_LayerMemberCheck(t *testing.T) {
-	t.Parallel()
-	stub := payInvoiceCopies()
-	stub.legacy = true
-	stub.loadServing = map[string]string{"finance/ap/pay-invoice": "team-finance"}
-	res, err := Run(Options{RegistryPath: stub.start(t), Delivery: neverDelivery, Target: t.TempDir(), AdapterID: "none"})
-	if err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	if d := dropOf(t, res, "finance/ap/pay-invoice"); d.Code != attest.CodeRequestMismatch || d.Details["constraint"] != attest.ConstraintLayer {
-		t.Errorf("drop %+v, want request_mismatch (layer)", d)
-	}
-	if got := layersOf(res); !reflect.DeepEqual(got, map[string]string{"finance/close": "team-finance"}) {
-		t.Errorf("written = %v, want finance/close alone", got)
-	}
-
-	empty := payInvoiceCopies()
-	empty.legacy, empty.emptyMember = true, true
-	res, err = Run(Options{RegistryPath: empty.start(t), Delivery: neverDelivery, Target: t.TempDir(), AdapterID: "none"})
-	if err != nil {
-		t.Fatalf("Run with an empty member: %v", err)
-	}
-	if len(res.Artifacts) != 0 || len(res.Dropped) != 2 {
-		t.Fatalf("empty member: artifacts %v dropped %v, want both refused", res.Artifacts, res.Dropped)
-	}
-	for _, d := range res.Dropped {
-		if d.Details["constraint"] != attest.ConstraintLayer {
-			t.Errorf("empty member drop %+v, want layer", d)
-		}
-	}
-
-	omitted := payInvoiceCopies()
-	omitted.legacy, omitted.omitMember = true, true
-	target := t.TempDir()
-	res, err = Run(Options{RegistryPath: omitted.start(t), Delivery: neverDelivery, Target: target, AdapterID: "none"})
-	if err != nil || len(res.Dropped) != 0 {
-		t.Fatalf("Run without the member = %+v, %v", res, err)
-	}
-	for _, a := range mustLock(t, target).Artifacts {
-		if a.Layer != omitted.serving[a.ID] {
-			t.Errorf("lock entry %s layer %q, want the manifest's %q", a.ID, a.Layer, omitted.serving[a.ID])
-		}
-	}
-}
-
-// Spec: §4.7.10 (Layer verification setting), §7.5 — under true an implicit
-// layer name refuses the version 2 record too.
-// Matrix: §6.10 (materialize.request_mismatch)
-func TestRun_ImplicitLayerUnderTrue(t *testing.T) {
-	t.Parallel()
-	stub := payInvoiceCopies()
-	stub.legacy = true
-	res, err := Run(Options{RegistryPath: stub.start(t), Delivery: neverDelivery, Target: t.TempDir(), AdapterID: "none",
-		LayerVerification: func() (bool, error) { return true, nil }})
-	if err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	if len(res.Artifacts) != 0 || len(res.Dropped) != 2 {
-		t.Fatalf("artifacts %v dropped %v, want every record refused", res.Artifacts, res.Dropped)
-	}
-	for _, d := range res.Dropped {
-		if d.Details["constraint"] != attest.ConstraintDeliveryRecord {
-			t.Errorf("drop %+v, want delivery_record", d)
-		}
-	}
-}
-
-// Spec: §7.5 (Record version floor), §7.5.3 — a run that writes an artifact
-// from a version 3 record sets the floor; a later run against a registry
-// that serves version 2 fails the target before it writes, for an ID the
-// target holds and for one it does not, in sync, a watch cycle, and the
-// override; a run whose view is empty keeps the floor; and removing the
-// top-level member alone lets the next run accept version 2 records.
+// Spec: §7.5 (Record version floor), §7.5.3, §4.7.10 (Verification
+// procedure step 2) — a run that writes an artifact from a version 3 record
+// sets the floor, and a run whose view is empty keeps it; a later run against
+// a registry that serves version 2 fails the target before it writes, for an
+// ID the target holds and for one it does not, in sync, a watch cycle, and
+// the override, and it still does after the operator removes the floor.
 // Matrix: §6.10 (materialize.request_mismatch)
 func TestRun_RecordVersionFloor(t *testing.T) {
 	t.Parallel()
@@ -153,39 +79,30 @@ func TestRun_RecordVersionFloor(t *testing.T) {
 		"watch cycle": {RegistryPath: url, Delivery: neverDelivery, Target: target, AdapterID: "none", Scope: closeOnly, PreserveToggles: true, LastSyncedBy: "watch"},
 	} {
 		_, err := Run(o)
-		wantVersion2Refusal(t, err, "version 3 record floor")
+		wantVersion2Refusal(t, err, "before 0.8.0")
 		if after, _ := os.ReadFile(LockFilePath(target)); string(after) != string(before) {
 			t.Errorf("%s: the refused run rewrote the lock", name)
 		}
 	}
 	_, err = Override(OverrideOptions{Target: target, Add: []string{"finance/ap/pay-invoice"}, RegistryPath: url, AdapterID: "none", Delivery: neverDelivery})
-	wantVersion2Refusal(t, err, "version 3 record floor")
+	wantVersion2Refusal(t, err, "before 0.8.0")
 
-	// The operator removes the top-level member; the entries stay.
+	// Removing the floor does not make this release accept version 2.
 	lock := mustLock(t, target)
 	lock.DeliveryRecord = 0
 	if err := WriteLock(target, lock); err != nil {
 		t.Fatal(err)
 	}
-	entries := lockEntriesOf(t, target, "finance/close")
-	if _, err := Run(opts); err != nil {
-		t.Fatalf("run after removing the floor: %v", err)
-	}
-	after := mustLock(t, target)
-	if after.DeliveryRecord != 0 {
-		t.Errorf("floor = %d after a version 2 run, want none", after.DeliveryRecord)
-	}
-	if got := lockEntriesOf(t, target, "finance/close"); len(got) != len(entries) || got[0].Layer != entries[0].Layer {
-		t.Errorf("entries %+v, want %+v", got, entries)
-	}
+	_, err = Run(opts)
+	wantVersion2Refusal(t, err, "before 0.8.0")
 }
 
-// Spec: §7.5 (Record version floor) — within one materialization, a
-// version 2 record from the source is refused when the materialization also
-// loads a version 3 record from it, whichever arrives first, with the
-// in-materialization message, and the target fails before it writes.
+// Spec: §4.7.10 (Verification procedure step 2), §7.5 — a version 2 record
+// among version 3 records of one materialization, as a party on the path
+// that removes the header from some requests to a 0.8.0 registry produces,
+// fails the target before it writes, whichever arrives first.
 // Matrix: §6.10 (materialize.request_mismatch)
-func TestRun_InMaterializationVersion2Refused(t *testing.T) {
+func TestRun_Version2AmongVersion3Refused(t *testing.T) {
 	t.Parallel()
 	// The manifest lists finance/ap/pay-invoice before finance/close.
 	for name, v2 := range map[string]string{"version 2 first": "finance/ap/pay-invoice", "version 3 first": "finance/close"} {
@@ -195,7 +112,7 @@ func TestRun_InMaterializationVersion2Refused(t *testing.T) {
 			stub.v2IDs = map[string]bool{v2: true}
 			target := t.TempDir()
 			_, err := Run(Options{RegistryPath: stub.start(t), Delivery: neverDelivery, Target: target, AdapterID: "none"})
-			wantVersion2Refusal(t, err, "served version 3 to other requests of this materialization")
+			wantVersion2Refusal(t, err, "removed the request header")
 			if entries, _ := os.ReadDir(target); len(entries) != 0 {
 				t.Errorf("the refused materialization wrote %v", entries)
 			}
@@ -203,84 +120,10 @@ func TestRun_InMaterializationVersion2Refused(t *testing.T) {
 	}
 }
 
-// Spec: §4.7.10 (Record version negotiation), §7.5.4, §7.5.5 — a qualified
-// toggle is named explicitly: a watch cycle and an override of another ID
-// replay it and refuse the version 2 record of a registry before 0.8.0,
-// keeping the copy the target holds, and a manual sync clears the toggle.
-// Matrix: §6.10 (materialize.request_mismatch)
-func TestRun_ReplayedQualifiedToggleRefusesVersion2(t *testing.T) {
-	t.Parallel()
-	stub := payInvoiceCopies()
-	stub.legacy = true
-	url := stub.start(t)
-	target := t.TempDir()
-	opts := Options{RegistryPath: url, Delivery: neverDelivery, Target: target, AdapterID: "none"}
-	if _, err := Run(opts); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	lock := mustLock(t, target)
-	lock.Toggles.Add = []LockToggle{{ID: "finance/ap/pay-invoice", Layer: "team-finance"}}
-	if err := WriteLock(target, lock); err != nil {
-		t.Fatal(err)
-	}
-	held := lockEntriesOf(t, target, "finance/ap/pay-invoice")
-	watch := opts
-	watch.PreserveToggles, watch.LastSyncedBy = true, "watch"
-	res, err := Run(watch)
-	if err != nil {
-		t.Fatalf("watch cycle: %v", err)
-	}
-	if d := dropOf(t, res, "finance/ap/pay-invoice"); d.Details["constraint"] != attest.ConstraintDeliveryRecord || !d.PreviousOutputKept {
-		t.Errorf("watch drop %+v, want delivery_record with the previous output kept", d)
-	}
-	if got := lockEntriesOf(t, target, "finance/ap/pay-invoice"); !reflect.DeepEqual(got, held) {
-		t.Errorf("entries after the refusal = %+v, want %+v", got, held)
-	}
-	over, err := Override(OverrideOptions{Target: target, Remove: []string{"finance/close"}, RegistryPath: url, AdapterID: "none", Delivery: neverDelivery})
-	if err != nil {
-		t.Fatalf("Override: %v", err)
-	}
-	if d := dropOf(t, over.Materialized, "finance/ap/pay-invoice"); d.Details["constraint"] != attest.ConstraintDeliveryRecord {
-		t.Errorf("override drop %+v, want delivery_record", d)
-	}
-	if _, err := Run(opts); err != nil {
-		t.Fatalf("manual sync: %v", err)
-	}
-	if got := mustLock(t, target).Toggles; len(got.Add) != 0 || len(got.Remove) != 0 {
-		t.Errorf("toggles after a manual sync = %+v, want none", got)
-	}
-}
-
-// Spec: §7.5, §7.5.5 — an override --add of a bare ID re-materializes
-// through the manifest entries, so against a registry before 0.8.0 it
-// accepts the version 2 record under the manifest's layer.
-func TestOverride_ImplicitLayerAcceptsVersion2(t *testing.T) {
-	t.Parallel()
-	stub := payInvoiceCopies()
-	stub.legacy = true
-	url := stub.start(t)
-	target := t.TempDir()
-	if _, err := Run(Options{RegistryPath: url, Delivery: neverDelivery, Target: target, AdapterID: "none",
-		Scope: ScopeFilter{Include: []string{"finance/close"}}}); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	res, err := Override(OverrideOptions{Target: target, Add: []string{"finance/ap/pay-invoice"}, RegistryPath: url, AdapterID: "none", Delivery: neverDelivery})
-	if err != nil {
-		t.Fatalf("Override: %v", err)
-	}
-	if got := layersOf(res.Materialized); got["finance/ap/pay-invoice"] != "alice-personal" {
-		t.Errorf("materialized = %v, want the manifest's alice-personal copy", got)
-	}
-	if got := mustLock(t, target).DeliveryRecord; got != 0 {
-		t.Errorf("floor = %d, want none", got)
-	}
-}
-
-// Spec: §7.8, §7.5 (Record version floor) — a render names the manifest
-// layers implicitly: against a registry before 0.8.0 it renders the version
-// 2 records and records no floor; after a render from version 3 records its
-// lock records the floor, and a later render that receives version 2 fails
-// before it writes.
+// Spec: §7.8, §7.5 (Record version floor) — a render refuses the version 2
+// records of a registry before 0.8.0 and writes nothing; after a render from
+// version 3 records its lock records the floor, an empty render keeps it, and
+// a later render that receives version 2 fails before it writes.
 // Matrix: §6.10 (materialize.request_mismatch)
 func TestRender_RecordVersionFloor(t *testing.T) {
 	t.Parallel()
@@ -288,12 +131,11 @@ func TestRender_RecordVersionFloor(t *testing.T) {
 	legacy := payInvoiceCopies()
 	legacy.legacy = true
 	workdir := t.TempDir()
-	if _, err := Render(t.Context(), RenderOptions{OutputID: "acme", Registry: legacy.start(t), Workdir: workdir,
-		Harnesses: []string{"claude-code"}, Delivery: neverDelivery, Plugins: plugins}); err != nil {
-		t.Fatalf("version 2 render: %v", err)
-	}
-	if got := mustLock(t, workdir).DeliveryRecord; got != 0 {
-		t.Errorf("floor = %d after version 2 records, want none", got)
+	_, err := Render(t.Context(), RenderOptions{OutputID: "acme", Registry: legacy.start(t), Workdir: workdir,
+		Harnesses: []string{"claude-code"}, Delivery: neverDelivery, Plugins: plugins})
+	wantVersion2Refusal(t, err, "before 0.8.0")
+	if _, err := os.Stat(LockFilePath(workdir)); !os.IsNotExist(err) {
+		t.Errorf("the refused render wrote a lock: %v", err)
 	}
 
 	stub := payInvoiceCopies()
@@ -317,9 +159,9 @@ func TestRender_RecordVersionFloor(t *testing.T) {
 	}
 	before, _ := os.ReadFile(LockFilePath(workdir))
 	stub.legacy = true
-	_, err := Render(t.Context(), RenderOptions{OutputID: "acme", Registry: url, Workdir: workdir,
+	_, err = Render(t.Context(), RenderOptions{OutputID: "acme", Registry: url, Workdir: workdir,
 		Harnesses: []string{"claude-code"}, Delivery: neverDelivery, Plugins: plugins})
-	wantVersion2Refusal(t, err, "version 3 record floor")
+	wantVersion2Refusal(t, err, "before 0.8.0")
 	if after, _ := os.ReadFile(LockFilePath(workdir)); string(after) != string(before) {
 		t.Error("the refused render rewrote its lock")
 	}
@@ -352,11 +194,12 @@ func TestRun_FilesystemSourceFloor(t *testing.T) {
 	}
 }
 
-// Spec: §7.5 (Record version floor) — the check passes a materialization
-// without version 2 records and one of version 2 records alone.
+// Spec: §7.5 (Record version floor) — the check refuses a record below the
+// floor the lock records and leaves a filesystem record alone; with no floor
+// it refuses nothing.
+// Matrix: §6.10 (materialize.request_mismatch)
 func TestCheckRecordVersions(t *testing.T) {
 	t.Parallel()
-	v2 := materialRecord{ID: "a", recordVersion: 2}
 	v3 := materialRecord{ID: "b", recordVersion: 3}
 	v4 := materialRecord{ID: "d", recordVersion: 4}
 	fs := materialRecord{ID: "c"}
@@ -365,108 +208,68 @@ func TestCheckRecordVersions(t *testing.T) {
 		floor   int
 		refused bool
 	}{
+		{[]materialRecord{v3, fs}, 0, false},
 		{[]materialRecord{v3, fs}, 3, false},
-		{[]materialRecord{v2, fs}, 0, false},
-		{[]materialRecord{v2}, 3, true},
-		{[]materialRecord{v3, v2}, 0, true},
-		// Spec: §4.7.10 — a version 4 record counts as a version 3 one.
 		{[]materialRecord{v4, fs}, 3, false},
-		{[]materialRecord{v4, v2}, 0, true},
-		{[]materialRecord{v4, v3}, 0, false},
-		// Spec: §7.5 (Record version floor) — a floor of 4 refuses every
-		// record below version 4, and leaves a filesystem record alone.
+		{[]materialRecord{v4, v3}, 3, false},
 		{[]materialRecord{v4, fs}, 4, false},
 		{[]materialRecord{v4, v3}, 4, true},
-		{[]materialRecord{v2}, 4, true},
+		{[]materialRecord{fs}, 4, false},
 	} {
 		err := checkRecordVersions(c.records, c.floor)
 		var f *attest.Failure
 		if got := errors.As(err, &f); got != c.refused {
 			t.Errorf("checkRecordVersions(%+v, %v) = %v, want refused %v", c.records, c.floor, err, c.refused)
 		}
+		if c.refused && (f.Details()["served"] != 3 || f.Details()["required"] != 4 || !strings.Contains(err.Error(), "version 4 record floor")) {
+			t.Errorf("refusal = %v, details %v", err, f.Details())
+		}
 	}
 }
 
 // Spec: §4.7.11 (Request binding), §7.5 — a version 3 record must frame the
-// manifest entry's layer, which is named implicitly, under either setting.
+// manifest entry's layer, which is named implicitly.
 // Matrix: §6.10 (materialize.request_mismatch)
 func TestRun_ImplicitLayerVersion3OfAnotherLayer(t *testing.T) {
 	t.Parallel()
-	for _, required := range []bool{false, true} {
-		stub := payInvoiceCopies()
-		stub.forceLayer = "elsewhere"
-		res, err := Run(Options{RegistryPath: stub.start(t), Delivery: neverDelivery, Target: t.TempDir(), AdapterID: "none",
-			LayerVerification: func() (bool, error) { return required, nil }})
-		if err != nil {
-			t.Fatalf("Run: %v", err)
-		}
-		if len(res.Dropped) != 2 {
-			t.Fatalf("required %v: dropped %v, want both records refused", required, res.Dropped)
-		}
-		for _, d := range res.Dropped {
-			if d.Details["constraint"] != attest.ConstraintLayer {
-				t.Errorf("required %v: drop %+v, want layer", required, d)
-			}
+	stub := payInvoiceCopies()
+	stub.forceLayer = "elsewhere"
+	res, err := Run(Options{RegistryPath: stub.start(t), Delivery: neverDelivery, Target: t.TempDir(), AdapterID: "none"})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if len(res.Dropped) != 2 {
+		t.Fatalf("dropped %v, want both records refused", res.Dropped)
+	}
+	for _, d := range res.Dropped {
+		if d.Details["constraint"] != attest.ConstraintLayer {
+			t.Errorf("drop %+v, want layer", d)
 		}
 	}
 }
 
 // Spec: §4.7.10 (Record version negotiation), §7.5, §7.5.5 — against a
 // registry before 0.8.0, a qualified include and a qualified override --add
-// name their layer explicitly and refuse the version 2 record with
-// delivery_record under the default setting.
+// refuse the version 2 record with delivery_record, as every load does.
 // Matrix: §6.10 (materialize.request_mismatch)
 func TestRun_ExplicitLayerRefusesVersion2(t *testing.T) {
 	t.Parallel()
 	stub := payInvoiceCopies()
-	stub.legacy = true
 	url := stub.start(t)
-	target := t.TempDir()
-	res, err := Run(Options{RegistryPath: url, Delivery: neverDelivery, Target: target, AdapterID: "none",
-		Scope: ScopeFilter{Include: []string{"finance/ap/pay-invoice@layer:team-finance", "finance/close"}}})
-	if err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	if d := dropOf(t, res, "finance/ap/pay-invoice"); d.Details["constraint"] != attest.ConstraintDeliveryRecord {
-		t.Errorf("qualified include drop %+v, want delivery_record", d)
-	}
+	stub.legacy = true
+	_, err := Run(Options{RegistryPath: url, Delivery: neverDelivery, Target: t.TempDir(), AdapterID: "none",
+		Scope: ScopeFilter{Include: []string{"finance/ap/pay-invoice@layer:team-finance"}}})
+	wantVersion2Refusal(t, err, "before 0.8.0")
+	stub.legacy = false
 	overTarget := t.TempDir()
 	if _, err := Run(Options{RegistryPath: url, Delivery: neverDelivery, Target: overTarget, AdapterID: "none",
 		Scope: ScopeFilter{Include: []string{"finance/close"}}}); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	over, err := Override(OverrideOptions{Target: overTarget, Add: []string{"finance/ap/pay-invoice@layer:team-finance"},
-		RegistryPath: url, AdapterID: "none", Delivery: neverDelivery})
-	if err != nil {
-		t.Fatalf("Override: %v", err)
-	}
-	if d := dropOf(t, over.Materialized, "finance/ap/pay-invoice"); d.Details["constraint"] != attest.ConstraintDeliveryRecord {
-		t.Errorf("qualified --add drop %+v, want delivery_record", d)
-	}
-}
-
-// Spec: §4.7.10 (Layer verification setting), §7.5.5 — under true the
-// override's re-materialization refuses the version 2 record of a manifest
-// entry too.
-// Matrix: §6.10 (materialize.request_mismatch)
-func TestOverride_RefusesVersion2UnderTrue(t *testing.T) {
-	t.Parallel()
-	stub := payInvoiceCopies()
 	stub.legacy = true
-	url := stub.start(t)
-	target := t.TempDir()
-	if _, err := Run(Options{RegistryPath: url, Delivery: neverDelivery, Target: target, AdapterID: "none",
-		Scope: ScopeFilter{Include: []string{"finance/close"}}}); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	over, err := Override(OverrideOptions{Target: target, Add: []string{"finance/ap/pay-invoice"}, RegistryPath: url, AdapterID: "none",
-		Delivery: neverDelivery, LayerVerification: func() (bool, error) { return true, nil }})
-	if err != nil {
-		t.Fatalf("Override: %v", err)
-	}
-	if d := dropOf(t, over.Materialized, "finance/ap/pay-invoice"); d.Details["constraint"] != attest.ConstraintDeliveryRecord {
-		t.Errorf("drop %+v, want delivery_record", d)
-	}
+	_, err = Override(OverrideOptions{Target: overTarget, Add: []string{"finance/ap/pay-invoice@layer:team-finance"},
+		RegistryPath: url, AdapterID: "none", Delivery: neverDelivery})
+	wantVersion2Refusal(t, err, "before 0.8.0")
 }
 
 // Spec: §7.5.3 (Record version floor), §7.5.4, §7.5.5 — an override and a

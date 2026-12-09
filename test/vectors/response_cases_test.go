@@ -14,6 +14,7 @@ func objectURL(path string) string { return "https://objects.acme.com/presigned/
 func okResponseCases() []responseCase {
 	return []responseCase{
 		{name: "spec record with SKILL.md", spec: withInline(version.DeliveryRecord{
+			RecordVersion: version.DeliveryRecordV3, ContentDigest: "sha384:abc",
 			ID: "team/review", Version: "1.2.0", Type: "skill",
 			ContentHash: "sha256:abc", Sensitivity: "internal",
 			ArtifactRevision: "2025-01-01T00:00:00.000000Z",
@@ -23,7 +24,8 @@ func okResponseCases() []responseCase {
 		}, map[string]string{"ref.md": "reference\n", "a.md": "first\n"})},
 		// The one ok case at the epoch: the registry held no ingest time.
 		{name: "spec record without SKILL.md", spec: withInline(version.DeliveryRecord{
-			ID: "team/rule", Version: "0.1.0", Type: "rule",
+			RecordVersion: version.DeliveryRecordV3,
+			ID:            "team/rule", Version: "0.1.0", Type: "rule",
 			ContentHash: "sha256:def", Sensitivity: "public",
 			ArtifactRevision: epoch,
 			Frontmatter:      "---\nname: rule\n---\n",
@@ -138,7 +140,7 @@ func manifestSpec(typ, name, doc, body string, withHash bool) loadSpec {
 func refusedResponseCases() []responseCase {
 	var cases []responseCase
 	for _, group := range [][]responseCase{
-		jsonRuleCases(), memberCases(), base64ResourceCases(), bodyCases(), compareCases(), refusedRecordVersionCases(), unsupportedRecordVersionCases(),
+		jsonRuleCases(), memberCases(), base64ResourceCases(), bodyCases(), compareCases(), refusedRecordVersionCases(), unsupportedRecordVersionCases(), version2Cases(),
 	} {
 		for _, c := range group {
 			c.refuse = true

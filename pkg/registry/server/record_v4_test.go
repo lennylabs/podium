@@ -98,27 +98,44 @@ func TestLoadArtifact_MLDSA87RegistryServesVersion4(t *testing.T) {
 	}
 }
 
-// Spec: §4.7.10 (Record version negotiation), §7.2 — a registry with an
-// Ed25519 signing key, and one with no delivery signer (signing mode none),
-// keep the per-request rule: a request that names 4 receives version 3, and
-// a request that names none receives version 2.
-func TestLoadArtifact_Ed25519AndUnsignedRegistriesKeepThePerRequestRule(t *testing.T) {
+// Spec: §4.7.10 (Record version negotiation), §7.2 (Delivery record version)
+// — a registry with an Ed25519 signing key, and one with no delivery signer
+// (signing mode none), serve version 3 to every request, whatever version it
+// names and in whatever form, a request that names none and a reserved list
+// form included, and every batch entry carries version 3 whatever the body
+// member holds. Every response and entry carries the delivery_record member.
+func TestLoadArtifact_Ed25519AndUnsignedRegistriesServeVersion3(t *testing.T) {
 	t.Parallel()
 	for name, signer := range map[string]sign.Provider{
 		"Ed25519": genSigner(t, sign.AlgorithmEd25519),
 		"none":    nil,
 	} {
 		ts := deliveryServer(t, signer)
-		served, _, _ := loadWith(t, ts.URL, "4")
-		if served.Record.RecordVersion != version.DeliveryRecordV3 {
-			t.Errorf("%s: a request naming 4 received version %d, want 3", name, served.Record.RecordVersion)
+		for _, lines := range [][]string{{"3"}, {"4"}, {"2147483647"}, {"2"}, {"03"}, {"+4"}, {"4.0"}, {"2147483648"}, {"3", "4"}, {"3", "3"}, nil} {
+			served, raw, _ := loadWith(t, ts.URL, lines...)
+			if served.Record.RecordVersion != version.DeliveryRecordV3 || !strings.Contains(string(raw), `"delivery_record": 3`) {
+				t.Errorf("%s: lines %q received version %d: %s", name, lines, served.Record.RecordVersion, raw)
+			}
+			if version.DeliveryHash(served.Record) != served.Hash {
+				t.Errorf("%s: lines %q: delivery hash does not reproduce", name, lines)
+			}
+			if signer == nil && served.Signature != "" {
+				t.Errorf("%s: served a delivery signature", name)
+			}
 		}
-		if signer == nil && served.Signature != "" {
-			t.Errorf("%s: served a delivery signature", name)
-		}
-		served, _, _ = loadWith(t, ts.URL)
-		if served.Record.RecordVersion != version.DeliveryRecordV2 {
-			t.Errorf("%s: a request naming no version received version %d, want 2", name, served.Record.RecordVersion)
+		for _, member := range []string{``, `,"delivery_record":3`, `,"delivery_record":4`, `,"delivery_record":4.0`, `,"delivery_record":2`,
+			`,"delivery_record":3.5`, `,"delivery_record":2147483648`, `,"delivery_record":"4"`} {
+			body := `{"ids":["team/plain"]` + member + `}`
+			resp, err := http.Post(ts.URL+"/v1/artifacts:batchLoad", "application/json", strings.NewReader(body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, _ := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			entries, err := version.ParseBatchResponse(raw)
+			if err != nil || len(entries) != 1 || entries[0].Err != nil || entries[0].Served.Record.RecordVersion != version.DeliveryRecordV3 {
+				t.Errorf("%s: batch %s: %v %v %s", name, body, err, entries, raw)
+			}
 		}
 	}
 }

@@ -51,7 +51,7 @@ func TestLoadArtifact_HeadReturnsContentHash(t *testing.T) {
 	}
 	// Spec: §7.2 — the entity tag names the content hash, the layer, and the
 	// ingest time of the served version.
-	if got, want := resp.Header.Get("ETag"), testharness.EntityTag(hash, "l", version.FormatArtifactRevision(at), version.DeliveryRecordV2); got != want {
+	if got, want := resp.Header.Get("ETag"), testharness.EntityTag(hash, "l", version.FormatArtifactRevision(at), version.DeliveryRecordV3); got != want {
 		t.Errorf("ETag = %q, want %s", got, want)
 	}
 	if got := resp.Header.Get("X-Podium-Version"); got != "1.0.0" {

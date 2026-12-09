@@ -6,8 +6,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/lennylabs/podium/internal/revmark"
 )
 
 // spec: §6.5 — "Maps (id, "latest") to semver. TTL 30s by default." A latest
@@ -107,13 +105,13 @@ func TestResolutionCache_LatestMapsToSemver(t *testing.T) {
 	if got, ok := r.Resolve("team/x", "", now, 30*time.Second, false); !ok || got != "sha256:abc" {
 		t.Errorf("Resolve(latest) = %q ok=%v, want sha256:abc, true", got, ok)
 	}
-	if e.Layer == nil || *e.Layer != revmark.ReservedLayer {
+	if e.Layer == nil || *e.Layer != "" {
 		t.Errorf("latest entry layer = %v, want the reserved component", e.Layer)
 	}
 	// A latest write leaves the copy key of the resolved version alone,
 	// because a layer-qualified exact-version load keeps its own members
 	// there (§6.5 Resolution cache).
-	if e, ok := r.getEntry(copyKey("", "team/x", revmark.ReservedLayer, "2.0.0")); ok {
+	if e, ok := r.getEntry(copyKey("", "team/x", "", "2.0.0")); ok {
 		t.Errorf("a latest write wrote the copy key: %+v", e)
 	}
 }
@@ -179,7 +177,7 @@ func TestLoadArtifactFromCache_TouchesBucketOnRead(t *testing.T) {
 	}
 	// The per-ID delivery files make the read a hit; the mtime asserted below
 	// stays the bucket-level frontmatter's, which prune reads.
-	if err := cache.putDelivery(hash, revmark.ReservedLayer, "team/x", deliveryFiles{RecordVersion: 2, Frontmatter: "fm", Body: "body", DeliveryHash: "sha256:d", Version: "1.0.0", Type: "agent"}); err != nil {
+	if err := cache.putDelivery(hash, "", "team/x", deliveryFiles{RecordVersion: 3, ContentDigest: "sha384:cd", Frontmatter: "fm", Body: "body", DeliveryHash: "sha384:d", Version: "1.0.0", Type: "agent"}); err != nil {
 		t.Fatalf("putDelivery: %v", err)
 	}
 	bucket := filepath.Join(dir, sanitizeHash(hash))
@@ -188,7 +186,7 @@ func TestLoadArtifactFromCache_TouchesBucketOnRead(t *testing.T) {
 	_ = os.Chtimes(filepath.Join(bucket, "body"), past, past)
 
 	srv := &mcpServer{cfg: &config{cacheDir: dir}}
-	if _, err := srv.loadCopyFromCache(hash, revmark.ReservedLayer, "team/x", "sha256:d", nil); err != nil {
+	if _, err := srv.loadCopyFromCache(hash, "", "team/x", "sha384:d", nil); err != nil {
 		t.Fatalf("loadCopyFromCache: %v", err)
 	}
 	fi, err := os.Stat(filepath.Join(bucket, "frontmatter"))

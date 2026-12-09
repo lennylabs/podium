@@ -54,9 +54,6 @@ type RenderOptions struct {
 	// render, the policy of the podium sync process (§7.8 Author
 	// attestation).
 	Attestation AttestationFunc
-	// LayerVerification resolves the §4.7.10 layer verification setting of
-	// the render, the setting the podium sync process resolves (§7.8).
-	LayerVerification LayerVerificationFunc
 }
 
 // RenderResult describes one render. Changed reports whether the render produced
@@ -711,13 +708,12 @@ func qualifiedScope(p PluginFilter) ScopeFilter {
 // floor), §7.5.1 (Layer-qualified includes)
 func fetchPluginViews(opts RenderOptions, floor int) (resolvedView, [][]materialRecord, error) {
 	base := Options{
-		RegistryPath:      opts.Registry,
-		Token:             opts.Token,
-		HTTPClient:        opts.HTTPClient,
-		Delivery:          opts.Delivery,
-		Attestation:       opts.Attestation,
-		LayerVerification: opts.LayerVerification,
-		recordFloor:       floor,
+		RegistryPath: opts.Registry,
+		Token:        opts.Token,
+		HTTPClient:   opts.HTTPClient,
+		Delivery:     opts.Delivery,
+		Attestation:  opts.Attestation,
+		recordFloor:  floor,
 	}
 	view, err := fetchView(base)
 	if err != nil {
@@ -757,7 +753,7 @@ func renderFloor(prior int, assignments []assigned) int {
 		return prior
 	}
 	for _, a := range assignments {
-		if version.FramesLayer(a.source.recordVersion) {
+		if a.source.recordVersion >= version.DeliveryRecordV3 {
 			return version.DeliveryRecordV3
 		}
 	}

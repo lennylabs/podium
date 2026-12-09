@@ -64,7 +64,7 @@ func mbStubRegistryServing(t *testing.T, id, artifactMD, served string, status i
 	})
 	mux.HandleFunc("/v1/load_artifact", func(w http.ResponseWriter, r *http.Request) {
 		resp := map[string]any{
-			"id": id, "type": "agent", "version": "1.0.0",
+			"id": id, "type": "agent", "version": "1.0.0", "delivery_record": version.DeliveryRecordV3,
 			"content_hash":      contentHash,
 			"artifact_revision": epochArtifactRevision,
 			"delivery_hash":     deliveryHash,

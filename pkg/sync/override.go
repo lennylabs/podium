@@ -72,9 +72,6 @@ type OverrideOptions struct {
 	// Attestation is copied into the re-materialization's Run call, so an
 	// override checks the records it writes as a sync does (§7.5).
 	Attestation AttestationFunc
-	// LayerVerification is copied into the re-materialization's Run call,
-	// so an override applies the §4.7.10 layer verification setting.
-	LayerVerification LayerVerificationFunc
 }
 
 // OverrideResult is what Override returns: the new lock state, whether
@@ -217,19 +214,18 @@ func Override(opts OverrideOptions) (*OverrideResult, error) {
 	var remat *Result
 	if !opts.DryRun && opts.RegistryPath != "" {
 		res, err := Run(Options{
-			LockStaleAfter:    opts.LockStaleAfter,
-			RegistryPath:      opts.RegistryPath,
-			Target:            opts.Target,
-			AdapterID:         opts.AdapterID,
-			AdapterRegistry:   opts.AdapterRegistry,
-			OverlayPath:       opts.OverlayPath,
-			HTTPClient:        opts.HTTPClient,
-			Token:             opts.Token,
-			Delivery:          opts.Delivery,
-			LayerVerification: opts.LayerVerification,
-			OnUnparseable:     opts.OnUnparseable,
-			Attestation:       opts.Attestation,
-			Profile:           string(lock.Profile),
+			LockStaleAfter:  opts.LockStaleAfter,
+			RegistryPath:    opts.RegistryPath,
+			Target:          opts.Target,
+			AdapterID:       opts.AdapterID,
+			AdapterRegistry: opts.AdapterRegistry,
+			OverlayPath:     opts.OverlayPath,
+			HTTPClient:      opts.HTTPClient,
+			Token:           opts.Token,
+			Delivery:        opts.Delivery,
+			OnUnparseable:   opts.OnUnparseable,
+			Attestation:     opts.Attestation,
+			Profile:         string(lock.Profile),
 			Scope: ScopeFilter{
 				Include: lock.Scope.Include,
 				Exclude: lock.Scope.Exclude,

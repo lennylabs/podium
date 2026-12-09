@@ -120,7 +120,7 @@ func TestResourceErrors_RegistryErrorClasses(t *testing.T) {
 // no §6.10 code, so it is an internal error with no data.
 func TestResourceErrors_BridgeRefusals(t *testing.T) {
 	t.Parallel()
-	s := newTestServer(t, &config{registry: registryAnswering(t, 200, `{}`), harness: "none", cacheMode: "always-revalidate", verifyPolicy: "never"})
+	s := newTestServer(t, &config{registry: registryAnswering(t, 200, `{"delivery_record":3}`), harness: "none", cacheMode: "always-revalidate", verifyPolicy: "never"})
 	wantResourceError(t, "undecodable params", resourceCall(t, s, "resources/read", `{`), rpcInvalidParams, "", "registry.invalid_argument")
 	wantResourceError(t, "bad URI", resourceCall(t, s, "resources/read", `{"uri":"file:///etc/passwd"}`), rpcInvalidParams, "uri must be podium://artifact/<id> or podium://artifact/<id>@layer:<layer-ref>", "registry.invalid_argument")
 	wantResourceError(t, "no artifact", resourceCall(t, s, "resources/read", `{"uri":"podium://artifact/absent"}`), rpcResourceNotFound, "absent", "registry.not_found")

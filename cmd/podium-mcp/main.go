@@ -262,14 +262,6 @@ type config struct {
 	tokenKeychainName string
 	verifyPolicy      sign.VerificationPolicy
 	signatureProvider string
-	// requireLayerVerificationValue is the §4.7.10 layer verification
-	// setting as the flag, the configuration file, or
-	// PODIUM_REQUIRE_LAYER_VERIFICATION gave it, empty when none did;
-	// loadConfig resolves it into requireLayerVerification.
-	requireLayerVerificationValue string
-	// requireLayerVerification makes every load refuse a version 2 delivery
-	// record, as a load that names a layer does (§4.7.10).
-	requireLayerVerification bool
 	// verifier is the §4.7.9 verification material, resolved once by
 	// loadConfig through resolveVerifier. It is nil exactly when verifyPolicy
 	// is never, where sign.EnforceVerification never touches the provider;
@@ -366,9 +358,6 @@ func loadConfig(paths systemPaths) (*config, error) {
 		// defaults.verify_signatures across the §7.5.2 scopes, then always);
 		// an empty value here means "env did not set it."
 		verifyPolicy: sign.VerificationPolicy(os.Getenv("PODIUM_VERIFY_SIGNATURES")),
-		// §4.7.10: the flag and the configuration file take precedence
-		// over the variable, and an empty value counts as unset.
-		requireLayerVerificationValue: os.Getenv(synccfg.RequireLayerVerificationEnv),
 		// §6.2: the registry-managed key is the default provider, so a
 		// standalone consumer verifies against the key file its registry
 		// generated with no configuration.
@@ -449,13 +438,6 @@ func loadConfig(paths systemPaths) (*config, error) {
 	// validated; otherwise defaults.verify_signatures from the §7.5.2 file
 	// scopes applies; otherwise always. An unknown value refuses to start so
 	// a typo cannot silently disable signature enforcement.
-	// Spec: §4.7.10 (Layer verification setting) — an invalid value from
-	// any source refuses the start, as an invalid signature policy does.
-	requireV3, lerr := synccfg.ResolveLayerVerification(c.requireLayerVerificationValue, cwd, home)
-	if lerr != nil {
-		return nil, lerr
-	}
-	c.requireLayerVerification = requireV3
 	if err := resolveVerifyPolicy(c, cwd, home); err != nil {
 		return nil, err
 	}
@@ -1753,12 +1735,12 @@ func (s *mcpServer) loadRequested(args map[string]any) any {
 //
 // Spec: §4.7.10, §6.6 step 2
 func (s *mcpServer) deliverFreshLoad(body []byte, etag string, scope callScope, args map[string]any, now time.Time) any {
+	id, version := argsIDAndVersion(args)
 	resp, err := parseLoadArtifact(body)
 	if err != nil {
-		return servedRecordFailure(err)
+		return servedRecordFailure(err, id)
 	}
 	resp.ETag = etag
-	id, version := argsIDAndVersion(args)
 	request := s.loadRequest(id, version, args)
 	// §6.5: deliverLoadArtifact records the (id, version) → content_hash
 	// resolution only after the response passes verification, so a refused
@@ -1778,7 +1760,7 @@ func (s *mcpServer) deliverFreshLoad(body []byte, etag string, scope callScope, 
 //
 // Spec: §4.7.10, §4.7.11 (Request binding), §5 (Layer in load_artifact)
 func (s *mcpServer) loadRequest(id, pin string, args map[string]any) *attest.Request {
-	return &attest.Request{ID: id, Pin: pin, Layer: argLayer(args), RequireLayerVerification: s.cfg.requireLayerVerification}
+	return &attest.Request{ID: id, Pin: pin, Layer: argLayer(args)}
 }
 
 // argLayer returns the layer argument of a load_artifact call, empty when
@@ -1835,25 +1817,24 @@ func layerRefOf(layerID string) string {
 
 // copyRefOf returns the layer component that keys the §6.5 cache entries,
 // the delivery directory, the revision mark, and the session reference of a
-// verified record: the §4.2 layer reference of the layer a version 3 record
-// frames, and the reserved component for a version 2 record, which attests
-// no layer, whatever its layer member holds.
+// verified record: the §4.2 layer reference of the layer the record frames.
+// The §4.7.10 decoding refuses a version 2 record, which attests no layer,
+// so every record here frames one.
 //
 // Spec: §6.5 (Resolution cache, Content cache, Revision marks)
 func copyRefOf(resp loadArtifactResponse) string {
-	if version.FramesLayer(resp.RecordVersion) {
-		return version.EncodeLayerRef(resp.Layer)
-	}
-	return revmark.ReservedLayer
+	return version.EncodeLayerRef(resp.Layer)
 }
 
 // parseLoadArtifact decodes a 2xx /v1/load_artifact body by the §4.7.10
 // decoding steps through version.ParseLoadResponse and builds the
 // loadArtifactResponse from the decoded members. A record of a version this
 // build does not implement returns the *version.RecordVersionUnsupportedError
-// unwrapped, which servedRecordFailure reports with its details; every other
-// refusal reports materialize.content_hash_mismatch, the code sync and the
-// SDKs return for the same body.
+// unwrapped, and a version 2 record the materialize.request_mismatch
+// failure with the constraint delivery_record, which servedRecordFailure
+// reports with their details; every other refusal reports
+// materialize.content_hash_mismatch, the code sync and the SDKs return for
+// the same body.
 //
 // Spec: §4.7.10 (Verification procedure step 2)
 func parseLoadArtifact(body []byte) (loadArtifactResponse, error) {
@@ -1861,6 +1842,10 @@ func parseLoadArtifact(body []byte) (loadArtifactResponse, error) {
 	var unsupported *version.RecordVersionUnsupportedError
 	if errors.As(err, &unsupported) {
 		return loadArtifactResponse{}, err
+	}
+	var v2 *version.Version2RecordError
+	if errors.As(err, &v2) {
+		return loadArtifactResponse{}, attest.ServedRecordFailure(err)
 	}
 	if err != nil {
 		return loadArtifactResponse{}, fmt.Errorf("materialize.content_hash_mismatch: %v", err)
@@ -1898,14 +1883,9 @@ func applyServed(served version.Served) (loadArtifactResponse, error) {
 		Resources:         resourcesAsStrings(served.Inline),
 		RecordVersion:     rec.RecordVersion,
 	}
-	// Spec: §4.7.10 — a version 3 record frames the layer, so its layer is
-	// the attested one; the layer member of a version 2 body lies outside
-	// the record and is read by exact name like the other members below.
-	if version.FramesLayer(rec.RecordVersion) {
-		resp.Layer = rec.Layer
-	} else if err := memberValue(served.Members, "layer", &resp.Layer); err != nil {
-		return loadArtifactResponse{}, err
-	}
+	// Spec: §4.7.10 — the record frames the layer, so its layer is the
+	// attested one.
+	resp.Layer = rec.Layer
 	// Spec: §7.2 (Other response members), §5 — overrides lies outside the
 	// record and reaches the model as served.
 	if err := memberValue(served.Members, "overrides", &resp.Overrides); err != nil {
@@ -2187,7 +2167,7 @@ func (s *mcpServer) writeResolution(w *resolutionWrite, resp loadArtifactRespons
 	case w.Scoped:
 		s.resolutions.putVersionIn(w.Scope, w.ID, w.Layer != "", ref, w.Version, resp.ContentHash, membersOf(resp), w.Now)
 	default:
-		s.resolutions.PutVersion(w.ID, w.Version, resp.ContentHash, w.Now)
+		s.resolutions.PutVersionOf(w.ID, ref, w.Version, resp.ContentHash, w.Now)
 	}
 }
 
@@ -2225,12 +2205,11 @@ func (s *mcpServer) refreshResolution(w *resolutionWrite, resp loadArtifactRespo
 // logLayerChange writes a line on standard error when the serving layer of
 // an accepted version 3 answer to a `latest` request that named no layer
 // differs from the layer of the previous such answer for the artifact under
-// the same credential scope, so an operator sees a move between copies. A
-// version 2 answer attests no layer and is neither compared nor recorded.
+// the same credential scope, so an operator sees a move between copies.
 //
 // Spec: §6.5 (Revision marks), §4.6 (Same-ID copies)
 func (s *mcpServer) logLayerChange(w *resolutionWrite, resp loadArtifactResponse, mark revmark.Key) {
-	if w.Layer != "" || !version.FramesLayer(resp.RecordVersion) {
+	if w.Layer != "" {
 		return
 	}
 	if previous, changed := s.resolutions.noteServingLayer(mark, resp.Layer); changed {
@@ -2270,16 +2249,9 @@ func (s *mcpServer) noteCachedSession(w *resolutionWrite, resp loadArtifactRespo
 // Spec: §6.5, §4.7.10
 func (s *mcpServer) checkFreshness(resp loadArtifactResponse, scope, session string) (uint64, map[string]any) {
 	served, perr := revmark.ParseRevision(resp.ArtifactRevision)
-	// Spec: §6.5 — a version 3 answer is compared under the key of its
-	// layer; a version 2 answer attests no layer, so it is compared with the
-	// greatest value of every layer, the reserved key included.
-	var ref uint64
-	var hasRef bool
-	if version.FramesLayer(resp.RecordVersion) {
-		ref, hasRef = s.resolutions.Reference(s.markKey(scope, copyRefOf(resp), resp.ID), session)
-	} else {
-		ref, hasRef = s.resolutions.ReferenceAnyLayer(s.markKey(scope, revmark.ReservedLayer, resp.ID), session)
-	}
+	// Spec: §6.5 — an answer is compared under the key of the layer its
+	// record frames.
+	ref, hasRef := s.resolutions.Reference(s.markKey(scope, copyRefOf(resp), resp.ID), session)
 	if perr == nil && (!hasRef || served >= ref) {
 		return served, nil
 	}
@@ -2645,13 +2617,10 @@ func deliveryRecordOf(resp loadArtifactResponse) version.DeliveryRecord {
 		ManifestBody:     resp.ManifestBody,
 		SkillRaw:         resp.SkillRaw,
 		Resources:        version.ResourceHashes(resourcesAsBytes(resp.Resources), linkHashes),
-	}
-	// Spec: §4.7.10 — only a version 3 record frames the layer and the
-	// digests.
-	if version.FramesLayer(resp.RecordVersion) {
-		rec.Layer = resp.Layer
-		rec.ContentDigest = resp.ContentDigest
-		rec.ResourceDigests = version.ResourceDigests(resourcesAsBytes(resp.Resources), linkDigests)
+		// Spec: §4.7.10 — the record frames the layer and the digests.
+		Layer:           resp.Layer,
+		ContentDigest:   resp.ContentDigest,
+		ResourceDigests: version.ResourceDigests(resourcesAsBytes(resp.Resources), linkDigests),
 	}
 	return rec
 }
@@ -2897,13 +2866,13 @@ type loadArtifactResponse struct {
 	// delivered so materialization reproduces the authored skill file exactly
 	// rather than reconstructing it from ARTIFACT.md frontmatter plus body.
 	SkillRaw string `json:"skill_raw,omitempty"`
-	// Layer is the layer of the served copy: the layer a version 3 record
-	// frames, which the delivery hash covers, or the layer member of a
-	// version 2 body, which lies outside the record. RecordVersion is the
-	// record version the body carries, 2 or 3, and Overrides the §7.2
-	// overrides member, outside the record.
+	// Layer is the layer of the served copy, which the record frames and
+	// the delivery hash covers. RecordVersion is the record version the body
+	// carries, 3 or 4, and Overrides the §7.2 overrides member, outside the
+	// record. The server builds the struct from version.ParseLoadResponse
+	// and never encodes it; the tags name the §7.2 members.
 	Layer         string   `json:"layer,omitempty"`
-	RecordVersion int      `json:"-"`
+	RecordVersion int      `json:"delivery_record,omitempty"`
 	Overrides     []string `json:"overrides,omitempty"`
 	Sensitivity   string   `json:"sensitivity,omitempty"`
 	// Resources holds the decoded inline resource bodies. applyServed fills it
@@ -3695,16 +3664,9 @@ var recordFileNames = []string{
 // recordFiles returns the content of each file of the record d of id, keyed
 // by the names in recordFileNames.
 func recordFiles(id string, d deliveryFiles) map[string]string {
-	// A record that names no version is a version 2 record, and only a
-	// version 3 or version 4 record frames a layer and a content digest the
-	// directory may keep.
-	recordVersion, layer, contentDigest := version.DeliveryRecordV2, "", ""
-	if version.FramesLayer(d.RecordVersion) {
-		recordVersion, layer, contentDigest = d.RecordVersion, d.Layer, d.ContentDigest
-	}
 	return map[string]string{
-		"record_version":     strconv.Itoa(recordVersion),
-		"layer":              layer,
+		"record_version":     strconv.Itoa(d.RecordVersion),
+		"layer":              d.Layer,
 		"id":                 id,
 		"frontmatter":        d.Frontmatter,
 		"body":               d.Body,
@@ -3715,7 +3677,7 @@ func recordFiles(id string, d deliveryFiles) map[string]string {
 		"version":            d.Version,
 		"type":               d.Type,
 		"attestations":       d.Attestations,
-		"content_digest":     contentDigest,
+		"content_digest":     d.ContentDigest,
 	}
 }
 

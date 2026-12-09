@@ -23,15 +23,17 @@ import (
 
 // Outcome values. A case either succeeds or carries the §6.10 code its
 // consumer refuses it with. No outcome names a §4.7.10 step: every refusal in
-// steps 1 to 7 carries codeMismatch, apart from the step 2 refusal of a record
-// version the consumer does not implement, which carries codeRecordVersion
-// and the served version, and no runner can report a step.
+// steps 1 to 7 carries codeMismatch, apart from two refusals of step 2: a
+// record version the consumer does not implement, which carries
+// codeRecordVersion and the served version, and a version 2 record, which
+// carries codeRequestMismatch. No runner can report a step.
 const (
-	outcomeOK         = "ok"
-	codeMismatch      = "materialize.content_hash_mismatch"
-	codeRecordVersion = version.CodeRecordVersionUnsupported
-	codeSigInvalid    = "materialize.signature_invalid"
-	codeUnavailable   = "config.signature_provider_unavailable"
+	outcomeOK           = "ok"
+	codeMismatch        = "materialize.content_hash_mismatch"
+	codeRecordVersion   = version.CodeRecordVersionUnsupported
+	codeRequestMismatch = "materialize.request_mismatch"
+	codeSigInvalid      = "materialize.signature_invalid"
+	codeUnavailable     = "config.signature_provider_unavailable"
 )
 
 // vectorFileName is the generated file, beside this package's source.
@@ -163,11 +165,6 @@ func checkRecord(t testing.TB, where string, got, want version.DeliveryRecord) {
 	}
 	if len(want.ResourceDigests) == 0 {
 		want.ResourceDigests = nil
-	}
-	// A declared record that names no version is a version 2 record, which
-	// the decoder reports as 2.
-	if want.RecordVersion == 0 {
-		want.RecordVersion = version.DeliveryRecordV2
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("%s: parsed record\n  %#v\nwant the declared record\n  %#v", where, got, want)

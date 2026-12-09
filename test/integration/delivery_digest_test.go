@@ -7,7 +7,6 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -15,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lennylabs/podium/pkg/attest"
 	"github.com/lennylabs/podium/pkg/layer"
 	"github.com/lennylabs/podium/pkg/manifest"
 	"github.com/lennylabs/podium/pkg/objectstore"
@@ -230,56 +228,6 @@ func TestDeliveryDigest_Version3SingleLoadBatchAndConsumerAgree(t *testing.T) {
 		}
 		if got := version.DeliveryHash(entry.Record); got != entry.Hash {
 			t.Errorf("%s: batch recomputed hash %s, served %s", id, got, entry.Hash)
-		}
-	}
-}
-
-// Spec: §7.2 (Record fields), §7.6.2 (Delivery record), §4.7.10 — a response
-// that carries a version 2 record serves no content_digest member at the top
-// level, in a link object, or in a batch reference, and its delivery_hash
-// stays a sha256: value.
-func TestDeliveryDigest_Version2ServesNoContentDigest(t *testing.T) {
-	t.Parallel()
-	f := newDDFixture(t)
-	for id := range f.stored {
-		raw := f.get(t, http.MethodGet, "/v1/load_artifact?id="+id, nil)
-		batch := f.get(t, http.MethodPost, "/v1/artifacts:batchLoad", []byte(`{"ids":["`+id+`"]}`))
-		for name, body := range map[string][]byte{"load": raw, "batch": batch} {
-			if bytes.Contains(body, []byte(`"content_digest"`)) {
-				t.Errorf("%s %s: a version 2 response carries content_digest: %s", id, name, body)
-			}
-		}
-		var resp server.LoadArtifactResponse
-		if err := json.Unmarshal(raw, &resp); err != nil {
-			t.Fatal(err)
-		}
-		if !strings.HasPrefix(resp.DeliveryHash, "sha256:") || len(resp.DeliveryHash) != len("sha256:")+64 {
-			t.Errorf("%s: version 2 delivery_hash = %q, want sha256: and 64 digits", id, resp.DeliveryHash)
-		}
-		f.verifyLoad(t, raw)
-	}
-}
-
-// Spec: §4.7.11 (Attestation check, step 5) — the resource content digests a
-// version 3 record frames take no part in the package digest, so a consumer
-// computes the same candidates from the version 3 record and from the version
-// 2 record of the same served version.
-func TestDeliveryDigest_PackageDigestIgnoresTheResourceDigests(t *testing.T) {
-	t.Parallel()
-	f := newDDFixture(t)
-	for id := range f.stored {
-		v3, _ := f.verifyLoad(t, f.get(t, http.MethodGet, "/v1/load_artifact?id="+id, nil, "X-Podium-Delivery-Record", "3"))
-		v2, _ := f.verifyLoad(t, f.get(t, http.MethodGet, "/v1/load_artifact?id="+id, nil))
-		a, err := attest.PackageDigestCandidates(v3.Record, attest.Lifecycle{})
-		if err != nil {
-			t.Fatalf("%s: version 3 candidates: %v", id, err)
-		}
-		b, err := attest.PackageDigestCandidates(v2.Record, attest.Lifecycle{})
-		if err != nil {
-			t.Fatalf("%s: version 2 candidates: %v", id, err)
-		}
-		if strings.Join(a, ",") != strings.Join(b, ",") || len(a) == 0 {
-			t.Errorf("%s: version 3 candidates %v, version 2 candidates %v", id, a, b)
 		}
 	}
 }

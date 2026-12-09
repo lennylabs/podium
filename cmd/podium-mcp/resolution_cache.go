@@ -25,8 +25,7 @@ import (
 //
 // The bucket maps a reference to the copy it resolved to (§4.6 Same-ID
 // copies), each key under the scope of the registry and identity that
-// resolved it (scope below). <ref> is the §4.2 layer reference of the copy,
-// which is the reserved component @ for a version 2 answer:
+// resolved it (scope below). <ref> is the §4.2 layer reference of the copy:
 //
 //   - <scope>|id@latest              → {ResolvedVersion, Layer: <ref>, FetchedAt}   30-second TTL
 //   - <scope>|id@<pin>               → {Layer: <ref>, ContentHash, FetchedAt}       30-second TTL
@@ -167,10 +166,6 @@ type entryMembers struct {
 	ETag string `json:"etag,omitempty"`
 	// Overrides is the overrides member of the answer.
 	Overrides []string `json:"overrides,omitempty"`
-	// ServedLayer is the layer member of an answer that carries a version 2
-	// record, which lies outside the record; empty for a version 3 record,
-	// whose layer the delivery directory keeps with the record.
-	ServedLayer string `json:"served_layer,omitempty"`
 	// Deprecated, ReplacedBy, and DeprecationWarning are the deprecation
 	// members of the answer.
 	Deprecated         bool   `json:"deprecated,omitempty"`
@@ -664,77 +659,6 @@ func markScopeOf(encoded string) string {
 	return k.Scope
 }
 
-// ReferenceAnyLayer returns the value a fresh version 2 `latest` answer for
-// k's registry, artifact ID, and scope is compared with. A version 2 answer
-// attests no layer, so it is compared with the greatest session reference
-// the session holds for the artifact under the scope across every layer,
-// the reserved layer included, when the session holds one, and otherwise
-// with the greatest mark of the scope across every layer. A stored mark that
-// does not parse is deleted and counts as absent.
-//
-// Spec: §6.5 (Revision marks)
-func (r *resolutionCache) ReferenceAnyLayer(k revmark.Key, session string) (uint64, bool) {
-	if r == nil {
-		return 0, false
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if ref, ok := r.greatestSessionLocked(k, session); ok {
-		return ref, true
-	}
-	var keys [][]byte
-	if r.db == nil {
-		for key := range r.mem {
-			keys = append(keys, []byte(key))
-		}
-	} else {
-		_ = r.db.View(func(tx *bolt.Tx) error {
-			b := tx.Bucket(revmark.Bucket())
-			if b == nil {
-				return nil
-			}
-			prefix := k.ArtifactPrefix()
-			c := b.Cursor()
-			for key, _ := c.Seek(prefix); key != nil && bytes.HasPrefix(key, prefix); key, _ = c.Next() {
-				keys = append(keys, append([]byte(nil), key...))
-			}
-			return nil
-		})
-	}
-	var best uint64
-	found := false
-	for _, key := range keys {
-		if !sameArtifactScope(key, k) {
-			continue
-		}
-		if mark, ok := r.readMarkLocked(key); ok && (!found || mark > best) {
-			best, found = mark, true
-		}
-	}
-	return best, found
-}
-
-// greatestSessionLocked returns the greatest session reference of session
-// for k's registry, artifact ID, and scope across every layer. The caller
-// holds r.mu.
-func (r *resolutionCache) greatestSessionLocked(k revmark.Key, session string) (uint64, bool) {
-	var best uint64
-	found := false
-	for sk, ref := range r.sessions {
-		if sk.session == session && sameArtifactScope([]byte(sk.mark), k) && (!found || ref > best) {
-			best, found = ref, true
-		}
-	}
-	return best, found
-}
-
-// sameArtifactScope reports whether encoded is a mark key of the current form
-// with k's registry, artifact ID, and scope, of any layer.
-func sameArtifactScope(encoded []byte, k revmark.Key) bool {
-	d, ok := revmark.DecodeKey(encoded)
-	return ok && d.Registry == k.Registry && d.ArtifactID == k.ArtifactID && d.Scope == k.Scope
-}
-
 // noteServingLayer records layer as the serving layer of the accepted
 // version 3 `latest` answer under k's registry, artifact ID, and scope, and
 // returns the layer of the previous such answer when it differs, so the
@@ -865,10 +789,19 @@ func latestEntries(scope, id string, qualified bool, layerRef, version, contentH
 }
 
 // PutVersion records a bare pinned (id, version) → content_hash resolution
-// of a version 2 answer, under the lookup scope.
+// of the copy of the empty layer under the lookup scope.
 func (r *resolutionCache) PutVersion(id, version, contentHash string, now time.Time) {
+	r.PutVersionOf(id, "", version, contentHash, now)
+}
+
+// PutVersionOf records a bare pinned (id, version) → content_hash resolution
+// of the copy of layerRef, the §4.2 layer reference of the layer the record
+// frames, under the lookup scope.
+//
+// Spec: §6.5 (Resolution cache)
+func (r *resolutionCache) PutVersionOf(id, layerRef, version, contentHash string, now time.Time) {
 	if scope, ok := r.currentScope(); ok {
-		r.putVersionIn(scope, id, false, revmark.ReservedLayer, version, contentHash, nil, now)
+		r.putVersionIn(scope, id, false, layerRef, version, contentHash, nil, now)
 	}
 }
 
@@ -1003,8 +936,8 @@ func (r *resolutionCache) Len() int {
 // name another copy.
 //
 // membersOf returns the members of resp that the entry of the reference
-// it answered keeps (§6.5 Resolution cache). The layer member is recorded
-// only for a version 2 record, whose layer lies outside the record.
+// it answered keeps (§6.5 Resolution cache). The delivery record frames the
+// layer, so the entry keeps no layer member.
 //
 // Spec: §6.5 (Resolution cache), §7.2
 func membersOf(resp loadArtifactResponse) *entryMembers {
@@ -1018,9 +951,6 @@ func membersOf(resp loadArtifactResponse) *entryMembers {
 	}
 	if len(resp.Attestations) > 0 {
 		m.Attestations = append(json.RawMessage(nil), resp.Attestations...)
-	}
-	if !version.FramesLayer(resp.RecordVersion) {
-		m.ServedLayer = resp.Layer
 	}
 	return m
 }
@@ -1046,9 +976,6 @@ func (s *mcpServer) cachedCopy(c cachedRef, id string) (*loadArtifactResponse, e
 	rec.ETag = m.ETag
 	rec.Overrides = m.Overrides
 	rec.Deprecated, rec.ReplacedBy, rec.DeprecationWarning = m.Deprecated, m.ReplacedBy, m.DeprecationWarning
-	if !version.FramesLayer(rec.RecordVersion) {
-		rec.Layer = m.ServedLayer
-	}
 	return rec, nil
 }
 
@@ -1159,24 +1086,21 @@ func readDeliveryFiles(dir, id string) (deliveryFiles, error) {
 	if required["delivery_hash"] == "" {
 		return deliveryFiles{}, errors.New("delivery record carries no delivery hash")
 	}
+	// Spec: §6.5 (Content cache) — a version 2 record, which a release
+	// before 0.9.0 kept under the reserved layer component, is a miss, so
+	// the load fetches the record again rather than refusing it.
 	recordVersion, err := strconv.Atoi(required["record_version"])
-	if err != nil || (recordVersion != version.DeliveryRecordV2 && !version.FramesLayer(recordVersion)) {
-		return deliveryFiles{}, fmt.Errorf("delivery record_version %q is not 2, 3, or 4", required["record_version"])
+	if err != nil || (recordVersion != version.DeliveryRecordV3 && recordVersion != version.DeliveryRecordV4) {
+		return deliveryFiles{}, fmt.Errorf("delivery record_version %q is not 3 or 4", required["record_version"])
 	}
-	// Spec: §6.5 — the layer file holds the layer a version 3 record
-	// frames; the layer member of a version 2 answer depends on the caller
-	// and is never read from the directory.
-	layer, contentDigest := "", ""
-	if version.FramesLayer(recordVersion) {
-		layer, contentDigest = required["layer"], required["content_digest"]
-		// Spec: §4.7.10, §6.5 — every version 3 record the registry serves
-		// carries a content digest. A record without one was cached by a
-		// build that framed version 3 with SHA-256, and its delivery check
-		// would refuse it with materialize.content_hash_mismatch; a miss
-		// fetches the record again instead.
-		if contentDigest == "" {
-			return deliveryFiles{}, fmt.Errorf("version %d delivery record carries no content digest", recordVersion)
-		}
+	layer, contentDigest := required["layer"], required["content_digest"]
+	// Spec: §4.7.10, §6.5 — every record the registry serves carries a
+	// content digest. A record without one was cached by a build that
+	// framed version 3 with SHA-256, and its delivery check would refuse it
+	// with materialize.content_hash_mismatch; a miss fetches the record
+	// again instead.
+	if contentDigest == "" {
+		return deliveryFiles{}, fmt.Errorf("version %d delivery record carries no content digest", recordVersion)
 	}
 	return deliveryFiles{
 		RecordVersion:     recordVersion,

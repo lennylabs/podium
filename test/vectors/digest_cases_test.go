@@ -119,9 +119,6 @@ func digestCases() []responseCase {
 		refused(responseCase{name: "version 3 record under a sha256 delivery hash of its serialization",
 			spec: loadSpec{rec: v3(rule("v3-sha256"), "team-finance")},
 			edit: underHash(sha256Of(recordStream(v3(rule("v3-sha256"), "team-finance"))))}),
-		refused(responseCase{name: "version 2 record under a sha384 delivery hash of its serialization",
-			spec: loadSpec{rec: rule("v2-sha384")},
-			edit: underHash(sha384Of(recordStream(rule("v2-sha384"))))}),
 		refused(responseCase{name: "version 3 content_digest changed after hashing",
 			spec: loadSpec{rec: v3(rule("v3-digest-moved"), "team-finance")},
 			edit: func(o object) object { return o.set("content_digest", str(digest384("another package"))) }}),
@@ -182,12 +179,13 @@ func okDigestCases() []responseCase {
 		{name: "version 3 record with base64 inline resources", spec: b64()},
 		{name: "version 3 record with a zero-length resource", spec: withInline(v3(rule("v3-empty"), "team-finance"),
 			map[string]string{"empty.txt": ""})},
-		// A version 2 record frames no digest, so its content_digest members
-		// lie outside the record whatever they hold.
-		{name: "content_digest members of a version 2 body are ignored", spec: withLinks(rule("v2-digest"),
+		// A version 2 body is refused before its content_digest members,
+		// whatever they hold, are read.
+		{name: "version 2 body with mistyped content_digest members", spec: withLinks(rule("v2-digest"),
 			map[string]link{"big.bin": {url: objectURL("big.bin"), hash: digest("large body\n"), body: "large body\n",
 				extra: object{}.set("content_digest", "5")}}),
-			edit: func(o object) object { return o.plus("content_digest", str(digest384("another package"))) }},
+			refuse: true, version2: true,
+			edit: func(o object) object { return o.without("delivery_record").set("content_digest", "5") }},
 	}
 }
 
@@ -210,9 +208,10 @@ func digestBatchCases(first, last entrySpec) []batchCase {
 			okEntry(v3(rule("batch-v3-mixed"), "team-finance"), inlineRef("a.md", "text\n"),
 				base64Ref("b.bin", "\x00\xfb\xff"), link, inlineRef("empty.txt", "")),
 		}},
-		{name: "content_digest members of a version 2 entry are ignored", entries: []entrySpec{first, func() entrySpec {
+		{name: "version 2 entry with mistyped content_digest members", entries: []entrySpec{first, func() entrySpec {
 			e := okEntry(rule("batch-v2-digest"), v2Mistyped)
-			e.edit = func(o object) object { return o.set("content_digest", "5") }
+			e.refuse, e.version2 = true, true
+			e.edit = func(o object) object { return o.without("delivery_record").set("content_digest", "5") }
 			return e
 		}()}},
 		around("version 3 inline body that matches its content_hash and fails its content_digest",

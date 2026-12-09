@@ -72,83 +72,51 @@ func TestDeliveryHash_Version3MatchesTheSpecSerialization(t *testing.T) {
 }
 
 // Spec: §4.7.10 — a fixed version 3 record hashes to a recorded sha384:
-// digest and the version 2 record of the same served version to a recorded
-// sha256: digest. A change to either literal is a change to the record
-// serialization and needs a spec edit first.
+// digest. A change to the literal is a change to the record serialization
+// and needs a spec edit first.
 func TestDeliveryHash_PinnedDigests(t *testing.T) {
 	t.Parallel()
-	const (
-		wantV3 = "sha384:e51eae57f0df7fc72f31e40ae52a7a63de81c705cbaf96d43885a15aab596b7bfaf34e2d647274da54a9061b7bcefab6"
-		wantV2 = "sha256:15123656698d8ee1362a0e09ba521eb37bf4bb5dc7fcde3deb887e8c24c5c26f"
-	)
-	v3 := v3Record()
-	v2 := v3
-	v2.RecordVersion = DeliveryRecordV2
-	if got := DeliveryHash(v3); got != wantV3 {
+	const wantV3 = "sha384:e51eae57f0df7fc72f31e40ae52a7a63de81c705cbaf96d43885a15aab596b7bfaf34e2d647274da54a9061b7bcefab6"
+	if got := DeliveryHash(v3Record()); got != wantV3 {
 		t.Errorf("DeliveryHash (version 3) = %q, want the recorded %q", got, wantV3)
-	}
-	if got := DeliveryHash(v2); got != wantV2 {
-		t.Errorf("DeliveryHash (version 2) = %q, want the recorded %q", got, wantV2)
 	}
 }
 
-// Spec: §4.7.10 — the delivery_hash carries the tag of its record version: a
-// version 3 hash is sha384: followed by 96 lowercase hexadecimal digits and a
-// version 2 hash is sha256: followed by 64.
-func TestDeliveryHash_AlgorithmFollowsTheRecordVersion(t *testing.T) {
+// Spec: §4.7.10 — every delivery hash is sha384: followed by 96 lowercase
+// hexadecimal digits, and a record that names no version, or another one
+// than 4, hashes as a version 3 record: no version 2 serialization exists.
+func TestDeliveryHash_IsSHA384ForEveryRecord(t *testing.T) {
 	t.Parallel()
 	v3 := DeliveryHash(v3Record())
-	v2rec := v3Record()
-	v2rec.RecordVersion = DeliveryRecordV2
-	v2 := DeliveryHash(v2rec)
 	if !strings.HasPrefix(v3, "sha384:") || len(v3) != len("sha384:")+96 {
 		t.Errorf("version 3 hash = %q, want sha384: and 96 digits", v3)
 	}
-	if !strings.HasPrefix(v2, "sha256:") || len(v2) != len("sha256:")+64 {
-		t.Errorf("version 2 hash = %q, want sha256: and 64 digits", v2)
+	for _, rv := range []int{0, DeliveryRecordV2} {
+		rec := v3Record()
+		rec.RecordVersion = rv
+		if got := DeliveryHash(rec); got != v3 {
+			t.Errorf("record version %d hashes to %q, want the version 3 hash %q", rv, got, v3)
+		}
 	}
 }
 
-// Spec: §4.7.10 — version 2 frames no layer and no digest, so a record of
-// version 2 hashes the same whatever layer or digests it names, and the
-// version 3 record of the same values differs from it and from the version 3
-// record of another layer.
-func TestDeliveryHash_LayerIsFramedByVersion3Only(t *testing.T) {
+// Spec: §4.7.10 — the record frames the layer, so two records of different
+// layers hash differently.
+func TestDeliveryHash_FramesTheLayer(t *testing.T) {
 	t.Parallel()
 	base := DeliveryRecord{
-		ID: "finance/ap/pay-invoice", Version: "1.2.0", Type: "agent",
+		RecordVersion: DeliveryRecordV3,
+		ID:            "finance/ap/pay-invoice", Version: "1.2.0", Type: "agent",
 		ContentHash: "sha256:abc", ArtifactRevision: "2025-01-01T00:00:00.000000Z",
 		Frontmatter: "FM", ManifestBody: "BODY",
 	}
-	v2 := func(layerID string) string {
+	of := func(layerID string) string {
 		r := base
 		r.Layer = layerID
 		return DeliveryHash(r)
 	}
-	v3 := func(layerID string) string {
-		r := base
-		r.RecordVersion, r.Layer = DeliveryRecordV3, layerID
-		return DeliveryHash(r)
-	}
-	if v2("team-finance") != v2("alice-personal") {
-		t.Error("a version 2 record changed with the layer it names")
-	}
-	withDigests := base
-	withDigests.ContentDigest = "sha384:x"
-	withDigests.ResourceDigests = map[string]string{"a": "sha384:y"}
-	if DeliveryHash(withDigests) != v2("") {
-		t.Error("a version 2 record changed with the digests it names")
-	}
-	explicit := base
-	explicit.RecordVersion = DeliveryRecordV2
-	if DeliveryHash(explicit) != v2("") {
-		t.Error("RecordVersion 2 and the zero value hash differently")
-	}
-	if v3("team-finance") == v3("alice-personal") {
-		t.Error("two version 3 records of different layers share a digest")
-	}
-	if v3("team-finance") == v2("team-finance") {
-		t.Error("a version 3 record shares the digest of its version 2 record")
+	if of("team-finance") == of("alice-personal") {
+		t.Error("two records of different layers share a digest")
 	}
 }
 

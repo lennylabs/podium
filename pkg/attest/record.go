@@ -234,16 +234,12 @@ func PackageDigestPairs(rec version.DeliveryRecord, life Lifecycle) ([]Candidate
 
 // recordSums384 returns the SHA-384 digest of each file a record frames: the
 // served ARTIFACT.md document, a non-empty served SKILL.md, and each resource
-// path's resource content digest. It returns nil for a record of version 2,
-// which frames no resource content digest, and for one with a path whose
-// resource content digest is absent or not sha384: followed by 96 lowercase
-// hexadecimal digits, so no /2 form is computed for it.
+// path's resource content digest. It returns nil for a record with a path
+// whose resource content digest is absent or not sha384: followed by 96
+// lowercase hexadecimal digits, so no /2 form is computed for it.
 //
 // Spec: §4.7.11 (Attestation check, step 5)
 func recordSums384(rec version.DeliveryRecord) map[string]Sum384 {
-	if !version.FramesLayer(rec.RecordVersion) {
-		return nil
-	}
 	files := make(map[string]Sum384, len(rec.Resources)+2)
 	for p := range rec.Resources {
 		sum, ok := parseSum384(rec.ResourceDigests[p])

@@ -134,11 +134,6 @@ type Options struct {
 	// policy: the well-formed rule and the request binding still run, and
 	// every ID resolves to none.
 	Attestation AttestationFunc
-	// LayerVerification resolves the §4.7.10 layer verification setting
-	// of a server-source load. It is called once, beside Delivery, before
-	// the first request to a server source. A nil LayerVerification is the
-	// default setting, false.
-	LayerVerification LayerVerificationFunc
 	// recordFloor is the §7.5 record version floor the target's previous
 	// lock records, or 0 when it records none. Run and Render set it from
 	// the lock through lockFloor.
@@ -808,16 +803,10 @@ func resolveRecords(opts Options) (resolvedView, error) {
 		if cerr != nil {
 			return view, cerr
 		}
-		// Spec: §4.7.10 (Layer verification setting) — resolved with the
-		// signature policy, before the first request to the server.
-		requireV3, lerr := layerVerification(opts.LayerVerification)
-		if lerr != nil {
-			return view, lerr
-		}
 		if view.att, err = resolveAttestation(opts.Attestation); err != nil {
 			return view, err
 		}
-		view.records, err = fetchServerRecords(context.Background(), opts, check, requireV3, view.att)
+		view.records, err = fetchServerRecords(context.Background(), opts, check, view.att)
 	} else {
 		// Spec: §7.5, §13.11.3 — a filesystem source resolves the policy
 		// before its first read of the layer directories.
@@ -1443,7 +1432,7 @@ func recordFloor(prior int, written []ArtifactResult) int {
 		return prior
 	}
 	for _, a := range written {
-		if version.FramesLayer(a.recordVersion) {
+		if a.recordVersion >= version.DeliveryRecordV3 {
 			return version.DeliveryRecordV3
 		}
 	}

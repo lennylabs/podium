@@ -75,7 +75,7 @@ func wantRecordVersionRefusal(t *testing.T, out any) {
 // version 5, with a delivery hash tag and a member no record version of this
 // build defines, is refused with materialize.record_version_unsupported, the
 // served and implemented versions, and the upgrade notice, under every
-// signature policy and either layer verification setting, on a load_artifact
+// signature policy, on a load_artifact
 // call, a layer-qualified call, and resources/read. Nothing is cached or
 // written.
 // Matrix: §6.10 (materialize.record_version_unsupported)
@@ -90,18 +90,15 @@ func TestLoadArtifact_LaterRecordVersionIsAnUpgradeNotice(t *testing.T) {
 		name     string
 		policy   sign.VerificationPolicy
 		verifier sign.Provider
-		strict   bool
 	}{
-		{"never", sign.PolicyNever, nil, false},
-		{"always", sign.PolicyAlways, verifier, false},
-		{"never with layer verification", sign.PolicyNever, nil, true},
-		{"always with layer verification", sign.PolicyAlways, verifier, true},
+		{"never", sign.PolicyNever, nil},
+		{"always", sign.PolicyAlways, verifier},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			dir, dest := t.TempDir(), t.TempDir()
 			s := freshBridge(t, dir, ts.URL, "")
-			s.cfg.verifyPolicy, s.cfg.verifier, s.cfg.requireLayerVerification = c.policy, c.verifier, c.strict
+			s.cfg.verifyPolicy, s.cfg.verifier = c.policy, c.verifier
 			s.cfg.materializeRoot = dest
 			wantRecordVersionRefusal(t, s.loadArtifact(map[string]any{"id": "team/x"}))
 			wantRecordVersionRefusal(t, s.loadArtifact(map[string]any{"id": "team/x", "layer": "team-finance"}))

@@ -35,7 +35,7 @@ func newETagServer(t *testing.T) (*httptest.Server, string) {
 	ts := httptest.NewServer(server.New(reg).Handler())
 	t.Cleanup(ts.Close)
 	// Spec: §7.2 (Response caching) — the tag of a version 2 response.
-	return ts, testharness.EntityTag(hash, "l", version.FormatArtifactRevision(at), version.DeliveryRecordV2)
+	return ts, testharness.EntityTag(hash, "l", version.FormatArtifactRevision(at), version.DeliveryRecordV3)
 }
 
 func TestLoadArtifact_GETSetsETag(t *testing.T) {

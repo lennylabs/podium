@@ -118,15 +118,19 @@ func TestDeliveryDigest_RegistryServesVersion3Digests(t *testing.T) {
 		t.Fatalf("delivery signature over the sha384: hash: %v", err)
 	}
 
-	v2 := ddGet(t, srv.BaseURL+"/v1/load_artifact?id="+ddID)
-	var v2Body struct {
-		DeliveryHash string `json:"delivery_hash"`
+	// Spec: §7.2 (Delivery record version) — a request that names no
+	// version, as a 0.7.0 client sends, receives the same version 3 record.
+	bare := ddGet(t, srv.BaseURL+"/v1/load_artifact?id="+ddID)
+	var bareBody struct {
+		DeliveryRecord int    `json:"delivery_record"`
+		DeliveryHash   string `json:"delivery_hash"`
+		ContentDigest  string `json:"content_digest"`
 	}
-	if err := json.Unmarshal(v2, &v2Body); err != nil {
+	if err := json.Unmarshal(bare, &bareBody); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(v2), `"content_digest"`) || !strings.HasPrefix(v2Body.DeliveryHash, "sha256:") {
-		t.Errorf("version 2 response carries content_digest or no sha256: hash: %.400s", v2)
+	if bareBody.DeliveryRecord != version.DeliveryRecordV3 || bareBody.ContentDigest == "" || bareBody.DeliveryHash != s.Hash {
+		t.Errorf("a request naming no version = %.400s, want the version 3 record", bare)
 	}
 }
 

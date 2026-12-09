@@ -119,8 +119,7 @@ func TestBindRequest(t *testing.T) {
 
 // Spec: §4.7.11 (Request binding) — a sha384: content pin binds the served
 // content digest of a version 3 or version 4 record, compared with the pin's
-// digits in lowercase; a version 2 record carries no content digest and
-// answers no such pin; a sha384: pin is never compared with the content hash.
+// digits in lowercase; a sha384: pin is never compared with the content hash.
 func TestBindRequest_ContentDigestPin(t *testing.T) {
 	t.Parallel()
 	digest := "sha384:" + strings.Repeat("0", 94) + "ab"
@@ -136,7 +135,6 @@ func TestBindRequest_ContentDigestPin(t *testing.T) {
 		{"v4 match in uppercase", upper, version.DeliveryRecordV4, digest, ""},
 		{"v3 other", other, version.DeliveryRecordV3, digest, attest.ConstraintContentDigest},
 		{"v3 absent", digest, version.DeliveryRecordV3, "", attest.ConstraintContentDigest},
-		{"v2 record", digest, version.DeliveryRecordV2, digest, attest.ConstraintContentDigest},
 		{"short digits", "sha384:" + strings.Repeat("a", 64), version.DeliveryRecordV3, digest, attest.ConstraintVersion},
 	} {
 		t.Run(c.name, func(t *testing.T) {

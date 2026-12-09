@@ -40,7 +40,7 @@ func newDeprecationServer(t *testing.T) (*httptest.Server, string) {
 	reg := core.New(st, "default", []layer.Layer{{ID: "l", Precedence: 1, Visibility: layer.Visibility{Public: true}}})
 	ts := httptest.NewServer(server.New(reg).Handler())
 	t.Cleanup(ts.Close)
-	return ts, testharness.EntityTag(live, "l", version.FormatArtifactRevision(now.Add(-time.Hour)), version.DeliveryRecordV2)
+	return ts, testharness.EntityTag(live, "l", version.FormatArtifactRevision(now.Add(-time.Hour)), version.DeliveryRecordV3)
 }
 
 func doLoad(t *testing.T, method, url, ifNoneMatch string) (*http.Response, map[string]any) {

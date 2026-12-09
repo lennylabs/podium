@@ -78,7 +78,7 @@ func loadArtifactStub(t *testing.T, contentHash, deliveryHash, deliverySignature
 			t.Errorf("path = %q, want /v1/load_artifact", r.URL.Path)
 		}
 		hits++
-		body := map[string]any{"id": r.URL.Query().Get("id"), "content_hash": contentHash}
+		body := map[string]any{"id": r.URL.Query().Get("id"), "content_hash": contentHash, "delivery_record": 3}
 		if deliveryHash != "" {
 			body["delivery_hash"] = deliveryHash
 		}

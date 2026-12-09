@@ -45,42 +45,45 @@ func TestParseLoadResponse_RecordVersionUnsupported(t *testing.T) {
 	}
 }
 
+// Spec: §4.7.10 (Record version negotiation, Verification procedure step 2),
+// §6.10 — a body or batch entry whose delivery_record is absent or null is a
+// version 2 record, refused with a Version2RecordError before any other
+// member is read, whatever those members hold, and the error leads with the
+// code and constraint of the refusal.
+func TestParseLoadResponse_RefusesVersion2(t *testing.T) {
+	t.Parallel()
+	for _, body := range []string{
+		`{"id":"a","delivery_hash":"sha256:x"}`,
+		`{"id":"a","delivery_record":null,"layer":"team","content_digest":"sha384:x"}`,
+		`{"id":1,"resources":"not an object"}`,
+	} {
+		_, err := ParseLoadResponse([]byte(body))
+		var v2 *Version2RecordError
+		if !errors.As(err, &v2) || errors.Is(err, ErrMalformedRecord) {
+			t.Errorf("ParseLoadResponse(%s) = %v, want a Version2RecordError", body, err)
+		}
+	}
+	if got := (&Version2RecordError{}).Error(); !strings.HasPrefix(got, "materialize.request_mismatch (delivery_record): ") || !strings.Contains(got, "0.8.0") {
+		t.Errorf("error text = %q", got)
+	}
+	entries, err := ParseBatchResponse([]byte(`[{"id":"a","status":"ok"},{"id":"b","status":"error"}]`))
+	var v2 *Version2RecordError
+	if err != nil || len(entries) != 2 || !errors.As(entries[0].Err, &v2) || entries[1].Err != nil {
+		t.Errorf("batch = %v, %v; want a Version2RecordError for the ok entry only", entries, err)
+	}
+}
+
 // Spec: §7.6.2, §4.7.10 (Verification procedure step 2) — a batch entry of a
 // later record version carries the refusal, and the other entries decode.
 func TestParseBatchResponse_RecordVersionUnsupported(t *testing.T) {
 	t.Parallel()
-	entries, err := ParseBatchResponse([]byte(`[{"id":"a","status":"ok","delivery_record":5},{"id":"b","status":"ok","delivery_hash":"sha256:x"}]`))
+	entries, err := ParseBatchResponse([]byte(`[{"id":"a","status":"ok","delivery_record":5},{"id":"b","status":"ok","delivery_record":3,"delivery_hash":"sha384:x"}]`))
 	if err != nil || len(entries) != 2 {
 		t.Fatalf("ParseBatchResponse = %v, %v", entries, err)
 	}
 	var rv *RecordVersionUnsupportedError
 	if !errors.As(entries[0].Err, &rv) || rv.Served != 5 || entries[1].Err != nil {
 		t.Errorf("entry errors = %v, %v; want a record version refusal and none", entries[0].Err, entries[1].Err)
-	}
-}
-
-// Spec: §7.2 (Delivery record version) — the header and the batch member
-// name the highest version the client implements.
-func TestRequestedRecordVersion(t *testing.T) {
-	t.Parallel()
-	for v, want := range map[string]int{"3": 3, "4": 3, "2147483647": 3, "": 2, "2": 2, "0": 2, "03": 2, "+4": 2, "4.0": 2, "2147483648": 2, "x": 2,
-		" 3 ": 3, "\t4": 3, "3\u00a0": 2, "\u00853": 2, "3\u3000": 2, "4, 3": 2, "4;alg=x": 2} {
-		if got := RequestedRecordVersion(v); got != want {
-			t.Errorf("RequestedRecordVersion(%q) = %d, want %d", v, got, want)
-		}
-	}
-	for _, c := range []struct {
-		lines []string
-		want  int
-	}{{nil, 2}, {[]string{"3"}, 3}, {[]string{" 4 "}, 3}, {[]string{"3", "4"}, 2}, {[]string{"2", "3"}, 2}, {[]string{"3", "3"}, 2}} {
-		if got := RequestedRecordVersionLines(c.lines); got != c.want {
-			t.Errorf("RequestedRecordVersionLines(%q) = %d, want %d", c.lines, got, c.want)
-		}
-	}
-	for n, want := range map[float64]int{3: 3, 4: 3, 2147483647: 3, 2: 2, 3.5: 2, -4: 2, 2147483648: 2, 1e300: 2} {
-		if got := RequestedRecordVersionNumber(n); got != want {
-			t.Errorf("RequestedRecordVersionNumber(%v) = %d, want %d", n, got, want)
-		}
 	}
 }
 
@@ -101,29 +104,17 @@ func TestParseLoadResponse_Version4(t *testing.T) {
 }
 
 // Spec: §4.7.10, §7.2 (Delivery record version) — an ML-DSA-87 registry
-// serves version 4 whatever the request selects, and every other registry
-// serves the selected version.
+// serves version 4 and every other registry serves version 3; no registry
+// serves version 2, and every load names version 4.
 func TestServedRecordVersion(t *testing.T) {
 	t.Parallel()
-	for _, requested := range []int{DeliveryRecordV2, DeliveryRecordV3} {
-		if got := ServedRecordVersion(requested, true); got != DeliveryRecordV4 {
-			t.Errorf("ServedRecordVersion(%d, ML-DSA-87) = %d, want 4", requested, got)
-		}
-		if got := ServedRecordVersion(requested, false); got != requested {
-			t.Errorf("ServedRecordVersion(%d, Ed25519) = %d, want %d", requested, got, requested)
-		}
+	if got := ServedRecordVersion(true); got != DeliveryRecordV4 {
+		t.Errorf("ServedRecordVersion(ML-DSA-87) = %d, want 4", got)
+	}
+	if got := ServedRecordVersion(false); got != DeliveryRecordV3 {
+		t.Errorf("ServedRecordVersion(Ed25519 or none) = %d, want 3", got)
 	}
 	if DeliveryRecordHeaderValue() != "4" {
 		t.Errorf("header value = %q, want 4", DeliveryRecordHeaderValue())
-	}
-}
-
-// Spec: §4.7.10 — FramesLayer holds for versions 3 and 4 only.
-func TestFramesLayer(t *testing.T) {
-	t.Parallel()
-	for v, want := range map[int]bool{0: false, 2: false, 3: true, 4: true, 5: false} {
-		if got := FramesLayer(v); got != want {
-			t.Errorf("FramesLayer(%d) = %v, want %v", v, got, want)
-		}
 	}
 }

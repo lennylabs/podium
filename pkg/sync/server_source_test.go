@@ -232,7 +232,10 @@ func stubLoadResponse(t *testing.T, base, id string, a stubArtifact, signer *del
 	switch {
 	case a.v4:
 		resp["delivery_record"], resp["layer"] = version.DeliveryRecordV4, a.layer
-	case !a.legacy:
+	case a.legacy:
+		// A registry before 0.8.0 serves version 2 to every request.
+		resp["delivery_record"] = nil
+	default:
 		testharness.NegotiateDelivery(header, resp, a.layer)
 	}
 	// Spec: §7.2 (Record fields) — a version 3 or 4 response carries the

@@ -118,21 +118,21 @@ func TestLockFloorAboveImplemented_Refused(t *testing.T) {
 }
 
 // Spec: §7.5.3 (Record version floor) — a lock value below 3 records no
-// floor: the run accepts version 2 records and the next write of the lock
-// replaces the value as for a lock that records none.
+// floor: the run refuses none of its version 3 records, and the next write of
+// the lock replaces the value with the floor 3 those records set, as for a
+// lock that records none.
 func TestLockFloorBelowThree_RecordsNoFloor(t *testing.T) {
 	t.Parallel()
 	stub := payInvoiceCopies()
-	stub.legacy = true
 	url := stub.start(t)
 	for _, floor := range []int{0, 2, -1} {
 		target := t.TempDir()
 		writeLaterFloor(t, target, floor)
 		if _, err := Run(Options{RegistryPath: url, Delivery: neverDelivery, Target: target, AdapterID: "none"}); err != nil {
-			t.Fatalf("floor %d: Run = %v, want version 2 records accepted", floor, err)
+			t.Fatalf("floor %d: Run = %v, want the version 3 records accepted", floor, err)
 		}
-		if got := mustLock(t, target).DeliveryRecord; got != 0 {
-			t.Errorf("floor %d: lock records %d, want none", floor, got)
+		if got := mustLock(t, target).DeliveryRecord; got != 3 {
+			t.Errorf("floor %d: lock records %d, want 3", floor, got)
 		}
 	}
 }

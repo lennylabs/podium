@@ -115,20 +115,11 @@ func verifyCmd(args []string) int {
 			fmt.Fprintf(os.Stderr, "error: %v\n", err)
 			return 2
 		}
-		// Spec: §4.7.10 (Layer verification setting) — resolved from the
-		// variable and defaults.require_layer_verification as podium sync
-		// resolves it; an invalid value exits 2 before the request.
-		requireV3, err := newSyncLayerVerification(workingDir())()
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "error: %v\n", err)
-			return 2
-		}
 		request, err := verifyRequest(artifact)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "verify failed: %v\n", err)
 			return 1
 		}
-		request.RequireLayerVerification = requireV3
 		body, code := resolveCopy(*registry, request.ID, request.Layer)
 		if code != 0 {
 			return code

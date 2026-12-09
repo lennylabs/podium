@@ -113,13 +113,13 @@ func TestRecordVersion_LaterRegistry_E2E(t *testing.T) {
 }
 
 // Spec: §7.2 (Delivery record version), §4.7.10 (Record version negotiation)
-// — a registry binary whose signing key is Ed25519 answers a load whose
-// X-Podium-Delivery-Record names 4 or a later version with a version 3
-// record, so a client of a later release reads a record it verifies.
+// — a registry binary whose signing key is Ed25519 answers every load with a
+// version 3 record, whatever its X-Podium-Delivery-Record names, so a client
+// of a later release that names a later version reads a record it verifies.
 func TestRecordVersion_RegistryAnswersALaterVersionWithVersion3_E2E(t *testing.T) {
 	t.Parallel()
 	base, _, bob := lcE2EEd25519Server(t)
-	for header, want := range map[string]bool{"4": true, "2147483647": true, "2147483648": false, "+4": false} {
+	for header, want := range map[string]bool{"4": true, "2147483647": true, "2147483648": true, "+4": true, "2": true} {
 		req, err := http.NewRequest(http.MethodGet, base+"/v1/load_artifact?id=finance%2Fap%2Fpay-invoice", nil)
 		if err != nil {
 			t.Fatal(err)

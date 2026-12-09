@@ -47,7 +47,7 @@ func TestPodiumMCP_ContentHashMismatchRejected(t *testing.T) {
 	reg := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1/load_artifact" {
 			// content_hash is inconsistent with the served frontmatter.
-			_, _ = w.Write([]byte(`{"id":"finance/a","version":"1.0.0","type":"agent",` +
+			_, _ = w.Write([]byte(`{"delivery_record":3,"id":"finance/a","version":"1.0.0","type":"agent",` +
 				`"content_hash":"sha256:` + strings.Repeat("0", 64) + `",` +
 				`"frontmatter":"---\ntype: agent\n---\n"}`))
 			return
@@ -367,7 +367,7 @@ func TestPodiumMCP_MultiResourceContentHashRoundTrip(t *testing.T) {
 		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path == "/v1/load_artifact" {
 				b, _ := json.Marshal(map[string]any{
-					"id": "team/bundle", "version": "1.0.0", "type": "agent",
+					"id": "team/bundle", "version": "1.0.0", "type": "agent", "delivery_record": 3,
 					"content_hash": hash, "frontmatter": fm, "resources": served,
 					"artifact_revision": sealed["artifact_revision"],
 					"delivery_hash":     sealed["delivery_hash"],

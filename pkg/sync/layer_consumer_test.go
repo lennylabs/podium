@@ -38,14 +38,6 @@ type copiesStub struct {
 	// loads with a version 2 record and every later load with version 3, as
 	// a party on the path that removes the header from early requests.
 	v2Loads int
-	// loadServing, when it lists an ID, is the layer a legacy load serves
-	// in place of serving, as when the registry's rows changed between the
-	// manifest read and the load.
-	loadServing map[string]string
-	// omitMember leaves the layer member out of a version 2 response, and
-	// emptyMember sends it as the empty string.
-	omitMember  bool
-	emptyMember bool
 	// forceLayer, when set, is the layer every version 3 record frames,
 	// whatever the request named.
 	forceLayer string
@@ -100,9 +92,6 @@ func (c *copiesStub) handler(t *testing.T) http.Handler {
 		legacy := c.legacy || c.v2IDs[id] || stripped
 		if c.legacy || layer == "" {
 			layer = c.serving[id]
-			if moved, ok := c.loadServing[id]; ok && c.legacy {
-				layer = moved
-			}
 		}
 		if legacy {
 			header = http.Header{}
@@ -118,16 +107,7 @@ func (c *copiesStub) handler(t *testing.T) http.Handler {
 		if !legacy && c.forceLayer != "" {
 			a.layer = c.forceLayer
 		}
-		resp := stubLoadResponse(t, base, id, a, nil, header)
-		// The layer member of a version 2 response lies outside the record,
-		// so changing it leaves the delivery hash valid.
-		switch {
-		case legacy && c.omitMember:
-			delete(resp, "layer")
-		case legacy && c.emptyMember:
-			resp["layer"] = ""
-		}
-		writeJSONTest(w, resp)
+		writeJSONTest(w, stubLoadResponse(t, base, id, a, nil, header))
 	})
 	return mux
 }
@@ -202,95 +182,39 @@ func TestRun_ServerSourceLoadsByManifestLayer(t *testing.T) {
 	}
 }
 
-// Spec: §7.5, §4.7.10 (Record version negotiation) — the manifest entry's
-// layer is an implicit layer name, so under the default setting sync
-// accepts the version 2 record that a registry before 0.8.0 serves, after
-// asking for version 3 with the entry's layer, writes it, and records the
-// manifest's layer in the lock with no record version floor.
-func TestRun_ServerSourceAcceptsVersion2ForManifestLayer(t *testing.T) {
-	t.Parallel()
-	stub := payInvoiceCopies()
-	stub.legacy = true
-	target := t.TempDir()
-	res, err := Run(Options{RegistryPath: stub.start(t), Delivery: neverDelivery, Target: target, AdapterID: "none"})
-	if err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	if len(res.Dropped) != 0 {
-		t.Fatalf("dropped %v, want every record accepted", res.Dropped)
-	}
-	if got := layersOf(res); !reflect.DeepEqual(got, map[string]string{"finance/ap/pay-invoice": "alice-personal", "finance/close": "team-finance"}) {
-		t.Errorf("layers = %v, want the manifest's layers", got)
-	}
-	for _, l := range stub.seen() {
-		if l.layer != stub.serving[l.id] || l.recordHeader != version.DeliveryRecordHeaderValue() {
-			t.Errorf("load %+v, want the manifest layer and X-Podium-Delivery-Record: %s", l, version.DeliveryRecordHeaderValue())
-		}
-	}
-	lock := mustLock(t, target)
-	if lock.DeliveryRecord != 0 {
-		t.Errorf("lock floor = %d, want none after version 2 records", lock.DeliveryRecord)
-	}
-	for _, a := range lock.Artifacts {
-		if a.Layer != stub.serving[a.ID] {
-			t.Errorf("lock entry %s layer %q, want the manifest's %q", a.ID, a.Layer, stub.serving[a.ID])
-		}
-	}
-}
-
-// Spec: §4.7.10 (Layer verification setting), §7.5 — an entry that names no
-// layer is requested bare; a version 2 answer is accepted under false and
-// refused under true, and a version 3 answer is accepted under true.
+// Spec: §7.5, §4.7.10 (Record version negotiation, Verification procedure
+// step 2) — sync refuses the version 2 record that a registry before 0.8.0
+// serves, after naming version 4 and the entry's layer, whether the entry
+// names a layer or not: the target fails before it writes, so no artifact is
+// written and the lock stays as it was.
 // Matrix: §6.10 (materialize.request_mismatch)
-func TestRun_ServerSourceLayerVerificationSetting(t *testing.T) {
+func TestRun_ServerSourceRefusesVersion2(t *testing.T) {
 	t.Parallel()
-	for _, c := range []struct {
-		name     string
-		legacy   bool
-		required bool
-		refused  bool
-	}{
-		{"false accepts version 2", true, false, false},
-		{"true refuses version 2", true, true, true},
-		{"true accepts version 3", false, true, false},
+	for name, stub := range map[string]*copiesStub{
+		"manifest layer": payInvoiceCopies(),
+		"no layer":       {serving: map[string]string{"team/x": ""}, copies: map[string]map[string]stubArtifact{"": {"team/x": agentCopy("none")}}},
 	} {
-		t.Run(c.name, func(t *testing.T) {
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			stub := &copiesStub{serving: map[string]string{"team/x": ""},
-				copies: map[string]map[string]stubArtifact{"": {"team/x": agentCopy("none")}}, legacy: c.legacy}
-			required := c.required
-			res, err := Run(Options{RegistryPath: stub.start(t), Delivery: neverDelivery, Target: t.TempDir(), AdapterID: "none",
-				LayerVerification: func() (bool, error) { return required, nil }})
-			if err != nil {
-				t.Fatalf("Run: %v", err)
+			stub.legacy = true
+			target := t.TempDir()
+			_, err := Run(Options{RegistryPath: stub.start(t), Delivery: neverDelivery, Target: target, AdapterID: "none"})
+			f, ok := attest.FailureOf(err)
+			if !ok || f.Code != attest.CodeRequestMismatch || f.Constraint != attest.ConstraintDeliveryRecord {
+				t.Fatalf("Run err = %v, want materialize.request_mismatch (delivery_record)", err)
 			}
-			if got := len(res.Dropped) == 1; got != c.refused {
-				t.Fatalf("dropped = %v, want refused %v", res.Dropped, c.refused)
+			if !reflect.DeepEqual(f.Details(), map[string]any{"served": 2, "required": 3}) {
+				t.Errorf("details = %v", f.Details())
 			}
-			if c.refused && res.Dropped[0].Details["constraint"] != attest.ConstraintDeliveryRecord {
-				t.Errorf("drop %+v, want delivery_record", res.Dropped[0])
+			for _, l := range stub.seen() {
+				if l.layer != stub.serving[l.id] || l.recordHeader != version.DeliveryRecordHeaderValue() {
+					t.Errorf("load %+v, want the manifest layer and X-Podium-Delivery-Record: %s", l, version.DeliveryRecordHeaderValue())
+				}
 			}
-			if l := stub.seen(); len(l) != 1 || l[0].layer != "" {
-				t.Errorf("loads = %+v, want one bare load", l)
+			if _, err := os.Stat(filepath.Join(target, ".podium", "sync.lock")); !os.IsNotExist(err) {
+				t.Errorf("a lock was written: %v", err)
 			}
 		})
-	}
-}
-
-// Spec: §4.7.10 (Layer verification setting), §7.5 — an invalid setting is
-// a resolution failure before any request, which the CLI exits 2 on.
-func TestRun_ServerSourceInvalidLayerVerificationSendsNothing(t *testing.T) {
-	t.Parallel()
-	stub := payInvoiceCopies()
-	url := stub.start(t)
-	_, err := Run(Options{RegistryPath: url, Delivery: neverDelivery, Target: t.TempDir(), AdapterID: "none",
-		LayerVerification: NewLayerVerificationFunc("", "", func(string) string { return "yes" })})
-	var cfg *DeliveryConfigError
-	if !errors.As(err, &cfg) || !errors.Is(err, ErrInvalidLayerVerification) {
-		t.Fatalf("err = %v, want a DeliveryConfigError for the setting", err)
-	}
-	if l := stub.seen(); len(l) != 0 {
-		t.Errorf("loads = %v, want none", l)
 	}
 }
 
@@ -451,139 +375,32 @@ func TestSelectRecords_ToggleLayerWithoutCopy(t *testing.T) {
 	}
 }
 
-// Spec: §7.8, §4.7.10 (Layer verification setting) — a render loads
-// through the load path of podium sync and applies the setting the process
-// resolves.
+// Spec: §7.8, §4.7.10 (Verification procedure step 2) — a render loads
+// through the load path of podium sync and refuses a version 2 record, which
+// fails the target.
 // Matrix: §6.10 (materialize.request_mismatch)
-func TestRender_AppliesLayerVerification(t *testing.T) {
+func TestRender_RefusesVersion2(t *testing.T) {
 	t.Parallel()
 	stub := &copiesStub{serving: map[string]string{"team/x": ""},
 		copies: map[string]map[string]stubArtifact{"": {"team/x": agentCopy("none")}}, legacy: true}
 	_, err := Render(t.Context(), RenderOptions{OutputID: "acme", Registry: stub.start(t), Workdir: t.TempDir(),
-		Harnesses: []string{"claude-code"}, Delivery: neverDelivery,
-		LayerVerification: func() (bool, error) { return true, nil }})
+		Harnesses: []string{"claude-code"}, Delivery: neverDelivery})
 	if err == nil || !strings.Contains(err.Error(), "delivery_record") {
 		t.Fatalf("Render err = %v, want the delivery_record refusal", err)
 	}
 }
 
-// writeLayerConfig writes a sync.yaml whose defaults block holds value under
-// require_layer_verification, as raw YAML.
-func writeLayerConfig(t *testing.T, dir, value string) {
-	t.Helper()
-	if err := os.MkdirAll(filepath.Join(dir, ".podium"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	body := "defaults:\n  require_layer_verification: " + value + "\n"
-	if err := os.WriteFile(filepath.Join(dir, ".podium", "sync.yaml"), []byte(body), 0o644); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// Spec: §4.7.10 (Layer verification setting), §7.5.2 — the setting resolves
-// from the variable, then defaults.require_layer_verification across the
-// file scopes, then false. The values are true and false; an empty value
-// counts as unset; any other value fails resolution and names its source.
-func TestResolveLayerVerification(t *testing.T) {
+// Spec: §4.7.11 (Known keys), §7.5.2 — defaults.require_layer_verification,
+// which an earlier release read, is an unknown key whose refusal tells the
+// user to delete it.
+func TestCheckKnownKeys_RemovedLayerVerificationKey(t *testing.T) {
 	t.Parallel()
-	for _, c := range []struct {
-		name, env, file string
-		want            bool
-		bad             string
-	}{
-		{name: "default", want: false},
-		{name: "env true", env: "true", want: true},
-		{name: "env false beats file", env: "false", file: "true", want: false},
-		{name: "file bool", file: "true", want: true},
-		{name: "file title case bool", file: "True", want: true},
-		{name: "file quoted string", file: `"true"`, want: true},
-		{name: "file null is unset", file: "null", want: false},
-		{name: "file empty string is unset", file: `""`, want: false},
-		{name: "env empty is unset", env: "", file: "true", want: true},
-		{name: "env invalid", env: "TRUE", bad: "PODIUM_REQUIRE_LAYER_VERIFICATION"},
-		{name: "file yes", file: "yes", bad: "defaults.require_layer_verification"},
-		{name: "file number", file: "1", bad: "defaults.require_layer_verification"},
-		{name: "file sequence", file: "[true]", bad: "sequence"},
-		{name: "file mapping", file: "{a: 1}", bad: "mapping"},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			t.Parallel()
-			ws := t.TempDir()
-			if c.file != "" {
-				writeLayerConfig(t, ws, c.file)
-			}
-			got, err := ResolveLayerVerification(c.env, ws, "")
-			if c.bad != "" {
-				if !errors.Is(err, ErrInvalidLayerVerification) || !strings.Contains(err.Error(), c.bad) {
-					t.Fatalf("err = %v, want an invalid-setting error naming %q", err, c.bad)
-				}
-				return
-			}
-			if err != nil || got != c.want {
-				t.Fatalf("= %v, %v; want %v", got, err, c.want)
-			}
-		})
+	err := CheckKnownKeys([]byte("defaults:\n  require_layer_verification: true\n"))
+	if err == nil || !strings.Contains(err.Error(), `"defaults.require_layer_verification"`) || !strings.Contains(err.Error(), "delete the key") {
+		t.Fatalf("CheckKnownKeys = %v, want the removed-key refusal", err)
 	}
-}
-
-// Spec: §7.5.2 — the workspace's sync.local.yaml beats its sync.yaml, which
-// beats the home file, and a file that does not decode contributes nothing.
-func TestLayerVerificationSetting_Scopes(t *testing.T) {
-	t.Parallel()
-	ws, home := t.TempDir(), t.TempDir()
-	writeLayerConfig(t, home, "true")
-	if got, _ := ResolveLayerVerification("", ws, home); !got {
-		t.Error("home true did not apply")
-	}
-	writeLayerConfig(t, ws, "false")
-	if got, _ := ResolveLayerVerification("", ws, home); got {
-		t.Error("workspace false did not beat home true")
-	}
-	local := filepath.Join(ws, ".podium", "sync.local.yaml")
-	if err := os.WriteFile(local, []byte("defaults:\n  require_layer_verification: true\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	_, _, path, err := LayerVerificationSetting(ws, home)
-	if err != nil || path != local {
-		t.Errorf("deciding file = %q, %v; want %q", path, err, local)
-	}
-	if err := os.WriteFile(local, []byte("defaults: [\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if got, _ := ResolveLayerVerification("", ws, home); got {
-		t.Error("a local file that does not decode did not fall through to the workspace false")
-	}
-	if err := CheckKnownKeys([]byte("defaults:\n  require_layer_verification: true\n")); err != nil {
-		t.Errorf("CheckKnownKeys refused the key: %v", err)
-	}
-}
-
-// Spec: §4.7.10 (Layer verification setting) — the resolver reads once per
-// invocation, wraps a failure for the CLI's exit status 2, and reads a nil
-// function as the default.
-func TestNewLayerVerificationFunc(t *testing.T) {
-	t.Parallel()
-	calls := 0
-	f := NewLayerVerificationFunc("", "", func(k string) string {
-		calls++
-		if k != RequireLayerVerificationEnv {
-			t.Errorf("read %q", k)
-		}
-		return "true"
-	})
-	for range 2 {
-		if got, err := f(); !got || err != nil {
-			t.Fatalf("f() = %v, %v", got, err)
-		}
-	}
-	if calls != 1 {
-		t.Errorf("getenv calls = %d, want 1", calls)
-	}
-	if got, err := layerVerification(nil); got || err != nil {
-		t.Errorf("nil = %v, %v; want false", got, err)
-	}
-	if _, set, err := ParseLayerVerification("", "x"); set || err != nil {
-		t.Errorf("empty = %v, %v; want unset", set, err)
+	if err := CheckKnownKeys([]byte("require_layer_verification: true\n")); err == nil || strings.Contains(err.Error(), "delete the key") {
+		t.Errorf("a top-level key of that name = %v, want the generic refusal", err)
 	}
 }
 
@@ -722,10 +539,9 @@ func TestRender_PluginIncludesResolveIndependently(t *testing.T) {
 	}
 }
 
-// Spec: §7.8, §7.5 (Record version floor) — a render is one
-// materialization, so a version 2 record of its serving view is refused when
-// a plugin's own view received version 3, although each view alone is
-// uniform.
+// Spec: §7.8, §4.7.10 (Verification procedure step 2) — a version 2 record
+// of a render's serving view fails the render although a plugin's own view
+// received version 3.
 // Matrix: §6.10 (materialize.request_mismatch)
 func TestRender_RecordVersionsAcrossPluginViews(t *testing.T) {
 	t.Parallel()
@@ -734,8 +550,8 @@ func TestRender_RecordVersionsAcrossPluginViews(t *testing.T) {
 	_, err := Render(t.Context(), RenderOptions{OutputID: "acme", Registry: stub.start(t), Workdir: t.TempDir(),
 		Harnesses: []string{"claude-code"}, Delivery: neverDelivery,
 		Plugins: []PluginFilter{{Name: "pinned", Include: []string{"finance/ap/pay-invoice@layer:team-finance"}}}})
-	if err == nil || !strings.Contains(err.Error(), "served version 3 to other requests of this materialization") {
-		t.Fatalf("err = %v, want the in-materialization refusal across the plugin views", err)
+	if err == nil || !strings.Contains(err.Error(), "removed the request header") {
+		t.Fatalf("err = %v, want the version 2 refusal", err)
 	}
 }
 

@@ -465,9 +465,8 @@ func syncCmd(args []string) int {
 		Delivery:       newSyncDeliveryCheck(ws),
 		// The setting has no effect on a server source, which reports no
 		// drop (§13.11.3).
-		OnUnparseable:     onUnparseablePolicy,
-		Attestation:       newSyncAttestation(ws),
-		LayerVerification: newSyncLayerVerification(ws),
+		OnUnparseable: onUnparseablePolicy,
+		Attestation:   newSyncAttestation(ws),
 	}
 	if *watch {
 		return runWatchLoop(syncOpts, overlayPath, budget, *asJSON)
@@ -661,8 +660,6 @@ func runMultiTargetSync(configPath, registryOverride, onUnparseableFlag string, 
 	// Spec: §7.5.2 — the delivery-check policy is discovered from the config
 	// file's workspace, the same workspace PlanMultiTarget receives.
 	delivery := newSyncDeliveryCheck(workspace)
-	// Spec: §4.7.10 — and the layer verification setting.
-	layers := newSyncLayerVerification(workspace)
 	// Spec: §7.5 (Author attestation) — so is the consumer trust policy,
 	// which --check loads as a sync start does.
 	attestation := newSyncAttestation(workspace)
@@ -678,9 +675,9 @@ func runMultiTargetSync(configPath, registryOverride, onUnparseableFlag string, 
 		var rerr error
 		switch p.Kind {
 		case sync.KindMarketplace:
-			rerr = runMarketplaceTarget(ctx, p, targetChecks{delivery, attestation, layers}, dryRun, check, asJSON)
+			rerr = runMarketplaceTarget(ctx, p, targetChecks{delivery, attestation}, dryRun, check, asJSON)
 		default:
-			rerr = runWorkspaceTarget(ctx, p, targetChecks{delivery, attestation, layers}, budgets[i], cacheMode, onUnparseable, dryRun, check, asJSON)
+			rerr = runWorkspaceTarget(ctx, p, targetChecks{delivery, attestation}, budgets[i], cacheMode, onUnparseable, dryRun, check, asJSON)
 		}
 		// Spec: §7.5 — a resolution refusal is the same for every later
 		// target, so the run stops at the refused target and exits 2.
@@ -733,18 +730,17 @@ func runWorkspaceTarget(ctx context.Context, p sync.MultiTargetPlan, checks targ
 		}
 	}
 	res, err := sync.Run(sync.Options{
-		LockStaleAfter:    syncLockStaleAfter,
-		RegistryPath:      p.Registry,
-		Target:            abs,
-		AdapterID:         p.Harness,
-		DryRun:            dryRun || check,
-		Profile:           p.Profile,
-		Scope:             p.Scope,
-		CacheMode:         cacheMode,
-		Delivery:          checks.delivery,
-		OnUnparseable:     onUnparseable,
-		Attestation:       checks.attestation,
-		LayerVerification: checks.layers,
+		LockStaleAfter: syncLockStaleAfter,
+		RegistryPath:   p.Registry,
+		Target:         abs,
+		AdapterID:      p.Harness,
+		DryRun:         dryRun || check,
+		Profile:        p.Profile,
+		Scope:          p.Scope,
+		CacheMode:      cacheMode,
+		Delivery:       checks.delivery,
+		OnUnparseable:  onUnparseable,
+		Attestation:    checks.attestation,
 	})
 	if err != nil {
 		return err
@@ -853,16 +849,15 @@ func runMarketplaceTarget(ctx context.Context, p sync.MultiTargetPlan, checks ta
 		token = readPublishToken(out.Registry)
 	}
 	res, err := sync.RunMarketplace(ctx, sync.RunOptions{
-		Output:            out,
-		Token:             token,
-		Workdir:           workdir,
-		DryRun:            dryRun,
-		Check:             check,
-		Stdout:            marketplaceStdout(asJSON),
-		Stderr:            os.Stderr,
-		Delivery:          checks.delivery,
-		Attestation:       checks.attestation,
-		LayerVerification: checks.layers,
+		Output:      out,
+		Token:       token,
+		Workdir:     workdir,
+		DryRun:      dryRun,
+		Check:       check,
+		Stdout:      marketplaceStdout(asJSON),
+		Stderr:      os.Stderr,
+		Delivery:    checks.delivery,
+		Attestation: checks.attestation,
 	})
 	if err != nil {
 		return err
@@ -1035,13 +1030,12 @@ func syncOverrideCmd(args []string) int {
 		Target:         abs,
 		Add:            []string(add), Remove: []string(remove),
 		Reset: *reset, DryRun: *dryRun,
-		RegistryPath:      registryPath,
-		AdapterID:         harnessID,
-		Delivery:          newSyncDeliveryCheck(workingDir()),
-		OnUnparseable:     onUnparseable,
-		Attestation:       newSyncAttestation(workingDir()),
-		LayerVerification: newSyncLayerVerification(workingDir()),
-		Token:             overrideToken(registryPath, *dryRun),
+		RegistryPath:  registryPath,
+		AdapterID:     harnessID,
+		Delivery:      newSyncDeliveryCheck(workingDir()),
+		OnUnparseable: onUnparseable,
+		Attestation:   newSyncAttestation(workingDir()),
+		Token:         overrideToken(registryPath, *dryRun),
 	})
 	if err != nil {
 		// Spec: §7.5 — the resolution refusal arrives wrapped as

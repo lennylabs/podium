@@ -100,30 +100,8 @@ func TestCache_Version4RecordKeepsItsVersion(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "record_version"), []byte("5"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.loadCopyFromCache(rec.ContentHash, ref, rec.ID, rec.DeliveryHash, nil); err == nil || !strings.Contains(err.Error(), "is not 2, 3, or 4") {
+	if _, err := s.loadCopyFromCache(rec.ContentHash, ref, rec.ID, rec.DeliveryHash, nil); err == nil || !strings.Contains(err.Error(), "is not 3 or 4") {
 		t.Errorf("a directory naming record version 5 = %v, want a miss", err)
-	}
-}
-
-// Spec: §6.5 (Content cache) — a version 2 record carries no content digest,
-// and its directory holds an empty content_digest file that the reader
-// accepts.
-func TestCache_Version2RecordHasNoContentDigest(t *testing.T) {
-	t.Parallel()
-	s := newTestServer(t, &config{harness: "none"})
-	s.cfg.cacheDir = s.cache.dir
-	rec := cachedRecord("team/y", "---\ntype: agent\nversion: 1.0.0\n---\n", "body\n", nil)
-	rec.ContentDigest = "sha384:ignored"
-	rec = sealDelivery(rec)
-	if err := s.cacheVerifiedRecord(rec); err != nil {
-		t.Fatalf("cacheVerifiedRecord: %v", err)
-	}
-	got, err := s.loadCopyFromCache(rec.ContentHash, copyRefOf(rec), rec.ID, rec.DeliveryHash, nil)
-	if err != nil {
-		t.Fatalf("loadCopyFromCache: %v", err)
-	}
-	if got.ContentDigest != "" {
-		t.Errorf("a version 2 record was cached with content digest %q", got.ContentDigest)
 	}
 }
 
@@ -146,11 +124,6 @@ func TestDeliveryRecordOf_LinkContentDigestWinsOverTheFetchedBody(t *testing.T) 
 	want := map[string]string{"big.bin": "", "a.md": version.ResourceContentDigest([]byte("a\n"))}
 	if rec.ResourceDigests["big.bin"] != want["big.bin"] || rec.ResourceDigests["a.md"] != want["a.md"] || rec.ContentDigest != "sha384:cd" {
 		t.Fatalf("record digests = %q %v, want sha384:cd %v", rec.ContentDigest, rec.ResourceDigests, want)
-	}
-	v2 := resp
-	v2.RecordVersion = version.DeliveryRecordV2
-	if r := deliveryRecordOf(v2); r.ContentDigest != "" || r.ResourceDigests != nil {
-		t.Fatalf("a version 2 record framed digests: %+v", r)
 	}
 }
 

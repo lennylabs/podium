@@ -198,22 +198,10 @@ func TestParseLoadResponse_Version3Digests(t *testing.T) {
 	}
 }
 
-// Spec: §4.7.10 step 2 — a version 2 body ignores content_digest at the top
-// level and in its link objects whatever their type, and a version 3 body
-// refuses one that is not a string.
-func TestParseLoadResponse_ContentDigestByRecordVersion(t *testing.T) {
+// Spec: §4.7.10 step 2 — a body refuses a content_digest at the top level or
+// in a link object that is not a string.
+func TestParseLoadResponse_ContentDigestMustBeAString(t *testing.T) {
 	t.Parallel()
-	b := loadBody()
-	b["content_digest"] = 5
-	b["large_resources"].(map[string]any)["big.bin"].(map[string]any)["content_digest"] = true
-	b["manifest_body_url"] = map[string]any{"presigned_url": "https://x/doc", "content_digest": 1}
-	s, err := ParseLoadResponse(mustJSON(t, b))
-	if err != nil {
-		t.Fatalf("version 2 body with mistyped content_digest members: %v", err)
-	}
-	if s.Record.ContentDigest != "" || s.Record.ResourceDigests != nil || s.Links["big.bin"].ContentDigest != "" {
-		t.Fatalf("a version 2 record framed a digest: %+v", s.Record)
-	}
 	refused := map[string]func(map[string]any){
 		"top level": func(b map[string]any) { b["content_digest"] = 5 },
 		"link": func(b map[string]any) {
@@ -225,11 +213,9 @@ func TestParseLoadResponse_ContentDigestByRecordVersion(t *testing.T) {
 	}
 	for name, edit := range refused {
 		b := loadBody()
-		b["delivery_record"] = 3
-		b["layer"] = "team-finance"
 		edit(b)
 		if _, err := ParseLoadResponse(mustJSON(t, b)); !errors.Is(err, ErrMalformedRecord) {
-			t.Errorf("%s: version 3 mistyped content_digest = %v, want ErrMalformedRecord", name, err)
+			t.Errorf("%s: mistyped content_digest = %v, want ErrMalformedRecord", name, err)
 		}
 	}
 }
@@ -240,11 +226,12 @@ func loadBody() map[string]any {
 		"id": "team/a", "version": "1.0.0", "type": "skill", "content_hash": "sha256:00",
 		"sensitivity": "internal", "artifact_revision": "2025-01-01T00:00:00.000000Z",
 		"frontmatter": "---\nname: a\n---\n", "manifest_body": "body\n", "skill_raw": "---\nname: a\n---\nbody\n",
-		"delivery_hash": "sha256:dh", "delivery_signature": "sig", "layer": 7, "extends_pin": false,
+		"delivery_record": 3, "layer": "team", "content_digest": "sha384:cd",
+		"delivery_hash": "sha384:dh", "delivery_signature": "sig", "overrides": 7, "extends_pin": false,
 		"resources":        map[string]any{"a.txt": "aGk=", "gone": nil},
 		"resources_base64": true,
 		"large_resources": map[string]any{
-			"big.bin": map[string]any{"presigned_url": "https://x/big", "content_hash": "sha256:bb", "size": "n/a"},
+			"big.bin": map[string]any{"presigned_url": "https://x/big", "content_hash": "sha256:bb", "content_digest": "sha384:bb", "size": "n/a"},
 			"none":    nil,
 		},
 	}
@@ -261,21 +248,23 @@ func TestParseLoadResponse(t *testing.T) {
 		t.Fatalf("ParseLoadResponse: %v", err)
 	}
 	want := DeliveryRecord{
-		RecordVersion: DeliveryRecordV2, ID: "team/a", Version: "1.0.0", Type: "skill", ContentHash: "sha256:00", Sensitivity: "internal",
+		RecordVersion: DeliveryRecordV3, ID: "team/a", Layer: "team", Version: "1.0.0", Type: "skill",
+		ContentHash: "sha256:00", ContentDigest: "sha384:cd", Sensitivity: "internal",
 		ArtifactRevision: "2025-01-01T00:00:00.000000Z", Frontmatter: "---\nname: a\n---\n",
 		ManifestBody: "body\n", SkillRaw: "---\nname: a\n---\nbody\n",
-		Resources: map[string]string{"a.txt": ResourceDigest([]byte("hi")), "big.bin": "sha256:bb"},
+		Resources:       map[string]string{"a.txt": ResourceDigest([]byte("hi")), "big.bin": "sha256:bb"},
+		ResourceDigests: map[string]string{"a.txt": ResourceContentDigest([]byte("hi")), "big.bin": "sha384:bb"},
 	}
 	if !reflect.DeepEqual(s.Record, want) {
 		t.Fatalf("Record = %+v\nwant %+v", s.Record, want)
 	}
-	if s.Hash != "sha256:dh" || s.Signature != "sig" || s.ManifestLink != nil {
+	if s.Hash != "sha384:dh" || s.Signature != "sig" || s.ManifestLink != nil {
 		t.Fatalf("Hash=%q Signature=%q ManifestLink=%v", s.Hash, s.Signature, s.ManifestLink)
 	}
 	if string(s.Inline["a.txt"]) != "hi" || s.Links["big.bin"].URL != "https://x/big" {
 		t.Fatalf("Inline=%v Links=%v", s.Inline, s.Links)
 	}
-	if string(s.Links["big.bin"].Members["size"]) != `"n/a"` || string(s.Members["layer"]) != "7" {
+	if string(s.Links["big.bin"].Members["size"]) != `"n/a"` || string(s.Members["overrides"]) != "7" {
 		t.Fatalf("members not kept: %v %v", s.Links["big.bin"].Members, s.Members)
 	}
 }
@@ -283,7 +272,7 @@ func TestParseLoadResponse(t *testing.T) {
 // Spec: §4.7.10 — a null member is absent and a case variant is ignored.
 func TestParseLoadResponse_NullAndCaseVariants(t *testing.T) {
 	t.Parallel()
-	s, err := ParseLoadResponse([]byte(`{"id":"x","ID":5,"sensitivity":null,"FRONTMATTER":1,"resources":{"r":"plain"}}`))
+	s, err := ParseLoadResponse([]byte(`{"delivery_record":3,"id":"x","ID":5,"sensitivity":null,"FRONTMATTER":1,"resources":{"r":"plain"}}`))
 	if err != nil {
 		t.Fatalf("ParseLoadResponse: %v", err)
 	}
@@ -339,7 +328,7 @@ func TestParseLoadResponse_Refusals(t *testing.T) {
 // frames the UTF-8 encoding of the code point it denotes.
 func TestParseLoadResponse_SurrogatePairEscape(t *testing.T) {
 	t.Parallel()
-	s, err := ParseLoadResponse([]byte(`{"id":"team/a","frontmatter":"\ud83d\ude00"}`))
+	s, err := ParseLoadResponse([]byte(`{"delivery_record":3,"id":"team/a","frontmatter":"\ud83d\ude00"}`))
 	if err != nil {
 		t.Fatalf("ParseLoadResponse: %v", err)
 	}
@@ -381,9 +370,9 @@ func TestParseBatchResponse(t *testing.T) {
 	t.Parallel()
 	body := mustJSON(t, []any{
 		map[string]any{
-			"id": "team/a", "status": "ok", "type": "rule", "version": "1.0.0", "content_hash": "sha256:00",
+			"id": "team/a", "status": "ok", "delivery_record": 3, "type": "rule", "version": "1.0.0", "content_hash": "sha256:00",
 			"sensitivity": "internal", "artifact_revision": "2025-01-01T00:00:00.000000Z",
-			"delivery_hash": "sha256:dh",
+			"delivery_hash": "sha384:dh",
 			"resources": []any{
 				map[string]any{"path": "a", "inline": "aGk=", "inline_base64": true, "content_hash": ResourceDigest([]byte("hi"))},
 				map[string]any{"path": "empty", "inline_base64": false, "content_hash": ResourceDigest(nil)},
@@ -424,17 +413,17 @@ func TestParseBatchResponse_Refusals(t *testing.T) {
 	hash := ResourceDigest([]byte("x"))
 	entries := map[string]string{
 		"mistyped status":   `{"status":1}`,
-		"mistyped member":   `{"status":"ok","sensitivity":2}`,
-		"mistyped refs":     `{"status":"ok","resources":{}}`,
-		"non-object ref":    `{"status":"ok","resources":[null]}`,
-		"no path":           `{"status":"ok","resources":[{"inline":"x"}]}`,
-		"mistyped path":     `{"status":"ok","resources":[{"path":1}]}`,
-		"repeated path":     `{"status":"ok","resources":[{"path":"p","inline":"x"},{"path":"p","inline":"x"}]}`,
-		"repeated link":     `{"status":"ok","resources":[{"path":"p","presigned_url":"u"},{"path":"p","presigned_url":"u"}]}`,
-		"mistyped inline":   `{"status":"ok","resources":[{"path":"p","presigned_url":"u","inline":1}]}`,
-		"mistyped b64 flag": `{"status":"ok","resources":[{"path":"p","inline_base64":"yes"}]}`,
-		"non-canonical":     `{"status":"ok","resources":[{"path":"p","inline":"eA","inline_base64":true}]}`,
-		"inline mismatch":   `{"status":"ok","resources":[{"path":"p","inline":"y","content_hash":"` + hash + `"}]}`,
+		"mistyped member":   `{"status":"ok","delivery_record":3,"sensitivity":2}`,
+		"mistyped refs":     `{"status":"ok","delivery_record":3,"resources":{}}`,
+		"non-object ref":    `{"status":"ok","delivery_record":3,"resources":[null]}`,
+		"no path":           `{"status":"ok","delivery_record":3,"resources":[{"inline":"x"}]}`,
+		"mistyped path":     `{"status":"ok","delivery_record":3,"resources":[{"path":1}]}`,
+		"repeated path":     `{"status":"ok","delivery_record":3,"resources":[{"path":"p","inline":"x"},{"path":"p","inline":"x"}]}`,
+		"repeated link":     `{"status":"ok","delivery_record":3,"resources":[{"path":"p","presigned_url":"u"},{"path":"p","presigned_url":"u"}]}`,
+		"mistyped inline":   `{"status":"ok","delivery_record":3,"resources":[{"path":"p","presigned_url":"u","inline":1}]}`,
+		"mistyped b64 flag": `{"status":"ok","delivery_record":3,"resources":[{"path":"p","inline_base64":"yes"}]}`,
+		"non-canonical":     `{"status":"ok","delivery_record":3,"resources":[{"path":"p","inline":"eA","inline_base64":true}]}`,
+		"inline mismatch":   `{"status":"ok","delivery_record":3,"resources":[{"path":"p","inline":"y","content_hash":"` + hash + `"}]}`,
 	}
 	for name, entry := range entries {
 		got, err := ParseBatchResponse([]byte("[" + entry + "]"))
@@ -446,7 +435,7 @@ func TestParseBatchResponse_Refusals(t *testing.T) {
 			t.Errorf("%s: Err = %v, want ErrMalformedRecord", name, got[0].Err)
 		}
 	}
-	got, err := ParseBatchResponse([]byte(`[{"status":"ok","resources":[{"path":"p","inline":"y","content_hash":"` + hash + `"}]}]`))
+	got, err := ParseBatchResponse([]byte(`[{"status":"ok","delivery_record":3,"resources":[{"path":"p","inline":"y","content_hash":"` + hash + `"}]}]`))
 	if err != nil || !errors.Is(got[0].Err, ErrLinkedHashMismatch) {
 		t.Fatalf("inline mismatch = %v, %v, want ErrLinkedHashMismatch", got, err)
 	}
@@ -455,7 +444,7 @@ func TestParseBatchResponse_Refusals(t *testing.T) {
 // Spec: §4.7.10, §7.6.2 — a version 3 entry frames each reference's
 // content_digest, checks each inline body against both values, and refuses an
 // inline body whose SHA-256 value matches and whose SHA-384 value differs; a
-// version 2 entry ignores the member.
+// version 2 entry is refused with a Version2RecordError.
 func TestParseBatchResponse_Version3Digests(t *testing.T) {
 	t.Parallel()
 	hi := []byte("hi")
@@ -491,9 +480,9 @@ func TestParseBatchResponse_Version3Digests(t *testing.T) {
 	if !errors.Is(entries[1].Err, ErrLinkedHashMismatch) {
 		t.Fatalf("SHA-384 mismatch beside a matching SHA-256 = %v, want ErrLinkedHashMismatch", entries[1].Err)
 	}
-	v2 := entries[2]
-	if v2.Err != nil || v2.Served.Record.ContentDigest != "" || v2.Served.Record.ResourceDigests != nil {
-		t.Fatalf("version 2 entry framed a digest: %+v, %v", v2.Served.Record, v2.Err)
+	var v2 *Version2RecordError
+	if !errors.As(entries[2].Err, &v2) {
+		t.Fatalf("version 2 entry = %v, want a Version2RecordError", entries[2].Err)
 	}
 	mistyped := `[{"status":"ok","delivery_record":3,"resources":[{"path":"p","inline":"x","content_digest":1}]}]`
 	got, err := ParseBatchResponse([]byte(mistyped))

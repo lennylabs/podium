@@ -17,7 +17,6 @@ import (
 	"github.com/lennylabs/podium/pkg/manifest"
 	"github.com/lennylabs/podium/pkg/registry/core"
 	"github.com/lennylabs/podium/pkg/store"
-	"github.com/lennylabs/podium/pkg/version"
 )
 
 // BatchLoadCap is the §7.6.2 hard cap on batch size. Larger
@@ -40,21 +39,17 @@ type BatchLoadRequest struct {
 	// it maps to the empty string, load the copy of the caller's serving
 	// layer.
 	LayerPins map[string]string `json:"layer_pins,omitempty"`
-	// DeliveryRecord selects the delivery record version of every entry: the
-	// number 3 selects version 3, and every other value, an absent member
-	// included, selects version 2 without refusing the request. It is kept
-	// raw so that a value of another JSON type selects version 2 rather than
-	// failing the decode.
+	// DeliveryRecord is the highest delivery record version the client
+	// implements. The registry does not read it: every entry carries the
+	// version the registry's signing key selects (§7.2 Delivery record
+	// version). It is kept raw so that a value of any JSON type decodes.
 	DeliveryRecord json.RawMessage `json:"delivery_record,omitempty"`
 }
 
 // decodeBatchLoadRequest decodes the first JSON value of body as a batch
-// request. encoding/json matches struct members without regard to case, so
-// delivery_record is then read again by its exact name: a member spelled
-// another way, such as DELIVERY_RECORD, names no version, and the request
-// receives version 2.
+// request.
 //
-// Spec: §7.6.2 (Wire format), §7.2 (Delivery record version)
+// Spec: §7.6.2 (Wire format)
 func decodeBatchLoadRequest(body io.Reader) (BatchLoadRequest, error) {
 	var raw json.RawMessage
 	if err := json.NewDecoder(body).Decode(&raw); err != nil {
@@ -64,27 +59,7 @@ func decodeBatchLoadRequest(body io.Reader) (BatchLoadRequest, error) {
 	if err := json.Unmarshal(raw, &req); err != nil {
 		return BatchLoadRequest{}, err
 	}
-	// A value that decoded into the struct is an object or null, both of
-	// which decode into the map, so the error is discarded.
-	var members map[string]json.RawMessage
-	_ = json.Unmarshal(raw, &members)
-	req.DeliveryRecord = members["delivery_record"]
 	return req, nil
-}
-
-// bodyRecordVersion returns the delivery record version a batch request
-// selects with its delivery_record member, which names the highest version
-// the client implements: version 3 for a number whose value is an integer
-// from 3 to version.DeliveryRecordMax, and version 2 for every other value,
-// an absent member included.
-//
-// Spec: §7.2 (Delivery record version), §7.6.2
-func bodyRecordVersion(raw json.RawMessage) int {
-	var n float64
-	if json.Unmarshal(raw, &n) != nil {
-		return version.DeliveryRecordV2
-	}
-	return version.RequestedRecordVersionNumber(n)
 }
 
 // batchItem is what one entry of a batch request asks for beyond its ID.
@@ -229,7 +204,9 @@ func (s *Server) handleBatchLoad(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := s.identity(r)
-	recordVersion := s.servedRecordVersion(bodyRecordVersion(req.DeliveryRecord))
+	// Spec: §7.2 (Delivery record version) — every entry carries the version
+	// the signing key selects, whatever the request's delivery_record holds.
+	recordVersion := s.servedRecordVersion()
 	admitted := admitPrefix(len(req.IDs), func() bool { return s.allowMaterialize(r.Context()) })
 	out := make([]BatchLoadEnvelope, 0, len(req.IDs))
 	for i, artifactID := range req.IDs {
@@ -349,13 +326,11 @@ func (s *Server) loadOneForBatch(ctx context.Context, id layer.Identity, artifac
 		Attestations:       res.Attestations,
 		AttestationOutcome: res.AttestationOutcome,
 	}
-	if version.FramesLayer(item.recordVersion) {
-		env.DeliveryRecord = item.recordVersion
-	}
-	// Spec: §7.6.2 (Delivery record) — only a version 3 entry serves the
-	// digests its record frames.
-	contentDigest, resourceDigests := servedDigests(res, item.recordVersion)
-	env.ContentDigest = contentDigest
+	// Spec: §7.6.2 (Delivery record) — every entry names its record version
+	// and serves the digests its record frames.
+	env.DeliveryRecord = item.recordVersion
+	env.ContentDigest = res.ContentDigest
+	resourceDigests := res.ResourceDigests
 	// Spec: §4.7.10 — the batch entry carries the attestation the single-load
 	// response carries for the same admitted result.
 	deliveryHash, deliverySig, err := s.attestDelivery(ctx, res, item.recordVersion)

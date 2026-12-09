@@ -52,6 +52,13 @@ func verifyArtifact(stdout, stderr io.Writer, att *sync.Attestation, registry st
 		_, _ = fmt.Fprintf(stderr, "verify failed: %v\n", err)
 		return 1
 	}
+	// Spec: §4.7.10 step 2 — a version 2 record is refused with
+	// materialize.request_mismatch before any other member is read.
+	if f, ok := attest.FailureOf(err); ok {
+		_, _ = fmt.Fprintf(stdout, "request binding: refused: %v\n", f)
+		_, _ = fmt.Fprintf(stderr, "verify failed: %v\n", f)
+		return 1
+	}
 	if err != nil {
 		_, _ = fmt.Fprintf(stdout, "request binding: refused: the response does not decode: %v\n", err)
 		_, _ = fmt.Fprintf(stderr, "verify failed: %v\n", err)

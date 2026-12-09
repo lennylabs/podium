@@ -469,38 +469,26 @@ func WriteFramed(w io.Writer, v []byte) {
 }
 
 // The §4.7.10 delivery record versions. A record of version 3 frames the
-// serving layer and the SHA-384 digests and is hashed with SHA-384, and a
-// record of version 2 frames neither and is hashed with SHA-256. Version 4
+// serving layer and the SHA-384 digests and is hashed with SHA-384. Version 4
 // holds the fields of version 3 and differs only in its tag and in the
 // envelope of its delivery signature, an ML-DSA-87 signature where version 3
 // carries an Ed25519 one. A client names the highest version it implements,
 // and the registry's signing key decides between 3 and 4 (§7.2 Delivery
-// record version).
+// record version). DeliveryRecordV2 names the version that a registry before
+// 0.9.0 serves to some requests and that every consumer refuses; it appears
+// only in the details of that refusal.
 const (
 	DeliveryRecordV2 = 2
 	DeliveryRecordV3 = 3
 	DeliveryRecordV4 = 4
 )
 
-// deliveryRecordTagV2, deliveryRecordTagV3, and deliveryRecordTagV4 are the
-// framed leading values of the §4.7.10 delivery streams of each record
-// version.
+// deliveryRecordTagV3 and deliveryRecordTagV4 are the framed leading values
+// of the §4.7.10 delivery streams of each record version.
 const (
-	deliveryRecordTagV2 = "podium/delivery-record/2"
 	deliveryRecordTagV3 = "podium/delivery-record/3"
 	deliveryRecordTagV4 = "podium/delivery-record/4"
 )
-
-// FramesLayer reports whether a record of recordVersion frames the serving
-// layer, the content digest, and the resource content digests: version 3 and
-// version 4 do, and version 2 does not. Every rule that §4.7.10 states for a
-// version 3 record applies to version 4, so code that branches on the record
-// version tests this rather than equality with version 3.
-//
-// Spec: §4.7.10
-func FramesLayer(recordVersion int) bool {
-	return recordVersion == DeliveryRecordV3 || recordVersion == DeliveryRecordV4
-}
 
 // DeliveryRecord is the §4.7.10 delivery record: the values one load response
 // serves, as the registry composes them and as the consumer receives them.
@@ -508,15 +496,13 @@ func FramesLayer(recordVersion int) bool {
 // Frontmatter is the §4.3.4 synthesized document rather than the stored
 // zero-length ARTIFACT.md.
 type DeliveryRecord struct {
-	// RecordVersion is the record version the response carries:
-	// DeliveryRecordV3 and DeliveryRecordV4 frame Layer, ContentDigest, and
-	// ResourceDigests, and every other value, the zero value included, is a
-	// version 2 record, which frames none of them.
+	// RecordVersion is the record version the response carries.
+	// DeliveryRecordV4 hashes under the version 4 tag, and every other value,
+	// the zero value included, hashes as a version 3 record.
 	RecordVersion int
 	// ID is the canonical artifact ID the response carries.
 	ID string
-	// Layer is the ID of the serving layer, framed by a version 3 record only.
-	// A row that an earlier release stored with no layer frames a zero-length
+	// Layer is the ID of the serving layer. A row that an earlier release stored with no layer frames a zero-length
 	// value.
 	Layer string
 	// Version is the resolved semver the response carries.
@@ -551,77 +537,38 @@ type DeliveryRecord struct {
 	ResourceDigests map[string]string
 }
 
-// DeliveryHash returns the §4.7.10 delivery hash of rec. A version 2 record
-// is "sha256:<hex>", the SHA-256 digest over the framed tag
-// "podium/delivery-record/2", the framed ID, version, type, content hash,
-// sensitivity, and ingest time, the framed ARTIFACT.md document, manifest
-// body, and SKILL.md, and then each bundled resource's framed path and framed
-// content hash in ascending byte-wise path order. A version 3 record is
-// "sha384:<hex>", the SHA-384 digest over the framed tag
-// "podium/delivery-record/3", the framed ID, layer, version, type, content
-// hash, content digest, sensitivity, and ingest time, the same three
-// documents, and then each bundled resource's framed path, framed content
-// hash, and framed resource content digest in the same order. An absent
-// SKILL.md frames a zero-length value.
+// DeliveryHash returns the §4.7.10 delivery hash of rec: "sha384:<hex>", the
+// SHA-384 digest over the framed tag "podium/delivery-record/3", or
+// "podium/delivery-record/4" for a version 4 record, the framed ID, layer,
+// version, type, content hash, content digest, sensitivity, and ingest time,
+// the framed ARTIFACT.md document, manifest body, and SKILL.md, and then each
+// bundled resource's framed path, framed content hash, and framed resource
+// content digest in ascending byte-wise path order. An absent SKILL.md frames
+// a zero-length value. A path that only one of the two resource maps names
+// frames a zero-length value for the other, so a consumer that dropped a
+// digest cannot reproduce the registry's hash.
 //
 // The delivery digest and the §4.7.6 content hash use the same framing and the
 // same hex encoding, and both are signed under the same registry-managed key,
 // so a stream that framed to the bytes of a stored package would give one
-// signature two meanings. Two arguments keep them apart.
+// signature two meanings. The delivery hash is a SHA-384 digest, and the
+// §4.7.9 envelope signs the decoded digest, so its signed message is 48 bytes
+// against the 32 bytes of an Ed25519 content-hash signature, and the leading
+// tag separates the stream from a §4.7.6 stream on its own, which matters
+// where a SHA-384 value is signed for stored content as well.
 //
-// A version 3 delivery hash is a SHA-384 digest, and the §4.7.9 envelope signs
-// the decoded digest, so its signed message is 48 bytes against the 32 bytes
-// of a content-hash signature, and a signature over one never verifies for the
-// other.
-//
-// A version 2 stream is hashed with SHA-256, as the content hash is. Equal
-// framed streams frame the same number of values, and a §4.7.6 stream frames
-// an even count. The tagged version 2 stream frames an even count too, and it
-// reproduces only the content hash of a package whose ARTIFACT.md bytes equal
-// the tag. Ingest refuses that package, because the tag carries no frontmatter
-// and manifest.ParseArtifact returns manifest.ErrNoFrontmatter, so no stored
-// version has that content hash. The same tag argument also separates a
-// version 3 stream from a §4.7.6 stream on its own, which matters once a
-// SHA-384 value is signed for stored content as well. The two record versions
-// start with different tags and use different digests, so a record of one
-// version never reproduces the digest of a record of the other.
-//
-// Resources contribute their content hash, and in version 3 their resource
-// content digest, rather than their body. The consumer checks every resource
-// body it fetches or decodes against the values the verified record carries,
-// which binds the body to the attestation.
+// Resources contribute their content hash and their resource content digest
+// rather than their body. The consumer checks every resource body it fetches
+// or decodes against the values the verified record carries, which binds the
+// body to the attestation.
 //
 // The lifecycle fields are absent from the record: the digest must not depend
 // on when the record is read, so the single-load path, the batch path, and
-// every consumer agree on it. The serving layer is framed by version 3 only,
-// and the overrides member, which depends on the caller's view, by neither.
+// every consumer agree on it. The overrides member, which depends on the
+// caller's view, is absent as well.
 //
 // Spec: §4.7.10
 func DeliveryHash(rec DeliveryRecord) string {
-	if FramesLayer(rec.RecordVersion) {
-		return deliveryHashV3(rec)
-	}
-	h := sha256.New()
-	for _, v := range []string{
-		deliveryRecordTagV2, rec.ID,
-		rec.Version, rec.Type, rec.ContentHash, rec.Sensitivity,
-		rec.ArtifactRevision,
-		rec.Frontmatter, rec.ManifestBody, rec.SkillRaw,
-	} {
-		WriteFramed(h, []byte(v))
-	}
-	for _, p := range sortedPaths(rec.Resources, nil) {
-		WriteFramed(h, []byte(p))
-		WriteFramed(h, []byte(rec.Resources[p]))
-	}
-	return "sha256:" + hex.EncodeToString(h.Sum(nil))
-}
-
-// deliveryHashV3 is DeliveryHash for a version 3 or version 4 record, which
-// share one serialization under different tags. A path that only one of the
-// two resource maps names frames a zero-length value for the other, so a
-// consumer that dropped a digest cannot reproduce the registry's hash.
-func deliveryHashV3(rec DeliveryRecord) string {
 	tag := deliveryRecordTagV3
 	if rec.RecordVersion == DeliveryRecordV4 {
 		tag = deliveryRecordTagV4

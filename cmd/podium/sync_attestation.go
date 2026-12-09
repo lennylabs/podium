@@ -503,7 +503,6 @@ func sameFile(a, b string) bool {
 type targetChecks struct {
 	delivery    sync.DeliveryCheckFunc
 	attestation sync.AttestationFunc
-	layers      sync.LayerVerificationFunc
 }
 
 // reportAttestationNotes writes the §4.7.11 warnings of a run and the

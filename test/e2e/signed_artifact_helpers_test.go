@@ -127,6 +127,7 @@ func newSignedArtifactFixture(t *testing.T, spec signedArtifactSpec) *signedArti
 		f.mu.Lock()
 		f.loadHits++
 		resp := map[string]any{
+			"delivery_record":    version.DeliveryRecordV3,
 			"id":                 f.id,
 			"type":               f.typ,
 			"version":            f.version,

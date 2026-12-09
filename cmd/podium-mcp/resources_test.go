@@ -19,6 +19,10 @@ func resourcesFixture(t *testing.T, manifests map[string]map[string]any) *httpte
 	t.Helper()
 	for _, m := range manifests {
 		withEpochRevision(m)
+		// A registry of this release marks every record with its version.
+		if _, ok := m["delivery_record"]; !ok {
+			m["delivery_record"] = version.DeliveryRecordV3
+		}
 	}
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -143,7 +147,7 @@ func TestResources_ReadNotFound(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		// 200 with an empty id (not a 404) so the not_found synth path runs.
-		_, _ = w.Write([]byte(`{}`))
+		_, _ = w.Write([]byte(`{"delivery_record":3}`))
 	}))
 	t.Cleanup(ts.Close)
 	s := &mcpServer{cfg: &config{registry: ts.URL}, http: &http.Client{}}

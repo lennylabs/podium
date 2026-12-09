@@ -70,21 +70,12 @@ func TestChecker_SubjectDigestRule(t *testing.T) {
 	}
 	_, err = verify(v3, f.signBoth(t, "finance/pay@2.0.0", f.digest, "sha384:"+strings.Repeat("e", 96)))
 	wantFailure(t, err, attest.CodeAttestationMismatch, attest.ConstraintSubject)
-
-	v2 := f.served
-	v2.Record.RecordVersion = version.DeliveryRecordV2
-	_, err = verify(v2, f.signBoth(t, "finance/pay@2.0.0", f.digest, d2))
-	wantFailure(t, err, attest.CodeAttestationMismatch, attest.ConstraintSubject)
-	if res, err := verify(v2, f.signBoth(t, "finance/pay@2.0.0", f.digest, "")); err != nil || res.PackageDigest != f.digest {
-		t.Fatalf("version 2 record, /1 form alone: package digest %q, err %v", res.PackageDigest, err)
-	}
 }
 
 // Spec: §4.7.11 (Attestation check, step 5) — a version 3 record yields the
 // /2 form of each candidate from its SHA-384 document digests and resource
 // content digests, equal to the form the signer computes from the files; a
-// version 2 record and a record with a malformed resource content digest
-// yield none.
+// record with an absent or malformed resource content digest yields none.
 func TestPackageDigestPairs_SecondForm(t *testing.T) {
 	t.Parallel()
 	body := []byte("notes\n")
@@ -101,7 +92,6 @@ func TestPackageDigestPairs_SecondForm(t *testing.T) {
 		t.Errorf("pair = %+v, want %s and %s", pairs[0], signerDigest(t, files), signerDigest2(t, files))
 	}
 	for name, mutate := range map[string]func(*version.DeliveryRecord){
-		"version 2 record":       func(r *version.DeliveryRecord) { r.RecordVersion = version.DeliveryRecordV2 },
 		"absent resource digest": func(r *version.DeliveryRecord) { r.ResourceDigests = nil },
 		"uppercase resource digest": func(r *version.DeliveryRecord) {
 			r.ResourceDigests = map[string]string{"notes.md": strings.ToUpper(version.ResourceContentDigest(body))}

@@ -31,9 +31,20 @@ var epochRevision = version.FormatArtifactRevision(time.Time{})
 // contributing the digest of its decoded body, and each large resource
 // contributing its link's content hash. A test seals the untampered record and then alters one field,
 // so the load fails on the alteration the test describes. An empty
-// ArtifactRevision defaults to epochRevision before sealing.
+// ArtifactRevision defaults to epochRevision before sealing, and a record
+// that names no version is a version 3 record, the version a registry of
+// this release serves under an Ed25519 key, with the content digest of its
+// frontmatter and inline resources when it names none.
 func sealDelivery(resp loadArtifactResponse) loadArtifactResponse {
 	resp.ArtifactRevision = revisionOrEpoch(resp.ArtifactRevision)
+	if resp.RecordVersion == 0 {
+		resp.RecordVersion = version.DeliveryRecordV3
+	}
+	// Spec: §4.7.10, §6.5 — every record the registry serves carries a
+	// content digest, and a cached record without one is a miss.
+	if resp.ContentDigest == "" {
+		resp.ContentDigest = stubContentDigest(resp)
+	}
 	resp.DeliveryHash = deliveryHashOf(resp)
 	return resp
 }
@@ -70,32 +81,26 @@ func servedDeliveryHashOf(resp loadArtifactResponse) string {
 	rec := version.DeliveryRecord{
 		RecordVersion:    resp.RecordVersion,
 		ID:               resp.ID,
+		Layer:            resp.Layer,
 		Version:          resp.Version,
 		Type:             resp.Type,
 		ContentHash:      resp.ContentHash,
+		ContentDigest:    resp.ContentDigest,
 		Sensitivity:      resp.Sensitivity,
 		ArtifactRevision: resp.ArtifactRevision,
 		Frontmatter:      resp.Frontmatter,
 		ManifestBody:     resp.ManifestBody,
 		SkillRaw:         resp.SkillRaw,
 		Resources:        map[string]string{},
-	}
-	v3 := version.FramesLayer(resp.RecordVersion)
-	if v3 {
-		rec.Layer, rec.ContentDigest = resp.Layer, resp.ContentDigest
-		rec.ResourceDigests = map[string]string{}
+		ResourceDigests:  map[string]string{},
 	}
 	for path, body := range resp.Resources {
 		rec.Resources[path] = sha256Hex([]byte(body))
-		if v3 {
-			rec.ResourceDigests[path] = version.ResourceContentDigest([]byte(body))
-		}
+		rec.ResourceDigests[path] = version.ResourceContentDigest([]byte(body))
 	}
 	for path, link := range resp.LargeResources {
 		rec.Resources[path] = link.ContentHash
-		if v3 {
-			rec.ResourceDigests[path] = link.ContentDigest
-		}
+		rec.ResourceDigests[path] = link.ContentDigest
 	}
 	return version.DeliveryHash(rec)
 }
