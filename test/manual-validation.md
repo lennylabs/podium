@@ -394,6 +394,7 @@ rm -rf "$WORK"
 | S186 | The Sigstore timestamp option: `podium config show --server` reports it, a value other than `optional` or `required` refuses the start, and a consumer policy file takes and refuses its members | standalone | none | none | `jq` |
 | S187 | Notification webhooks carry both signature headers, and `PODIUM_NOTIFICATION_SMTP_TLS=required` sends no email to a relay without STARTTLS | standalone | none | none | `python3`, `openssl` |
 | S188 | The cryptography profile: an invalid value refuses every process, a `cnsa2` registry with Ed25519 keys is refused with one refusal that names every violation, the `signing` entry admits it, the posture table warns under both profiles, and `podium version` reports the profile | standalone | none | none | none |
+| S189 | Outbound TLS under `cnsa2`: an audit destination that selects AES-128-GCM or presents a P-384 chain is refused and logged, `:cnsa1` admits the P-384 chain, and a `default` registry negotiates `SecP384r1MLKEM1024` with a server that accepts only that group | standalone | none | none | OpenSSL 3.5 or later, `curl` |
 
 ---
 
@@ -29525,4 +29526,123 @@ rm -rf "$WORK"
 ```
 
 ---
+
+## S189: Outbound TLS under `cnsa2`: an audit destination that selects AES-128-GCM or presents a P-384 chain is refused and logged, `:cnsa1` admits the P-384 chain, and a `default` registry negotiates `SecP384r1MLKEM1024` with a server that accepts only that group
+
+**Goal.** Validate the outbound TLS checks of the `cnsa2` profile on one
+surface, the HTTP audit destination: a session that negotiates
+`TLS_AES_128_GCM_SHA256` is refused with a `cnsa2: refused` line naming the
+surface, the host, and the check; a session whose leaf an ECDSA P-384
+certificate authority signed is refused with no entry and admitted at
+`audit-export:cnsa1`; and under `default` the registry's client negotiates
+`SecP384r1MLKEM1024` with a server that accepts only that group.
+
+**Covers.** §13.12 Cryptography profile (TLS under default, TLS under cnsa2,
+Exception levels, and Evaluation at use) and the audit-export surface.
+
+**Why by hand.** An operator reads the refusal line before adding an
+exception for a peer, and an OpenSSL front end is how a deployment meets the
+checks. A refused peer with no log line, or a front end the profile refuses
+for a reason the line does not name, is the defect this scenario catches.
+
+**Prerequisites.** OpenSSL 3.5 or later on `PATH`, and `curl`. The registry
+binds 127.0.0.1:8214; the OpenSSL servers listen on 127.0.0.1:9894, which
+selects `TLS_AES_256_GCM_SHA384`, and 127.0.0.1:9895, which selects
+`TLS_AES_128_GCM_SHA256`. Both accept only `SecP384r1MLKEM1024` and present an
+ML-DSA-87 leaf under an ECDSA P-384 certificate authority, whose file the
+registry trusts through `PODIUM_AUDIT_TLS_CA_FILE`.
+
+**Steps.**
+
+1. Run the isolation block. Write a one-artifact registry, the certificate
+   authority, the leaf, and helpers: one starts an OpenSSL server, and one
+   starts the registry with an audit destination, sends one search so the
+   stream has a record to deliver, and stops the registry.
+
+   ```bash
+   mkdir -p "$WORK/registry/seed"
+   printf -- '---\ntype: context\nversion: 1.0.0\ndescription: Seed artifact for the TLS scenario.\n---\n\nSeed body.\n' > "$WORK/registry/seed/ARTIFACT.md"
+   openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-384 -keyout "$WORK/ca.key" -out "$WORK/ca.pem" -nodes -subj /CN=p384-ca -days 1 2>/dev/null
+   openssl req -newkey ML-DSA-87 -keyout "$WORK/leaf.key" -out "$WORK/leaf.csr" -nodes -subj /CN=127.0.0.1 2>/dev/null
+   printf 'subjectAltName=IP:127.0.0.1\n' > "$WORK/ext"
+   openssl x509 -req -in "$WORK/leaf.csr" -CA "$WORK/ca.pem" -CAkey "$WORK/ca.key" -CAcreateserial \
+     -out "$WORK/leaf.pem" -days 1 -sha384 -extfile "$WORK/ext" 2>/dev/null
+   tls_server() {  # tls_server <port> <cipher suite> <trace log>
+     openssl s_server -accept "127.0.0.1:$1" -cert "$WORK/leaf.pem" -key "$WORK/leaf.key" -tls1_3 \
+       -ciphersuites "$2" -groups SecP384r1MLKEM1024 -www -trace > "$3" 2>&1 &
+   }
+   boot_audit() {  # boot_audit <port> <log> [VAR=value ...]
+     port=$1 log=$2; shift 2
+     rm -f "$PODIUM_SQLITE_PATH"
+     env PODIUM_AUDIT_TLS_CA_FILE="$WORK/ca.pem" PODIUM_AUDIT_LOG_PATH="$WORK/audit.log,https://127.0.0.1:$port/ingest" "$@" \
+       podium serve --standalone --no-embeddings --layer-path "$WORK/registry" --bind 127.0.0.1:8214 > "$log" 2>&1 &
+     SRV=$!
+     server_alive "$SRV" "$log"
+     curl -s 'http://127.0.0.1:8214/v1/search_artifacts?query=seed' > /dev/null
+     sleep 4
+     kill "$SRV"; wait "$SRV" 2>/dev/null
+   }
+   tls_server 9894 TLS_AES_256_GCM_SHA384 "$WORK/s256.log"; S256=$!
+   tls_server 9895 TLS_AES_128_GCM_SHA256 "$WORK/s128.log"; S128=$!
+   ```
+
+   **Expect.** The certificate and key files exist, and both servers are
+   running.
+
+2. Start the registry under `cnsa2` against the server that selects
+   AES-128-GCM.
+
+   ```bash
+   boot_audit 9895 "$WORK/srv-a.log" PODIUM_CRYPTO_PROFILE=cnsa2
+   grep -m 1 'cnsa2: refused' "$WORK/srv-a.log"
+   grep -m 1 'audit: delivery to https://127.0.0.1:9895/ingest failed' "$WORK/srv-a.log" | grep -o 'materialize.crypto_profile_violation'
+   ```
+
+   **Expect.** The first line reads
+   `cnsa2: refused the TLS session with 127.0.0.1 on the audit-export surface: the negotiated cipher suite is TLS_AES_128_GCM_SHA256`.
+   The second prints `materialize.crypto_profile_violation`: the delivery
+   attempt failed on the refusal, and the stream retries it.
+
+3. Start the registry under `cnsa2` against the server that selects
+   AES-256-GCM, with no entry and then with `audit-export:cnsa1`.
+
+   ```bash
+   boot_audit 9894 "$WORK/srv-b.log" PODIUM_CRYPTO_PROFILE=cnsa2
+   grep -m 1 'cnsa2: refused' "$WORK/srv-b.log"
+   boot_audit 9894 "$WORK/srv-c.log" PODIUM_CRYPTO_PROFILE=cnsa2 PODIUM_CRYPTO_EXCEPTIONS=audit-export:cnsa1
+   grep -c 'cnsa2: refused' "$WORK/srv-c.log"
+   grep 'posture: audit-export' "$WORK/srv-c.log"
+   ```
+
+   **Expect.** The first start logs
+   `cnsa2: refused the TLS session with 127.0.0.1 on the audit-export surface: the certificate "127.0.0.1" is signed with ECDSA-SHA384`:
+   with no entry, a certificate that ECDSA signed is refused. The second start
+   counts `0` refusals, and its posture line reads
+   `posture: audit-export: excepted:cnsa1, 1 TLS and 0 plain HTTP or OTLP destinations (the entry covers no startup violation)`,
+   because the registry holds no audit client certificate for the startup
+   checks to evaluate.
+
+4. Start the registry under `default` against the same server and read the
+   group that the server's trace records.
+
+   ```bash
+   : > "$WORK/s256.log"
+   boot_audit 9894 "$WORK/srv-d.log"
+   grep -c 'cnsa2: refused' "$WORK/srv-d.log"
+   grep -a -m 1 -o 'NamedGroup: SecP384r1MLKEM1024' "$WORK/s256.log"
+   ```
+
+   **Expect.** The count is `0`, and the trace prints
+   `NamedGroup: SecP384r1MLKEM1024`: the registry's default client offers the
+   group, and a server that accepts only that group selects it.
+
+**Cleanup.**
+
+```bash
+kill "$S256" "$S128" 2>/dev/null; wait "$S256" "$S128" 2>/dev/null
+rm -rf "$WORK"
+```
+
+---
+
 
