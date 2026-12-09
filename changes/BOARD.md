@@ -8,8 +8,8 @@ A step is ready when every step it depends on has landed or been cancelled and i
 
 | State | Steps |
 | :-- | --: |
-| Building | 8 |
-| Ready | 3 |
+| Building | 9 |
+| Ready | 2 |
 | Waiting on decisions | 0 |
 | Blocked | 2 |
 | Landed | 0 |
@@ -20,6 +20,7 @@ A step is ready when every step it depends on has landed or been cancelled and i
 | Step | Title | State | Waiting on |
 | :-- | :-- | :-- | :-- |
 | [0072.S1](0072-pqc-cnsa2/steps.md#0072s1-ml-dsa-87-verification-in-the-go-module) | ML-DSA-87 verification in the Go module | Building |  |
+| [0072.S10](0072-pqc-cnsa2/steps.md#0072s10-identity-keys) | Identity keys | Building |  |
 | [0072.S2](0072-pqc-cnsa2/steps.md#0072s2-ml-dsa-87-signing-and-delivery-record-version-4) | ML-DSA-87 signing and delivery record version 4 | Building |  |
 | [0072.S3](0072-pqc-cnsa2/steps.md#0072s3-sdk-verification-of-ml-dsa-87-and-record-version-4) | SDK verification of ML-DSA-87 and record version 4 | Building |  |
 | [0072.S4](0072-pqc-cnsa2/steps.md#0072s4-ml-dsa-87-audit-anchors) | ML-DSA-87 audit anchors | Building |  |
@@ -27,7 +28,6 @@ A step is ready when every step it depends on has landed or been cancelled and i
 | [0072.S6](0072-pqc-cnsa2/steps.md#0072s6-built-in-client-minimums-and-the-end-of-record-version-2) | Built-in client minimums and the end of record version 2 | Building |  |
 | [0072.S7](0072-pqc-cnsa2/steps.md#0072s7-sha-384-acceptance-content-pins-lock-digests-and-the-plan-digest) | SHA-384 acceptance, content pins, lock digests, and the plan digest | Building |  |
 | [0072.S8](0072-pqc-cnsa2/steps.md#0072s8-audit-schema-version-2) | Audit schema version 2 | Building |  |
-| [0072.S10](0072-pqc-cnsa2/steps.md#0072s10-identity-keys) | Identity keys | Ready |  |
 | [0072.S12](0072-pqc-cnsa2/steps.md#0072s12-webhook-and-notification-transport) | Webhook and notification transport | Ready |  |
 | [0072.S13](0072-pqc-cnsa2/steps.md#0072s13-release-signing-and-deployment-documentation) | Release signing and deployment documentation | Ready |  |
 | [0072.S11](0072-pqc-cnsa2/steps.md#0072s11-author-signers-and-sigstore-time-sources) | Author signers and Sigstore time sources | Blocked | 0072.S7 |

@@ -89,7 +89,7 @@ T2.4 and the audit rules of D4: `audit-event.v2.schema.json`, the audit marker, 
 T1.1, T1.8, and T1.17: the policy package with one transport per surface, the profile settings, the exception surfaces and the *by protocol* list, startup and use-time evaluation with the new §6.10 codes, the posture table under every profile, and the SDK refusal rules. Touched by open decisions 6, 9, and 10.
 
 ### 0072.S10 Identity keys
-- status: Planned
+- status: Building
 - lanes: [specification, code, documentation]
 - depends-on: []
 - closes: []
