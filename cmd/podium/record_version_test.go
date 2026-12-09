@@ -199,3 +199,35 @@ func TestSignCmd_MLDSA87SignsTheContentDigest(t *testing.T) {
 		t.Errorf("sign of a record with no content digest = %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
 }
+
+// Spec: §4.7.10 (Verification procedure step 7), §4.7.11 — a version 3 or
+// version 4 record whose served delivery_hash carries an unknown tag, the
+// version 2 tag, or a sha384: value with uppercase digits does not reproduce
+// the recomputed digest and is refused with materialize.content_hash_mismatch
+// before any signature is read.
+// Matrix: §6.10 (materialize.content_hash_mismatch)
+func TestVerifyCmd_MalformedDigestTag(t *testing.T) {
+	writeRegistryKeyFile(t)
+	upper := "sha384:" + strings.Repeat("AB", 48)
+	for name, hash := range map[string]string{
+		"unknown tag":       "sha3-384:" + strings.Repeat("ab", 48),
+		"version 2 tag":     "sha256:" + strings.Repeat("ab", 32),
+		"uppercase digits":  upper,
+		"short sha384":      "sha384:" + strings.Repeat("ab", 32),
+		"empty value":       "",
+		"sha384 with space": "sha384: " + strings.Repeat("ab", 48),
+	} {
+		t.Run(name, func(t *testing.T) {
+			body := `{"delivery_record":3,"id":"finance/pay","type":"agent","version":"1.0.0","layer":"team-finance","content_hash":"sha256:` +
+				strings.Repeat("a", 64) + `","content_digest":"sha384:` + strings.Repeat("b", 96) + `","delivery_hash":"` + hash + `"}`
+			srv := verifyStub(t, body)
+			var code int
+			stderr := captureStderr(t, func() {
+				_ = captureStdout(t, func() { code = verifyCmd([]string{"--registry", srv.URL, "finance/pay"}) })
+			})
+			if code != 1 || !strings.Contains(stderr, "materialize.content_hash_mismatch") {
+				t.Errorf("exit %d stderr %q, want materialize.content_hash_mismatch", code, stderr)
+			}
+		})
+	}
+}
