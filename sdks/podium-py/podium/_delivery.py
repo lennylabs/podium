@@ -797,10 +797,13 @@ def _derives(private: bytes, public: bytes) -> bool:
     """
     if len(private) == _ED25519_PRIVATE_KEY_SIZE:
         return private[32:] == public
+    # The runtime check comes before the import: a cryptography release
+    # before 47 has no mldsa module, and the import would raise ImportError
+    # instead of the config.signature_provider_unavailable refusal (§7.6.3).
+    _require_mldsa()
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric import mldsa
 
-    _require_mldsa()
     derived = mldsa.MLDSA87PrivateKey.from_seed_bytes(private).public_key()
     return derived.public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw) == public
 

@@ -8,6 +8,7 @@ fails here is an SDK divergence from Go.
 from __future__ import annotations
 
 import base64
+import sys
 
 import pytest
 from conftest import VECTORS, requires_mldsa
@@ -259,3 +260,26 @@ def test_key_file_mldsa_vectors(case):
         return
     keys = _delivery.parse_key_file(case["input"])
     assert [base64.b64encode(k).decode() for k in keys] == case["keys"]
+
+
+# Spec: §7.6.3, §4.7.9 (Key formats) — a key file whose private: line holds an
+# ML-DSA-87 seed, read on a runtime whose cryptography has no mldsa module at
+# all (releases before 47), refuses with config.signature_provider_unavailable
+# naming the runtime requirement rather than raising ImportError.
+def test_key_file_mldsa_seed_without_the_mldsa_module(monkeypatch):
+    seed = base64.b64encode(bytes(range(32))).decode()
+    public = base64.b64encode(bytes(2592)).decode()
+    from cryptography.hazmat.primitives import asymmetric
+
+    # Both are needed: an earlier import leaves mldsa as an attribute of the
+    # package, which "from ... import mldsa" reads before sys.modules.
+    monkeypatch.delattr(asymmetric, "mldsa", raising=False)
+    monkeypatch.setitem(sys.modules, "cryptography.hazmat.primitives.asymmetric.mldsa", None)
+    _delivery._mldsa_runtime.cache_clear()
+    try:
+        with pytest.raises(RegistryError) as exc:
+            _delivery.parse_key_file(f"private: {seed}\npublic: {public}\n")
+    finally:
+        _delivery._mldsa_runtime.cache_clear()
+    assert exc.value.code == "config.signature_provider_unavailable"
+    assert "cryptography 48" in exc.value.message
