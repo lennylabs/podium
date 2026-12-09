@@ -92,6 +92,11 @@ func preflightStart(cfg *Config) (startPreflight, error) {
 	if err := pre.resolveIdentity(cfg); err != nil {
 		return startPreflight{}, err
 	}
+	// §13.12 (Evaluation): under cnsa2 every violation the configuration
+	// shows refuses the start at once, before the listener binds.
+	if err := refuseCryptoProfile(cfg, pre.runtimeKeys.All(), fileDest); err != nil {
+		return startPreflight{}, err
+	}
 	return pre, nil
 }
 

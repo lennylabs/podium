@@ -82,3 +82,26 @@ func TestCheckConfig_MatchesInit(t *testing.T) {
 		}
 	}
 }
+
+// Spec: §13.12 (Client certificates, Posture) — the OTLP selection and the
+// endpoint that the cryptography profile reads.
+func TestUsesOTLPAndEndpoint(t *testing.T) {
+	t.Setenv("PODIUM_TRACING", "")
+	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "")
+	t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "")
+	if UsesOTLP() || OTLPEndpoint() != "" {
+		t.Fatal("tracing off reads as OTLP")
+	}
+	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "https://otel.acme.com")
+	if !UsesOTLP() || OTLPEndpoint() != "https://otel.acme.com" {
+		t.Fatal("the general endpoint")
+	}
+	t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "http://traces.acme.com")
+	if OTLPEndpoint() != "http://traces.acme.com" {
+		t.Fatal("the traces endpoint does not come first")
+	}
+	t.Setenv("PODIUM_TRACING", "bogus")
+	if UsesOTLP() {
+		t.Fatal("an invalid PODIUM_TRACING reads as OTLP")
+	}
+}

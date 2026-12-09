@@ -6,7 +6,6 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
-	"log"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -348,21 +347,17 @@ func TestLoadRegistrySigner_MLDSA87AndTheEd25519Warning(t *testing.T) {
 	if key.SigningAlgorithm() != sign.AlgorithmMLDSA87 || key.CurrentKeyID() != seed.Public().KeyID() {
 		t.Errorf("signer = %s key %s, want the ML-DSA-87 key", key.SigningAlgorithm(), key.CurrentKeyID())
 	}
-	var buf strings.Builder
-	prev := log.Writer()
-	log.SetOutput(&buf)
-	t.Cleanup(func() { log.SetOutput(prev) })
-	warnEd25519SigningKey(key)
-	if buf.Len() != 0 {
-		t.Errorf("an ML-DSA-87 key drew the warning %q", buf.String())
+	// Spec: §13.12 (Signing, Posture) — the warning is a posture row.
+	if got := strings.Join(registryPosture(&Config{}, postureInputs{signingOn: true, signKey: key}).Lines(), "\n"); strings.Contains(got, "is an Ed25519 key") {
+		t.Errorf("an ML-DSA-87 key drew the warning:\n%s", got)
 	}
 	ed, err := sign.GenerateKey(sign.AlgorithmEd25519)
 	if err != nil {
 		t.Fatal(err)
 	}
 	edKey := sign.RegistryManagedKey{PrivateKey: ed}
-	warnEd25519SigningKey(edKey)
-	if got := buf.String(); !strings.Contains(got, "WARNING: registry signing key "+ed.Public().KeyID()+" is an Ed25519 key") || !strings.Contains(got, "--algorithm ml-dsa-87") {
+	got := strings.Join(registryPosture(&Config{}, postureInputs{signingOn: true, signKey: edKey}).Lines(), "\n")
+	if !strings.Contains(got, "posture: WARNING: signing: registry signing key "+ed.Public().KeyID()+" is an Ed25519 key") || !strings.Contains(got, "--algorithm ml-dsa-87") {
 		t.Errorf("Ed25519 warning = %q", got)
 	}
 }

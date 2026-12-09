@@ -78,6 +78,9 @@ var securityEnvs = []string{
 	"PODIUM_AUDIT_TLS_CERT_FILE",
 	"PODIUM_AUDIT_TLS_KEY_FILE",
 	"PODIUM_AUDIT_SCHEMA",
+	// A blank profile would run the registry as default under an operator
+	// who meant cnsa2; cryptoprofile also refuses the empty string.
+	"PODIUM_CRYPTO_PROFILE",
 	"PODIUM_PII_REDACTION",
 	// The endpoints whose unset default is a public service: a blank value
 	// would send the API key and the content to it rather than to the
@@ -291,6 +294,7 @@ var exemptEnvs = map[string]string{
 	"PODIUM_SHUTDOWN_DRAIN_DELAY":                exemptOwnResolver,
 	"PODIUM_SESSION_PIN_LIMIT":                   exemptOwnResolver,
 	"PODIUM_SESSION_PIN_IDLE_TIMEOUT":            exemptOwnResolver,
+	"PODIUM_CRYPTO_EXCEPTIONS":                   "unset or white space lists no exception, the strictest list",
 	"PODIUM_CLIENT_MIN_VERSIONS":                 exemptSafeUnset,
 	"PODIUM_CLIENT_UPGRADE_MESSAGE":              exemptSafeUnset,
 	"PODIUM_CHANGE_EVENT_POLL_INTERVAL":          exemptOwnResolver,

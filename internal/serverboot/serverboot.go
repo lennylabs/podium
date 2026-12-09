@@ -37,6 +37,7 @@ import (
 	"github.com/lennylabs/podium/internal/duration"
 	"github.com/lennylabs/podium/internal/repourl"
 	"github.com/lennylabs/podium/pkg/audit"
+	"github.com/lennylabs/podium/pkg/cryptoprofile"
 	"github.com/lennylabs/podium/pkg/embedding"
 	"github.com/lennylabs/podium/pkg/identity"
 	"github.com/lennylabs/podium/pkg/layer"
@@ -1942,6 +1943,18 @@ func run(ctx context.Context, stop func()) error {
 	// §4.7.11 (Tenant trust floor): name each stored layer whose policy the
 	// floor of its tenant makes invalid.
 	logFloorInvalidLayers(ctx, st, trustLogTenants(ctx, st, cfg.multiTenant, tenantID), cfg.ingestAttest.Floors, cfg.trustInstanceKnown, cfg.layerTrust.mode, log.Printf)
+	// Spec: §13.12 (Posture) — the posture table, under every profile, once
+	// every key is loaded and the declared layers are stored; under cnsa2
+	// the start also names each stored layer the profile refuses at use.
+	logPosture(cfg, postureInputs{
+		signingOn:    signingOn,
+		signKey:      signKey,
+		anchoringOn:  anchoringOn,
+		anchorKey:    anchorKey,
+		auditVersion: stream.Version(),
+		runtimeKeys:  pre.runtimeKeys.All(),
+		stored:       scanStoredLayers(ctx, st, trustLogTenants(ctx, st, cfg.multiTenant, tenantID), cfg.ingestAttest.Floors, cfg.layerTrust.mode, cfg.cryptoProfile),
+	})
 	// §4.7.11 (Trusted root refresh): a stored policy that verifies on the
 	// public-good instance starts the refresh at the start.
 	startRefreshForStoredPolicies(ctx, st, trustLogTenants(ctx, st, cfg.multiTenant, tenantID), cfg.ingestAttest)
@@ -2818,6 +2831,11 @@ type Config struct {
 	// value that names neither mode with config.invalid.
 	notificationSMTPTLS    notification.SMTPTLSMode
 	notificationSMTPTLSErr error
+	// cryptoProfile is the §13.12 PODIUM_CRYPTO_PROFILE and
+	// PODIUM_CRYPTO_EXCEPTIONS of the process. cryptoProfileErr refuses a
+	// value the two settings do not admit with config.invalid.
+	cryptoProfile    cryptoprofile.Settings
+	cryptoProfileErr error
 	// §8.6 audit-integrity verification. auditVerifyInterval > 0 enables a
 	// goroutine that re-verifies the hash chain on a cadence and records an
 	// audit.gap_detected event on any break ("Detection of gaps is
@@ -3340,6 +3358,9 @@ func LoadConfig() *Config {
 	// surrounding white space is refused rather than read as 2.
 	c.auditSchema, c.auditSchemaErr = audit.ParseSchemaSetting(os.Getenv("PODIUM_AUDIT_SCHEMA"))
 	c.notificationSMTPTLS, c.notificationSMTPTLSErr = parseNotificationSMTPTLS()
+	// §13.12 (Cryptography profile): an empty PODIUM_CRYPTO_PROFILE is
+	// refused rather than read as unset, so the raw value is read.
+	c.cryptoProfile, c.cryptoProfileErr = cryptoprofile.FromEnv(os.LookupEnv)
 	// §13.10 ~/.podium/registry.yaml: load and overlay onto env-
 	// derived defaults. Env values keep precedence per applyYAML. A file that
 	// cannot be read or does not decode is carried to validate, which refuses
@@ -3529,7 +3550,7 @@ func (c *Config) ConfigFileError() error { return c.configFileErr }
 // Spec: §13.12
 func (c *Config) SettingErrors() []error {
 	var errs []error
-	for _, err := range []error{c.gitFetch.err, c.gitFetchDepth.err, c.jwksStaleGrace.err, c.scimMaxBody.err, c.requestMaxBody.err, c.shutdown.err, c.drainDelay.err, c.replicaName.err, c.sessionPins.limitErr, c.sessionPins.idleErr, c.auditSchemaErr, c.notificationSMTPTLSErr} {
+	for _, err := range []error{c.gitFetch.err, c.gitFetchDepth.err, c.jwksStaleGrace.err, c.scimMaxBody.err, c.requestMaxBody.err, c.shutdown.err, c.drainDelay.err, c.replicaName.err, c.sessionPins.limitErr, c.sessionPins.idleErr, c.auditSchemaErr, c.notificationSMTPTLSErr, c.cryptoProfileErr} {
 		if err != nil {
 			errs = append(errs, err)
 		}
@@ -3618,6 +3639,11 @@ func (c *Config) validate() error {
 	// before any check reads it as unset, which would relax the setting.
 	if errs := whiteSpaceErrors(); len(errs) > 0 {
 		return errs[0]
+	}
+	// §13.12 (Cryptography profile): a profile or an exception entry the
+	// settings do not admit refuses the start before any check reads them.
+	if c.cryptoProfileErr != nil {
+		return c.cryptoProfileErr
 	}
 	// §6.3 / §13.10: an unrecognized PODIUM_IDENTITY_PROVIDER refuses the
 	// start ahead of the identity and bind checks below, each of which would

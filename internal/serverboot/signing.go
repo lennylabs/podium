@@ -86,21 +86,10 @@ func registrySignerFor(mode string) (sign.RegistryManagedKey, bool, error) {
 	if err != nil {
 		return sign.RegistryManagedKey{}, false, err
 	}
-	warnEd25519SigningKey(key)
+	// Spec: §13.12 (Signing) — the warning for an Ed25519 signing key is
+	// a row of the posture table, which logPosture writes once the start
+	// has loaded every key.
 	return key, true, nil
-}
-
-// warnEd25519SigningKey logs the startup warning for a registry that signs
-// under an Ed25519 key, naming the key and the rotation to ML-DSA-87. The
-// rotation is offered and never forced: a multi-replica rotation needs the
-// staged key file this release still loads, so the start proceeds.
-//
-// Spec: §13.12 (Signing).
-func warnEd25519SigningKey(key sign.RegistryManagedKey) {
-	if key.SigningAlgorithm() != sign.AlgorithmEd25519 {
-		return
-	}
-	log.Printf("WARNING: registry signing key %s is an Ed25519 key; rotate it to ML-DSA-87 with `podium admin signing-key rotate --algorithm ml-dsa-87` by the rotation procedure in the delivery-keys documentation, after every consumer runs a release that implements delivery record version 4", key.CurrentKeyID())
 }
 
 // loadRegistrySigner reads the registry-managed signing key file at the path

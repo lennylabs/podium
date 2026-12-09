@@ -45,6 +45,12 @@ func main() {
 		os.Exit(2)
 	}
 	installClientFloorFor(os.Args[1])
+	// Spec: §13.12 (Cryptography profile) — an invalid profile refuses
+	// every command but version and help before it reads another setting.
+	if err := checkCryptoProfile(os.Args[1]); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
 	switch os.Args[1] {
 	case "serve":
 		os.Exit(serveCmd(os.Args[2:]))
@@ -95,7 +101,9 @@ func main() {
 	case "quota":
 		os.Exit(quotaCmd(os.Args[2:]))
 	case "version", "-v", "--version":
-		fmt.Println("podium " + buildinfo.String())
+		for _, line := range versionLines() {
+			fmt.Println(line)
+		}
 	case "help", "-h", "--help":
 		fmt.Print(usage)
 	default:

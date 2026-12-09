@@ -55,6 +55,7 @@ import (
 	"github.com/lennylabs/podium/pkg/attest"
 	"github.com/lennylabs/podium/pkg/audit"
 	"github.com/lennylabs/podium/pkg/clientfloor"
+	"github.com/lennylabs/podium/pkg/cryptoprofile"
 	"github.com/lennylabs/podium/pkg/hook"
 	"github.com/lennylabs/podium/pkg/identity"
 	"github.com/lennylabs/podium/pkg/layer/layerid"
@@ -170,6 +171,8 @@ func run() int {
 		return 2
 	}
 	defer srv.auditStream.Shutdown()
+	// §6.2, §13.12 (Posture): the posture table, under every profile.
+	logMCPPosture(cfg, srv.auditStream)
 	// §4.7.11: refresh the public-good roots the policy verifies under for
 	// the life of the process.
 	refreshCtx, stopRefresh := context.WithCancel(context.Background())
@@ -318,6 +321,9 @@ type config struct {
 	// lockStaleAfter is PODIUM_LOCK_STALE_AFTER, the staleness limit of
 	// the lock of the output record (§6.6.2 Locking).
 	lockStaleAfter time.Duration
+	// cryptoProfile is the §13.12 PODIUM_CRYPTO_PROFILE and
+	// PODIUM_CRYPTO_EXCEPTIONS of the process.
+	cryptoProfile cryptoprofile.Settings
 }
 
 // loadConfig reads the configuration of the bridge. paths locates the user
@@ -402,6 +408,12 @@ func loadConfig(paths systemPaths) (*config, error) {
 		return nil, err
 	}
 	c.materializeRoot = root
+	// §6.2, §13.12 (Cryptography profile): a profile or an exception entry
+	// the settings do not admit refuses the start, the empty profile
+	// included.
+	if c.cryptoProfile, err = cryptoprofile.FromEnv(os.LookupEnv); err != nil {
+		return nil, err
+	}
 	// §4.7.11 User home: ~/.podium/sync.yaml is the file under the home the
 	// account database records, never under HOME, which a project
 	// configuration can set for the bridge. A failed lookup reads no user
@@ -508,6 +520,11 @@ func loadConfig(paths systemPaths) (*config, error) {
 		return nil, err
 	}
 	c.verifier = verifier
+	// §13.12 (Evaluation): under cnsa2 every violation of the bridge's own
+	// configuration refuses the start at once.
+	if err := mcpCryptoViolations(c).Err(); err != nil {
+		return nil, err
+	}
 	return c, nil
 }
 

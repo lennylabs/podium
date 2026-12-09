@@ -117,6 +117,25 @@ func CheckConfig() error {
 	return err
 }
 
+// UsesOTLP reports whether the environment selects the OTLP/HTTP exporter.
+// The registry's cryptography profile reads it to decide whether the OTLP
+// client certificate is in use.
+//
+// Spec: §13.12 (Client certificates)
+func UsesOTLP() bool {
+	kind, err := selectExporter()
+	return err == nil && kind == exporterOTLP
+}
+
+// OTLPEndpoint returns the OTLP trace endpoint the environment names, the
+// traces-specific variable first, or "" when neither is set.
+func OTLPEndpoint() string {
+	if v := os.Getenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"); v != "" {
+		return v
+	}
+	return os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT")
+}
+
 // newExporter builds the span exporter selectExporter names, or nil when
 // tracing is off.
 func newExporter(ctx context.Context) (sdktrace.SpanExporter, error) {

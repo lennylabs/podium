@@ -56,6 +56,17 @@ func snapshotProxyOptions(ctx context.Context, repo string) (transport.ProxyOpti
 		func() { deadlineDials.Delete(token) }
 }
 
+// UsesSSH reports whether a Git repository URL is fetched over SSH: an
+// ssh:// URL or an scp-like remote, as go-git parses it. The cryptography
+// profile reads it, because a Git fetch over SSH needs a bare git-transport
+// exception under cnsa2.
+//
+// Spec: §13.12 (Git over SSH)
+func UsesSSH(repo string) bool {
+	_, ok := sshEndpoint(repo)
+	return ok
+}
+
 // sshEndpoint parses repo as go-git does and reports whether go-git clones it
 // over its ssh transport, which covers ssh:// URLs and scp-like remotes.
 func sshEndpoint(repo string) (*transport.Endpoint, bool) {
