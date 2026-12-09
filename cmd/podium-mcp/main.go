@@ -823,11 +823,16 @@ func newAuditSink(cfg *config, obs audit.Observer) (*audit.Stream, error) {
 	if !cfg.auditSinkSet {
 		return nil, nil
 	}
+	version, err := localAuditSchema()
+	if err != nil {
+		return nil, err
+	}
 	queueMax, err := audit.ParseQueueMaxBytes(os.Getenv("PODIUM_AUDIT_QUEUE_MAX_BYTES"))
 	if err != nil {
 		return nil, fmt.Errorf("config.audit_sink_unavailable: %w", err)
 	}
 	stream, err := audit.Open(context.Background(), cfg.auditSink, audit.OpenOptions{
+		SchemaVersion: version,
 		Local:         true,
 		Service:       "podium-mcp",
 		HeadersFile:   os.Getenv("PODIUM_AUDIT_HEADERS_FILE"),
@@ -841,6 +846,20 @@ func newAuditSink(cfg *config, obs audit.Observer) (*audit.Stream, error) {
 		return nil, fmt.Errorf("config.audit_sink_unavailable: %w", err)
 	}
 	return stream, nil
+}
+
+// localAuditSchema is the record version the local stream writes at the
+// least: 2 under PODIUM_AUDIT_SCHEMA=2, and 1 otherwise, raised to 2 when the
+// first record chains from a v2 record of the file destination. The MCP
+// server has no store to hold the audit marker, so its streams and new files
+// keep v1 at an upgrade, and a local stream whose list names no file returns
+// to v1 when the setting is removed. 0072.S9 adds the cnsa2 profile here.
+// The setting is read as set, so a value with surrounding white space is
+// refused rather than read as 2.
+//
+// Spec: §6.2, §8.6 (Audit schema version)
+func localAuditSchema() (int, error) {
+	return audit.ParseSchemaSetting(os.Getenv("PODIUM_AUDIT_SCHEMA"))
 }
 
 // client returns the §7.2.2 client identification podium-mcp reports for a
