@@ -393,6 +393,7 @@ rm -rf "$WORK"
 | S185 | Author keys: an ML-DSA-87 signature made with OpenSSL over the `.pae` or the `.mu` file becomes a bundle through `podium attest import --statement`, a cosign P-384 bundle imports, a registry verifies both keys, and a P-521 key is refused | standalone | none | none | OpenSSL 3.5 or later, `jq`, `curl`; cosign 3.0 or later for step 6 |
 | S186 | The Sigstore timestamp option: `podium config show --server` reports it, a value other than `optional` or `required` refuses the start, and a consumer policy file takes and refuses its members | standalone | none | none | `jq` |
 | S187 | Notification webhooks carry both signature headers, and `PODIUM_NOTIFICATION_SMTP_TLS=required` sends no email to a relay without STARTTLS | standalone | none | none | `python3`, `openssl` |
+| S188 | The cryptography profile: an invalid value refuses every process, a `cnsa2` registry with Ed25519 keys is refused with one refusal that names every violation, the `signing` entry admits it, the posture table warns under both profiles, and `podium version` reports the profile | standalone | none | none | none |
 
 ---
 
@@ -29373,3 +29374,155 @@ rm -rf "$WORK"
 ```
 
 ---
+
+## S188: The cryptography profile: an invalid value refuses every process, a `cnsa2` registry with Ed25519 keys is refused with one refusal that names every violation, the `signing` entry admits it, the posture table warns under both profiles, and `podium version` reports the profile
+
+**Goal.** Validate `PODIUM_CRYPTO_PROFILE` and `PODIUM_CRYPTO_EXCEPTIONS` and
+the posture table: an empty profile and an unknown surface refuse the registry,
+`podium-mcp`, and a `podium` command with `config.invalid`; `podium version`
+reports the profile and an invalid value without failing; under `default` a
+registry with an Ed25519 signing key starts and logs a posture warning that
+names the key; under `cnsa2` the same registry, with an Ed25519 anchor key,
+refuses to start with one `config.crypto_profile_violation` that names both
+keys and writes no store; the `signing` entry admits both, and the posture
+marks the state `excepted`; and `podium-mcp` warns about a key set that holds
+an Ed25519 key beside an ML-DSA-87 key and refuses it under `cnsa2`.
+
+**Covers.** §13.12 Cryptography profile (the settings, Evaluation, and
+Posture) and Values the registry refuses, §13.12 Signing (the Ed25519 warning),
+§6.2 (the MCP server's rows and posture), §4.7.9 (the `cnsa2` key set rule),
+and §6.10 `config.crypto_profile_violation`.
+
+**Why by hand.** An operator reads the startup refusal and the posture lines
+before enabling `cnsa2`, and the refusal's list is the input of the exception
+list. A start that refuses one violation at a time, or a posture line that
+names no key, is the defect this scenario catches.
+
+**Prerequisites.** None beyond the build. The registry binds 127.0.0.1:8213.
+
+**Steps.**
+
+1. Run the isolation block. Write a one-artifact registry, an Ed25519 registry
+   key at `PODIUM_SIGN_KEY_PATH`, and an Ed25519 anchor key.
+
+   ```bash
+   mkdir -p "$WORK/registry/seed"
+   printf -- '---\ntype: context\nversion: 1.0.0\ndescription: Seed artifact for the profile scenario.\n---\n\nSeed body.\n' > "$WORK/registry/seed/ARTIFACT.md"
+   podium admin signing-key generate --key-file "$PODIUM_SIGN_KEY_PATH" --algorithm ed25519 | tail -n 1
+   podium admin signing-key generate --key-file "$WORK/audit.key" --algorithm ed25519 > /dev/null
+   ```
+
+   **Expect.** The first command prints the public key of the registry key, and
+   both key files exist.
+
+2. Start the registry, `podium-mcp`, and `podium sync` with an empty profile,
+   then the registry with an unknown surface.
+
+   ```bash
+   PODIUM_CRYPTO_PROFILE= podium serve --standalone --no-embeddings --layer-path "$WORK/registry" \
+     --bind 127.0.0.1:8213 2>&1 | grep -o 'config.invalid: PODIUM_CRYPTO_PROFILE=""[^;]*'
+   PODIUM_CRYPTO_PROFILE= PODIUM_REGISTRY=http://127.0.0.1:8213 PODIUM_VERIFY_SIGNATURES=never \
+     PODIUM_MATERIALIZE_ROOT=none podium-mcp < /dev/null; echo "mcp exit=$?"
+   PODIUM_CRYPTO_PROFILE= podium sync --dry-run; echo "sync exit=$?"
+   PODIUM_CRYPTO_EXCEPTIONS=identty podium serve --standalone --no-embeddings --layer-path "$WORK/registry" \
+     --bind 127.0.0.1:8213 2>&1 | grep -o 'config.invalid: PODIUM_CRYPTO_EXCEPTIONS entry "identty" names no surface'
+   ls "$PODIUM_SQLITE_PATH" 2>&1 | grep -c 'No such file'
+   ```
+
+   **Expect.** The first line prints
+   `config.invalid: PODIUM_CRYPTO_PROFILE="" is not default or cnsa2`.
+   `podium-mcp` writes a `config.invalid` line that names
+   `PODIUM_CRYPTO_PROFILE` and prints `mcp exit=2`. `podium sync` writes the
+   same refusal and prints `sync exit=2`. The registry with the unknown surface
+   prints `config.invalid: PODIUM_CRYPTO_EXCEPTIONS entry "identty" names no surface`.
+   The last command prints `1`: no refused start wrote the store.
+
+3. Run `podium version` with `cnsa2` and two entries, and with an empty profile.
+
+   ```bash
+   PODIUM_CRYPTO_PROFILE=cnsa2 PODIUM_CRYPTO_EXCEPTIONS='registry-client, objectstore' podium version
+   PODIUM_CRYPTO_PROFILE= podium version; echo "version exit=$?"
+   ```
+
+   **Expect.** The first run prints the build line and
+   `cryptography: profile cnsa2, exceptions registry-client,objectstore`. The
+   second prints the build line and a line that begins
+   `cryptography: invalid (config.invalid`, then `version exit=0`.
+
+4. Start the registry under `default` with the Ed25519 key and read its
+   posture lines.
+
+   ```bash
+   podium serve --standalone --no-embeddings --layer-path "$WORK/registry" \
+     --bind 127.0.0.1:8213 > "$WORK/srv.log" 2>&1 &
+   SRV=$!
+   server_alive "$SRV" "$WORK/srv.log"
+   grep 'posture:' "$WORK/srv.log"
+   kill "$SRV"; wait "$SRV" 2>/dev/null
+   ```
+
+   **Expect.** The lines begin with
+   `posture: cryptography profile default, exceptions none`, include a
+   `posture: signing: signing key Ed25519 <key_id>` line and a
+   `posture: inbound: outside Podium; a front end terminates inbound TLS` line,
+   and end with a
+   `posture: WARNING: signing: registry signing key <key_id> is an Ed25519 key; rotate it to ML-DSA-87`
+   line, where `<key_id>` is one 16-digit identifier in both lines. The
+   registry served.
+
+5. Start the registry under `cnsa2` with anchoring on and the Ed25519 anchor
+   key, with no entry and then with `signing`.
+
+   ```bash
+   rm -f "$PODIUM_SQLITE_PATH"
+   export PODIUM_AUDIT_SIGNING_KEY_PATH="$WORK/audit.key" PODIUM_AUDIT_ANCHOR_INTERVAL_SECONDS=60
+   PODIUM_CRYPTO_PROFILE=cnsa2 podium serve --standalone --no-embeddings --layer-path "$WORK/registry" \
+     --bind 127.0.0.1:8213 2>&1 | grep -o 'config.crypto_profile_violation: .*'
+   ls "$PODIUM_SQLITE_PATH" 2>&1 | grep -c 'No such file'
+   PODIUM_CRYPTO_PROFILE=cnsa2 PODIUM_CRYPTO_EXCEPTIONS=signing podium serve --standalone --no-embeddings \
+     --layer-path "$WORK/registry" --bind 127.0.0.1:8213 > "$WORK/srv-cnsa2.log" 2>&1 &
+   SRV=$!
+   server_alive "$SRV" "$WORK/srv-cnsa2.log"
+   grep -E 'posture: (cryptography|signing|audit chain|content-pin)' "$WORK/srv-cnsa2.log"
+   kill "$SRV"; wait "$SRV" 2>/dev/null
+   unset PODIUM_AUDIT_SIGNING_KEY_PATH PODIUM_AUDIT_ANCHOR_INTERVAL_SECONDS
+   ```
+
+   **Expect.** The refused start prints one
+   `config.crypto_profile_violation: the cnsa2 profile refuses this configuration:`
+   line that names `holds an Ed25519 signing key (entry: signing)` and
+   `holds an Ed25519 anchor key (entry: signing)` and ends by naming
+   `PODIUM_CRYPTO_EXCEPTIONS`. The next command prints `1`. The start with the
+   entry serves, and its posture lines name
+   `profile cnsa2, exceptions signing`, a
+   `posture: signing: excepted, signing key Ed25519 <key_id>` line, a
+   `posture: content-pin: cnsa2, sha384: content pins; sha256: content pins refused`
+   line, and a `posture: audit chain: excepted, audit-event.v2, SHA-384 links; anchored by the Ed25519 key`
+   line. The registry and anchor warnings follow as `posture: WARNING:` lines.
+
+6. Start `podium-mcp` with a key set that holds an ML-DSA-87 key and an Ed25519
+   key, under `default` and under `cnsa2`.
+
+   ```bash
+   podium admin signing-key generate --key-file "$WORK/mldsa.key" > /dev/null
+   KEYS="$(sed -n 's/^public: //p' "$WORK/mldsa.key"),$(sed -n 's/^public: //p' "$PODIUM_SIGN_KEY_PATH")"
+   PODIUM_REGISTRY=http://127.0.0.1:8213 PODIUM_VERIFY_SIGNATURES=always PODIUM_SIGNATURE_VERIFY_KEY="$KEYS" \
+     PODIUM_MATERIALIZE_ROOT=none podium-mcp < /dev/null 2>&1 | grep 'posture: WARNING'
+   PODIUM_CRYPTO_PROFILE=cnsa2 PODIUM_REGISTRY=http://127.0.0.1:8213 PODIUM_VERIFY_SIGNATURES=always \
+     PODIUM_SIGNATURE_VERIFY_KEY="$KEYS" PODIUM_MATERIALIZE_ROOT=none podium-mcp < /dev/null 2>&1 | grep -o 'config.crypto_profile_violation: .*'
+   ```
+
+   **Expect.** The first run prints
+   `posture: WARNING: signing: the verification key set holds an Ed25519 key beside an ML-DSA-87 key; remove the Ed25519 key once the registry serves delivery record version 4`
+   and the rest of that sentence, and exits after stdin closes. The second
+   prints a `config.crypto_profile_violation:` line that names
+   `signing: the verification key set holds the Ed25519 key <key_id> (entry: signing)`.
+
+**Cleanup.**
+
+```bash
+rm -rf "$WORK"
+```
+
+---
+
